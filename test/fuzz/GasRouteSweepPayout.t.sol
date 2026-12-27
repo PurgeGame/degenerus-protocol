@@ -4,17 +4,9 @@ pragma solidity 0.8.38;
 import {console2} from "forge-std/console2.sol";
 import {GasRouteSweep, GasBurnProxyMulti, GasBurnReceiver} from "./helpers/GasRouteSweep.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {IStETH} from "../../contracts/interfaces/IStETH.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-
-/// @dev Etched over the game only to seed a claimable balance, then the real runtime is restored.
-contract GasRoutePayoutSeeder is DegenerusGame {
-    function credit(uint32 id, uint256 amount) external {
-        balancesPacked[id] += amount;
-        claimablePool += uint128(amount);
-    }
-}
+import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
 
 /// @notice The non-terminal payout paths move ETH and stETH to a claimant. Their dependency calls (the stETH
 ///         balance read, transfer / approve / transferFrom, the ETH call to the payee, sDGNRS.depositSteth)
@@ -44,8 +36,8 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
         uint32 id = game.walletIdOf_g3120(who);
         if (id == 0) id = _giveWalletId(who);
         bytes memory real = address(game).code;
-        vm.etch(address(game), type(GasRoutePayoutSeeder).runtimeCode);
-        GasRoutePayoutSeeder(payable(address(game))).credit(id, amount);
+        vm.etch(address(game), type(ClaimableCreditSeeder).runtimeCode);
+        ClaimableCreditSeeder(address(game)).credit(id, amount);
         vm.etch(address(game), real);
     }
 
@@ -88,19 +80,12 @@ contract GasRouteSweepPayoutTest is DeployProtocol, GasRouteSweep {
 
     /// @dev A payout dependency failure is not swallowed: it reverts the claim, with whatever data it carries.
     function _acceptRevert(bytes4) internal view override returns (bool) { return true; }
-    function _emptyRevertCeiling() internal view override returns (uint256) { return type(uint256).max; }
 
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         vm.prank(caller);
         (bool ok, bytes memory out) = address(game).call{gas: gasAmount}(callData);
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok && out.length >= 4) {
-            bytes32 w;
-            assembly ("memory-safe") { w := mload(add(out, 32)) }
-            r.selector = bytes4(w);
-        }
+        _setOutcome(r, ok, out);
         r.digest = _digest();
         // The intended outcome: the whole claim paid (claimable back to the 1-wei sentinel), both assets moved.
         r.canonical = game.claimableWinningsOf(payee) <= 1;

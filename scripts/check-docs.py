@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Check Markdown links, repository path references, formatting and build entry-point files.
 
-Generated output paths and shell variables are not input files. The temporary audit-prep
-report is a deletion inventory, so only its formatting is checked. External URLs are not fetched.
+Generated output paths and shell variables are not input files. External URLs are not fetched.
 """
 import glob
 from pathlib import Path

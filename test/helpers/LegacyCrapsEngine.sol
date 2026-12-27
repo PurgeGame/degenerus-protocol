@@ -5,89 +5,13 @@ import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 
 import {Craps} from "../../contracts/Craps.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
-import {CrapsCustomTerms} from "../../contracts/CrapsCustomTerms.sol";
 
 /// @title LegacyCrapsEngine
 /// @notice Test reference engine with the wide battle header: the owner field holds any
 ///         160-bit salt. Tests use it to settle a seat under an arbitrary salt (for example an
 ///         awarded entry's key) on the shared `Craps` slip code, and to check that the
 ///         production engine's compact header decodes to the same runs.
-contract LegacyCrapsEngine is Craps, CrapsCustomTerms {
-    /// @notice Validate and pack a custom table's immutable definition.
-    function customDefinition(uint32 played, uint8 bankMult, uint16 goalMult, uint24 stakeUnits, uint40 closeTime, bool multiEntry, uint16 highRollerMult) external view returns (uint256)
-    {
-        return _customDefinition(played, bankMult, goalMult, stakeUnits, closeTime, multiEntry, highRollerMult);
-    }
-
-    /// @notice Play one slip to its stop.
-    /// @param packedChips  The slip's named chips, ten three-bit legs, the dark side last.
-    /// @param chipFlip     Whole FLIP per chip at this slot.
-    /// @param scatterHash  The owner-keyed draw that throws the unnamed chips.
-    /// @param scatterCount How many of the ten chips the dice place.
-    /// @param seed         The window's shooter seed.
-    /// @param bankroll     Starting bankroll in internal sub-units (10^18 per whole FLIP).
-    /// @param goal         Goal in the same internal sub-units.
-    /// @param salt         The slip's owner identity, which seasons the survival coin.
-    /// @param boost        The shooter-boost terms, zero for a custom battle.
-    /// @return r The run; money fields retain internal sub-units for exact replay and scoring.
-    function settleSlip(
-        uint256 packedChips,
-        uint256 chipFlip,
-        uint256 scatterHash,
-        uint256 scatterCount,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 salt,
-        uint256 boost
-    ) external pure returns (SlipResult memory r) {
-        r = _play(packedChips, chipFlip, scatterHash, scatterCount, seed, bankroll, goal, salt, boost);
-    }
-
-    /// @notice `settleSlip` with no goal, under the caller's shooter cap and roll budget. The
-    ///         Decimator bounds its runs this way. Both are clamped to the engine's own limits.
-    /// @param bounds The shooter cap in the low 16 bits and the roll budget above them. A budget
-    ///        under `_MAX_ROLLS` is exact: the run stops at that many rolls, and chips still on
-    ///        the table in the cut hand count at face value when the high point is sampled.
-    function settleSlipBounded(
-        uint256 packedChips,
-        uint256 chipFlip,
-        uint256 scatterHash,
-        uint256 scatterCount,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 salt,
-        uint256 boost,
-        uint256 bounds
-    ) external pure returns (SlipResult memory r) {
-        uint256 cap = bounds & 0xFFFF;
-        uint256 rollBudget = bounds >> 16;
-        if (cap > _MAX_SLIP_HANDS) cap = _MAX_SLIP_HANDS;
-        if (rollBudget > _SLIP_ROLL_BUDGET) rollBudget = _SLIP_ROLL_BUDGET;
-        Bets memory board = _boardFrom(packedChips, chipFlip);
-        _scatterInto(board, scatterHash, chipFlip, scatterCount);
-        r = _settleSlip(board, seed, bankroll, 0, cap, rollBudget, salt, boost);
-    }
-
-    /// @notice `settleSlip` with the table's MERIT COMPOSITE (`_rankOf`) in the fifth word, in
-    ///         place of the escalated units the table never reads. What `CrapsBattle` calls: the
-    ///         comparator runs here, beside the dice, instead of in the table's bytecode.
-    /// @dev Same parameters and the same run as `settleSlip`; only `unitsPlayed` differs.
-    function settleRanked(
-        uint256 packedChips,
-        uint256 chipFlip,
-        uint256 scatterHash,
-        uint256 scatterCount,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 salt,
-        uint256 boost
-    ) external pure returns (SlipResult memory r) {
-        r = _play(packedChips, chipFlip, scatterHash, scatterCount, seed, bankroll, goal, salt, boost);
-        r.unitsPlayed = _rankOf(r);
-    }
-
+contract LegacyCrapsEngine is Craps {
     /// @notice Full normal battle settlement, shared by paid and awarded entries.
     /// @dev Inputs and returned money fields are whole FLIP. The simulation retains 10^18
     ///      sub-units through every hand; bankrollIn becomes the rounded payment and unitsPlayed

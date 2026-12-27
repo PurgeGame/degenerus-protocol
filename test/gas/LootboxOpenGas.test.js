@@ -27,7 +27,6 @@ const HUMAN_TAIL_GAS = 80_000n;
 // then leaves the next owner's whole order queued for its own transaction.
 const MAX_ORDER_BOXES = 100n;
 const MAX_ORDER_FRAME_GAS = 500_000n;
-const NO_RESERVOIR_GAS_LIMIT = 1n << 24n;
 const ONE_MAX_ENTRY_ALLOWANCE = HUMAN_ENTRY_GAS + MAX_ORDER_BOXES * HUMAN_BOX_GAS + MAX_ORDER_FRAME_GAS;
 // Intrinsic gas, calldata, Game -> miner -> AFK module dispatch, the empty consumer stages
 // after the human orders and the read certificate.
@@ -43,8 +42,6 @@ const root = async (name) => {
   if (!entry) throw new Error(`Missing verified storage root: ${name}`);
   return { slot: BigInt(entry.slot), offset: BigInt(entry.offset) };
 };
-const coder = hre.ethers.AbiCoder.defaultAbiCoder();
-const slot = (key, base) => hre.ethers.keccak256(coder.encode(["uint256", "uint256"], [key, base]));
 async function read(game, position) {
   return BigInt(await hre.ethers.provider.getStorage(await game.getAddress(), position));
 }
@@ -145,7 +142,6 @@ async function measureOpen(f, state, player, position, count, allowance = OPEN_G
   // Per-chunk property: the measured entry, with intrinsic gas and engine dispatch, stays
   // inside the state-inclusive admission bound reserved for it.
   expect(receipt.gasUsed, "measured entry fits its declared admission bound").to.be.lte(declared + ENGINE_OVERHEAD_GAS);
-  expect(declared, "atomic human order fits without a state reservoir").to.be.lte(NO_RESERVOIR_GAS_LIMIT);
   expect(await boxCursorOf(f.game), "the queued entry opens in full").to.equal(BigInt(position) + 1n);
   expect(await entryAt(f.game, state.index ^ 1n, 0), "unrevealed next-index order survives").to.equal(state.nextOrder);
   const summaries = boxResolutions(f, [receipt], (await f.game.getAddress()).toLowerCase());

@@ -18,8 +18,7 @@ contract SeedInputSeeder is DegenerusGame, WalletSeed {
         // future-level queue binding.
         TQ.retireCompleted(address(this), 10);
         level = 10;
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((2) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(1) + 1) & 1) << 12);
+        rngFlagsAndNudges &= ~(uint16(1) << 12);
         rngWordCurrent = word; _setRngSessionPublished(true); _setRngComplete(false);
         // A delivered read cohort reaches its human boxes only after its tickets materialized
         // (consumer order: tickets, redemption, AFKing, human boxes).
@@ -49,9 +48,6 @@ contract SeedInputSeeder is DegenerusGame, WalletSeed {
 ///      awards; it must not choose a different target-level roll roll.
 contract RandomnessSeedInputsTest is DeployProtocol {
     address private constant PLAYER = address(0xB0B);
-    uint256 private constant QUEUED_ORDER_DOMAIN = 0x5175657565644f72646572;
-    uint256 private constant BOX_OPEN_TAG = 0x426f784f70656e;
-    uint256 private constant AFKING_BOX_TAG = 0x41666b696e67426f78;
     bytes32 private constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
     bytes32 private constant SPIN = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
 
@@ -125,6 +121,25 @@ contract RandomnessSeedInputsTest is DeployProtocol {
     ///      part of its payout into a further box; found from the seed formula at (buffer 1,
     ///      position 0). The spin scores 5, which pays more than three times its stake.
     function test_BoxAmountIdentityWithCappedSpinRecirculation() public {
-        testFuzz_BoxAmountDoesNotRerollIdentity(3, 108);
+        uint256 word = 2082;
+        uint256 snapshot = vm.snapshotState();
+        SeedInputSeeder(payable(address(game))).seed(PLAYER, word, 1 ether);
+        vm.recordLogs();
+        game.mineRun(0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 results;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] != OPENED && logs[i].topics[0] != SPIN) continue;
+            if (results == 0) {
+                assertEq(logs[i].topics[0], SPIN, "the first box draws a spin");
+                (uint64 betId,,,) = abi.decode(logs[i].data, (uint64, uint256, uint256, uint256));
+                assertEq((betId >> 60) & 7, 2, "the first box draws the ETH spin");
+            }
+            ++results;
+        }
+        assertGt(results, 1, "the spin recirculates into a further box");
+        vm.revertToState(snapshot);
+        testFuzz_BoxAmountDoesNotRerollIdentity(word, 108);
     }
 }

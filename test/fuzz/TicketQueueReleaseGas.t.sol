@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {TicketQueueStorage as RingStorage} from "./helpers/TicketQueueStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 // =============================================================================
 // TicketQueueReleaseGas.t.sol
 // -----------------------------------------------------------------------------
-// Regression for the unbounded-queue-release liveness hazard: `delete` on a
-// dynamic storage array compiles into a loop zeroing every element slot
-// (~5,054 gas each against committed storage — measured: 15.16M gas for a
-// 3,000-entry queue, past the 16.7M ceiling near ~3,300 entries). The batch
-// processing loops are write-budgeted, but a `delete`'s compiler-generated
-// clear is not, so the finishing call of a long queue would exceed the block
-// gas limit and permanently stall advancement (the cursor reset reverts with
-// it, so every retry re-hits the same clear).
+// Releasing a long queue must not clear its elements: `delete` on a dynamic storage
+// array compiles into an unbudgeted loop zeroing every slot, so the finishing call of a
+// long queue could exceed the block gas limit and stall advancement on every retry.
 //
 // The production release primitive is `_releaseTicketQueue` (DegenerusGameStorage),
 // which zeroes ONLY the array length slot: O(1) regardless of queue length.
 // This test commits a 3,000-entry queue (vm.store = committed, original-nonzero
-// storage — the state under which the old `delete` cost its full ~5k/slot) and
+// storage — the state under which an element-clearing release costs ~5k/slot) and
 // asserts the finishing call on BOTH production release sites stays far below
 // the ceiling: the far-future frozen-pool release (reached through the ticket
 // worker's lastPurchaseDay continuation) and the read-window release.
@@ -42,10 +36,6 @@ contract TicketQueueReleaseGasTest is DeployProtocol {
     uint256 private constant SLOT_TICKET_QUEUE = GameSlots.TICKET_QUEUE;
     /// @dev Packed slot: ticketCursor (uint32) offset 0; ticketLevel (uint24) offset 4.
     uint256 private constant SLOT_TICKET_CURSOR_LEVEL = GameSlots.TICKET_CURSOR;
-    /// @dev lootboxRngPacked — slot 33 (low 48 bits = lootboxRngIndex, defaults to 1).
-    uint256 private constant SLOT_LOOTBOX_RNG_PACKED = GameSlots.LOOTBOX_RNG_PACKED;
-    /// @dev lootboxRngWordByIndex (mapping(uint48 => uint256)) — slot 34.
-    uint256 private constant SLOT_LOOTBOX_RNG_WORD_BY_INDEX = GameSlots.RNG_DAY_TAGS;
     /// @dev Slot 0: packed timing/level/flags word. level occupies byte offset 12 (3 bytes);
     ///      lastPurchaseDay is the single bit at byte offset 17; rngLockedFlag at byte 19
     ///      (see the DegenerusGameStorage slot-0 layout table).
@@ -63,9 +53,8 @@ contract TicketQueueReleaseGasTest is DeployProtocol {
     uint24 private constant LVL = 1;
     uint256 private constant QUEUE_LEN = 3000;
 
-    /// @dev Ceiling the finishing call must stay under. The pre-fix `delete`
-    ///      cost ~15.16M at 3,000 entries (linear in length); the O(1) release
-    ///      is a single length-slot write, orders of magnitude below this.
+    /// @dev Ceiling the finishing call must stay under. The O(1) release is a single
+    ///      length-slot write, orders of magnitude below this.
     uint256 private constant GAS_CEILING = 1_000_000;
     /// @dev Gas supplied to the measured finishing call: the worker spends what it is given, so
     ///      the O(1) property is measured on a bounded call.
@@ -80,7 +69,7 @@ contract TicketQueueReleaseGasTest is DeployProtocol {
     function _queueLen(address host, uint24 key) private view returns (uint256) {
         // Queue header: count in bits 0..31, level tag above it.
         return uint32(uint256(
-            vm.load(host, keccak256(abi.encode(uint256(RingStorage.queueKey(uint24(key))), SLOT_TICKET_QUEUE)))
+            vm.load(host, keccak256(abi.encode(uint256(TicketQueueStorage.queueKey(uint24(key))), SLOT_TICKET_QUEUE)))
         ));
     }
 

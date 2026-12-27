@@ -11,6 +11,7 @@ import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {AFKingSubscriptionToken} from "../../../contracts/AFKingSubscriptionToken.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {SeatCapHandler} from "../handlers/SeatCapHandler.sol";
+import {EnvCounters} from "../helpers/RunFloors.sol";
 
 /// @title SeatCap — live seats plus subscriber-set entries stay within the seat cap.
 /// @notice With L = live seats and S = set length, after every handler step:
@@ -25,15 +26,15 @@ import {SeatCapHandler} from "../handlers/SeatCapHandler.sol";
 ///         - each action's own expectation (a new run burns exactly the named payee seat, a
 ///           change/cancel/exempt subscription burns nothing, a vault mint is refused exactly
 ///           at its two gates, a live seat always transfers).
-contract SeatCapInvariant is DeployProtocol {
+contract SeatCapInvariant is DeployProtocol, EnvCounters {
     SeatCapHandler public handler;
     address internal vaultOp;
 
     function setUp() public virtual {
         _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
+        _openGame();
         mockVRF.fundSubscription(1, 1_000_000 ether);
-        handler = new SeatCapHandler(game, afkingSubToken, vault, mockVRF, address(sdgnrs));
+        handler = new SeatCapHandler(game, afkingSubToken, vault, mockVRF);
         vaultOp = handler.vaultOp();
         // This contract is CREATOR, the vault owner.
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
@@ -47,6 +48,11 @@ contract SeatCapInvariant is DeployProtocol {
         targetContract(address(handler));
         targetSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: _selectors()}));
         _finishSubscriptionWindow();
+    }
+
+    /// @dev Takes a fresh deployment to the game the campaign starts on; a variant suite overrides it.
+    function _openGame() internal virtual {
+        vm.warp(block.timestamp + 1 days);
     }
 
     /// forge-config: default.invariant.runs = 64
@@ -101,7 +107,7 @@ contract SeatCapInvariant is DeployProtocol {
                 "SEATCAP_ACTION ", handler.actionName(a),
                 " calls=", vm.toString(vm.envOr(string.concat(_counterKey("SEATCAP_C_"), k), uint256(0))),
                 " ok=", vm.toString(vm.envOr(string.concat(_counterKey("SEATCAP_OK_"), k), uint256(0))),
-                " reverts:", _revList(k)
+                " reverts:", _revList("SEATCAP", k)
             ));
         }
 
@@ -127,26 +133,6 @@ contract SeatCapInvariant is DeployProtocol {
     }
 
     uint256 private constant SEATCAP_MIN_RUNS = 16;
-
-    /// @dev Process-environment key for a campaign counter; a variant sharing the process overrides it.
-    function _counterKey(string memory k) internal pure virtual returns (string memory) {
-        return k;
-    }
-
-    function _revList(string memory k) internal view returns (string memory out) {
-        string memory list = vm.envOr(string.concat(_counterKey("SEATCAP_RVL_"), k), string(""));
-        if (bytes(list).length == 0) return "";
-        string[] memory parts = vm.split(list, " ");
-        for (uint256 i; i < parts.length; ++i) {
-            if (bytes(parts[i]).length == 0) continue;
-            out = string.concat(out, " ", parts[i], "x",
-                vm.toString(vm.envOr(string.concat(_counterKey("SEATCAP_RV_"), k, "_", parts[i]), uint256(0))));
-        }
-    }
-
-    function _bump(string memory key, uint256 add) internal {
-        vm.setEnv(key, vm.toString(vm.envOr(key, uint256(0)) + add));
-    }
 
     function _selectors() internal pure returns (bytes4[] memory s) {
         s = new bytes4[](21);

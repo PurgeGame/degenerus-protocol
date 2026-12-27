@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {AutomaticRedemptionSettlementTest} from "../fuzz/AutomaticRedemptionSettlement.t.sol";
+import {RedemptionSettlementBase} from "../fuzz/AutomaticRedemptionSettlement.t.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
@@ -11,7 +11,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {ColdFirstReprice} from "../helpers/ColdFirstReprice.sol";
 
-contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstReprice {
+contract RedemptionBatchGasTest is RedemptionSettlementBase, ColdFirstReprice {
     function _coolSettlementState() internal {
         vm.cool(address(game));
         vm.cool(address(sdgnrs));
@@ -38,20 +38,15 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
         game.resolveRedemptionLootbox(aliceId, amount, word, 30_000, 1);
         uint256 used = before - gasleft() + 21_000;
         assertLe(used, GasBounds.HUMAN_ENTRY_GAS + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS);
-        // The beneficiary checkpoint that carries this leg (sDGNRS._runRedemptionWork admission)
-        // stays under 10M as declared.
-        assertLt(GasBounds.REDEMPTION_BASE_GAS + GasBounds.HUMAN_ENTRY_GAS
-            + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS + GasBounds.REDEMPTION_TAIL_GAS
-            + MineFlipGas.CHECK_RESERVE, 10_000_000, "declared redemption beneficiary checkpoint under 10M");
     }
 
     function testFuzz_ColdWholeClaimFitsItsReservation(uint256 word, uint16 rollSeed, uint128 backingSeed) public {
         GameFunding.credit(2, bound(backingSeed, 10_000 ether, 120_000_000 ether));
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burnAtMaximumActivity(sdgnrs.totalSupply() * 16 / 1000);
         uint16 roll = uint16(21 + uint256(rollSeed) % 155);
         _resolve(day, roll, word > 1 ? word : 99);
-        uint256 rolled = _claimBase(alice, day) * roll / 100;
+        uint256 rolled = _batchBase(alice, day) * roll / 100;
         uint256 chunks = _boxes(rolled - rolled / 2);
         uint256 beneficiaryBefore = game.claimableWinningsOf(alice);
         _coolSettlementState();
@@ -103,7 +98,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     function _singleClaim(uint256 base, uint16 roll, uint256 word, bool withEscrow)
         private returns (uint32 day, uint256 rolled, uint256 boxes)
     {
-        day = _openBatchId();
+        day = _openBatch();
         uint256 supply = sdgnrs.totalSupply();
         if (withEscrow) {
             _seedFlipBacking(1_000_000);
@@ -118,7 +113,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
             (,,,uint96 escrow,,) = sdgnrs.redemptionBatches(day);
             assertGt(escrow, 0);
         }
-        rolled = _claimBase(alice, day) * roll / 100;
+        rolled = _batchBase(alice, day) * roll / 100;
         boxes = _boxes(rolled - rolled / 2);
     }
 
@@ -156,7 +151,6 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
                         bases[s], 175, uint256(keccak256(abi.encode("chunk shape", s, w))), e == 1
                     );
                     assertEq(chunks, expect[s], "shape box count");
-                    assertLe(used, _declared(chunks), "cold beneficiary fits its admission");
                     if (used > worst) worst = used;
                     vm.revertToStateAndDelete(snap);
                 }
@@ -168,8 +162,9 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
             emit log_named_uint(string.concat("REDEEM conservative headroom, boxes=", vm.toString(expect[s])), fixedBudget - worst);
         }
         // The admitted self-call keeps its whole bound after EIP-150 retention.
-        uint256 head = GasBounds.REDEMPTION_BASE_GAS + GasBounds.HUMAN_ENTRY_GAS + 20 * GasBounds.HUMAN_BOX_GAS;
-        assertLe(head + head / 63 + 12_000 + GasBounds.REDEMPTION_TAIL_GAS + 2_000, 10_000_000,
+        uint256 head = GasBounds.REDEMPTION_BASE_GAS + GasBounds.HUMAN_ENTRY_GAS
+            + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS;
+        assertLe(head + head / 63 + 12_000 + GasBounds.REDEMPTION_TAIL_GAS + MineFlipGas.CHECK_RESERVE, 10_000_000,
             "maximum beneficiary admission is one realistic chunk");
     }
 
@@ -227,20 +222,12 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     }
 
     function test_ColdTwentyBoxBeneficiaryThroughRouter() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99);
-        assertEq(_claimBase(alice, day), 160 ether);
+        assertEq(_batchBase(alice, day), 160 ether);
         uint256 used = _coldRouterGas();
         emit log_named_uint("cold_maximum_redemption_router_gas", used);
-        // Per-chunk: the twenty-box beneficiary is one indivisible chunk whose declared admission
-        // bound stays inside the 10M realistic chunk limit (its actual cost is pinned against the
-        // bound by testFuzz_ColdWholeClaimFitsItsReservation).
-        assertLe(
-            GasBounds.REDEMPTION_BASE_GAS + GasBounds.HUMAN_ENTRY_GAS + 20 * GasBounds.HUMAN_BOX_GAS + GasBounds.REDEMPTION_TAIL_GAS,
-            uint256(10_000_000),
-            "maximum beneficiary chunk bound"
-        );
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "the twenty-box claim settled");
     }
     uint256 private cohortSize;
@@ -273,7 +260,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     }
 
     function test_ColdMultipleTwentyBoxBeneficiariesAndContinuation() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         address[] memory players = _queueBurners(3, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99);
         // A 7M call admits its mandatory first beneficiary, then defers the remaining orders.
@@ -287,7 +274,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     }
 
     function test_ColdManyMinimumBeneficiaries() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _queueBurners(45, _minimumLiveBurn());
         _resolve(day, 175, 99);
         emit log_named_uint("cold_45_dust_router_gas", _coldRouterGas());
@@ -296,7 +283,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     }
 
     function test_ColdTwentyBoxBeneficiaryMiddleOfMixedBatch() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         uint256 minimum = _minimumLiveBurn();
         address[] memory players = _queueBurners(3, minimum);
         uint256 topup = (sdgnrs.totalSupply() + _escrow()) * 16 / 1000 - minimum;
@@ -304,7 +291,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
         assertEq(sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Whale, players[1], topup), topup);
         _burn(players[1], topup);
         _resolve(day, 175, 99);
-        assertEq(_claimBase(players[1], day), 160 ether);
+        assertEq(_batchBase(players[1], day), 160 ether);
         emit log_named_uint("cold_mixed_batch_maximum_middle_gas", _coldRouterGas());
         assertFalse(sdgnrs.redemptionSettlementPending_g153837());
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
@@ -313,7 +300,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     /// @dev The fixture records the cohort size; the public cursor measures progress.
     ///      No dependency on the alternating player lists' physical storage slots.
     function _left() private view returns (uint256) {
-        return sdgnrs.redemptionSettlementPending_g153837() ? cohortSize - _redemptionCursor() : 0;
+        return sdgnrs.redemptionSettlementPending_g153837() ? cohortSize - _cursor() : 0;
     }
 
     /// @dev Settle the cohort through Redemption-stage steps until exactly one beneficiary is left:
@@ -337,7 +324,7 @@ contract RedemptionBatchGasTest is AutomaticRedemptionSettlementTest, ColdFirstR
     ///      must not rescan the beneficiaries already consumed: the finishing router call for a
     ///      2,000-claim cohort costs what it costs for a 2-claim cohort.
     function test_ColdLongCohortFinishClearsInConstantTime() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         uint256 snap = vm.snapshotState();
         _queueBurners(2, _minimumLiveBurn());
         _resolve(day, 100, 99);

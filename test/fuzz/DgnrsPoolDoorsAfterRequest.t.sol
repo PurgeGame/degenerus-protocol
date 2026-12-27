@@ -6,24 +6,11 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {DegenerusGameDegeneretteModule} from "../../contracts/modules/DegenerusGameDegeneretteModule.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
-
-/// @dev The module's own spin derivation (the spin seeds of `_rollBetSpin`), exposed so the test can
-///      check its hard-coded word: a one-off search over words found it.
-contract DegenSpinSearch is DegenerusGameDegeneretteModule {
-    function score(uint256 word, uint8 symbol, uint8 spin) external pure returns (uint8) {
-        uint256 resultSeed = EntropyLib.hash3(RngTags.BET_HOUSE, word, spin);
-        uint256 spinSeed = EntropyLib.hash4(RngTags.BET_PLAYER, word, symbol, spin);
-        return _rollSpin(spinSeed, resultSeed, symbol, 0).score;
-    }
-}
-
+import {RewardDoorSpinCheck} from "./DgnrsRewardPoolDoorsAfterRequest.t.sol";
 
 /// @title DgnrsPoolDoorsAfterRequest -- the DGNRS pools drawn by awards in a window with doors.
 /// @notice A 10-spin ETH Degenerette bet is placed before a daily request. The fulfilment word is hard-coded
-///         so that spin 9 of symbol 0 scores 7 (`DegenSpinSearch` re-derives it in the test). The bet's
+///         so that spin 9 of symbol 0 scores 7 (`RewardDoorSpinCheck` re-derives it in the test). The bet's
 ///         settlement under that word draws the Reward pool through `_awardDegeneretteDgnrs`; the test
 ///         asserts the pool dropped in both twins. Twin B runs doors after the request, either before the
 ///         word arrives or after it and before it is consumed: a ticket and box order, a second
@@ -49,7 +36,7 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 1_000 ether);
-        _complete();
+        _mineToIdle();
         address[5] memory who = [bettor, orderer, bettor2, flipper, whaler];
         for (uint256 i; i < who.length; ++i) {
             _giveWalletId(who[i]);
@@ -146,7 +133,7 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
     }
 
     function _witness(bool beforeWord) private {
-        DegenSpinSearch search = new DegenSpinSearch();
+        RewardDoorSpinCheck search = new RewardDoorSpinCheck();
         assertGe(search.score(WORD, SYMBOL, WIN_SPIN), 7, "the hard-coded word gives spin 9 a 7-match");
         vm.prank(bettor);
         game.betDegenerette{value: 0.1 ether}(0, 0, 0.01 ether, SPINS, SYMBOL);
@@ -191,18 +178,5 @@ contract DgnrsPoolDoorsAfterRequest is DeployProtocol {
         }
         assertEq(actedLogs, quietLogs, "the same number of Game logs");
         assertEq(acted, quiet, "the identity records match with amount words masked");
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

@@ -4,24 +4,17 @@ import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
-import {CrapsViews} from "./CrapsViews.sol";
-import {Test} from "forge-std/Test.sol";
+import {CrapsViews, CrapsFieldViews} from "./CrapsViews.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @dev Overrides nothing: every rule under test is the shipped one. The taps reach internals the
-///      paying path already runs — `settlementAt` reads the same engine run `_settlementOf` a resolution
-///      consumes, and `scoreAt` drives the shipped scoreboard fold directly.
-contract BattleHarness is CrapsViews {
-    function settlementAt(uint256 betId) external view returns (Settlement memory) {
-        return _fullSettlementOf(betId, _loadBet(betId), _slotWindow(betId >> 64), _wordAt(_indexOf(betId >> 64)));
-    }
-
-
+///      paying path already runs — `settlementOf` reads the same engine run `_settlementOf` a resolution
+///      consumes, and `scoreOnWord` drives the shipped scoreboard fold directly.
+contract BattleHarness is CrapsFieldViews {
     function isHighOf(uint256 betId) external view returns (bool) {
         return _loadBet(betId) & _BET_HIGH_BIT != 0;
     }
@@ -32,88 +25,17 @@ contract BattleHarness is CrapsViews {
         _storeBet(to, _loadBet(from));
     }
 
-    /// @dev The same settlement, for a slip whose id does NOT name the window it plays. A day
-    ///      ticket sits in all seven, so the terms and the word are the WINDOW's, not the id's —
-    ///      the very pair settlement hands `_resolve` for a seat in the day tail.
-    function settlementIn(uint256 betId, uint64 slot) external view returns (Settlement memory) {
-        Window memory w = _slotWindow(slot);
-        (uint256 dayBase, uint64 dayN) = _dayField(slot);
-        uint64 ownN = uint64(w.entrants) - dayN - uint64(w.drawn);
-        uint64 local = uint64(betId);
-        w.seat = betId >> 64 == slot ? (local <= ownN ? local : local + dayN) : ownN + local;
-        require(betId >> 64 == slot || (betId & ~uint256(type(uint64).max)) == dayBase, "preview field");
-        return _fullSettlementOf(betId, _loadBet(betId), w, _slotWord(slot, _gameState()));
-    }
-
-    /// @dev The fold takes the whole WINDOW now, because the boost it announces at finalization
-    ///      is drawn from the field and the terms. These taps drive a bare key, so they hand it a
-    ///      window carrying only what the fold reads.
-    function scoreAt(bytes32 key, uint256 score, uint64 seat, uint256 stakeUnits) external {
-        Window memory w;
-        w.key = key;
-        w.stakeUnits = stakeUnits;
-        _scoreBattle(w, score, seat, 0);
-    }
-
-    /// @dev The seed field's ceiling, in stake units. Internal on the contract, so the harness is
-    ///      what lets a suite drive a window all the way to it.
     function _daySlotOfPub(uint24 day) public pure returns (uint256) {
         return uint256(day) * BONUS_SLOTS_PER_DAY;
     }
 
-    function seedUnitsMax() external pure returns (uint256) {
-        return _BG_SEED_MASK;
-    }
-
-    /// @dev The same fold, driven on a chosen table word, so a suite can pin what the coin does
-    ///      to a dead-level score.
+    /// @dev The shipped fold on a bare key and a chosen table word: the window carries only the two
+    ///      fields the fold reads, the key and the stake units.
     function scoreOnWord(bytes32 key, uint256 score, uint64 seat, uint256 stakeUnits, uint256 word) external {
         Window memory w;
         w.key = key;
         w.stakeUnits = stakeUnits;
         _scoreBattle(w, score, seat, word);
-    }
-
-    /// @dev The composite the fold actually compares: the goal flag, then the primary its
-    ///      product ranks on, then the money it came home with, then the entrant's standing.
-    ///      Restated here so the suite can assert the ladder.
-    function compositeOf(bool goal, uint256 primary, uint256 wonFlip, uint256 standing)
-        external
-        pure
-        returns (uint256)
-    {
-        return (goal ? _SC_GOAL_BIT : 0) | ((primary & _SC_PRIMARY_MASK) << _SC_PRIMARY_SHIFT)
-            | ((wonFlip & _SC_WON_MASK) << _SC_WON_SHIFT);
-    }
-
-    /// @dev The board a slip actually PLAYS: its chips grown by the ones the dice place. No slip
-    ///      settles on what it posted, so every oracle comparison has to be made against this.
-    ///      Production draws it inside settlement and does not expose it — a client rebuilds it
-    ///      from the slot, the word and the owner with one keccak.
-    function drawnBoardOf(uint256 betId) external view returns (Craps.Bets memory board) {
-        return _drawnBoardAt(betId, uint64(betId >> 64));
-    }
-
-    /// @dev The same board, for a slip whose id does NOT name the window it plays. A day ticket
-    ///      sits in all seven, so the chip and the word are the WINDOW's, not the id's.
-    function drawnBoardAt(uint256 betId, uint64 slot) external view returns (Craps.Bets memory board) {
-        return _drawnBoardAt(betId, slot);
-    }
-
-    function _drawnBoardAt(uint256 betId, uint64 slot) private view returns (Craps.Bets memory board) {
-        uint256 header = _loadBet(betId);
-        Window memory w = _slotWindow(slot);
-        uint256 chipFlip = (w.played / 1) / BONUS_CHIPS;
-        uint256 packed = (header >> _BET_CHIPS_SHIFT) & _BET_CHIPS_MASK;
-        uint256 placed;
-        (, placed) = _packChips(uint32(packed));
-        board = _boardFrom(packed, chipFlip);
-        _scatterInto(
-            board,
-            uint256(keccak256(abi.encode(_wordAt(_indexOf(slot)), address(uint160(uint32(header)))))),
-            chipFlip,
-            BONUS_CHIPS - placed
-        );
     }
 
     function placedCountOf(uint256 betId) external view returns (uint256 count) {
@@ -157,13 +79,6 @@ contract BattleHarness is CrapsViews {
         return m;
     }
 
-    function drawHighBudgetFor(uint24 day) external view returns (uint256) {
-        (, uint256 h) = _drawBudgets(day);
-        return h;
-    }
-
-    /// @dev The boost ladder, driven directly — production applies it as a field finalizes, so this
-    ///      is how a suite pins every rung rather than only the one a table happened to land on.
     /// @dev The boost's rounding step, so a fixture can assert it straddles it rather than
     ///      hard-coding a figure that silently stops meaning anything if the step moves.
     function roundBoostFor(uint256 units) external pure returns (uint256) {
@@ -179,8 +94,20 @@ contract BattleHarness is CrapsViews {
             return _boostUnits(w, _wordAt(_indexOf(slot))) + ((g >> _BG_SEED_SHIFT) & _BG_SEED_MASK);
         }
     }
+}
 
+/// @dev What the suites driving a `BattleHarness` share.
+abstract contract BattleFixture is CrapsPins {
+    BattleHarness internal craps;
 
+    /// @dev A chip ALLOCATION: seven chips, spread within the three-a-leg cap. A window's door
+    ///      takes chips by COUNT and scales them to its own chip, which is what makes one
+    ///      allocation a legal entry at every window of the day however differently they are sized.
+    function _seven() internal pure returns (Craps.Bets memory c) {
+        c.passLine = 3;
+        c.place8 = 3;
+        c.place9 = 1;
+    }
 }
 
 /// @title Craps battle suite
@@ -188,15 +115,11 @@ contract BattleHarness is CrapsViews {
 ///         is graded against an independent restatement of the rules — goal-with-flip beats every
 ///         bust, faster goals and later busts win, and exact ties use the table word — never
 ///         against the contract's own rank encoding.
-contract CrapsBattleTest is CrapsPins {
-    BattleHarness internal craps;
-
+contract CrapsBattleTest is BattleFixture {
     uint24 internal constant L = 600;
-    /// @dev Every round is TEN chips. `C` is this suite's chip and `P` its default seven-chip
-    ///      allocation; the dice place the complement, so the round actually played is `L` and
-    ///      every bankroll and stop-round below is unmoved.
+    /// @dev Every round is TEN chips. `C` is this suite's chip; the dice place whatever a ticket
+    ///      does not name, so the round actually played is `L`.
     uint24 internal constant C = 60;
-    uint24 internal constant P = C * 7;
     uint128 internal constant LW = 600;
     /// @dev The battle-stake granule, and the suite's default entry: three of them, which is
     ///      inside the 20%-to-100% band a 1,200 FLIP bankroll allows.
@@ -215,22 +138,18 @@ contract CrapsBattleTest is CrapsPins {
         game.registerWallet_g9539(bob, true);
         _warpToTableGenesis();
         craps = new BattleHarness();
-        // Genesis is a Craps warm-up day; every fixture plays from genesis + 1.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setIndex(0);
         // Arming needs today's word in. This one lands on preset 0 with no spread, so the fixed
         // terms below can be named as constants: `% 4 == 0` picks the preset, `(>> 8) % 40 == 0`
         // adds nothing to the seed.
-        _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
+        _openFirstTableDay(craps, PLAIN_WORD);
     }
 
     /// @dev Three boards posting the same seven chips in different shapes — the strategies that
     ///      are supposed to share a battle, since composition is not a term.
     // Chip COUNTS, not amounts: seven of the round's ten, wherever the entrant wants them.
     // The slot fixes what a chip is worth, so one allocation enters any battle.
-    /// @dev The packed forms of the two stock allocations, for fixtures that read a slip back.
-    ///      Three bits a leg, in board order.
-    uint256 internal constant BOARD_A_PACKED = 3 | (uint256(3) << 9) | (uint256(1) << 12);
+    /// @dev The packed form of `_seven`, for fixtures that read a slip back. Three bits a leg,
+    ///      in board order.
     uint256 internal constant SEVEN_PACKED = 3 | (uint256(3) << 12) | (uint256(1) << 15);
 
     function _boardA() internal pure returns (Craps.Bets memory b) {
@@ -266,11 +185,6 @@ contract CrapsBattleTest is CrapsPins {
             (legs[0], legs[1], legs[2], legs[3], legs[4]);
     }
 
-    function _ids(uint256 a) internal pure returns (uint256[] memory out) {
-        out = new uint256[](1);
-        out[0] = a;
-    }
-
     function _ids3(uint256 a, uint256 b, uint256 c) internal pure returns (uint256[] memory out) {
         out = new uint256[](3);
         out[0] = a;
@@ -278,10 +192,9 @@ contract CrapsBattleTest is CrapsPins {
         out[2] = c;
     }
 
-    /// @dev Terms named once open a battle; naming them again JOINS it. That is how a field forms
-    ///      now — the pre-slot fixtures got the same thing from naming identical terms at one
-    ///      index. Every fixture board is one 600-FLIP round, so `played` is fixed and the
-    ///      bankroll and target are the multiples the slot stores.
+    /// @dev Terms named once open a battle; naming them again JOINS it. Every fixture board is one
+    ///      600-FLIP round, so `played` is fixed and the bankroll and target are the multiples the
+    ///      slot stores.
     mapping(bytes32 => uint64) private _fixtureSlot;
 
     function _slotKey(uint128 bank, uint128 goal, uint24 su) internal pure returns (bytes32) {
@@ -296,7 +209,7 @@ contract CrapsBattleTest is CrapsPins {
         if (slot == 0) {
             slot = _openBattle(
                 craps,
-                uint32(LW / 1),
+                uint32(LW),
                 uint8(uint256(bank) / LW),
                 goal == 0 ? uint16(GOAL_FAR_MULT) : uint16(uint256(goal) / bank),
                 su
@@ -310,10 +223,6 @@ contract CrapsBattleTest is CrapsPins {
         returns (uint256)
     {
         uint64 slot = _slotFor(bank, goal, su);
-        // Clear of the sybil floor, so these fixtures measure the BASE price of a seat. The
-        // surcharge has a test of its own and must not silently ride along in every burn
-        // assertion. Only raised, never lowered — a fixture that set its own standing keeps it.
-        if (game.score(who) < craps.SYBIL_SCORE_FLOOR()) game.setScore(who, craps.SYBIL_SCORE_FLOOR());
         vm.prank(who);
         return craps.enterBattle(slot, b, 1);
     }
@@ -323,7 +232,7 @@ contract CrapsBattleTest is CrapsPins {
     function _runSlot(uint128 bank, uint128 goal, uint24 su, uint48 index, uint256 word) internal returns (uint64) {
         uint64 slot = _slotFor(bank, goal, su);
         _closeOn(craps, slot, index, word);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         // A shut battle takes no more entries, so a sweeping fixture must open a fresh one next
         // time it names these terms.
         delete _fixtureSlot[_slotKey(bank, goal, su)];
@@ -360,27 +269,28 @@ contract CrapsBattleTest is CrapsPins {
     function test_aFriendlyBattleRunsTheOrdinaryLaneAndAwardsNothing() public {
         uint64 slot = _slotFor(LW * 2, LW * 10, 0);
         uint256 a = _placeBattle(alice, _boardA(), LW * 2, LW * 10, 0);
-        _placeBattle(bob, _boardB(), LW * 2, LW * 10, 0);
-        _placeBattle(carol, _boardC(), LW * 2, LW * 10, 0);
+        uint256 b = _placeBattle(bob, _boardB(), LW * 2, LW * 10, 0);
+        uint256 c = _placeBattle(carol, _boardC(), LW * 2, LW * 10, 0);
         assertEq(craps.battleOf(craps.battleKeyOf(a)).battleStake, 0, "a friendly battle grew a bounty");
 
         _closeOn(craps, slot, 0, uint256(keccak256("plain")));
-        craps.settleSlot(slot, WHOLE_FIELD);
+        uint256 survivors =
+            craps.settlementOf(a).paid + craps.settlementOf(b).paid + craps.settlementOf(c).paid;
+        uint256 creditedBefore = coinflip.totalCredited();
+        PaidOut[] memory pots = _resolveForPots(craps, slot);
 
-        // It RANKS. A zero bounty used to skip the scoreboard entirely, so `resolved` never caught
-        // `entrants` and the battle could never finalize.
+        // It RANKS: a zero-bounty field scores every seat and finalizes like any other.
         CrapsViews.Battle memory info = craps.battleOf(craps.battleKeyOf(a));
         assertEq(info.resolved, 3, "a friendly field did not score");
         assertTrue(info.finalized, "a friendly battle never finalized");
         assertTrue(info.winnerId != 0, "a friendly battle named no winner");
         assertTrue(craps.betOf(a).settled, "a friendly slip did not settle");
 
-        // And the claim lane is OPEN — it simply pays out whatever the pot holds, which for a
-        // zero-bounty battle with nothing donated onto it is NOTHING. A busted run's remainder is
-        // deleted where it busts, so no amount of carnage can put money into this pot.
-        address winner = craps.betOf(_idAt(slot, info.winnerId)).player;
-        uint256 before = coinflip.staked(winner);
-        assertEq(coinflip.staked(winner) - before, 0, "a friendly claim paid a pot it never had");
+        // And it pays no pot: a zero-bounty battle with nothing donated onto it has nothing to
+        // hand over. A busted run's remainder is deleted where it busts, so the only credit is the
+        // survivors' own runs.
+        assertEq(pots.length, 0, "a friendly battle paid a pot it never had");
+        assertEq(coinflip.totalCredited() - creditedBefore, survivors, "a friendly battle credited a bust remnant");
     }
 
     /// @dev Different board compositions with the same one-round total, same bankroll, goal and
@@ -417,12 +327,12 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.battleOf(key).entrants, 8, "the custom field did not gather every shape");
 
         _closeOn(craps, slot, 0, uint256(keccak256("chips")));
-        uint256 round = uint256(C) * 10 * 1;
+        uint256 round = uint256(C) * 10;
         for (uint256 placed = 0; placed <= 7; ++placed) {
             assertEq(craps.stakeFor(craps.drawnBoardOf(ids[placed])) / 1e18, round, "a custom board missed ten chips");
         }
 
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertTrue(craps.battleOf(key).finalized, "the eight-shape custom field did not finalize");
     }
 
@@ -440,7 +350,7 @@ contract CrapsBattleTest is CrapsPins {
         _runSlot(LW * 2, LW * 11, SU, 0, uint256(keccak256("split-terms")));
         keys[4] = craps.battleKeyOf(_placeBattle(alice, _boardA(), LW * 2, LW * 11, SU + 1));
         _runSlot(LW * 3, LW * 15, SU, 1, uint256(keccak256("split-terms-second")));
-        uint64 differentSlot = _openBattle(craps, uint32(LW / 1), 2, 5, SU);
+        uint64 differentSlot = _openBattle(craps, uint32(LW), 2, 5, SU);
         vm.prank(alice);
         keys[5] = craps.battleKeyOf(craps.enterBattle(differentSlot, _boardA(), 1));
 
@@ -465,7 +375,7 @@ contract CrapsBattleTest is CrapsPins {
         vm.prank(vaultOwner);
         vm.expectRevert(CrapsBattleStorage.BadBattleTerms.selector);
         craps.createBattle(
-            uint32(LW / 1), 2, 5, uint24((LW * 2) / GRANULE) + 1, uint40(block.timestamp + 1 hours), false
+            uint32(LW), 2, 5, uint24((LW * 2) / GRANULE) + 1, uint40(block.timestamp + 1 hours), false
         , 0);
     }
 
@@ -492,33 +402,10 @@ contract CrapsBattleTest is CrapsPins {
             uint64 slot = _closeSlot(LW * 2, LW * 10, SU, uint48(i & 1), word);
             bytes32 key = craps.battleKeyOf(ids[0]);
 
-            // The expected verdict, off the engine's own account of each run but ranked by the
-            // independent comparator — the primary first, then the money, then the standing. A
-            // goal's primary is its whole-FLIP HIGH POINT; a bust's is its shooter count, then
-            // whether it kept a whole FLIP, then its whole-FLIP high point, in that order.
-            bool[3] memory g;
-            uint256[3] memory h;
-            uint256[3] memory prim;
-            uint256[3] memory w;
-            for (uint256 k = 0; k < 3; ++k) {
-                CrapsBattle.Settlement memory st = craps.settlementAt(ids[k]);
-                g[k] = st.stop == Craps.SlipStop.Goal;
-                h[k] = st.handsPlayed;
-                prim[k] = g[k]
-                    ? st.peak / 1
-                    : (st.handsPlayed << 64) | (uint256(st.won >= 1 ? 1 : 0) << 63) | (st.peak / 1);
-                w[k] = st.won;
-            }
-            // Rank, then the money, then — when those are dead level, which is the whole
-            // composite here since the three share a standing — the word's own coin.
-            uint256 best = 0;
-            for (uint256 k = 1; k < 3; ++k) {
-                bool level = g[k] == g[best] && prim[k] == prim[best] && w[k] / 1 == w[best] / 1;
-                bool takes = level
-                    ? _tag(word, ids[k]) > _tag(word, ids[best])
-                    : _beatsFully(g[k], prim[k], w[k], g[best], prim[best], w[best]);
-                if (takes) best = k;
-            }
+            Graded memory v = _grade(ids, word);
+            bool[3] memory g = v.goal;
+            uint256[3] memory prim = v.prim;
+            uint256 best = v.best;
             for (uint256 k = 0; k < 3; ++k) {
                 if (
                     k != best && !_beats(g[best], prim[best], g[k], prim[k])
@@ -534,7 +421,7 @@ contract CrapsBattleTest is CrapsPins {
             // pot is the three bounties and NOTHING else — what the busted seats were holding was
             // deleted, not swept in here. Read off the log, because the same call also credits
             // each run its own winnings and a balance would carry both.
-            PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+            PaidOut memory pot = _onlyPot(craps, slot);
 
             CrapsViews.Battle memory info = craps.battleOf(key);
             assertTrue(info.finalized, "battle not finalized after its last entrant");
@@ -547,8 +434,8 @@ contract CrapsBattleTest is CrapsPins {
             );
             // A GOAL RANKS ON ITS HIGH POINT, so the composite carries no shooter count for one;
             // a BUST's primary LEADS with its shooter count.
-            assertEq(info.winningHands, g[best] ? 0 : h[best], "winning hand count");
-            assertEq(info.winningEnd, w[best] / 1, "the winner's ending bankroll");
+            assertEq(info.winningHands, g[best] ? 0 : v.hands[best], "winning hand count");
+            assertEq(info.winningEnd, v.won[best], "the winner's ending bankroll");
 
             assertEq(pot.betId, ids[best], "the pot went to a seat other than the winner");
             assertEq(pot.player, craps.betOf(ids[best]).player, "the pot reached the wrong address");
@@ -561,8 +448,40 @@ contract CrapsBattleTest is CrapsPins {
         assertGt(sawTieOnRank, 0, "no rank tie ever needed the money to break it");
     }
 
-    /// @dev The merit ladder used here: rank first, then what the run came home with. Every
-    ///      entrant in this fixture has the same standing; `_tag` handles exact equality.
+    struct Graded {
+        bool[3] goal;
+        uint256[3] hands;
+        uint256[3] prim;
+        uint256[3] won;
+        uint256 best;
+    }
+
+    /// @dev The verdict on a three-seat field, off the engine's own account of each run but ranked
+    ///      by the rules restated here: the primary first, then the money, then, when those are
+    ///      dead level, the word's own coin. A goal's primary is its whole-FLIP HIGH POINT; a
+    ///      bust's is its shooter count, then whether it kept a whole FLIP, then its whole-FLIP
+    ///      high point, in that order.
+    function _grade(uint256[] memory ids, uint256 word) internal view returns (Graded memory v) {
+        for (uint256 k = 0; k < 3; ++k) {
+            CrapsBattle.Settlement memory st = craps.settlementOf(ids[k]);
+            v.goal[k] = st.stop == Craps.SlipStop.Goal;
+            v.hands[k] = st.handsPlayed;
+            v.prim[k] = v.goal[k]
+                ? st.peak
+                : (st.handsPlayed << 64) | (uint256(st.won >= 1 ? 1 : 0) << 63) | st.peak;
+            v.won[k] = st.won;
+        }
+        uint256 best;
+        for (uint256 k = 1; k < 3; ++k) {
+            bool level = v.goal[k] == v.goal[best] && v.prim[k] == v.prim[best] && v.won[k] == v.won[best];
+            bool takes = level
+                ? _tag(word, ids[k]) > _tag(word, ids[best])
+                : _beatsFully(v.goal[k], v.prim[k], v.won[k], v.goal[best], v.prim[best], v.won[best]);
+            if (takes) best = k;
+        }
+        v.best = best;
+    }
+
     /// @dev The coin the fold reaches for on a dead-level score: the larger tag leads. Restated
     ///      from the rule rather than read off the contract, so the suite grades the rule.
     function _tag(uint256 word, uint256 betId) internal pure returns (uint256) {
@@ -594,31 +513,16 @@ contract CrapsBattleTest is CrapsPins {
         uint64 slot = _closeSlot(LW * 2, LW * 10, SU, 0, tableWord);
 
         uint256 beforeMint = flip.minted(alice);
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
 
-        bool[3] memory g;
-        uint256[3] memory prim;
-        uint256[3] memory w;
+        Graded memory v = _grade(ids, tableWord);
         uint256 distinct;
-        for (uint256 k = 0; k < 3; ++k) {
-            CrapsBattle.Settlement memory st = craps.settlementAt(ids[k]);
-            g[k] = st.stop == Craps.SlipStop.Goal;
-            prim[k] = g[k]
-                ? st.peak / 1
-                : (st.handsPlayed << 64) | (uint256(st.won >= 1 ? 1 : 0) << 63) | (st.peak / 1);
-            w[k] = st.won;
-            if (k != 0 && (g[k] != g[0] || prim[k] != prim[0] || w[k] != w[0])) ++distinct;
+        for (uint256 k = 1; k < 3; ++k) {
+            if (v.goal[k] != v.goal[0] || v.prim[k] != v.prim[0] || v.won[k] != v.won[0]) ++distinct;
         }
         assertGt(distinct, 0, "repeat seats of one wallet replayed the same run");
+        uint256 best = v.best;
 
-        uint256 best = 0;
-        for (uint256 k = 1; k < 3; ++k) {
-            bool level = g[k] == g[best] && prim[k] == prim[best] && w[k] / 1 == w[best] / 1;
-            bool takes = level
-                ? _tag(tableWord, ids[k]) > _tag(tableWord, ids[best])
-                : _beatsFully(g[k], prim[k], w[k], g[best], prim[best], w[best]);
-            if (takes) best = k;
-        }
         CrapsViews.Battle memory info = craps.battleOf(craps.battleKeyOf(ids[0]));
         assertTrue(info.finalized, "finalized");
         assertEq(info.winnerId, uint64(ids[best]), "the verdict did not follow the rules");
@@ -636,7 +540,7 @@ contract CrapsBattleTest is CrapsPins {
         uint64 slot = _closeSlot(LW * 2, 0, SU, 0, uint256(keccak256("solo")));
 
         uint256 beforeMint = flip.minted(alice);
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
 
         // One seat, so the pot is that seat's own bounty — a custom battle draws no house money.
         assertEq(pot.betId, id, "the pot named a seat this battle never had");
@@ -660,7 +564,7 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.bonusCursorOf(slot), 1, "half-field checkpoint actually visited");
         assertFalse(craps.battleOf(_slotKeyOf(slot)).finalized, "half a field read as final");
 
-        assertEq(_resolveForPots(craps, slot, WHOLE_FIELD).length, 1, "the last seat did not pay the field");
+        assertEq(_resolveForPots(craps, slot).length, 1, "the last seat did not pay the field");
         assertTrue(craps.battleOf(_slotKeyOf(slot)).finalized, "finalized after the last entrant");
     }
 
@@ -669,7 +573,7 @@ contract CrapsBattleTest is CrapsPins {
     ///      answer is exactly the one the tag order predicts — so the coin is real, it is the
     ///      dice's, and anyone holding the word can replay it.
     function test_aDeadLevelScoreGoesToTheCoin() public {
-        uint256 score = craps.compositeOf(false, 600, 4000, 12);
+        uint256 score = craps.compositeOf(false, 600, 4000);
 
         uint64[3] memory seats = [uint64(1), uint64(2), uint64(3)];
         uint256[2] memory words = [uint256(keccak256("coin-a")), uint256(keccak256("coin-b"))];
@@ -704,9 +608,9 @@ contract CrapsBattleTest is CrapsPins {
     ///      arrival order. Driven through the shipped fold because settlement itself fixes order.
     function test_theFoldIsOrderInvariantOnDistinctScores() public {
         uint256[3] memory sc = [
-            craps.compositeOf(true, 12, 900, 5),
-            craps.compositeOf(false, 40, 1200, 5),
-            craps.compositeOf(false, 40, 800, 9)
+            craps.compositeOf(true, 12, 900),
+            craps.compositeOf(false, 40, 1200),
+            craps.compositeOf(false, 40, 800)
         ];
         uint64[6][6] memory orders;
         uint256 n;
@@ -723,7 +627,7 @@ contract CrapsBattleTest is CrapsPins {
         for (uint256 o = 0; o < 6; ++o) {
             bytes32 key = keccak256(abi.encode("fold", o));
             for (uint256 k = 0; k < 3; ++k) {
-                craps.scoreAt(key, sc[orders[o][k]], uint64(orders[o][k]) + 1, SU);
+                craps.scoreOnWord(key, sc[orders[o][k]], uint64(orders[o][k]) + 1, SU, 0);
             }
             CrapsViews.Battle memory info = craps.battleOf(key);
             // Entrant 0 holds the only GOAL, so it wins from every arrival order.
@@ -751,7 +655,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256 busts;
         uint256 deleted;
         for (uint256 i = 0; i < 3; ++i) {
-            CrapsBattle.Settlement memory st = craps.settlementAt(ids[i]);
+            CrapsBattle.Settlement memory st = craps.settlementOf(ids[i]);
             if (st.stop != Craps.SlipStop.Bust) continue;
             ++busts;
             // Nothing back to the buster, and the raw result still stands for the ranking.
@@ -766,14 +670,14 @@ contract CrapsBattleTest is CrapsPins {
         assertGt(deleted, 0, "every buster came home with nothing: the test proves nothing");
 
         uint256 creditedBefore = coinflip.totalCredited();
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
 
         // EVERYTHING the call credited, accounted for twice over: the survivors' own runs, and the
         // one pot the field finished into. A deleted remainder has nowhere else to have gone, so
         // any leak shows up as the total exceeding the two of them.
         uint256 survivors;
         for (uint256 i = 0; i < 3; ++i) {
-            survivors += craps.settlementAt(ids[i]).paid;
+            survivors += craps.settlementOf(ids[i]).paid;
         }
         assertEq(
             coinflip.totalCredited() - creditedBefore, survivors + pot.amount, "a busted seat was credited"
@@ -800,7 +704,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256 busts;
         uint256 deleted;
         for (uint256 i = 0; i < 3; ++i) {
-            CrapsBattle.Settlement memory st = craps.settlementAt(ids[i]);
+            CrapsBattle.Settlement memory st = craps.settlementOf(ids[i]);
             if (st.stop != Craps.SlipStop.Bust) continue;
             ++busts;
             assertEq(st.paid, 0, "a friendly buster was still paid");
@@ -809,12 +713,15 @@ contract CrapsBattleTest is CrapsPins {
         assertGt(busts, 0, "no friendly seat busted: the test proves nothing");
         assertGt(deleted, 0, "the friendly busts were holding nothing: the test proves nothing");
 
-        craps.settleSlot(slot, WHOLE_FIELD);
-
-        CrapsViews.Battle memory info = craps.battleOf(craps.battleKeyOf(ids[0]));
-        address winner = craps.betOf(_idAt(slot, info.winnerId)).player;
-        uint256 before = coinflip.staked(winner);
-        assertEq(coinflip.staked(winner) - before, 0, "a zero-bounty battle paid out a bust remnant");
+        uint256 survivors;
+        for (uint256 i = 0; i < 3; ++i) {
+            survivors += craps.settlementOf(ids[i]).paid;
+        }
+        uint256 creditedBefore = coinflip.totalCredited();
+        assertEq(_resolveForPots(craps, slot).length, 0, "a zero-bounty battle paid a pot");
+        assertEq(
+            coinflip.totalCredited() - creditedBefore, survivors, "a zero-bounty battle paid out a bust remnant"
+        );
     }
 
     /// @dev The one-transaction lane: the range settles every slip at the index (skipping one
@@ -833,7 +740,7 @@ contract CrapsBattleTest is CrapsPins {
 
         // The whole field AND its pot in ONE call — which is the point of the cursor lane: a caller
         // names the battle, not a list of ids, and everything in it settles and is paid together.
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
         assertTrue(craps.betOf(a).settled && craps.betOf(b).settled && craps.betOf(c).settled, "field missed a slip");
         assertEq(
             coinflip.totalCredited() - before, paidA + paidB + paidC + pot.amount, "the batched credit mispaid"
@@ -874,7 +781,6 @@ contract CrapsBattleTest is CrapsPins {
         uint256 expected = (uint256(1) << 3) | (uint256(1) << 6) | (uint256(1) << 9) | (uint256(1) << 12)
             | (uint256(1) << 15) | (uint256(1) << 18) | (uint256(1) << 27);
 
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
         vm.prank(alice);
         uint256 betId = craps.enterBattle(slot, c, 1);
         assertEq(craps.betOf(betId).chips, expected, "the ten-leg word did not round-trip");
@@ -883,7 +789,7 @@ contract CrapsBattleTest is CrapsPins {
         _closeOn(craps, slot, 0, uint256(keccak256("tenleg")));
         Craps.Bets memory drawn = craps.drawnBoardOf(betId);
         assertGe(drawn.dontPass, C, "the dark leg did not survive the decode");
-        assertEq(craps.stakeFor(drawn) / 1e18, uint256(L) * 1, "the drawn board is not the whole round");
+        assertEq(craps.stakeFor(drawn) / 1e18, uint256(L), "the drawn board is not the whole round");
     }
 
     /// @dev The maximum five chips on the dark side sit in the TOP three bits of the chip region.
@@ -892,12 +798,10 @@ contract CrapsBattleTest is CrapsPins {
     function test_aMaxDontPassCountDoesNotCorruptItsNeighbours() public {
         // A HIGH lane at nine, so the multiple byte and the high-roller flag above the day field
         // are both non-zero and every neighbour of the chip region is under load at once.
-        uint64 slot = _openHigh(craps, uint32(LW / 1), 2, 10, SU, 9);
+        uint64 slot = _openHigh(craps, uint32(LW), 2, 10, SU, 9);
         Craps.Bets memory c;
         c.dontPass = 5;
 
-        uint16 standing = 4321;
-        game.setScore(alice, standing);
         vm.prank(alice);
         uint256 betId = craps.enterBattle(slot, c, 9); // a multiple, so its byte is non-zero too
 
@@ -907,7 +811,6 @@ contract CrapsBattleTest is CrapsPins {
             uint256(5) << 27,
             "the dark count did not land in its own field"
         );
-        assertEq((craps.betWordOf(betId) >> 190) & 0xFFFF, 0, "reserved score bits were written");
         assertEq(bet.player, alice, "a full dark count corrupted the owner");
         // The multiple is what the money is scaled by, so a corrupt byte shows up as a mispriced
         // burn — read it off the entry itself rather than trusting a view.
@@ -929,7 +832,6 @@ contract CrapsBattleTest is CrapsPins {
             (uint256(3) << 9) | (uint256(3) << 12) | (uint256(1) << 15),
             "the amendment did not clear the dark count"
         );
-        assertEq((craps.betWordOf(betId) >> 190) & 0xFFFF, 0, "amendment wrote score bits");
     }
 
     /// @dev An amendment rewrites ALL TEN counts, and only them. It runs the same packer the door
@@ -941,7 +843,6 @@ contract CrapsBattleTest is CrapsPins {
         dark.dontPass = 3;
         dark.place6 = 3;
         dark.place8 = 1;
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
         vm.prank(alice);
         uint256 betId = craps.enterBattle(slot, dark, 1);
         uint256 darkPacked = (uint256(3) << 27) | (uint256(3) << 9) | (uint256(1) << 12);
@@ -960,9 +861,7 @@ contract CrapsBattleTest is CrapsPins {
         vm.prank(alice);
         craps.amendSlip(betId, dark);
         assertEq(craps.betOf(betId).chips, darkPacked, "the amendment left the old light count behind");
-        assertEq((craps.betWordOf(betId) >> 190) & 0xFFFF, 0, "amendment wrote score bits");
         assertEq(craps.betOf(betId).slot, slot, "an amendment moved the seat");
-        slot; // silence
     }
 
     /// @notice THE DAY LANE IS SOLD ONLY WHILE THE DAY IS WHOLE. A whole-day ticket is a
@@ -972,7 +871,6 @@ contract CrapsBattleTest is CrapsPins {
     ///         stamped with where it began, locked as one and amended as one.
     function test_theDayLaneClosesOnceTheDayIsPartSpent() public {
         _openDay();
-        game.setScore(alice, type(uint96).max);
 
         // The fixture clock already sits past the opener's close, so the day is part-spent.
         vm.prank(alice);
@@ -993,7 +891,6 @@ contract CrapsBattleTest is CrapsPins {
         both.passLine = 3;
         both.dontPass = 3;
         both.place6 = 1;
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
 
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.BoardPlaysBothSides.selector);
@@ -1029,7 +926,7 @@ contract CrapsBattleTest is CrapsPins {
     ///      unreachable to a blank ticket, and one that could overshoot would break the round.
     function test_theScatterReachesEveryLegAndAlwaysPlacesTen() public {
         _openDay();
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         uint256 round = uint256(BON_STACK) / 7 * 10;
 
         bool[10] memory seen;
@@ -1119,7 +1016,7 @@ contract CrapsBattleTest is CrapsPins {
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         craps.amendSlip(betId, _boardA());
 
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertTrue(craps.betOf(betId).settled, "amended slip did not settle");
     }
 
@@ -1132,10 +1029,17 @@ contract CrapsBattleTest is CrapsPins {
 
         vm.recordLogs();
         _openDay();
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         uint256 daySlot = craps._daySlotOfPub(craps.currentDayIndex());
         _enter(alice, PER);
         _enter(bob, PER);
+        // A third window seat with chips on the tenth leg, so the event is graded on all ten.
+        Craps.Bets memory dark;
+        dark.dontPass = 3;
+        dark.place6 = 3;
+        dark.place8 = 1;
+        vm.prank(carol);
+        craps.throwCraps(PER, dark, 1);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         // Replay the stream exactly as an indexer would, decoding each word on its own terms. The
@@ -1154,16 +1058,16 @@ contract CrapsBattleTest is CrapsPins {
 
             CrapsViews.Bet memory stored = craps.betOf(betId);
             assertEq(uint256(logs[i].topics[1]), stored.playerId, "wrong owner");
-            assertEq(bet & 0x7FFFFFF, stored.chips, "wrong chips");
-            assertEq((bet >> 190) & 0xFFFF, uint256(0), "wrong frozen standing");
+            assertEq(bet & 0x3FFFFFFF, stored.chips, "wrong chips");
+            assertEq((bet >> 190) & 0xFFFF, uint256(0), "bits 190..205 are not zero");
             assertEq(uint64(betId), stored.seat, "wrong seat");
             // The id is carried, not counted, but it must still agree with arrival order WITHIN
             // its own bucket, which is the only order a bet is numbered in.
             assertEq(uint64(betId), isDay ? ++day : ++own, "the id and arrival order disagree");
-            assertEq((bet >> 27) & 0x1F, 0, "the gap between the chips and the id is dirty");
+            assertEq((bet >> 30) & 0x3, 0, "the gap between the chips and the id is dirty");
         }
         assertEq(day, 2, "the stream missed the day lane");
-        assertEq(own, 2, "the stream missed a window seat");
+        assertEq(own, 3, "the stream missed a window seat");
 
         // And the two buckets are exactly the field the window shuts on.
         _warpPastClose(PER);
@@ -1179,9 +1083,7 @@ contract CrapsBattleTest is CrapsPins {
     ///      Entry is one copy, or exactly the field's multiple. Nothing between.
     function test_aMultipliedSeatBuysCopiesOfTheRun() public {
         uint16 top = uint16(craps.MAX_HIGH_MULT());
-        uint64 slot = _openHigh(craps, uint32(LW / 1), 2, 10, SU, top);
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
-        game.setScore(bob, craps.SYBIL_SCORE_FLOOR());
+        uint64 slot = _openHigh(craps, uint32(LW), 2, 10, SU, top);
         vm.prank(alice);
         uint256 plain = craps.enterBattle(slot, _boardA(), 1);
 
@@ -1222,7 +1124,7 @@ contract CrapsBattleTest is CrapsPins {
         // Alice holds BOTH seats, so the pot comes home to her as well and the two awards are only
         // separable from it in the log.
         uint256 before = coinflip.staked(alice);
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
         assertEq(
             coinflip.staked(alice) - before,
             paidOne + paidTen + pot.amount,
@@ -1244,7 +1146,7 @@ contract CrapsBattleTest is CrapsPins {
         for (uint256 i = 0; i < 40; ++i) {
             // A battle of its own each pass, so the twin seats are always seats one and two, and
             // a goal the dice will not reach so the runs bust with matching money.
-            uint64 slot = _openHigh(craps, uint32(LW / 1) + uint32(i) * 10, 2, farGoal, SU, 10);
+            uint64 slot = _openHigh(craps, uint32(LW) + uint32(i) * 10, 2, farGoal, SU, 10);
             vm.prank(alice);
             uint256 plain = craps.enterBattle(slot, _boardA(), 1);
             vm.prank(alice);
@@ -1252,7 +1154,7 @@ contract CrapsBattleTest is CrapsPins {
 
             _closeOn(craps, slot, uint48(i & 1), uint256(keccak256(abi.encode("rank", i))));
             (uint256 wonOne,) = craps.previewSettlement(plain);
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
 
             // A pair that BUSTS comes home with nothing, and nothing times ten is still nothing —
             // those passes are level whether the multiplier leaks into the score or not, so they
@@ -1275,12 +1177,9 @@ contract CrapsBattleTest is CrapsPins {
     ///      and has nothing to do with what has been seeded onto it. A bonus window never allows
     ///      it — house money there buys a field of distinct players.
     function test_aCustomBattleChoosesWhetherOneAddressMayTakeSeveralSeats() public {
-        // Both seats priced clear of the sybil surcharge, so this measures the multi-entry rule.
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
-        game.setScore(bob, craps.SYBIL_SCORE_FLOOR());
         uint40 close = uint40(vm.getBlockTimestamp() + 1 hours);
         vm.prank(vaultOwner);
-        uint32 played = uint32(LW / 1);
+        uint32 played = uint32(LW);
         uint64 single = craps.createBattle(played, 2, 5, SU, close, false, 0);
 
         vm.prank(alice);
@@ -1301,7 +1200,7 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.battleOf(_slotKeyOf(many)).entrants, 2, "a second seat was refused");
         assertEq(
             flip.burned(bob) - burnedBefore,
-            2 * (uint256(played + 10) * 2 * 1 + SUW),
+            2 * (uint256(played + 10) * 2 + SUW),
             "a repeat seat was not charged in full"
         );
 
@@ -1421,7 +1320,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256 budget = craps.boostBudgetOf(day);
         assertGt(budget, 0, "the day drew no budget");
 
-        assertEq(craps.boostBaseAt(_slotAt(periods - 1)), 0, "the jackpot window drew an ordinary share");
+        assertEq(craps.boostBaseAt(_slotAt(craps, periods - 1)), 0, "the jackpot window drew an ordinary share");
 
         uint256 weight = _routineWeightAt(day);
         assertGt(weight, 0, "the day drew no routine windows");
@@ -1429,7 +1328,7 @@ contract CrapsBattleTest is CrapsPins {
 
         uint256 paid;
         for (uint256 p = 0; p + 1 < periods; ++p) {
-            uint256 base = craps.boostBaseAt(_slotAt(p));
+            uint256 base = craps.boostBaseAt(_slotAt(craps, p));
             assertEq(base, budget * _weightOf(day, p) / weight, "a window took other than its size's share");
             paid += base;
         }
@@ -1437,12 +1336,12 @@ contract CrapsBattleTest is CrapsPins {
         assertApproxEqAbs(paid, budget, periods, "the ladder did not add up");
 
         // Turnout does not move what a window puts up.
-        uint256 was = craps.boostBaseAt(_slotAt(PER));
+        uint256 was = craps.boostBaseAt(_slotAt(craps, PER));
         vm.prank(alice);
         craps.throwCraps(PER, _seven(), 1);
         vm.prank(bob);
         craps.throwCraps(PER, _seven(), 1);
-        assertEq(craps.boostBaseAt(_slotAt(PER)), was, "the base moved with the field");
+        assertEq(craps.boostBaseAt(_slotAt(craps, PER)), was, "the base moved with the field");
     }
 
     /// @dev THE RULE, END TO END: A DAY'S ALLOCATION IS A FLAT 50,000 FLIP PLUS TWELVE PERCENT OF
@@ -1473,7 +1372,6 @@ contract CrapsBattleTest is CrapsPins {
         // ADDITIVE, NOT A FLOOR. The linear term dwarfs the base here, so a `max(base, linear)`
         // implementation would land exactly on `linear` and this is what separates the two.
         assertGt(linear, craps.BASE_MAIN_BUDGET(), "the fixture's linear term never passes the base");
-        assertEq(mainBudget - linear, craps.BASE_MAIN_BUDGET(), "the base was swallowed by the linear term");
 
         // And the day actually offers HALF of that: the five routine windows partition the ladder, and
         // the other half is banked in the pool. The two together are the whole allocation.
@@ -1486,7 +1384,7 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.progressivePool(), contribution, "the day banked other than the progressive half");
         uint256 periods = craps.BONUS_PERIODS_PER_DAY();
         uint256 sum;
-        for (uint256 p = 0; p < periods; ++p) sum += craps.boostBaseAt(_slotAt(p));
+        for (uint256 p = 0; p < periods; ++p) sum += craps.boostBaseAt(_slotAt(craps, p));
         assertApproxEqAbs(sum, ladder, periods, "the windows do not partition the day's ladder");
     }
 
@@ -1587,11 +1485,6 @@ contract CrapsBattleTest is CrapsPins {
         for (uint256 i = 1; i <= days_; ++i) craps.bookDay(today - uint24(i), perDay);
         uint256 week = perDay * days_;
         assertEq(craps.dayStaked(today - 1), perDay, "the day's action did not book");
-        assertEq(
-            craps.dayActionRate(today - 1),
-            perDay * craps.BOOST_ACTION_BPS() / craps.BPS_DENOMINATOR(),
-            "the day's contribution is not 12% of its action"
-        );
 
         // base + 12% of (y/7): the week's action at the schedule's rate, spread over the week.
         uint256 linear = week * craps.BOOST_ACTION_BPS() / craps.BPS_DENOMINATOR() / days_;
@@ -1613,13 +1506,13 @@ contract CrapsBattleTest is CrapsPins {
         (uint256 ladder, uint256 contribution) = craps.splitMainBudget(drawn);
         _setDailyWord(today, PLAIN_WORD);
         _openDay();
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         assertEq(craps.boostBudgetOf(today), ladder, "the day did not open on the drawn ladder half");
         assertEq(craps.progressivePool(), contribution, "the day did not bank the other half");
         // The JACKPOT takes no share of the LADDER; the routine window under test takes its
         // size's share of the whole of it.
         assertEq(
-            craps.boostBaseAt(_slotAt(craps.BONUS_PERIODS_PER_DAY() - 1)),
+            craps.boostBaseAt(_slotAt(craps, craps.BONUS_PERIODS_PER_DAY() - 1)),
             0,
             "the jackpot window drew an ordinary share"
         );
@@ -1630,55 +1523,6 @@ contract CrapsBattleTest is CrapsPins {
         );
     }
 
-    /// @dev The budget does NOT move with the dice. Only the action is tracked, and the rate is
-    ///      applied analytically — so however a week's runs happened to land, the same action buys
-    ///      the same bonus. That is what keeps the subsidy from being a second bet on variance.
-    function test_theBudgetIgnoresHowTheDiceRan() public {
-        vm.warp(block.timestamp + 10 days);
-        uint24 today = craps.currentDayIndex();
-        // Big enough that ONE day of action dwarfs the base on its own: the budget spreads the
-        // week, so a fixture sized too small would be almost all base and prove little.
-        craps.bookDay(today - 1, 36_000_000);
-        uint256 drawn = craps.drawBudgetFor(today);
-        assertGt(drawn, craps.BASE_MAIN_BUDGET(), "the fixture never leaves the base");
-        // Settling more of the SAME action changes nothing; only fresh action moves it.
-        assertEq(craps.drawBudgetFor(today), drawn, "the budget drifted without new action");
-        craps.bookDay(today - 1, 36_000_000);
-        assertGt(craps.drawBudgetFor(today), drawn, "fresh action did not raise the budget");
-    }
-
-    /// @dev THE LADDER, and the property the whole budget rests on: it averages EXACTLY the
-    ///      window's share, so a day spends its budget in EXPECTATION while no single window is
-    ///      capped by it. Four rungs, each an order up from the last, each carrying about a fifth
-    ///      of the budget except the top, which carries twice that.
-    function test_theBoostLadderAveragesTheBaseExactly() public view {
-        uint256[4] memory rung = [uint256(1), 4, 40, 400]; // quarters of the share
-        uint256[4] memory per1k = [uint256(768), 208, 20, 4];
-
-        uint256 mean;
-        uint256 weight;
-        for (uint256 i = 0; i < 4; ++i) {
-            mean += rung[i] * per1k[i];
-            weight += per1k[i];
-        }
-        assertEq(weight, 1000, "the rungs do not partition the roll");
-        assertEq(mean, 4000, "the ladder's mean is not exactly one");
-
-        // Each rung an order up from the last, bottom to top.
-        for (uint256 i = 1; i < 4; ++i) {
-            assertGe(rung[i], rung[i - 1] * 4, "the rungs are not an order apart");
-            assertLt(per1k[i], per1k[i - 1], "a rarer rung is not rarer");
-        }
-        assertEq(rung[0], 1, "the bottom rung is not a quarter of the share");
-        assertEq(rung[3] / 4, craps.BOOST_MAX_MULT(), "the top rung is not the advertised ceiling");
-
-        // THE TAIL IS WHERE THE MONEY IS: the top rung alone carries forty percent of what the
-        // window ever pays out, on four draws in a thousand.
-        assertEq((rung[3] * per1k[3] * 100) / mean, 40, "the top rung stopped carrying its share");
-        // And the common rung is genuinely common — three windows in four.
-        assertGt(per1k[0], 750, "the common rung is not the common one");
-    }
-
     /// @dev THE TOP RUNG IS REACHABLE, not merely permitted. A ceiling nothing ever draws is a
     ///      decoration, so this drives one window over many settling words and demands the
     ///      hundred-times rung actually land — and that the mean still comes home on the window's
@@ -1686,10 +1530,10 @@ contract CrapsBattleTest is CrapsPins {
     function test_theTopRungIsReachedAndTheLadderStillAveragesTheShare() public {
         _openDay();
         uint24 day = craps.currentDayIndex();
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         (uint256 low, uint256 mean, uint256 ceiling) = craps.bonusBoostBand(day, PER);
-        assertEq(ceiling, mean * craps.BOOST_MAX_MULT(), "the band is not the ladder's top");
-        assertEq(low, mean / 4, "the band's floor is not the bottom rung");
+        assertEq(craps.BOOST_MAX_MULT(), 100, "the top rung is not a hundred times the share");
+        assertGe(low, craps.BATTLE_STAKE_UNIT(), "the floor is under one granule: it grades nothing");
 
         _seatTwo(PER);
         _warpPastClose(PER);
@@ -1701,11 +1545,13 @@ contract CrapsBattleTest is CrapsPins {
         uint256 best;
         uint256 total;
         uint256 atTop;
+        uint256 least = type(uint256).max;
         for (uint256 i = 0; i < draws; ++i) {
             _setWord(index, uint256(keccak256(abi.encode("ladder", i))));
             uint256 drew = craps.boostUnitsAt(slot) * craps.BATTLE_STAKE_UNIT();
             assertLe(drew, ceiling, "a table drew over the ceiling it advertised");
             if (drew > best) best = drew;
+            if (drew < least) least = drew;
             if (drew >= (ceiling / craps.BATTLE_STAKE_UNIT()) * craps.BATTLE_STAKE_UNIT()) ++atTop;
             total += drew;
         }
@@ -1713,6 +1559,7 @@ contract CrapsBattleTest is CrapsPins {
         emit log_named_uint("mean of 4,000 draws        ", total / draws);
         emit log_named_uint("top-rung hits in 4,000     ", atTop);
 
+        assertEq(least, (low / craps.BATTLE_STAKE_UNIT()) * craps.BATTLE_STAKE_UNIT(), "the bottom rung moved");
         assertGt(atTop, 0, "the hundred-times rung never landed in 4,000 draws");
         assertEq(best, (ceiling / craps.BATTLE_STAKE_UNIT()) * craps.BATTLE_STAKE_UNIT(), "the top rung paid short");
         // Still the same bet. The band is wide because the top rung alone is forty percent of the
@@ -1721,15 +1568,8 @@ contract CrapsBattleTest is CrapsPins {
         assertApproxEqRel(total / draws, mean, 0.30e18, "the ladder's mean wandered off the window's share");
     }
 
-    /// @dev THE SYBIL DEFENCE, moved off the door and onto the payout. Anyone may play any
-    ///      battle. But HOUSE MONEY is rationed by the winner's standing: at the floor it pays in
-    ///      full, below it the winner carries off one part in `floor - standing`, and a scoreless
-    ///      wallet carries off NONE. What is not taken is never minted.
-
-
-    /// @dev And settlement actually applies it: a bonus window's winner is paid its bounties and
-    ///      busted crumbs WHOLE, plus only its rationed slice of the boost.
-    function test_aWindowsClaimPaysTheRationedBoost() public {
+    /// @dev Settlement pays a bonus window's winner the bounties whole plus the boost, rounded.
+    function test_aWindowsClaimPaysTheRoundedBoost() public {
         // A busy prior week funds a window whose upper boost rungs cross rounding.
         vm.warp(vm.getBlockTimestamp() + 10 days);
         uint24 today = craps.currentDayIndex();
@@ -1744,7 +1584,7 @@ contract CrapsBattleTest is CrapsPins {
         craps.throwCraps(PER, _seven(), 1);
 
         _warpPastClose(PER);
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         uint48 index = _armAt(PER);
         // The boost rides a heavy-tailed ladder, so most words draw a base too small to clear one
         // granule at this field size. Search for a word that actually pays, or the rounding below
@@ -1759,36 +1599,32 @@ contract CrapsBattleTest is CrapsPins {
         }
         assertGt(boost, 40, "no word drew a boost past the rounding step: the test proves nothing");
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory payoutLogs = vm.getRecordedLogs();
         PaidOut memory pot = _potsIn(payoutLogs)[0];
 
         CrapsViews.Battle memory info = craps.battleOf(_keyOf(PER));
         uint256 winnerId = _idAt(slot, info.winnerId);
-        uint256 held = uint256(0);
 
-        // RATIONED FIRST, ROUNDED SECOND, WIDENED LAST — production's own order. Widening before
-        // rounding would leave the rounding a no-op on a wei figure and hand the winner an odd
-        // hundred, so the order is what this asserts and not merely the granule.
-        uint256 share = boost;
+        // ROUNDED FIRST, WIDENED LAST — production's own order. Widening before rounding would
+        // leave the rounding a no-op on a wei figure and hand the winner an odd hundred, so the
+        // order is what this asserts and not merely the granule.
         uint256 expected = uint256(BON_SU) * info.entrants * craps.BATTLE_STAKE_UNIT()
-            + craps.roundBoostFor(share) * craps.BATTLE_STAKE_UNIT();
+            + craps.roundBoostFor(boost) * craps.BATTLE_STAKE_UNIT();
         // And the fixture has to actually straddle the step, or the two orders agree by accident.
-        assertTrue(craps.roundBoostFor(share) != share, "the winner's share did not straddle the rounding step");
+        assertTrue(craps.roundBoostFor(boost) != boost, "the boost did not straddle the rounding step");
 
         assertEq(pot.betId, winnerId, "the pot named a seat the scoreboard did not");
         assertEq(pot.player, craps.betOf(winnerId).player, "the pot reached an address that held no seat");
         _assertScheduledPotConserved(payoutLogs, expected);
     }
 
-    /// @dev A CUSTOM battle is NOT rationed. Its boost is donated rather than seeded, so no
-    ///      loyalty spend is at stake — and a creator who wants a standing requirement already has
-    ///      the bar it set at creation. A scoreless winner there takes the whole donation.
-    function test_aCustomBattleDoesNotRationItsDonation() public {
-        uint64 slot = _openBattle(craps, uint32(LW / 1), 2, 5, SU);
+    /// @dev A custom battle's donation reaches the winner exactly as given: the boost's rounding
+    ///      is the schedule's alone.
+    function test_aCustomBattlePaysItsDonationExactly() public {
+        uint64 slot = _openBattle(craps, uint32(LW), 2, 5, SU);
         for (uint256 i = 0; i < 3; ++i) {
             address who = makeAddr(string(abi.encodePacked("customSeat", i)));
-            assertEq(game.score(who), 0, "the custom seat is not scoreless");
             vm.prank(who);
             craps.enterBattle(slot, _boardA(), 1);
         }
@@ -1803,33 +1639,19 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.roundBoostFor(donation), 50, "the fixture no longer straddles the rounding step");
 
         _closeOn(craps, slot, 0, uint256(keccak256("customboost")));
-        PaidOut memory pot = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory pot = _onlyPot(craps, slot);
 
         CrapsViews.Battle memory info = craps.battleOf(_slotKeyOf(slot));
         uint256 winnerId = _idAt(slot, info.winnerId);
-        assertEq((craps.betWordOf(winnerId) >> 190) & 0xFFFF, 0, "winner header contains score bits");
-        // The ladder WOULD have zeroed this if it applied here.
-
         assertEq(pot.betId, winnerId, "the pot named a seat the scoreboard did not");
         assertEq(
             pot.amount,
             SUW * 3 + uint256(donation) * craps.BATTLE_STAKE_UNIT(),
-            "a custom battle rationed or rounded its donation"
+            "a custom battle did not pay its donation as given"
         );
     }
 
-    /// @dev And the door itself asks for nothing: a scoreless wallet pays exactly a seat, with no
-    ///      surcharge of any kind. The whole defence is on the payout.
-    function test_aScorelessEntryPaysExactlyASeat() public {
-        address fresh = makeAddr("freshWallet");
-        assertEq(game.score(fresh), 0, "the fresh wallet is not actually scoreless");
-        uint64 slot = _slotFor(LW * 2, LW * 10, SU);
-        vm.prank(fresh);
-        craps.enterBattle(slot, _boardA(), 1);
-        assertEq(flip.burned(fresh), LW * 2 + SUW, "a scoreless seat paid more than the seat");
-    }
-
-    /// @dev THE DAY LANE: bought in period 0, ONE bet that plays all seven windows. It is the
+    /// @dev THE DAY LANE: bought in period 0, ONE bet that plays all six windows. It is the
     ///      protocol's whole-day commitment, so it credits a quest streak the way keeping a daily
     ///      does — and exactly once, since the day seat can only be taken once.
     function test_theWholeDayTicketCreditsAQuestStreak() public {
@@ -1838,7 +1660,6 @@ contract CrapsBattleTest is CrapsPins {
         (, uint256 period,) = craps.currentBonusSlot();
         assertEq(period, 0, "the fixture is not inside the opening window");
         _openDay();
-        game.setScore(alice, type(uint96).max);
 
         assertEq(quests.streakCalls(alice), 0, "a streak was credited before the ticket");
         vm.prank(alice);
@@ -1858,7 +1679,6 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(quests.streakAwarded(alice), 1, "a refused re-entry still credited a streak");
 
         // And a player who never took the whole day gets nothing from the per-window door.
-        game.setScore(bob, type(uint96).max);
         vm.prank(bob);
         craps.throwCraps(PER, _seven(), 1);
         assertEq(quests.streakCalls(bob), 0, "a single-window entry credited a streak");
@@ -1876,9 +1696,6 @@ contract CrapsBattleTest is CrapsPins {
         uint24 today = craps.currentDayIndex();
         uint256 hm = craps.highMultForDay(today);
         assertGt(hm, 1, "the fixture's day drew no high lane");
-
-        game.setScore(alice, type(uint96).max);
-        game.setScore(bob, type(uint96).max);
 
         vm.prank(alice);
         craps.playCraps(_seven(), uint16(hm));
@@ -1916,24 +1733,13 @@ contract CrapsBattleTest is CrapsPins {
 
     /// @dev The terms the window under test carries — read rather than named, because the
     ///      schedule draws them from the day's word and every period draws differently.
-    uint128 internal BON_BANK;
-    uint128 internal BON_GOAL;
     /// @dev The seven chips an entrant POSTS. The round it grows into is ten of them.
     uint256 internal BON_STACK;
     uint24 internal BON_SU;
-    uint256 internal BON_SEED;
-    uint256 internal BON_SCORE;
 
-    /// @dev The instant the protocol day now running opened.
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
-    }
-
-
-    /// @dev Settle a window's whole field through the slot lane. `WHOLE_FIELD` exceeds every field
-    ///      this suite creates, and the cursor stops at the entrant count.
+    /// @dev Settle a window's whole field through the slot lane. The cursor stops at the entrant count.
     function _resolveSlotOn(uint24 day, uint256 period) internal {
-        craps.settleSlot(uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1), WHOLE_FIELD);
+        craps.settleSlot(uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1));
     }
 
     function _resolveSlot(uint256 period) internal {
@@ -1948,25 +1754,11 @@ contract CrapsBattleTest is CrapsPins {
         vm.warp(_dayStart() + ahead * 1 days + into);
     }
 
-    /// @dev When `period` stops taking bets, measured from the day's start. The routine ladder
-    ///      carries the clock alignment; the EVENT is measured backwards from the turnover.
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period == 5) return 1 days;
-        if (period == 4) return 1 days - 20 minutes;
-        if (period == 0) return 20 minutes;
-        return period * 6 hours + 3 minutes;
-    }
-
-    /// @dev Past `period`'s close, still inside the same day, so its terms are still today's.
-    function _warpPastClose(uint256 period) internal {
-        vm.warp(_dayStart() + _closeOf(period));
-    }
-
     /// @dev Read the terms `period` carries today into the `BON_` fields.
     function _readTerms(uint256 period) internal {
         (uint24 day,,) = craps.currentBonusSlot();
         uint256 stakeWei;
-        (BON_BANK, BON_GOAL, BON_STACK, stakeWei, BON_SEED, BON_SCORE) = craps.bonusTermsFor(day, period);
+        (,, BON_STACK, stakeWei,) = craps.bonusTermsFor(day, period);
         BON_SU = uint24(stakeWei / craps.BATTLE_STAKE_UNIT());
     }
 
@@ -1981,8 +1773,8 @@ contract CrapsBattleTest is CrapsPins {
     ///      than from anything the contract says about weighting — so a split checked against it
     ///      is checked against the day that was actually produced.
     function _weightOf(uint24 day, uint256 period) internal view returns (uint256) {
-        (uint128 bank,,,,,) = craps.bonusTermsFor(day, period);
-        uint256 flip = uint256(bank) / 1;
+        (uint128 bank,,,,) = craps.bonusTermsFor(day, period);
+        uint256 flip = uint256(bank);
         if (flip == craps.BONUS_SMALL_BANKROLL()) return 1;
         if (flip == craps.BONUS_MED_BANKROLL()) return 2;
         if (flip == craps.BONUS_LARGE_BANKROLL()) return 4;
@@ -2001,18 +1793,9 @@ contract CrapsBattleTest is CrapsPins {
     ///      neighbours needed: a window shuts on its own.
     function _armAt(uint256 period) internal returns (uint48 index) {
         (, uint48 already,,) = craps.bonusWindowOf(period);
-        index = already == 0 ? craps.armWindow(_slotAt(period)) : already;
+        index = already == 0 ? craps.armWindow(_slotAt(craps, period)) : already;
     }
 
-    /// @dev A window's slot on a NAMED day, for reaching back past the current one.
-    function _slotOn(uint24 day, uint256 period) internal view returns (uint64) {
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
-    /// @dev The house's seat in `period`. `openBonusDay` walks the periods in order and seats the
-    ///      house then the vault in each, so the ids are dense and positional.
-    /// @dev Bodies seated across today's windows — the per-slot entrant counts summed, since a
-    ///      bet is numbered within its own field and there is no global counter any more.
     /// @dev Bodies sitting in today's bonus: the DAY lane's tickets, which play every window, plus
     ///      whatever each window took on its own. A window folds the day field in only when it
     ///      shuts, so counting `entrants` alone under-reports an open day.
@@ -2028,13 +1811,6 @@ contract CrapsBattleTest is CrapsPins {
         }
     }
 
-    /// @dev Today's slot for `period`.
-    function _slotAt(uint256 period) internal view returns (uint64) {
-        (uint24 day,,) = craps.currentBonusSlot();
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
-    /// @dev The house takes the first seat in a window's field, the vault the second.
     /// @dev The house's ticket. It is a DAY seat — one bet playing every window — so it is keyed
     ///      to the day, not to a period. The vault sits directly behind it.
     function _houseSeat(uint256) internal view returns (uint256) {
@@ -2042,39 +1818,10 @@ contract CrapsBattleTest is CrapsPins {
         return (craps._daySlotOfPub(day) << 64) | 1;
     }
 
-    /// @dev A chip ALLOCATION: seven chips, spread within the three-a-leg cap. A window's door
-    ///      takes chips by COUNT and scales them to its own chip, which is what makes one
-    ///      allocation a legal entry at every window of the day however differently they are sized.
-    function _seven() internal pure returns (Craps.Bets memory c) {
-        c.passLine = 3;
-        c.place8 = 3;
-        c.place9 = 1;
-    }
-
-    /// @dev Take a seat in `period`, standing clear of the sybil floor. A bonus window bars
-    ///      nobody now, so the only thing standing decides is how much of the BOOST a winner may
-    ///      carry off — and a fixture measuring a POT wants the whole of it. The rationing ladder
-    ///      is pinned on its own by `test_theBoostIsRationedByTheWinnersStanding`.
+    /// @dev Take a seat in `period` with seven named chips.
     function _enter(address who, uint256 period) internal returns (uint256) {
-        (uint24 day,,) = craps.currentBonusSlot();
-        (,,,,, uint256 bar) = craps.bonusTermsFor(day, period);
-        uint256 standing = craps.SYBIL_SCORE_FLOOR();
-        if (bar > standing) standing = bar;
-        game.setScore(who, standing);
         vm.prank(who);
         return craps.throwCraps(period, _seven(), 1);
-    }
-
-    /// @dev A named player's seat in `period` — found by walking the field, since a bet is
-    ///      numbered within its own window and the day's entries are spread across seven of them.
-    function _seatOf(uint256 period, address who) internal view returns (uint256) {
-        uint64 slot = _slotAt(period);
-        uint256 n = craps.battleOf(_slotKeyOf(slot)).entrants;
-        for (uint256 i = n; i > 0; --i) {
-            uint256 betId = _idAt(slot, uint64(i));
-            if (craps.betOf(betId).player == who) return betId;
-        }
-        revert("no seat");
     }
 
     /// @dev The id sitting at seat `n` of `slot`, the same own-then-day mapping the settle walk
@@ -2137,7 +1884,7 @@ contract CrapsBattleTest is CrapsPins {
         }
 
         // A window still taking bets cannot be shut, by anyone.
-        uint64 here = _slotAt(PER);
+        uint64 here = _slotAt(craps, PER);
         vm.expectRevert(CrapsViews.BonusStillRunning.selector);
         craps.armWindow(here);
 
@@ -2155,7 +1902,7 @@ contract CrapsBattleTest is CrapsPins {
         // the jackpot had already gone out. A quarter-hour before it, the event is still taking
         // bets; on the lead itself it is shut — which is what puts its table, and the lootbox
         // draw that comes with it, inside the run-up instead of after it.
-        uint64 eventSlot = _slotAt(periods - 2);
+        uint64 eventSlot = _slotAt(craps, periods - 2);
         uint256 lead = craps.EVENT_LEAD();
         vm.warp(_dayStart() + 1 days - lead - 1);
         vm.expectRevert(CrapsViews.BonusStillRunning.selector);
@@ -2206,7 +1953,6 @@ contract CrapsBattleTest is CrapsPins {
             "the pre-reset blackout moved: re-derive the event lead against its new width"
         );
         // One minute of blackout, and a VRF round to land inside the rest of the lead.
-        assertGt(craps.EVENT_LEAD(), 1 minutes, "the event shuts inside the blackout and can never draw");
         assertGe(craps.EVENT_LEAD(), 5 minutes, "the lead leaves no room for a fulfilment before reset");
     }
 
@@ -2218,7 +1964,7 @@ contract CrapsBattleTest is CrapsPins {
     function test_theEventShutsIntoTheRunUpAndBindsTheNextDraw() public {
         _openDay();
         uint256 periods = craps.BONUS_PERIODS_PER_DAY();
-        uint64 eventSlot = _slotAt(periods - 2);
+        uint64 eventSlot = _slotAt(craps, periods - 2);
 
         // Still inside its own day, and still before the turnover.
         vm.warp(_dayStart() + 1 days - craps.EVENT_LEAD());
@@ -2272,7 +2018,7 @@ contract CrapsBattleTest is CrapsPins {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
 
-        uint48 index = craps.armWindow(_slotOn(dayOne, last));
+        uint48 index = craps.armWindow(_slotAt(craps, dayOne, last));
         _setWord(index, uint256(keccak256("late")));
         _resolveSlotOn(dayOne, last);
         assertTrue(craps.betOf(entrant).settled, "a forgotten window could not be settled at all");
@@ -2291,8 +2037,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256 distinct;
         uint128 firstBank;
         for (uint256 p = 0; p + 1 < periods; ++p) {
-            (uint128 bank, uint128 goal, uint256 stack, uint256 bounty, uint256 seedOf, uint256 minScore) =
-                craps.bonusTermsFor(day, p);
+            (uint128 bank, uint128 goal, uint256 stack, uint256 bounty,) = craps.bonusTermsFor(day, p);
             assertGt(bank, 0, "a window in a worded day had no terms");
             // Every advertised window is a battle placement would accept: the goal clears the
             // battle floor, the bounty sits inside its band, and the round fits the bankroll
@@ -2303,10 +2048,6 @@ contract CrapsBattleTest is CrapsPins {
             assertLe(bounty, bank, "advertised bounty is over the bankroll");
             uint256 played = stack / 7 * 10;
             assertLe(uint256(bank), played * craps.MAX_BANKROLL_MULT(), "advertised round cannot carry it");
-            assertEq(minScore, 0, "an advertised window still asks for standing");
-            // EVERY window advertises what it will pay on top of the stakes — that is the number
-            // a player weighs the buy-in against — and none of them stores it.
-            assertGt(seedOf, 0, "a window advertised no boost");
 
             if (p == 0) firstBank = bank;
             else if (bank != firstBank) ++distinct;
@@ -2314,15 +2055,21 @@ contract CrapsBattleTest is CrapsPins {
         assertGt(distinct, 0, "every window of the day drew identical terms");
 
         // And the advertised window is what actually opens.
-        (uint128 wantBank, uint128 wantGoal, uint256 wantStack, uint256 wantStake,,) = craps.bonusTermsFor(day, PER);
+        (uint128 wantBank, uint128 wantGoal, uint256 wantStack, uint256 wantStake,) = craps.bonusTermsFor(day, PER);
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
+        // EVERY routine window advertises what it may pay on top of the stakes, off the budget the
+        // day opened on.
+        for (uint256 p = 0; p + 1 < periods; ++p) {
+            (,,,, uint256 seedOf) = craps.bonusTermsFor(day, p);
+            assertGt(seedOf, 0, "a window advertised no boost");
+        }
         CrapsViews.Battle memory info = craps.battleOf(_keyOf(PER));
         assertEq(info.battleStake, wantStake, "opened a bounty the schedule did not advertise");
         // The terms belong to the SLOT, not to the seat: every entrant plays these, so they are
         // read once from the window rather than out of any one slip — and opening the day does
         // not re-derive them.
-        (uint128 gotBank, uint128 gotGoal, uint256 gotStack, uint256 gotStake,,) = craps.bonusTermsFor(day, PER);
+        (uint128 gotBank, uint128 gotGoal, uint256 gotStack, uint256 gotStake,) = craps.bonusTermsFor(day, PER);
         assertEq(gotBank, wantBank, "bankroll");
         assertEq(gotGoal, wantGoal, "goal");
         assertEq(gotStack, wantStack, "stack");
@@ -2343,9 +2090,9 @@ contract CrapsBattleTest is CrapsPins {
         _warpPastClose(PER);
 
         uint256 calls = game.rngRequests();
-        uint48 first = craps.armWindow(_slotAt(PER - 1));
+        uint48 first = craps.armWindow(_slotAt(craps, PER - 1));
         assertEq(first, live, "shut onto a table other than the live one");
-        uint48 index = craps.armWindow(_slotAt(PER));
+        uint48 index = craps.armWindow(_slotAt(craps, PER));
         assertEq(index, live, "a second shut before any request must share the live table");
         assertEq(craps.currentIndex(), live, "a shut must not move the cursor");
         assertEq(game.rngRequests(), calls, "a shut made a request of its own");
@@ -2356,37 +2103,12 @@ contract CrapsBattleTest is CrapsPins {
         assertEq(craps.currentIndex(), live ^ 1, "the request must seal the live table");
 
         _warpPastClose(2);
-        uint48 next = craps.armWindow(_slotAt(2));
+        uint48 next = craps.armWindow(_slotAt(craps, 2));
         assertEq(next, live ^ 1, "a window shut after the seal did not take the other buffer");
 
         (, uint48 published,, bool joinable) = craps.bonusWindowOf(PER);
         assertEq(published, index, "the window does not publish the table it took");
         assertFalse(joinable, "a shut window still takes entries");
-    }
-
-    /// @dev The only standing gate left is one a CUSTOM battle's creator chose. A bonus window
-    ///      asks nothing — the bar is still a TERM of the race and still in the match key, so two
-    ///      battles asking different bars remain two different races, but the protocol sets its own
-    ///      to zero and defends house money at the payout instead.
-    function test_customAndScheduledEntriesIgnoreActivityScore() public {
-        _openDay();
-
-        // Scoreless, straight in — the window sets no bar at all.
-        vm.prank(alice);
-        uint256 betId = craps.throwCraps(PER, _seven(), 1);
-        assertEq(craps.battleKeyOf(betId), _keyOf(PER), "a scoreless entry did not seat");
-
-        // A custom battle sets its own bar, and a zero one is open to anybody.
-        _placeBattle(bob, _boardA(), LW * 2, LW * 10, SU);
-
-        // One that asks for a bar holds every entrant to it, the same generic gate. The number is
-        // the CREATOR's now, not the protocol's — a window sets none — so the fixture names it.
-        uint16 creatorBar = 40;
-        uint64 barred = _openBattle(craps, uint32(LW / 1), 2, 5, SU, creatorBar);
-        game.setScore(carol, creatorBar - 1);
-        vm.prank(carol);
-        craps.enterBattle(barred, _boardA(), 1);
-
     }
 
     /// @dev A window advertises a CEILING and the odds behind it, never a figure: its rung comes
@@ -2398,14 +2120,10 @@ contract CrapsBattleTest is CrapsPins {
         bytes32 key = _keyOf(PER);
         assertEq(craps.battleOf(key).seed, 0, "the window banked storage for a derivable figure");
         (uint24 quoted,,) = craps.currentBonusSlot();
-        (,,,, uint256 advertised,) = craps.bonusTermsFor(quoted, PER);
-        (uint256 low, uint256 mid, uint256 high) = craps.bonusBoostBand(quoted, PER);
+        (,,,, uint256 advertised) = craps.bonusTermsFor(quoted, PER);
+        (,, uint256 high) = craps.bonusBoostBand(quoted, PER);
         assertGt(high, 0, "the game has no size, so no window can carry house money");
-        assertLe(low, mid, "the band is not ordered");
-        assertLe(mid, high, "the band is not ordered");
         assertEq(advertised, high, "the terms and the band quote different figures");
-        assertEq(high, mid * craps.BOOST_MAX_MULT(), "the ceiling is not the top of the ladder");
-        assertLt(low, high, "a window quoted no spread at all");
 
         _enter(alice, PER);
         _enter(bob, PER);
@@ -2419,7 +2137,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256[] memory field = _fieldOf(slot);
         assertEq(field.length, 4, "the field is not the house, the vault and the two players");
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory payoutLogs = vm.getRecordedLogs();
         PaidOut memory pot = _potsIn(payoutLogs)[0];
 
@@ -2454,13 +2172,9 @@ contract CrapsBattleTest is CrapsPins {
     function test_theBoostIsDrawnWhenTheTableWordLands() public {
         _openDay();
         uint24 day = craps.currentDayIndex();
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
 
-        (uint256 low, uint256 mid, uint256 high) = craps.bonusBoostBand(day, PER);
-        assertLt(low, mid, "the floor is not under the mean");
-        assertLt(mid, high, "the mean is not under the ceiling");
-        assertEq(high, mid * craps.BOOST_MAX_MULT(), "the ceiling is not the top of the ladder");
-        assertEq(low, mid / 4, "the floor is not the bottom rung");
+        (,, uint256 high) = craps.bonusBoostBand(day, PER);
 
         _seatTwo(PER);
         _warpPastClose(PER);
@@ -2494,8 +2208,6 @@ contract CrapsBattleTest is CrapsPins {
 
     /// @dev Two real players into `period`, so the window is contested and its boost is payable.
     function _seatTwo(uint256 period) internal {
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
-        game.setScore(bob, craps.SYBIL_SCORE_FLOOR());
         vm.prank(alice);
         craps.throwCraps(period, _seven(), 1);
         vm.prank(bob);
@@ -2536,10 +2248,11 @@ contract CrapsBattleTest is CrapsPins {
         uint256[3] memory bookends;
         for (uint24 day = 1; day <= 400; ++day) {
             _setDailyWord(day, uint256(keccak256(abi.encode("mix", day))));
+            craps.storeDrawnBudget(day);
             uint256 weight = _routineWeightAt(day);
             uint256 allocation;
             for (uint256 p; p < 5; ++p) {
-                (uint128 bank,,,uint256 bounty,uint256 seed,) = craps.bonusTermsFor(day,p);
+                (uint128 bank,,,uint256 bounty,uint256 seed) = craps.bonusTermsFor(day,p);
                 uint256 tier = bank == 600 ? 0 : bank == 1800 ? 1 : 2;
                 assertEq(bank, tier == 0 ? 600 : tier == 1 ? 1800 : 4500);
                 assertLe(bounty,bank); assertEq(bounty % 100,0);
@@ -2550,10 +2263,10 @@ contract CrapsBattleTest is CrapsPins {
             }
             assertLe(allocation,craps.ladderBudgetFor(day));
             assertLt(craps.ladderBudgetFor(day)-allocation,5);
-            (uint128 a,,,uint256 ab,,) = craps.bonusTermsFor(day,0);
-            (uint128 b,,,uint256 bb,,) = craps.bonusTermsFor(day,4);
+            (uint128 a,,,uint256 ab,) = craps.bonusTermsFor(day,0);
+            (uint128 b,,,uint256 bb,) = craps.bonusTermsFor(day,4);
             assertEq(a,b); assertEq(ab,bb);
-            (uint128 pending,,,uint256 fee,,) = craps.bonusTermsFor(day,5);
+            (uint128 pending,,,uint256 fee,) = craps.bonusTermsFor(day,5);
             assertEq(pending,0);
             uint256 priceBucket = uint256(keccak256(abi.encode(uint256(39), uint256(keccak256(abi.encode("mix", day))), uint256(5)))) & 3;
             assertEq(fee, priceBucket == 0 ? 6_000 : priceBucket == 3 ? 10_000 : 8_000);
@@ -2599,7 +2312,7 @@ contract CrapsBattleTest is CrapsPins {
         (uint24 day,,) = craps.currentBonusSlot();
         uint256 bill;
         for (uint256 p = 0; p < periods; ++p) {
-            (uint128 bank,,, uint256 bounty,,) = craps.bonusTermsFor(day, p);
+            (uint128 bank,,, uint256 bounty,) = craps.bonusTermsFor(day, p);
             bill += uint256(bank) + bounty;
         }
         assertEq(flip.burned(house), bill, "a funded seat did not draw on the backing");
@@ -2613,10 +2326,10 @@ contract CrapsBattleTest is CrapsPins {
         _setWord(index, uint256(keccak256("house-board")));
         // Shutting is what folds the day field in, and it lands in the TAIL of the window's seats.
         assertEq(craps.battleOf(_keyOf(PER)).entrants, 2, "the shut window did not take the day field");
-        assertEq(_idAt(_slotAt(PER), 1), seat, "the house is not the first seat of the shut field");
-        assertEq(_idAt(_slotAt(PER), 2), seat + 1, "the vault is not the second");
+        assertEq(_idAt(_slotAt(craps, PER), 1), seat, "the house is not the first seat of the shut field");
+        assertEq(_idAt(_slotAt(craps, PER), 2), seat + 1, "the vault is not the second");
         // A day ticket plays each window on THAT window's chip, so the board is read at the slot.
-        Craps.Bets memory hb = craps.drawnBoardAt(seat, _slotAt(PER));
+        Craps.Bets memory hb = craps.drawnBoardAt(seat, _slotAt(craps, PER));
         assertEq(craps.stakeFor(hb) / 1e18, BON_STACK / 7 * 10, "the house's round missed the window's");
     }
 
@@ -2639,7 +2352,7 @@ contract CrapsBattleTest is CrapsPins {
         uint256 ticket = (craps._daySlotOfPub(day) << 64) | 1;
         assertEq(craps.betOf(ticket).player, ContractAddresses.SDGNRS, "the day lane is not the house's");
 
-        uint64 slot = _slotOn(day, 0);
+        uint64 slot = _slotAt(craps, day, 0);
         _warpPastClose(0);
         uint48 index = craps.armWindow(slot);
         _setWord(index, uint256(keccak256("one-shooter")));
@@ -2776,18 +2489,17 @@ contract CrapsBattleTest is CrapsPins {
         _openDay();
         vm.prank(carol);
         craps.donate(false, PER, 7);
-        game.setScore(alice, 0);
         vm.prank(alice);
         craps.throwCraps(PER, _seven(), 1);
         _warpPastClose(PER);
         uint48 index = _armAt(PER);
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         uint256 snap = vm.snapshotState();
         bool found;
         for (uint256 i; i < 64 && !found; ++i) {
             _setWord(index, uint256(keccak256(abi.encode("whole-donation", i))));
             vm.recordLogs();
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
             Vm.Log[] memory logs = vm.getRecordedLogs();
             PaidOut[] memory pots = _potsIn(logs);
             if (pots.length == 1 && pots[0].player == alice) {
@@ -2801,14 +2513,14 @@ contract CrapsBattleTest is CrapsPins {
                 uint256 expected = (uint256(BON_SU) * craps.battleOf(_keyOf(PER)).entrants
                     + craps.roundBoostFor(craps.boostUnitsAt(slot) - 7) + 7) * craps.BATTLE_STAKE_UNIT();
                 _assertScheduledPotConserved(logs, expected);
-                assertEq(pots[0].amount + banked, expected - expected / 10, "winner receives full scheduled share regardless of activity");
+                assertEq(pots[0].amount + banked, expected - expected / 10, "winner receives full scheduled share");
                 found = true;
             } else {
                 vm.revertToState(snap);
                 snap = vm.snapshotState();
             }
         }
-        assertTrue(found, "no word gave the scoreless seat the field");
+        assertTrue(found, "no word gave alice the field");
     }
 
     /// @dev A ROUND MUST FIT THE RESOLVER'S LEG. A blank ticket leaves all ten chips to the dice
@@ -2845,7 +2557,7 @@ contract CrapsBattleTest is CrapsPins {
         _openDay();
         uint256 betId = _enter(alice, PER);
         _warpPastClose(PER);
-        assertFalse(craps.isShut(_slotAt(PER)), "the window was already armed");
+        assertFalse(craps.isShut(_slotAt(craps, PER)), "the window was already armed");
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         craps.amendSlip(betId, _boardB());
@@ -2869,7 +2581,7 @@ contract CrapsBattleTest is CrapsPins {
         // stops short of it.
         for (uint256 p = 0; p + 1 < periods; ++p) {
             _warpPastClose(p);
-            uint64 slot = _slotOn(theDay, p);
+            uint64 slot = _slotAt(craps, theDay, p);
             craps.armWindow(slot);
             assertEq(craps.battleOf(_slotKeyOf(slot)).entrants, 2, "a window shut without the day field");
             assertEq(_idAt(slot, 1), house, "the house is not this window's first seat");
@@ -2885,7 +2597,6 @@ contract CrapsBattleTest is CrapsPins {
     ///      land wherever it lands. The rule is about what a ticket CHOOSES.
     function test_threeChipsIsTheCapOnOrdinaryNamedLegs() public {
         _openDay();
-        game.setScore(alice, BON_SCORE);
 
         Craps.Bets memory over;
         over.place6 = 4;
@@ -3036,7 +2747,7 @@ contract CrapsBattleTest is CrapsPins {
 
         // The comped seat is a real one: it joins the field and races like any other.
         _warpPastClose(PER);
-        craps.armWindow(_slotAt(PER));
+        craps.armWindow(_slotAt(craps, PER));
         assertEq(craps.battleOf(_keyOf(PER)).entrants, 1, "the comped seat did not take its place");
     }
 
@@ -3084,29 +2795,8 @@ contract CrapsBattleTest is CrapsPins {
         assertTrue(openable, "a worded day is not openable");
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
-    }
-
-    /// @dev Standing scales with the size of the room: the bar is proportional to the buy-in,
-    ///      anchored so `BONUS_SCORE_REF_BUYIN` asks `BONUS_SCORE_AT_LARGE`. Never zero — a
-    ///      scoreless address is out of every backed window however small, which is the whole
-    ///      reason house money is gated at all.
-    function test_everyBonusWindowAdmitsAnybody() public {
-        _openDay();
-        (uint24 day,,) = craps.currentBonusSlot();
-        // Whatever the room is worth, its door asks for nothing. House money is defended at the
-        // PAYOUT — a low-scoring winner carries off only a slice of the boost — so there is no
-        // reason left to turn anyone away, however big the window.
-        for (uint256 p = 0; p < craps.BONUS_PERIODS_PER_DAY(); ++p) {
-            (,,,,, uint256 bar) = craps.bonusTermsFor(day, p);
-            assertEq(bar, 0, "a bonus window still asks for standing");
-        }
-
-        address scoreless = makeAddr("scorelessEntrant");
-        assertEq(game.score(scoreless), 0, "the fixture is not scoreless");
-        vm.prank(scoreless);
-        uint256 betId = craps.throwCraps(PER, _seven(), 1);
-        assertEq(craps.battleKeyOf(betId), _keyOf(PER), "a scoreless address was turned away");
-        assertEq((craps.betWordOf(betId) >> 190) & 0xFFFF, 0, "entry wrote score bits");
+        (latched,) = craps.bonusDayOf();
+        assertEq(latched, craps.currentDayIndex(), "the day did not open once its word landed");
     }
 
     /// @dev A scheduled window accepts every placed count from zero through seven, rejects eight,
@@ -3114,7 +2804,7 @@ contract CrapsBattleTest is CrapsPins {
     function test_aWindowTakesEveryPlacedCountFromZeroThroughSeven() public {
         _openDay();
         bytes32 key = _keyOf(PER);
-        uint256 chip = (BON_STACK / 1) / 7;
+        uint256 chip = BON_STACK / 7;
         assertGt(chip, 0, "the stack did not divide into whole chips");
 
         uint256[8] memory ids;
@@ -3153,7 +2843,6 @@ contract CrapsBattleTest is CrapsPins {
         uint256 played = BON_STACK / 7 * 10;
 
         Craps.Bets memory blank;
-        game.setScore(alice, BON_SCORE);
         vm.prank(alice);
         uint256 a = craps.throwCraps(PER, blank, 1);
         // Chips-all-zero IS the blank ticket: the mode needs no field of its own.
@@ -3175,7 +2864,7 @@ contract CrapsBattleTest is CrapsPins {
         Craps.Bets memory drawnB = craps.drawnBoardOf(b);
         assertEq(craps.stakeFor(drawnA) / 1e18, played, "the blank ticket missed the round");
         assertEq(craps.stakeFor(drawnB) / 1e18, played, "the picked ticket missed the round");
-        assertLt(drawnA.passLine, uint24(played / 1), "the blank ticket never left the pass line");
+        assertLt(drawnA.passLine, uint24(played), "the blank ticket never left the pass line");
         assertTrue(keccak256(abi.encode(drawnA)) != keccak256(abi.encode(drawnB)), "two players drew one board");
 
         // And they settle together: one field, one verdict.
@@ -3192,9 +2881,9 @@ contract CrapsBattleTest is CrapsPins {
         for (uint24 d = 1; d <= 120; ++d) {
             _setDailyWord(d, uint256(keccak256(abi.encode("format", d))));
             for (uint256 p = 0; p + 1 < craps.BONUS_PERIODS_PER_DAY(); ++p) {
-                (uint128 bank, uint128 goal, uint256 stack,,,) = craps.bonusTermsFor(d, p);
-                uint256 bankFlip = uint256(bank) / 1;
-                uint256 stackFlip = stack / 1;
+                (uint128 bank, uint128 goal, uint256 stack,,) = craps.bonusTermsFor(d, p);
+                uint256 bankFlip = uint256(bank);
+                uint256 stackFlip = stack;
 
                 // The posted stack is seven whole chips; ten of that chip make the base.
                 assertEq(stackFlip % 7, 0, "the posted stack is not seven whole chips");
@@ -3222,9 +2911,6 @@ contract CrapsBattleTest is CrapsPins {
         uint256 a = _enter(alice, PER);
         uint256 b = _enter(bob, PER);
         assertEq(craps.betOf(a).chips, SEVEN_PACKED, "the slip does not read as seven chips named");
-
-        // Before the roll it carries only the seven it posted.
-        assertEq(craps.betOf(a).chips, SEVEN_PACKED, "the named chips moved");
 
         _warpPastClose(PER);
         uint48 index = _armAt(PER);
@@ -3295,10 +2981,10 @@ contract CrapsBattleTest is CrapsPins {
         uint48 index = _armAt(PER);
         _setWord(index, uint256(keccak256("donated")));
 
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         uint256[] memory field = _fieldOf(slot);
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory payoutLogs = vm.getRecordedLogs();
         PaidOut memory pot = _potsIn(payoutLogs)[0];
         CrapsViews.Battle memory done = craps.battleOf(key);

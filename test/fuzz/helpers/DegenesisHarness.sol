@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {DegenesisBoonReference as BoonRef} from "./DegenesisBoonReference.sol";
+import {DegenesisReference} from "./DegenesisReference.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisDeployProtocol} from "./DeployProtocol.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
@@ -9,16 +10,13 @@ import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {EntropyLib} from "../../../contracts/libraries/EntropyLib.sol";
-import {FlipRoundLib} from "../../../contracts/libraries/FlipRoundLib.sol";
-import {CrapsPriceLib} from "../../../contracts/libraries/CrapsPriceLib.sol";
-import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 
 /// @title DegenesisHarness -- Degenesis-timeline fixture, state readers and a reference model
 /// @notice Deploys on day index 1. Credit is earned through ordinary lootbox purchases, orders go
 ///         through game.purchaseDegenesisBox, and days are driven through mineFlip with mock VRF
-///         fulfilment. `_refOutcome` re-implements the module's per-order outcome from the spec
-///         formulas so suites compare the contract's DegenesisOrderResolved fields against it.
+///         fulfilment. `_refOutcome` is DegenesisReference's spec model of the per-order outcome plus
+///         the boon draws; suites compare the contract's DegenesisOrderResolved fields against it.
 abstract contract DegenesisHarness is DegenesisDeployProtocol {
     // ---- spec / module constants (mirrored) ----
     uint256 internal constant UNIT = 0.0001 ether;
@@ -26,20 +24,8 @@ abstract contract DegenesisHarness is DegenesisDeployProtocol {
     uint256 internal constant MAX_UNITS = (uint256(1) << 38) - 1;
     uint256 internal constant T_EARLY = 20_000_000_000 * 1e12;
     uint256 internal constant T_LATE = 10_000_000_000 * 1e12;
-    uint256 internal constant K_UNITS = 460_000;
     uint256 internal constant BONUS_WINDOW = 6 hours;
     uint256 internal constant LOW_BASE = 14_098;
-    uint256 internal constant LOW_STEP = 1158;
-    uint256 internal constant HIGH_BASE = 74_534;
-    uint256 internal constant HIGH_STEP = 22_890;
-    uint256 internal constant HIGH_PASS_CAP = 12;
-    uint256 internal constant PRICE_COIN_UNIT = 1000;
-    uint256 internal constant ORDER_DOMAIN = 0x446567656e657369734f72646572;
-    uint256 internal constant CATEGORY_TAG = 0x44656743617465676f7279;
-    uint256 internal constant SIZE_TAG = 0x44656753697a65;
-    uint256 internal constant PASS_TAG = 0x5061737353696465;
-    uint256 internal constant FLIP_ROUND_TAG = 0x466c6970526f756e64;
-    uint256 internal constant BOX_PASS_ROUND_TAG = 0x50617373526f756e64;
     uint32 internal constant SDGNRS_ID = 2;
     uint8 internal constant ACTION_REQUEST_DAILY = 16;
     uint8 internal constant ACTION_DEGENESIS_SETTLE = 20;
@@ -306,53 +292,39 @@ abstract contract DegenesisHarness is DegenesisDeployProtocol {
     // Reference model (module _degenesisOutcome)
     // =====================================================================
 
-    function _target(uint256 c) internal pure returns (uint256) {
-        return c <= 3 ? T_EARLY : T_LATE;
+    function _refQ(uint256 c, uint256 pool) internal pure returns (uint256) {
+        return DegenesisReference.q(c, pool);
     }
 
-    /// @dev Q = min(floor(2.5T), floor(R * 2 / 3)).
-    function _refQ(uint256 c, uint256 pool) internal pure returns (uint256 q) {
-        q = _target(c) * 5 / 2;
-        uint256 cap = pool * 2 / 3;
-        if (cap < q) q = cap;
-    }
-
-    /// @dev Unrounded FLIP before the 100-FLIP collapse, from the spec factors:
-    ///      ladder bps x base(n)/2 x earlyBonus(s) x K/(K+V), converted at the level-1 price.
     function _refFlipRaw(uint256 units, uint256 flipBps, uint256 day, uint256 secs, uint256 volumeUnits)
         internal
         pure
         returns (uint256)
     {
-        uint256 s = secs > BONUS_WINDOW ? BONUS_WINDOW : secs;
-        // base(n)/2 = (2.5 - 0.125(n-1)) / 2 = (21 - n) / 16; bonus = 1 + 0.05 (1 - s/21600)
-        //   = (453_600 - s) / 432_000; r = K / (K + V).
-        return (units * UNIT * PRICE_COIN_UNIT * flipBps * (21 - day) * (453_600 - s) * K_UNITS)
-            / (uint256(10_000) * 16 * 432_000 * (K_UNITS + volumeUnits) * PriceLookupLib.priceForLevel(1));
+        return DegenesisReference.flipRaw(units, flipBps, day, secs, volumeUnits);
     }
 
     function _ladderBps(uint256 size) internal pure returns (uint256) {
-        uint256 roll = size % 20;
-        return roll < 16 ? LOW_BASE + roll * LOW_STEP : HIGH_BASE + (roll - 16) * HIGH_STEP;
+        return DegenesisReference.ladderBps(size);
     }
 
-    function _seed(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
+    function _seed(uint256 word, uint256 index) internal pure returns (uint256) {
         return EntropyLib.hash3(52, word, index);
     }
 
     /// @dev Category of an order: 0 = FLIP-valued, 1 = sDGNRS, 2 = WWXRP.
-    function _refCategory(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
-        uint256 cat = EntropyLib.hash2(51, _seed(word, day, index, id)) % 100;
+    function _refCategory(uint256 word, uint256, uint256 index, uint32) internal pure returns (uint256) {
+        uint256 cat = EntropyLib.hash2(51, _seed(word, index)) % 100;
         return cat < 50 ? 0 : cat < 90 ? 1 : 2;
     }
 
-    function _refMultBps(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
-        return 5000 + EntropyLib.hash2(56, _seed(word, day, index, id)) % 10_001;
+    function _refMultBps(uint256 word, uint256, uint256 index, uint32) internal pure returns (uint256) {
+        return 5000 + EntropyLib.hash2(56, _seed(word, index)) % 10_001;
     }
 
     /// @dev Pass-side bit of an order: 1 = a FLIP result denominates into Craps passes.
-    function _passBit(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
-        return EntropyLib.hash2(53, _seed(word, day, index, id)) & 1;
+    function _passBit(uint256 word, uint256, uint256 index, uint32) internal pure returns (uint256) {
+        return EntropyLib.hash2(53, _seed(word, index)) & 1;
     }
 
     /// @dev A word under which order (day c, index) of `id` rolls FLIP and keeps it as coin credit.
@@ -388,45 +360,20 @@ abstract contract DegenesisHarness is DegenesisDeployProtocol {
         uint256 volumeUnits,
         uint256 q
     ) internal pure returns (Res memory o) {
-        o.id = id;
+        // Past the bonus window every second prices alike; the clamp keeps secs inside its 15 lane bits.
+        if (secs > BONUS_WINDOW) secs = BONUS_WINDOW;
+        uint256 lane = uint256(id) | (units << 32) | (secs << 70);
+        DegenesisReference.Outcome memory m = DegenesisReference.outcome(word, day, index, lane, volumeUnits, q);
+        o.id = m.id;
         o.day = uint8(day);
         o.index = uint32(index);
-        o.amount = units * UNIT;
-        o.boonTypes = BoonRef.selected(o.amount, BoonRef.root(word, day, index));
-        uint256 seed = _seed(word, day, index, id);
-        uint256 cat = EntropyLib.hash2(51, seed) % 100;
-        uint256 size = EntropyLib.hash2(56, seed);
-        if (cat < 50) {
-            uint256 flipOut = _refFlipRaw(units, _ladderBps(size), day, secs, volumeUnits);
-            flipOut = flipOut > FlipRoundLib.FLIP_ROUND_THRESHOLD
-                ? FlipRoundLib.roundFlipToHundreds(flipOut, EntropyLib.hash2(55, seed))
-                : flipOut;
-            if (flipOut == 0) {
-                o.wwxrp = 1;
-            } else if (EntropyLib.hash2(53, seed) & 1 == 1) {
-                bool highPass = flipOut > CrapsPriceLib.HIGH_SWITCH;
-                uint256 passUnit = highPass ? CrapsPriceLib.HIGH_VALUE : CrapsPriceLib.NORMAL_VALUE;
-                uint256 passCount = flipOut / passUnit;
-                uint256 rest;
-                if (highPass && passCount >= HIGH_PASS_CAP) {
-                    passCount = HIGH_PASS_CAP;
-                    rest = flipOut - HIGH_PASS_CAP * CrapsPriceLib.HIGH_VALUE;
-                } else {
-                    uint256 rem = flipOut % passUnit;
-                    if (rem != 0 && EntropyLib.hash2(54, seed) % passUnit < rem) ++passCount;
-                }
-                flipOut = rest;
-                if (passCount == 0) o.wwxrp = 1;
-                else if (highPass) o.highPasses = uint32(passCount);
-                else o.normalPasses = uint32(passCount);
-            }
-            o.flip = flipOut;
-        } else if (cat < 90) {
-            o.dgnrs = (units * q * (5000 + size % 10_001)) / (volumeUnits * 10_000);
-            if (o.dgnrs == 0) o.wwxrp = 1;
-        } else {
-            o.wwxrp = 1;
-        }
+        o.amount = m.amount;
+        o.flip = m.flip;
+        o.dgnrs = m.dgnrs;
+        o.wwxrp = m.wwxrp;
+        o.normalPasses = m.normalPasses;
+        o.highPasses = m.highPasses;
+        o.boonTypes = BoonRef.selected(o.amount, BoonRef.root(word, index));
     }
 
     // =====================================================================
@@ -478,12 +425,10 @@ abstract contract DegenesisHarness is DegenesisDeployProtocol {
     /// @dev Reference resolution of every order of cohort `c` from its stored lanes, the given
     ///      word and Q (no pool clamp: callers keep pools far above 1.5Q or check clamps apart).
     function _refCohort(uint256 c, uint256 word, uint256 q) internal view returns (Res[] memory out) {
-        uint256 n = _count(c);
-        uint256 v = _volumeUnits(c);
-        out = new Res[](n);
-        for (uint256 i; i < n; ++i) {
+        out = new Res[](_count(c));
+        for (uint256 i; i < out.length; ++i) {
             uint256 lane = _lane(c, i);
-            out[i] = _refOutcome(word, c, i, uint32(lane), (lane >> 32) & MAX_UNITS, lane >> 70, v, q);
+            out[i] = _refOutcome(word, c, i, uint32(lane), (lane >> 32) & MAX_UNITS, lane >> 70, _volumeUnits(c), q);
         }
     }
 }

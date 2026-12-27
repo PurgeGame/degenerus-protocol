@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {Test} from "forge-std/Test.sol";
 import {DecimatorBattleHarness} from "../fuzz/helpers/DecimatorBattleHarness.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
@@ -33,7 +32,7 @@ contract DecimatorBattleGasTest is Test {
         uint256 many = gasBefore - gasleft();
         assertLt(many, single + 10_000);
         assertEq(big.roundOf(5).capacity, 200);
-        emit log_named_uint("seal, uint64 max entrants", many);
+        emit log_named_uint("seal, uint40 max entrants", many);
     }
 
     /// @dev Exercises the pinned settleSlip STATICCALL for every entry in each bounded batch.

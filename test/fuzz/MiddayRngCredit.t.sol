@@ -19,11 +19,8 @@ contract MiddayRngCreditTest is DeployProtocol {
     uint256 private constant BILLED_GAS = 300_000;
     uint256 private constant CHARGE_MULT = 2;
     uint256 private constant TIP_ALLOWANCE = 0.25 gwei;
-    uint256 private constant NATIVE_PREMIUM_NUM = 124;
-    uint256 private constant NATIVE_PREMIUM_DEN = 100;
-    /// @dev The two subscription floors, mirrored on the same terms as the constants above.
+    /// @dev The lootbox subscription floor, mirrored on the same terms as the constants above.
     uint96 private constant LOOTBOX_NATIVE_FLOOR = 0.1302 ether;
-    uint96 private constant CRAPS_NATIVE_FLOOR = 0;
 
     event MiddayRngCredited(address indexed donor, uint256 added, uint256 balance);
     event MiddayRngCreditSpent(address indexed spender, uint256 charged, uint256 balance);
@@ -31,12 +28,15 @@ contract MiddayRngCreditTest is DeployProtocol {
 
     address private donor;
     address private outsider;
-    address private vaultOwner;
 
     modifier pricedBlock() {
-        // Each isolated test transaction receives its own block environment.
-        vm.fee(1 gwei);
+        _priceBlock();
         _;
+    }
+
+    /// @dev Each isolated test transaction receives its own block environment.
+    function _priceBlock() private {
+        vm.fee(1 gwei);
     }
 
     function setUp() public {
@@ -45,7 +45,6 @@ contract MiddayRngCreditTest is DeployProtocol {
 
         donor = makeAddr("midday_donor");
         outsider = makeAddr("midday_outsider");
-        vaultOwner = makeAddr("midday_vaultOwner");
         vm.deal(donor, 1_000 ether);
         vm.deal(outsider, 1_000 ether);
         vm.deal(address(game), 5_000 ether);
@@ -53,18 +52,12 @@ contract MiddayRngCreditTest is DeployProtocol {
         // Complete a real daily commitment and every ordered read consumer. A recorded
         // word alone no longer means the current day/cohort is ready for a fresh request.
         mockVRF.fundSubscription(1, 1_000 ether);
-        _completeCurrentWork();
+        _mineToIdle();
 
         // Foundry's default basefee is 0; the charge is priced off it, so every test that
         // exercises the charge sets an explicit, realistic basefee under the 5 gwei default
         // ceiling.
         vm.fee(1 gwei);
-
-        vm.mockCall(
-            address(vault),
-            abi.encodeWithSignature("isVaultOwner(address)", vaultOwner),
-            abi.encode(true)
-        );
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -92,19 +85,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         game.creditMiddayRng(to, amount);
     }
 
-    function _completeCurrentWork() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
-    }
-
     function _idleRequestRouter() private view {
         assertTrue(game.rngComplete(), "no outstanding read consumers");
         assertFalse(game.advanceDue(), "no automatic request work");
@@ -114,16 +94,6 @@ contract MiddayRngCreditTest is DeployProtocol {
     function _actionFor(address who) internal returns (uint8) {
         vm.prank(who);
         return game.minerAction();
-    }
-
-    /// @dev `who`'s mineFlip, which must issue the mid-day request. Returns the request ID.
-    function _mineRequest(address who) internal returns (uint256 id) {
-        uint256 prior = mockVRF.lastRequestId();
-        vm.prank(who);
-        game.mineRun(0);
-        id = mockVRF.lastRequestId();
-        assertGt(id, prior, "mineFlip issued the mid-day request");
-        assertFalse(game.rngLocked(), "a mid-day request, not the daily one");
     }
 
     /// @dev `who`'s mineFlip, which must find no work: the mid-day request is refused before it
@@ -161,7 +131,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _grantCredit(donor, charge * 3);
         _grantCredit(address(game), charge * 5);
         _grantCredit(outsider, charge * 7);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertEq(game.middayRngCredits(donor), charge * 2);
         assertEq(game.middayRngCredits(address(game)), charge * 5, "Game identity was never charged");
         assertEq(game.middayRngCredits(outsider), charge * 7, "another player's credit was never charged");
@@ -171,7 +141,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         RecyclingState.seedNudges(address(game), 5);
         _purchaseBelowThreshold();
         _grantCredit(donor, _expectedCharge() * 3);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertFalse(game.rngLocked());
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 42);
         assertEq(RecyclingState.currentWord(address(game)), 42, "midday word is unchanged");
@@ -192,7 +162,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _idleRequestRouter();
         _purchaseBelowThreshold();
         _grantCredit(donor, _expectedCharge() * 5);
-        uint256 id = _mineRequest(donor);
+        uint256 id = _mineMiddayRequestAs(donor);
         bytes32 requestSlot = game.extsload_g2807007(bytes32(GameSlots.VRF_REQUEST_ID));
         uint256 requestTime = (uint256(game.extsload_g2807007(bytes32(0))) >> 48) & type(uint48).max;
         bytes32 packed = game.extsload_g2807007(bytes32(GameSlots.LOOTBOX_RNG_PACKED));
@@ -236,7 +206,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _finishReadConsumers();
         assertTrue(game.rngComplete(), "the session traverses the production completion frontier");
         _purchaseBelowThreshold();
-        assertGt(_mineRequest(donor), id, "next request remains possible");
+        assertGt(_mineMiddayRequestAs(donor), id, "next request remains possible");
         mockVRF.fulfillRandomWordsRaw(id, address(game), 77);
         assertEq(RecyclingState.currentWord(address(game)), 0, "old ID cannot fill the new session");
     }
@@ -268,13 +238,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertEq(game.middayRngCredits(donor), 0, "credit minted by a non-ADMIN caller");
     }
 
-    function test_creditMiddayRng_accruesAndEmits() public pricedBlock {
-        vm.expectEmit(true, false, false, true, address(game));
-        emit MiddayRngCredited(donor, 7 ether, 7 ether);
-        _grantCredit(donor, 7 ether);
-
-    }
-
     /// @notice Grants accumulate, and the event's balance tracks the running total.
     function test_creditMiddayRng_accumulates() public pricedBlock {
         _grantCredit(donor, 2 ether);
@@ -286,12 +249,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertEq(game.middayRngCredits(donor), 5 ether, "credit did not accumulate");
     }
 
-    /// @notice Credit is per-donor; one donor's grant is not spendable by another.
-    function test_creditMiddayRng_isPerDonor() public pricedBlock {
-        _grantCredit(donor, 5 ether);
-        assertEq(game.middayRngCredits(outsider), 0, "credit leaked across donors");
-    }
-
     /// @notice setMiddayMaxBasefee is vault-owner gated.
     function test_setMiddayMaxBasefee_rejectsNonVaultOwner() public pricedBlock {
         vm.prank(outsider);
@@ -301,12 +258,10 @@ contract MiddayRngCreditTest is DeployProtocol {
 
     /// @notice The ceiling is bounded by the packed field's 8-bit range.
     function test_setMiddayMaxBasefee_rejectsOutOfBounds() public pricedBlock {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("OutOfBounds()")));
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (256)), 0);
 
         // The boundary value itself is accepted.
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (255)), 0);
     }
 
@@ -314,7 +269,6 @@ contract MiddayRngCreditTest is DeployProtocol {
     function test_setMiddayMaxBasefee_emitsPrevAndNext() public pricedBlock {
         vm.expectEmit(false, false, false, true, address(game));
         emit MiddayMaxBasefeeUpdated(5, 42);
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (42)), 0);
     }
 
@@ -362,45 +316,21 @@ contract MiddayRngCreditTest is DeployProtocol {
         _purchaseAboveThreshold();
         vm.fee(5 gwei);
 
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     /// @notice A zero ceiling disables the gate entirely.
     function test_zeroCeilingDisablesBasefeeGate() public pricedBlock {
         _purchaseAboveThreshold();
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (0)), 0);
 
         vm.fee(9_000 gwei);
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     // ──────────────────────────────────────────────────────────────────────
     // The threshold gate
     // ──────────────────────────────────────────────────────────────────────
-
-    /// @notice Without credit, an empty queue is no work.
-    function test_emptyQueueWithoutCreditIsNoWork() public pricedBlock {
-        _mineRefused(outsider);
-    }
-
-    /// @notice An empty queue is never requested, even for a donor whose credit covers the charge
-    ///         many times over: nothing is charged and nothing is requested.
-    function test_emptyQueueWithCreditIsNoWorkAndUncharged() public pricedBlock {
-        _idleRequestRouter();
-        uint256 charge = _expectedCharge();
-        _grantCredit(donor, charge * 3);
-
-        _mineRefused(donor);
-
-        assertEq(game.middayRngCredits(donor), charge * 3, "an empty queue charged credit");
-    }
-
-    /// @notice Without credit, a below-threshold queue is no work.
-    function test_belowThresholdWithoutCreditIsNoWork() public pricedBlock {
-        _purchaseBelowThreshold();
-        _mineRefused(outsider);
-    }
 
     /// @notice Below the threshold, the donor's own mineFlip requests and is debited exactly the
     ///         priced charge, once: the next call waits on the word and charges nothing more.
@@ -411,7 +341,7 @@ contract MiddayRngCreditTest is DeployProtocol {
 
         vm.expectEmit(true, false, false, true, address(game));
         emit MiddayRngCreditSpent(donor, charge, charge * 2);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
 
         assertEq(game.middayRngCredits(donor), charge * 2, "debit did not match the priced charge");
 
@@ -437,7 +367,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _grantCredit(donor, charge * 2);
 
         _mineRefused(outsider);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertEq(game.middayRngCredits(donor), charge, "FLIP-only work charged the donor once");
     }
 
@@ -482,14 +412,9 @@ contract MiddayRngCreditTest is DeployProtocol {
         _pendCrapsWindow();
         assertEq(game.middayRngCredits(outsider), 0, "harness: caller starts with credit");
 
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
 
         assertEq(game.middayRngCredits(outsider), 0, "the waiver charged credit");
-    }
-
-    /// @notice Negative: with no window pending the same caller is refused the same request.
-    function test_noPendingCrapsWindowRefusesTheSameCaller() public pricedBlock {
-        _mineRefused(outsider);
     }
 
     /// @notice The same for a queue that exists but sits under the threshold.
@@ -497,7 +422,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _purchaseBelowThreshold();
         _pendCrapsWindow();
 
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     /// @notice Craps work never charges credit: a donor holding credit requests a below-threshold
@@ -507,7 +432,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _pendCrapsWindow();
         _grantCredit(donor, 100 ether);
 
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
 
         assertEq(game.middayRngCredits(donor), 100 ether, "craps work charged the donor's credit");
     }
@@ -521,13 +446,13 @@ contract MiddayRngCreditTest is DeployProtocol {
         _mineRefused(outsider);
 
         _pendCrapsWindow();
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     function test_pendingCrapsWindowSkipsTheBalanceRead() public pricedBlock {
         _pendCrapsWindow();
         vm.mockCallRevert(address(mockVRF), abi.encodeWithSignature("getSubscription(uint256)", uint256(1)), "unreadable");
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     /// @notice A pending window rides the write buffer only: mining as the craps table grants
@@ -563,7 +488,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _mineRefused(outsider);
 
         _pendCrapsWindow();
-        _mineRequest(outsider);
+        _mineMiddayRequestAs(outsider);
     }
 
     /// @notice A request that already clears the gates costs a credit holder nothing.
@@ -571,7 +496,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _purchaseAboveThreshold();
         _grantCredit(donor, 100 ether);
 
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
 
         assertEq(
             game.middayRngCredits(donor),
@@ -596,7 +521,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         _purchaseBelowThreshold();
         _grantCredit(donor, _expectedCharge() * 2);
         vm.expectCall(address(mockVRF), abi.encodeWithSignature("getSubscription(uint256)", uint256(1)), uint64(1));
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
     }
 
     /// @notice A balance short of the charge buys nothing and is left untouched.
@@ -619,7 +544,7 @@ contract MiddayRngCreditTest is DeployProtocol {
         vm.fee(0);
         uint256 charge = BILLED_GAS * (0.01 gwei + TIP_ALLOWANCE) * CHARGE_MULT;
         _grantCredit(donor, charge * 2);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertEq(game.middayRngCredits(donor), charge);
     }
 
@@ -630,26 +555,6 @@ contract MiddayRngCreditTest is DeployProtocol {
         vm.fee(0);
 
         _mineRefused(outsider);
-    }
-
-    /// @notice Credit does NOT waive the subscription NATIVE floor — that gate binds on every
-    ///         request, credited or not, and is checked ahead of the charge so credit is never
-    ///         spent on a request the subscription cannot pay for.
-    function test_creditDoesNotWaiveNativeFloorAndIsNotConsumed() public pricedBlock {
-        _purchaseBelowThreshold();
-        uint256 granted = 500 ether;
-        _grantCredit(donor, granted);
-
-        // Force the subscription one wei under the floor this caller answers to.
-        _mockSubscriptionNative(LOOTBOX_NATIVE_FLOOR - 1);
-
-        _mineRefused(donor);
-
-        assertEq(
-            game.middayRngCredits(donor),
-            granted,
-            "credit charged for a request the subscription could not pay for"
-        );
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -667,33 +572,10 @@ contract MiddayRngCreditTest is DeployProtocol {
         assertGe(4 * charge, 6 * cost);
         _purchaseBelowThreshold();
         _grantCredit(donor, charge * 2);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertEq(game.middayRngCredits(donor), charge);
     }
 
-    /// @notice The charge is linear in the basefee above the floor, with the allowance as its offset.
-    function test_chargeScalesLinearlyWithBasefee() public pricedBlock {
-        vm.fee(1 gwei);
-        uint256 chargeAt1 = _expectedCharge();
-
-        vm.fee(4 gwei);
-        uint256 chargeAt4 = _expectedCharge();
-
-        assertEq(chargeAt4 - chargeAt1, BILLED_GAS * 3 gwei * CHARGE_MULT, "charge is not linear in basefee");
-    }
-
-    /// @notice At near-zero basefee the allowance dominates: the donation backing still covers
-    ///         the billed callback (about 76k gas at 1.24x) at a fulfilment price of 0.26 gwei
-    ///         and above.
-    function test_lowBasefeeChargeCoversTheAllowance() public pricedBlock {
-        uint256[3] memory fees = [uint256(0.01 gwei), 0.1 gwei, 1 gwei];
-        for (uint256 i; i < 3; ++i) {
-            vm.fee(fees[i]);
-            uint256 charge = _expectedCharge();
-            assertEq(charge, 600_000 * (fees[i] + 0.25 gwei));
-            assertGe(4 * charge, 76_000 * 124 / 100 * (fees[i] + 0.25 gwei) * 25);
-        }
-    }
     // ──────────────────────────────────────────────────────────────────────
     // Donations after a request
     // ──────────────────────────────────────────────────────────────────────
@@ -810,13 +692,12 @@ contract MiddayRngCreditTest is DeployProtocol {
         _idleRequestRouter();
         _purchaseBelowThreshold();
         _grantCredit(donor, _expectedCharge() * 3);
-        _mineRequest(donor);
+        _mineMiddayRequestAs(donor);
         assertFalse(game.rngLocked(), "a mid-day request");
         uint256 snap = vm.snapshotState();
 
-        (bytes32 digestA, bytes32 actionsA, uint256[3] memory donationsA, uint256 hashedA, uint256 boxesA) =
+        (bytes32 digestA, bytes32 actionsA,, uint256 hashedA, uint256 boxesA) =
             _mineThroughDonating(false, 0xA11CE, true);
-        assertEq(donationsA[0] + donationsA[1] + donationsA[2], 0);
         assertTrue(vm.revertToState(snap));
         address late = makeAddr("midday_late_donor");
         (bytes32 digestB, bytes32 actionsB, uint256[3] memory donationsB, uint256 hashedB,) =

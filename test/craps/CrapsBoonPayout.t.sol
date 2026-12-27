@@ -5,41 +5,34 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 
 import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Vm} from "forge-std/Vm.sol";
-
-contract BoonPayoutHarness is CrapsViews {}
+import {settledRunOf, settledPaidOf} from "./CrapsDayUpgrade.t.sol";
 
 /// @title CrapsBoonPayout -- the craps boon as a BANKROLL-PAYOUT boost
 /// @notice The boon buys no discount and pays no entry-time credit. It rides the slip as a one-hot
 ///         mask in bet-word bits 62..64 and lifts ONLY that slip's bankroll return when it
 ///         settles. Four things this owns:
 ///
-///         1. THE SLICE. Bits 62..64 follow the board in the compact header.
-///            A writer that spills into a neighbour would corrupt a standing or a high-lane flag
-///            silently, so the surrounding word is graded, not just the mask.
-///         2. THE FORMULA. `min(basePaid, 60,000) * bps`, so the tiers top out at 3,000 / 6,000 /
-///            9,000 FLIP PER SETTLEMENT. A SHARED base ceiling rather than three separate caps:
-///            capping each tier at the top figure would flatten all three on a big enough return.
-///         3. FAIL CLOSED. Only 1, 2 and 4 mean anything. 3, 5, 6 and 7 are unreachable through
-///            the trusted writer and must pay nothing if they ever reach storage another way,
-///            where a two-bit index would silently mean something.
-///         4. EVERY WINDOW. A day ticket's burn paid for seven windows, so its boon lifts all
-///            seven bankroll payments. Settlement order still cannot reach it -- settlement runs
+///         1. THE SLICE. Bits 62..64 follow the board in the compact header. The mask lands
+///            there, an unbooned slip leaves it clear and a high-lane upgrade leaves it alone.
+///         2. THE ENTRY PATHS. A future run marks only its first day, a delivered or redeemed
+///            pass carries no boon, and a refused purchase spends none.
+///         3. THE JOIN. Settlement moves `paid` by exactly the boon's bonus and leaves `won`
+///            alone. A high seat's base is its scaled payment, so the 60,000 ceiling bites there.
+///         4. EVERY WINDOW. A day ticket's burn paid for six windows, so its boon lifts all
+///            six bankroll payments. Settlement order cannot reach it -- settlement runs
 ///            from any caller's mineFlip once the words are public, and each window's lift is a
 ///            function of that window's run and the mask alone, so every answer is fixed before
 ///            any window is cranked.
 contract CrapsBoonPayoutTest is CrapsPins {
-    BoonPayoutHarness internal craps;
+    CrapsViews internal craps;
 
     address internal alice = makeAddr("alice");
     address internal bob = makeAddr("bob");
 
     uint24 internal constant PLAYED = 600;
-    uint128 internal constant BANK = 600;
-    uint128 internal constant GOAL = 6000;
     uint256 internal constant PER = 1;
 
     uint256 internal constant MASK_5 = 1;
@@ -50,12 +43,9 @@ contract CrapsBoonPayoutTest is CrapsPins {
         _installPins();
         game.registerWallet_g9539(alice, true);
         game.registerWallet_g9539(bob, true);
-        craps = new BoonPayoutHarness();
+        craps = new CrapsViews();
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
     }
 
     function _seven() internal pure returns (Craps.Bets memory c) {
@@ -81,7 +71,6 @@ contract CrapsBoonPayoutTest is CrapsPins {
         uint256[3] memory masks = [MASK_5, MASK_10, MASK_15];
         for (uint256 i; i < 3; ++i) {
             address who = address(uint160(uint256(keccak256(abi.encode("mask", i)))));
-            game.setScore(who, craps.SYBIL_SCORE_FLOOR());
             flip.setNextBoonMask(uint8(masks[i]));
             vm.prank(who);
             uint256 betId = craps.enterBattle(slot, _seven(), 1);
@@ -140,16 +129,25 @@ contract CrapsBoonPayoutTest is CrapsPins {
     }
 
     // ---------------------------------------------------------------------
-    // 5. The seam: `_resolve` joining the mask to the payment
+    // The join: `_resolve` adding the mask's bonus to the payment
     // ---------------------------------------------------------------------
 
-    /// @dev The formula and the plumbing are graded above; this grades the JOIN. The same run is
-    ///      previewed with and without a boon — the only way to do that is to rewrite the stored
-    ///      word, because seats are seeded individually and two slips would be two different runs.
-    ///      Sweeps seeds until it has both a paying run and a busted one, so the pair covers the
-    ///      credit case and the "a bust stays a bust" case on real settlements. The sweep is WIDE
-    ///      because the escalator doubles every few shooters: busts are the common outcome and
-    ///      a paying run at this depth takes a search.
+    /// @dev Settle `slot` and read what settlement reported for `betId`, then put the field back
+    ///      so the same run can be settled again.
+    function _settleAndRewind(uint64 slot, uint256 betId) internal returns (uint256 won, uint256 paid) {
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        craps.settleSlot(slot);
+        (won, paid) = settledRunOf(vm.getRecordedLogs(), betId);
+        vm.revertToStateAndDelete(snap);
+    }
+
+    /// @dev The same run is settled with and without a boon — the only way to do that is to
+    ///      rewrite the stored word, because seats are seeded individually and two slips would be
+    ///      two different runs. Sweeps seeds until it has both a paying run and a busted one, so
+    ///      the pair covers the credit case and the "a bust stays a bust" case on real
+    ///      settlements. The sweep is WIDE because the escalator doubles every few shooters: busts
+    ///      are the common outcome and a paying run at this depth takes a search.
     function test_theBoonLiftsPaidByExactlyItsBonusAndNeverTouchesWon() public {
         uint256 shift = craps.BET_BOON_SHIFT();
         bool sawPaying;
@@ -162,10 +160,10 @@ contract CrapsBoonPayoutTest is CrapsPins {
             uint256 betId = craps.enterBattle(slot, _seven(), 1);
             _closeOn(craps, slot, uint48(i & 1), uint256(keccak256(abi.encode("seam", i))));
 
-            (uint256 wonPlain, uint256 paidPlain) = craps.previewSettlement(betId);
+            (uint256 wonPlain, uint256 paidPlain) = _settleAndRewind(slot, betId);
             uint256 word = craps.betWordOf(betId);
             craps.setBetWord(betId, word | (MASK_15 << shift));
-            (uint256 wonBooned, uint256 paidBooned) = craps.previewSettlement(betId);
+            (uint256 wonBooned, uint256 paidBooned) = _settleAndRewind(slot, betId);
 
             assertEq(wonBooned, wonPlain, "the boon moved the run's own result");
             assertEq(
@@ -185,25 +183,6 @@ contract CrapsBoonPayoutTest is CrapsPins {
         }
         assertTrue(sawPaying, "the sweep never found a paying run");
         assertTrue(sawBust, "the sweep never found a busted run");
-    }
-
-    /// @dev An unreachable mask reaching storage another way must pay nothing rather than mean
-    ///      something — the whole reason the field is one-hot instead of a two-bit index.
-    function test_anInvalidStoredMaskPaysNothingAtSettlement() public {
-        uint256 shift = craps.BET_BOON_SHIFT();
-        uint64 slot = _openBattle(craps, PLAYED, 4, uint16(craps.MIN_BATTLE_GOAL_MULT()), 0);
-        vm.prank(alice);
-        uint256 betId = craps.enterBattle(slot, _seven(), 1);
-        _closeOn(craps, slot, 0, uint256(keccak256("invalid-mask")));
-
-        (, uint256 paidPlain) = craps.previewSettlement(betId);
-        uint256 word = craps.betWordOf(betId);
-        uint256[4] memory bad = [uint256(3), 5, 6, 7];
-        for (uint256 i; i < 4; ++i) {
-            craps.setBetWord(betId, word | (bad[i] << shift));
-            (, uint256 paidBad) = craps.previewSettlement(betId);
-            assertEq(paidBad, paidPlain, "an invalid mask paid at settlement");
-        }
     }
 
     // ---------------------------------------------------------------------
@@ -234,12 +213,12 @@ contract CrapsBoonPayoutTest is CrapsPins {
             craps.enterBattle(slot, _seven(), h); // contest the lane, so neither seat rides
             _closeOn(craps, slot, uint48(i & 1), uint256(keccak256(abi.encode("high", i))));
 
-            (, uint256 paidPlain) = craps.previewSettlement(betId);
+            (, uint256 paidPlain) = _settleAndRewind(slot, betId);
             if (paidPlain == 0) { vm.revertToStateAndDelete(trialSnapshot); continue; }
 
             uint256 word = craps.betWordOf(betId);
             craps.setBetWord(betId, word | (MASK_15 << shift));
-            (, uint256 paidBooned) = craps.previewSettlement(betId);
+            (, uint256 paidBooned) = _settleAndRewind(slot, betId);
 
             assertEq(
                 paidBooned - paidPlain,
@@ -275,7 +254,6 @@ contract CrapsBoonPayoutTest is CrapsPins {
             uint256 high = craps.enterBattle(slot, _seven(), h);
             // A second high seat, so neither rides and the quote is the scaled payment alone.
             address third = address(uint160(uint256(keccak256(abi.encode("third", i)))));
-            game.setScore(third, craps.SYBIL_SCORE_FLOOR());
             vm.prank(third);
             craps.enterBattle(slot, _seven(), h);
 
@@ -285,27 +263,16 @@ contract CrapsBoonPayoutTest is CrapsPins {
             (, uint256 quotedHigh) = craps.previewSettlement(high);
 
             vm.recordLogs();
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
             Vm.Log[] memory logs = vm.getRecordedLogs();
 
-            assertEq(_settledPaidOf(logs, ordinary), quotedOrdinary, "the quote missed an ordinary settlement");
-            assertEq(_settledPaidOf(logs, high), quotedHigh, "the quote missed a high settlement");
+            assertEq(settledPaidOf(logs, ordinary), quotedOrdinary, "the quote missed an ordinary settlement");
+            assertEq(settledPaidOf(logs, high), quotedHigh, "the quote missed a high settlement");
             if (quotedOrdinary != 0) sawPlainPay = true;
             if (quotedHigh != 0) sawHighPay = true;
         }
         assertTrue(sawPlainPay, "no ordinary run paid");
         assertTrue(sawHighPay, "no high run paid");
-    }
-
-    function _settledPaidOf(Vm.Log[] memory logs, uint256 betId) internal pure returns (uint256) {
-        bytes32 sig = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics.length == 3 && logs[i].topics[0] == sig && uint256(logs[i].topics[1]) == betId) {
-                (, uint256 paid) = abi.decode(logs[i].data, (uint256, uint256));
-                return paid;
-            }
-        }
-        revert("that bet never settled");
     }
 
     // ---------------------------------------------------------------------
@@ -358,16 +325,8 @@ contract CrapsBoonPayoutTest is CrapsPins {
         uint48 index = craps.armWindow(slot);
         _setWord(index, uint256(keccak256(abi.encode("settle", period, salt))));
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 sig = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics.length == 3 && logs[i].topics[0] == sig && uint256(logs[i].topics[1]) == betId) {
-                (, uint256 paid) = abi.decode(logs[i].data, (uint256, uint256));
-                return paid;
-            }
-        }
-        revert("the day ticket did not settle in that window");
+        craps.settleSlot(slot);
+        return settledPaidOf(vm.getRecordedLogs(), betId);
     }
 
     /// @dev THE BOON RIDES EVERY WINDOW THE TICKET PLAYS. A whole-day ticket is one stored slip

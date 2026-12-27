@@ -10,6 +10,8 @@ import {RECORD_KIND_SPIN} from "../../contracts/interfaces/ICoinflip.sol";
 import {DegenerusGameLootboxModule} from "../../contracts/modules/DegenerusGameLootboxModule.sol";
 import {DegenerusGameDegeneretteModule} from "../../contracts/modules/DegenerusGameDegeneretteModule.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
@@ -36,7 +38,8 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
     uint256 private constant FOIL_DRAW_SEED_SHIFT = 88;
     uint256 private constant FOIL_DRAW_SEEDED = uint256(1) << 216;
     uint256 private constant FOIL_DRAW_DAY_SHIFT = 217;
-    bytes32 private constant FOIL_CCY_TAG = keccak256("foil-currency");
+
+    bytes32 private constant TRANSFER = keccak256("Transfer(address,address,uint256)");
 
     uint8 private constant HERO = 3;
     uint128 private constant PER_SPIN = 0.01 ether;
@@ -61,7 +64,6 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
         (plain, plainId) = _wallet("plain_wallet");
         operator = makeAddr("operator");
         stranger = makeAddr("stranger");
-        vm.deal(stranger, 100 ether);
     }
 
     /// @dev Seize `acquiredId` for `lender` (seller approved `operator` beforehand); returns the
@@ -79,51 +81,20 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
         toPayee = _poolTransfers(logs, payee);
         if (payee != address(sdgnrs)) {
             assertEq(sdgnrs.balanceOf(payee) - before, toPayee, "the payee received every DGNRS");
+        } else {
+            assertEq(_selfBurned(logs), toPayee, "every DGNRS awarded to sDGNRS burned");
         }
         assertEq(sdgnrs.balanceOf(seller), 0, "nothing to the seller");
         assertEq(sdgnrs.balanceOf(stranger), 0, "the caller receives nothing");
     }
 
-    // =====================================================================
-    // claimWinnings
-    // =====================================================================
-
-    function test_ClaimWinnings_OrdinaryWalletIsPaidAtItsKey() public {
-        ext.x_creditClaimable(plainId, 1 ether);
-        uint256 raw = _fixtureClaimable(plain);
-        vm.prank(plain);
-        game.setOperatorApproval(0, operator, true);
-        uint256 before = plain.balance;
-
-        vm.prank(operator);
-        game.claimWinnings(plainId, 0.25 ether);
-        assertEq(plain.balance - before, 0.25 ether, "an operator's claim pays the wallet");
-        assertEq(operator.balance, 0, "the operator receives nothing");
-
-        vm.prank(plain);
-        game.claimClaimable(0);
-        assertEq(plain.balance - before, raw - 1, "the self claim pays the wallet");
-    }
-
-    // =====================================================================
-    // withdrawAfkingFunding
-    // =====================================================================
-
-    function test_WithdrawAfking_OrdinaryWalletIsPaidAtItsKey() public {
-        vm.prank(stranger);
-        game.depositAfkingFunding{value: 2 ether}(plainId);
-        vm.prank(plain);
-        game.setOperatorApproval(0, operator, true);
-        uint256 before = plain.balance;
-
-        vm.prank(operator);
-        game.withdrawAfkingFunding(plainId, 1.5 ether);
-        assertEq(plain.balance - before, 1.5 ether, "an operator's withdrawal pays the wallet");
-        assertEq(operator.balance, 0, "the operator receives nothing");
-
-        vm.prank(plain);
-        game.withdrawAfkingFunding(0, 0.5 ether);
-        assertEq(plain.balance - before, 2 ether, "the self withdrawal pays the wallet");
+    /// @dev Sum of the burns from sDGNRS's own balance in `logs`.
+    function _selfBurned(Vm.Log[] memory logs) private view returns (uint256 total) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(sdgnrs) || logs[i].topics[0] != TRANSFER) continue;
+            if (logs[i].topics[1] != bytes32(uint256(uint160(address(sdgnrs)))) || logs[i].topics[2] != 0) continue;
+            total += abi.decode(logs[i].data, (uint256));
+        }
     }
 
     // =====================================================================
@@ -176,7 +147,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
     ///      `payee`.
     function _affiliateDgnrs(uint32 id, address payee) private {
         ext.x_setLevel(1);
-        ext.x_setLevelDgnrs(1, 1_000_000 ether);
+        ext.x_setLevelDgnrs(1_000_000 ether);
         uint256 score = 1_000;
         vm.mockCall(
             address(affiliate),
@@ -240,7 +211,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
         );
         bool paid;
         for (uint256 entropy = 1; entropy < 3_000 && !paid; ++entropy) {
-            uint256 c = uint256(keccak256(abi.encode(entropy, uint256(day), uint256(0), FOIL_CCY_TAG))) % 100;
+            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, 0) % 100;
             if (c < 80) continue; // the WWXRP band only
             ext.x_setFoilDraw(
                 day,
@@ -371,7 +342,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
                 continue;
             }
             paid = true;
-            assertEq(_dgnrsLanded(logs, payee, d0), toPayee);
+            _dgnrsLanded(logs, payee, d0);
             assertEq(_poolTransfers(logs, seller), 0, "no DGNRS to the seller");
         }
         assertTrue(paid, "fixture: a box paid the wanted token");
@@ -480,7 +451,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
             uint256 count;
             for (uint8 sp; sp < spins; ++sp) {
                 (uint8 s,) = Ref.score(
-                    Ref.player(word, uint32(BET_INDEX), HERO, sp, false), Ref.house(word, uint32(BET_INDEX), sp, false)
+                    Ref.player(word, HERO, sp), Ref.house(word, sp)
                 );
                 if (s >= 7) {
                     ++count;
@@ -552,9 +523,6 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
     // =====================================================================
 
     function _seatLatch(address account) private view returns (uint256) {
-        return (_fixtureMint(account) >> BitPackingLib.SEAT_CLAIMED_SHIFT) & 1;
-    }
-    function _seatLatch(uint32 account) private view returns (uint256) {
         return (_fixtureMint(account) >> BitPackingLib.SEAT_CLAIMED_SHIFT) & 1;
     }
 

@@ -134,13 +134,9 @@ contract AnyInputProbe is DegenerusGameStorage {
         return _foilBoughtThisLevel(id, _activeTicketLevel());
     }
 
-    /// @notice Report view: the pack record, its gold count and whether its gold window is open.
-    function foilStatus(uint32 id, uint24 lvl) external view returns (uint256 record, uint256 golds, bool open) {
+    /// @notice Report view: the pack record and whether its gold window is open.
+    function foilStatus(uint32 id, uint24 lvl) external view returns (uint256 record, bool open) {
         record = _foilRecordWord(id, lvl);
-        uint32[4] memory lines = _foilStoredLines(id, lvl);
-        for (uint256 i; i < 4; ++i) {
-            for (uint256 q; q < 4; ++q) if (((uint8(lines[i] >> (8 * q)) >> 3) & 7) == 7) ++golds;
-        }
         open = _foilGoldClaimOpen(uint24(record >> _FOIL_GENERATED_DAY_SHIFT));
     }
 

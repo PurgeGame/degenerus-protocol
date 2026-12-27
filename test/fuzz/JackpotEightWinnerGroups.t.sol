@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -10,6 +9,7 @@ import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJ
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {JackpotReference} from "../helpers/JackpotReference.sol";
 
 contract EightWinnerHarness is DegenerusGameJackpotModule, BucketSeed {
     // kind: 0 early bird, 1 main daily. Both draw off the day's main board.
@@ -35,7 +35,7 @@ contract EightWinnerHarness is DegenerusGameJackpotModule, BucketSeed {
     }
 }
 
-contract JackpotEightWinnerGroupsTest is Test {
+contract JackpotEightWinnerGroupsTest is Test, JackpotReference {
     function setUp() public {
         vm.setNonce(address(this), 1024);
         vm.etch(ContractAddresses.GAME_TICKET_MODULE, address(new DegenerusGamePassModule()).code);
@@ -107,21 +107,6 @@ contract JackpotEightWinnerGroupsTest is Test {
         for (uint256 q; q < 4; ++q) {
             if (cap >= 8) assertEq(counts[q] % 8, 0, "every funded bucket gets whole words");
         }
-    }
-
-    /// @dev Independent doubling reference: 1, doubled at 40, 160, 640, ... ETH, at most `max`.
-    function _mult(uint256 value, uint256 max) private pure returns (uint256 m) {
-        m = 1;
-        uint256 step = 40 ether;
-        while (m < max && value >= step) {
-            m *= 2;
-            step *= 4;
-        }
-    }
-
-    /// @dev Independent model of the ticket winner cap.
-    function _ticketCap(uint256 value) private pure returns (uint256) {
-        return 96 * _mult(value, 4);
     }
 
     function testFuzz_TicketGroupsAcrossBudgetsAndEmptyQuadrants(uint256 word, uint16 budget, uint8 mask, uint8 kind) public {

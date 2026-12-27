@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {CrapsPins} from "../craps/CrapsPins.sol";
 import {CrapsViews} from "../craps/CrapsViews.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
@@ -25,7 +24,6 @@ contract BoundedCrapsWorkerGasTest is CrapsPins, BoundedGasProbe {
         for (uint256 i; i < count; ++i) {
             address player = address(uint160(0xCA0000 + i));
             game.registerWallet_g9539(player, true);
-            game.setScore(player, table.SYBIL_SCORE_FLOOR());
             vm.prank(player); table.buyFutureCrapsDays(day, 1, false, uint32(0));
         }
         vm.warp((ContractAddresses.DEPLOY_DAY_BOUNDARY + uint256(day) - 1) * 1 days + 82_620);

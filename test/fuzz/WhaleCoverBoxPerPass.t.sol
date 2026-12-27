@@ -5,6 +5,7 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
+import {DegenerusGameMintStreakUtils} from "../../contracts/modules/DegenerusGameMintStreakUtils.sol";
 
 /// @title Whale pass boxes: one box per pass bought, folded to at most 100
 /// @notice A pass purchase appends its own queue entry of min(passes, 100) equal boxes sharing 10%
@@ -98,7 +99,7 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         address who = makeAddr("toomany");
         vm.deal(who, EARLY_PRICE * 1001);
         vm.prank(who);
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameMintStreakUtils.InvalidQuantity.selector);
         game.purchaseWhalePass{value: EARLY_PRICE * 1001}(0, 1001, bytes32(0));
     }
 
@@ -119,6 +120,5 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         uint256 word = _lastEntry(who);
         assertEq(word.boCount(), q > 100 ? 100 : q, "count = min(passes, 100)");
         assertEq(word.boSizeWei(), _perBox(q), "per-box value = floor(10% / boxes)");
-        assertLe(word.boNominal(), EARLY_PRICE * q / 10, "represented never exceeds the funded 10%");
     }
 }

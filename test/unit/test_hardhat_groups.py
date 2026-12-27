@@ -99,6 +99,7 @@ class HardhatGroupsDriverTest(unittest.TestCase):
         shutil.copyfile(RUNNER, self.root / "scripts/test-hardhat-groups.py")
         (self.root / "scripts/select-profile.js").write_text("// fake profile generation\n")
         (self.root / "scripts/lib").mkdir()
+        shutil.copyfile(RUNNER.parent / "lib/batch_runner.py", self.root / "scripts/lib/batch_runner.py")
         (self.root / "scripts/lib/selectProfile.js").write_text("exports.PROFILE_FILES = [];\n")
         self.pins = self.root / "contracts/ContractAddresses.sol"
         self.pins.write_bytes(b"original pins\r\n")
@@ -167,7 +168,7 @@ class HardhatGroupsDriverTest(unittest.TestCase):
                         self.assertEqual(group, child.pid)
                         kill.assert_called_once_with(child.pid, signal.SIGKILL)
                         group_running[0] = False
-                    with mock.patch.object(runner, "wait_for_process_group_exit", side_effect=wait_for_exit):
+                    with mock.patch.object(sys.modules["batch_runner"], "wait_for_process_group_exit", side_effect=wait_for_exit):
                         self.assertEqual(runner.run_child(["fake-wrapper"]), exit_code)
                 self.assertFalse(group_running[0], "returned before compiler exit was established")
 

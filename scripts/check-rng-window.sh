@@ -4,17 +4,18 @@
 # Enforces that every read/write of a VRF-word storage variable in the contract
 # tree is registered and classified in scripts/rng-window-manifest.tsv. The
 # manifest is the reviewed source-of-truth for "which sites touch a VRF word and
-# why each is safe for the [request -> unlock] freeze window" (the v45 north-star).
+# why each is safe for the [request -> unlock] freeze window".
 #
 # The gate FAILS when:
-#   RNGW-01  a live source access (identifier|function|file|mode) is NOT in the
+#   RNGW-01  a live source access (mode|identifier|function|file) is NOT in the
 #            manifest  — a new/moved VRF-word consumer that must be classified AND
 #            checked against RngWindowFreezeHandler's enumerated slot set.
 #   RNGW-02  a manifest row no longer matches any live source access — a stale
 #            entry to remove (the site was deleted or renamed).
-#   RNGW-03  a FROZEN_SET identifier the manifest declares is not referenced by the
-#            runtime freeze net (RngWindowFreezeHandler) — the static registry and
-#            the runtime enumeration have diverged.
+#   RNGW-03  a FROZEN_SET identifier the manifest declares is not read by the
+#            runtime freeze net's checks (RngWindowFreezeHandler) — the static
+#            registry and the runtime enumeration have diverged. Comments and
+#            snapshot-only reads do not count.
 #
 # The manifest classification is human judgement; this gate does not re-derive it.
 # It guarantees the registry stays in exact correspondence with source, so the
@@ -41,12 +42,48 @@ MANIFEST_FILE="${MANIFEST_FILE:-scripts/rng-window-manifest.tsv}"
 HANDLER_FILE="${HANDLER_FILE:-test/fuzz/handlers/RngWindowFreezeHandler.sol}"
 EXTRACT="scripts/lib/rng_window_extract.py"
 
-RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'; NC=$'\033[0m'
+RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; NC=$'\033[0m'
+source scripts/lib/registry_gate.sh
 
-# ---------------------------------------------------------------------------
+# Print each FROZEN_SET id (args 2..) that no code reachable from the handler's two
+# freeze checks reads. An id is read by its own name or its GameSlots constant
+# (rngDayTags -> GameSlots.RNG_DAY_TAGS), directly or through a local constant alias.
+unread_frozen_ids() {
+  python3 - "$@" <<'PY'
+import re, sys
+
+path, ids = sys.argv[1], sys.argv[2:]
+token = r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
+src = re.sub(token, lambda m: " " if m[0].startswith("/") else '""', open(path).read(), flags=re.S)
+
+bodies = {}
+for m in re.finditer(r"\bfunction\s+(\w+)[^{;]*\{", src):
+    end, depth = m.end(), 1
+    while depth and end < len(src):
+        depth += {"{": 1, "}": -1}.get(src[end], 0)
+        end += 1
+    bodies[m[1]] = src[m.end():end]
+
+todo = ["_checkFrozenAfterIsolatedAction", "_checkMidDayFrozenAfterIsolatedAction"]
+reached = {}
+while todo:
+    name = todo.pop()
+    if name in bodies and name not in reached:
+        reached[name] = bodies[name]
+        todo += re.findall(r"\b(\w+)\s*\(", bodies[name])
+code = "\n".join(reached.values())
+for alias, slot in re.findall(r"\bconstant\s+(\w+)\s*=\s*(GameSlots\.\w+)\s*;", src):
+    code = re.sub(rf"\b{alias}\b", slot, code)
+
+for i in ids:
+    slot = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", i).upper()
+    if not re.search(rf"\b{i}\b|\bGameSlots\.{slot}\b", code):
+        print(i)
+PY
+}
+
 # Core gate: compare the live access set to the manifest, run the cross-check.
 # Prints findings; returns 0 (pass) / 1 (fail). Reads the env vars above.
-# ---------------------------------------------------------------------------
 run_gate() {
   [[ -d "$CONTRACTS_DIR" ]] || { printf "ERROR: CONTRACTS_DIR does not exist: %s\n" "$CONTRACTS_DIR" >&2; return 2; }
   [[ -f "$MANIFEST_FILE" ]] || { printf "ERROR: MANIFEST_FILE does not exist: %s\n" "$MANIFEST_FILE" >&2; return 2; }
@@ -54,46 +91,26 @@ run_gate() {
   local live_keys manifest_keys
   live_keys="$(mktemp)"; manifest_keys="$(mktemp)"
 
-  # Live access set -> canonical key: identifier|function|file|mode
+  # Live access set -> canonical key: mode|identifier|function|file
   # Extractor columns: file(1) function(2) identifier(3) mode(4) lineno(5) code(6)
   CONTRACTS_DIR="$CONTRACTS_DIR" python3 "$EXTRACT" \
-    | awk -F'\t' '{print $3"|"$2"|"$1"|"$4}' | sort -u > "$live_keys"
+    | awk -F'\t' '{print $4"|"$3"|"$2"|"$1}' | sort -u > "$live_keys"
 
   # Manifest set -> same key. Skip comment (#) and blank lines and the column header.
   # Manifest columns: class(1) identifier(2) function(3) file(4) mode(5)
   awk -F'\t' '
     /^#/ {next} /^[[:space:]]*$/ {next}
     $1=="CLASS" {next}
-    {print $2"|"$3"|"$4"|"$5}
+    {print $5"|"$2"|"$3"|"$4}
   ' "$MANIFEST_FILE" | sort -u > "$manifest_keys"
 
   local fails=0
 
-  # RNGW-01: live access absent from manifest.
-  local unregistered
-  unregistered="$(comm -23 "$live_keys" "$manifest_keys" || true)"
-  if [[ -n "$unregistered" ]]; then
-    while IFS='|' read -r ident fn file mode; do
-      [[ -z "$ident" ]] && continue
-      printf "%bFAIL%b RNGW-01 unregistered VRF-word access: %s %s in %s (%s)\n" \
-        "$RED" "$NC" "$mode" "$ident" "$fn" "$file"
-      fails=$((fails+1))
-    done <<< "$unregistered"
-  fi
+  # RNGW-01: live access absent from manifest. RNGW-02: stale manifest row.
+  registry_drift "$live_keys" "$manifest_keys" \
+    "RNGW-01 unregistered VRF-word access" "RNGW-02 stale manifest row (no source match)"
 
-  # RNGW-02: manifest row with no matching live access (stale).
-  local stale
-  stale="$(comm -13 "$live_keys" "$manifest_keys" || true)"
-  if [[ -n "$stale" ]]; then
-    while IFS='|' read -r ident fn file mode; do
-      [[ -z "$ident" ]] && continue
-      printf "%bFAIL%b RNGW-02 stale manifest row (no source match): %s %s in %s (%s)\n" \
-        "$RED" "$NC" "$mode" "$ident" "$fn" "$file"
-      fails=$((fails+1))
-    done <<< "$stale"
-  fi
-
-  # RNGW-03: FROZEN_SET identifiers must be referenced by the runtime freeze net.
+  # RNGW-03: FROZEN_SET identifiers must be read by the runtime freeze net's checks.
   if [[ "${SKIP_HANDLER_XCHECK:-0}" != "1" ]]; then
     local frozen_line
     frozen_line="$(grep -E '^# FROZEN_SET:' "$MANIFEST_FILE" | head -1 | sed 's/^# FROZEN_SET:[[:space:]]*//')"
@@ -104,21 +121,22 @@ run_gate() {
       printf "%bFAIL%b RNGW-03 runtime freeze net not found: %s\n" "$RED" "$NC" "$HANDLER_FILE"
       fails=$((fails+1))
     else
-      local id
-      for id in $frozen_line; do
-        if ! grep -q "$id" "$HANDLER_FILE"; then
-          printf "%bFAIL%b RNGW-03 FROZEN_SET id '%s' not referenced by %s (runtime net does not enumerate it)\n" \
-            "$RED" "$NC" "$id" "$HANDLER_FILE"
-          fails=$((fails+1))
-        fi
+      local id unread
+      if ! unread="$(unread_frozen_ids "$HANDLER_FILE" $frozen_line)"; then
+        printf "%bFAIL%b RNGW-03 could not read %s\n" "$RED" "$NC" "$HANDLER_FILE"
+        fails=$((fails+1))
+      fi
+      for id in $unread; do
+        printf "%bFAIL%b RNGW-03 FROZEN_SET id '%s' not read by the freeze checks in %s (runtime net does not enumerate it)\n" \
+          "$RED" "$NC" "$id" "$HANDLER_FILE"
+        fails=$((fails+1))
       done
     fi
   fi
 
   # Class-count summary (diagnostic).
   if [[ "${QUIET:-0}" != "1" ]]; then
-    printf "manifest classes: "
-    awk -F'\t' '/^#/||/^[[:space:]]*$/{next} $1=="CLASS"{next} {c[$1]++} END{n=0; for(k in c){printf "%s%s=%d", (n++? ", ":""), k, c[k]}; print ""}' "$MANIFEST_FILE"
+    class_summary "$MANIFEST_FILE"
     printf "live accesses: %d   manifest rows: %d\n" "$(wc -l < "$live_keys")" "$(wc -l < "$manifest_keys")"
   fi
 
@@ -126,10 +144,8 @@ run_gate() {
   return $(( fails > 0 ? 1 : 0 ))
 }
 
-# ---------------------------------------------------------------------------
 # Self-test: build throwaway fixtures and prove the gate catches both drift
 # modes and the cross-check. No real files are touched.
-# ---------------------------------------------------------------------------
 self_test() {
   local pass=0 fail=0
   local tmp; tmp="$(mktemp -d)"
@@ -193,12 +209,32 @@ MAN
     printf "%bok%b T3: RNGW-02 fires on a stale manifest row\n" "$GREEN" "$NC"; pass=$((pass+1))
   fi
 
-  # (T4) FROZEN_SET id not referenced by a stub handler -> RNGW-03 must FAIL.
-  printf 'contract H { uint256 unrelated; }\n' > "$tmp/StubHandler.sol"
+  # (T4) a handler that only comments on and snapshots the id -> RNGW-03 must FAIL.
+  cat > "$tmp/StubHandler.sol" <<'SOL'
+contract H {
+    uint256 private constant WORD = GameSlots.RNG_WORD_BY_DAY; // rngWordByDay
+    function _snapshot() internal { load(WORD); }
+    function _checkFrozenAfterIsolatedAction() internal { /* rngWordByDay */ }
+}
+SOL
   if CONTRACTS_DIR="$tmp/src" MANIFEST_FILE="$tmp/manifest_full.tsv" HANDLER_FILE="$tmp/StubHandler.sol" QUIET=1 run_gate >/dev/null 2>&1; then
-    printf "%bSELF-TEST FAIL%b T4: gate PASSED though the handler omits a FROZEN_SET id (RNGW-03 not enforced)\n" "$RED" "$NC"; fail=$((fail+1))
+    printf "%bSELF-TEST FAIL%b T4: gate PASSED though no freeze check reads the FROZEN_SET id (RNGW-03 not enforced)\n" "$RED" "$NC"; fail=$((fail+1))
   else
-    printf "%bok%b T4: RNGW-03 fires when the runtime net omits a FROZEN_SET id\n" "$GREEN" "$NC"; pass=$((pass+1))
+    printf "%bok%b T4: RNGW-03 fires when no freeze check reads a FROZEN_SET id\n" "$GREEN" "$NC"; pass=$((pass+1))
+  fi
+
+  # (T5) a check that reads the id through a constant alias and a helper -> gate must PASS.
+  cat > "$tmp/ReadingHandler.sol" <<'SOL'
+contract H {
+    uint256 private constant WORD = GameSlots.RNG_WORD_BY_DAY;
+    function _changed() private view returns (bool) { return load(WORD) != snap; }
+    function _checkFrozenAfterIsolatedAction() internal { flag(_changed()); }
+}
+SOL
+  if CONTRACTS_DIR="$tmp/src" MANIFEST_FILE="$tmp/manifest_full.tsv" HANDLER_FILE="$tmp/ReadingHandler.sol" QUIET=1 run_gate >/dev/null 2>&1; then
+    printf "%bok%b T5: RNGW-03 passes when a freeze check reads the id through a helper\n" "$GREEN" "$NC"; pass=$((pass+1))
+  else
+    printf "%bSELF-TEST FAIL%b T5: gate FAILED on a handler whose check reads the id (false positive)\n" "$RED" "$NC"; fail=$((fail+1))
   fi
 
   echo

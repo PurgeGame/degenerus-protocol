@@ -1,56 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {Test} from "forge-std/Test.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
-
-contract OwedEightPurchaseSeeder is DegenerusGame, WalletSeed {
-    function seedClaim(address player) external { _seedHalfPasses(player, 4); }
-}
-
-contract OwedEightPurchaseBaselineTest is DeployProtocol {
-    address private constant BUYER = address(0xABC125);
-
-    function setUp() public {
-        _deployProtocol();
-        vm.deal(BUYER, 100 ether);
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(OwedEightPurchaseSeeder).runtimeCode);
-        OwedEightPurchaseSeeder(payable(address(game))).seedClaim(BUYER);
-        vm.etch(address(game), code);
-    }
-
-    function test_ColdWhaleClaim100Levels() public {
-        uint32 id = game.walletIdOf_g3120(BUYER);
-        vm.cool(address(game));
-        uint256 beforeGas = gasleft();
-        game.claimWhalePass(id);
-        emit log_named_uint("OWED8_WHALE_CLAIM_100", beforeGas - gasleft());
-        for (uint24 lvl = 1; lvl <= 100; ++lvl) assertEq(game.entriesOwedView(lvl, BUYER), 4);
-    }
-
-    function test_ColdDeityBuy100Levels() public {
-        vm.cool(address(game));
-        vm.prank(BUYER);
-        uint256 beforeGas = gasleft();
-        game.purchaseDeityPass{value: 24 ether}(0, 4, bytes32(0));
-        emit log_named_uint("OWED8_DEITY_BUY_100", beforeGas - gasleft());
-        for (uint24 lvl = 1; lvl <= 100; ++lvl) assertEq(game.entriesOwedView(lvl, BUYER), 4);
-    }
-
-    function test_ColdLazyBundle10Levels() public {
-        vm.cool(address(game));
-        vm.prank(BUYER);
-        uint256 beforeGas = gasleft();
-        game.purchaseLazyPass{value: 0.24 ether}(0, bytes32(0));
-        emit log_named_uint("OWED8_LAZY_BUNDLE_10", beforeGas - gasleft());
-        for (uint24 lvl = 2; lvl <= 10; ++lvl) assertEq(game.entriesOwedView(lvl, BUYER), 4);
-    }
-}
 
 contract OwedEightDrainHarness is DegenerusGameTicketModule, WalletSeed {
     function credit(address player, uint24 lvl, uint32 entries) external {

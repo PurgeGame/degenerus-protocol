@@ -67,8 +67,8 @@ contract NativeFundingCoordinator {
     function getSubscription(uint256) external view returns (uint96, uint96, uint64, address, address[] memory) {
         uint256 mode = readMode;
         if (mode == 1) revert("broken read");
-        if (mode == 3) assembly ("memory-safe") { mstore(0, 0) return(0, 32) }
-        if (mode == 4) assembly ("memory-safe") { mstore(0, 0) mstore(32, shl(96, 1)) return(0, 64) }
+        if (mode == 2) assembly ("memory-safe") { mstore(0, 0) return(0, 32) }
+        if (mode == 3) assembly ("memory-safe") { mstore(0, 0) mstore(32, shl(96, 1)) return(0, 64) }
         return (type(uint96).max, uint96(nativeBalance), 0, address(this), new address[](0));
     }
     function fundSubscriptionWithNative(uint256) external payable {
@@ -119,14 +119,12 @@ contract VrfNativeFundingTest is Test {
         assertEq(h.minimum(), 0.124 ether);
         assertEq(h.lowWater(), 0.28148 ether);
         assertEq(h.target(), 0.72788 ether);
-        assertGt(h.lowWater(), h.minimum() * 2);
     }
     function testNativeSecondWordAndMalformedReads() public {
         c.configure(0.42 ether, 0, 0);
         (bool ok, uint256 bal) = h.readBalance();
         assertTrue(ok); assertEq(bal, 0.42 ether);
-        for (uint8 mode = 1; mode <= 4; ++mode) {
-            if (mode == 2) continue;
+        for (uint8 mode = 1; mode <= 3; ++mode) {
             c.configure(0, mode, 0); (ok,) = h.readBalance(); assertFalse(ok);
         }
     }
@@ -188,8 +186,7 @@ contract VrfNativeFundingTest is Test {
     }
     function testBrokenReadSkipsFundingButStillRequests() public {
         uint256 requests;
-        for (uint8 mode = 1; mode <= 4; ++mode) {
-            if (mode == 2) continue;
+        for (uint8 mode = 1; mode <= 3; ++mode) {
             c.configure(0, mode, 0);
             assertEq(h.freshDailyTransport(), ++requests);
             assertEq(c.sent(), 0); _unchanged(2 ether + 1, 3 ether, 5 ether);

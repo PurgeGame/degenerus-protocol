@@ -6,10 +6,8 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {AFKingSubscriptionToken} from "../../contracts/AFKingSubscriptionToken.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
 /// @title RedemptionAccounts -- sDGNRS redemption claims by account ID, and the protocol self pulls
@@ -18,7 +16,7 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 ///         approved operator), else `Unauthorized`; an unallocated ID reverts Game `E`. The claim
 ///         is deleted under the account's ID and paid to its payee (terminal ETH push, open-batch
 ///         unwind) or credited to its ID (live parked claim). An account that never burned holds no
-///         claim (`NoClaim`). sDGNRS and GNRUS pull their own Game claimable with `claimWinnings(0)`.
+///         claim (`NoClaim`). sDGNRS and GNRUS pull their own Game claimable with `claimClaimable(0)`.
 contract RedemptionAccountsTest is RedemptionFixture {
 
     address internal operator = address(0x0FE7A70);
@@ -32,26 +30,13 @@ contract RedemptionAccountsTest is RedemptionFixture {
         game.setOperatorApproval(0, operator, true);
     }
 
-    function _walletCount() internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS))));
-    }
-
-    /// @dev Strip sDGNRS's ETH and stETH custody so a live claim's legs refuse; returns what to restore.
-    function _stripCustody() internal returns (uint256 eth, uint256 st) {
-        eth = address(sdgnrs).balance;
-        st = mockStETH.balanceOf(address(sdgnrs));
+    /// @dev Strip sDGNRS's ETH and stETH custody so a live claim's legs refuse.
+    function _stripCustody() internal {
+        uint256 st = mockStETH.balanceOf(address(sdgnrs));
         vm.deal(address(sdgnrs), 0);
         if (st != 0) {
             vm.prank(address(sdgnrs));
             mockStETH.transfer(address(0xDEAD), st);
-        }
-    }
-
-    function _restoreCustody(uint256 eth, uint256 st) internal {
-        vm.deal(address(sdgnrs), eth);
-        if (st != 0) {
-            vm.prank(address(0xDEAD));
-            mockStETH.transfer(address(sdgnrs), st);
         }
     }
 
@@ -67,7 +52,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
     function test_TerminalClaim_ByOperator_PaysAccountPayee() public {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         uint32 id = _resolveLive(100);
-        uint256 expected = _claimBase(alice, id);
+        uint256 expected = _batchBase(alice, id);
         _terminalize();
         uint256 before = _received(alice);
         uint256 opBefore = _received(operator);
@@ -91,7 +76,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
     /// @notice P's claim on the batch still open at game over unwinds A's tokens at the game-over
     ///         value and pays A.
     function test_OpenBatchUnwind_ByOperator_PaysAccountPayee() public {
-        uint32 open = _openBatchId();
+        uint32 open = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _latchGameOver();
         uint256 tokens = _claimTokens(alice, open);
@@ -122,7 +107,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
         game.setOperatorApproval(otherId, operator, true);
         _burn(alice, sdgnrs.totalSupply() / 1000);
         uint32 closed = _resolveLive(100);
-        uint32 open = _openBatchId();
+        uint32 open = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 2000);
         _terminalize();
         assertTrue(open != closed);
@@ -135,7 +120,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
         sdgnrs.claimRedemption(aliceId, open);
         vm.expectRevert(abi.encodeWithSignature("E()"));
         vm.prank(stranger);
-        sdgnrs.claimRedemption(_walletCount(), closed);
+        sdgnrs.claimRedemption(_nextWalletId(), closed);
         vm.expectRevert(sDGNRS.NoClaim.selector);
         vm.prank(other);
         sdgnrs.claimRedemption(otherId, closed);
@@ -154,7 +139,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
     ///         check; the self claim (`id == 0`) makes no resolveAccount call.
     function test_ClaimRedemption_ErrorPrecedence_SelfNoResolve() public {
         _burn(alice, sdgnrs.totalSupply() / 1000);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _closeAsGame();
         vm.expectRevert(sDGNRS.NotResolved.selector);
         vm.prank(stranger);
@@ -164,7 +149,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
         vm.mockCall(address(game), abi.encodeWithSignature("rngConsumerStage_g379()"), abi.encode(uint8(1)));
         vm.prank(address(game));
         sdgnrs.runRedemptionWork(settlementWord, 200_000);
-        assertEq(_rollOf(id), 100);
+        assertEq(_batchRoll(id), 100);
         vm.expectRevert(sDGNRS.NotGameOver.selector);
         vm.prank(stranger);
         sdgnrs.claimRedemption(aliceId, id);
@@ -188,7 +173,7 @@ contract RedemptionAccountsTest is RedemptionFixture {
     function test_RevertedLiveSettlementLeavesClaimForOperatorAfterGameOver() public {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         uint32 batchId = _resolveLive(100);
-        uint256 expected = _claimBase(alice, batchId);
+        uint256 expected = _batchBase(alice, batchId);
         vm.mockCallRevert(address(game), abi.encodeWithSelector(game.resolveRedemptionLootbox.selector), hex"12345678");
         _assertWorkRevertsUnchanged(batchId, 9_000_000);
         _terminalize();
@@ -205,9 +190,9 @@ contract RedemptionAccountsTest is RedemptionFixture {
     }
 
     /// @notice At game over, an unwind that sDGNRS's custody cannot cover pulls sDGNRS's own Game
-    ///         claimable with `claimWinnings(0)`, then pays the account's payee.
-    function test_GameOverUnwind_PullsSdgnrsClaimableWithClaimWinningsZero() public {
-        uint32 open = _openBatchId();
+    ///         claimable with `claimClaimable(0)`, then pays the account's payee.
+    function test_GameOverUnwind_PullsSdgnrsClaimableWithClaimClaimableZero() public {
+        uint32 open = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _stripCustody();
         uint256 credit = 50 ether;
@@ -225,8 +210,8 @@ contract RedemptionAccountsTest is RedemptionFixture {
     }
 
     /// @notice A GNRUS burn its on-hand balance cannot cover pulls GNRUS's own Game claimable with
-    ///         `claimWinnings(0)`.
-    function test_GnrusBurn_PullsClaimableWithClaimWinningsZero() public {
+    ///         `claimClaimable(0)`.
+    function test_GnrusBurn_PullsClaimableWithClaimClaimableZero() public {
         assertEq(game.walletIdOf_g3120(address(gnrus)), 3, "GNRUS holds reserved ID 3");
         vm.deal(address(gnrus), 0);
         uint256 credit = 10 ether;

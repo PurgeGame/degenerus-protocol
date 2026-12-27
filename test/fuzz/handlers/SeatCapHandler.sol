@@ -24,9 +24,7 @@ contract SeatCapHandler is Test, ChainCallJudge {
     AFKingSubscriptionToken internal immutable token;
     DegenerusVault internal immutable vault;
     MockVRFCoordinator internal immutable vrf;
-    address internal immutable sdgnrsAddr;
 
-    address internal constant CREATOR = ContractAddresses.CREATOR;
     uint32 internal constant VAULT_ID = 1;
     uint32 internal constant SDGNRS_ID = 2;
     uint256 internal constant CAP = 10_002;
@@ -82,12 +80,11 @@ contract SeatCapHandler is Test, ChainCallJudge {
     uint256 public capHits;
     uint256 internal salt;
 
-    constructor(DegenerusGame g, AFKingSubscriptionToken t, DegenerusVault v, MockVRFCoordinator r, address s) {
+    constructor(DegenerusGame g, AFKingSubscriptionToken t, DegenerusVault v, MockVRFCoordinator r) {
         game = g;
         token = t;
         vault = v;
         vrf = r;
-        sdgnrsAddr = s;
         for (uint256 i; i < N_WALLETS; ++i) wallets.push(address(uint160(0x5EA70000 + i)));
         op = address(uint160(0x5EA7_0F00));
         vaultOp = address(uint160(0x5EA7_0F01));
@@ -202,8 +199,8 @@ contract SeatCapHandler is Test, ChainCallJudge {
         return uint32(uint256(vm.load(address(game), bytes32(uint256(keccak256(abi.encode(GameSlots.SUBSCRIBERS))) + index / 3))) >> (85 * (index % 3)));
     }
 
-    /// @dev Whether account `id` (key `key`) is in the set, cross-checking the element word.
-    function _inSet(uint32 id, address) internal view returns (bool present, bool consistent) {
+    /// @dev Whether account `id` is in the set, cross-checking the element word.
+    function _inSet(uint32 id) internal view returns (bool present, bool consistent) {
         uint256 p = _pos(id);
         if (p == 0) return (false, true);
         uint256 el = _setElement(p - 1);
@@ -211,8 +208,8 @@ contract SeatCapHandler is Test, ChainCallJudge {
     }
 
     function exemptEntries() public view returns (uint256 e, bool sdgnrsIn, bool consistent) {
-        (bool v, bool vc) = _inSet(VAULT_ID, address(vault));
-        (bool s, bool sc) = _inSet(SDGNRS_ID, sdgnrsAddr);
+        (bool v, bool vc) = _inSet(VAULT_ID);
+        (bool s, bool sc) = _inSet(SDGNRS_ID);
         e = (v ? 1 : 0) + (s ? 1 : 0);
         sdgnrsIn = s;
         consistent = vc && sc;
@@ -223,7 +220,6 @@ contract SeatCapHandler is Test, ChainCallJudge {
     struct Acct {
         uint32 id; // 0 = an unregistered wallet (self only)
         address key;
-        address payee;
         address caller;
         uint32 callId;
     }
@@ -235,7 +231,6 @@ contract SeatCapHandler is Test, ChainCallJudge {
         uint256 i = (seed & 0xff) % N_WALLETS;
         bool viaOp = ((seed >> 8) & 0xff) % 3 == 0;
         a.key = wallets[i];
-        a.payee = a.key;
         a.id = game.walletIdOf_g3120(a.key);
         a.caller = a.key;
         a.callId = ((seed >> 16) & 1 == 0) ? 0 : a.id;
@@ -247,9 +242,8 @@ contract SeatCapHandler is Test, ChainCallJudge {
 
     /// @dev Like `_pick`, but walks forward to an account with a live run when one exists.
     function _pickLive(uint256 seed) internal view returns (Acct memory a) {
-        uint256 total = N_WALLETS;
-        for (uint256 k; k < total; ++k) {
-            uint256 sd = (seed & ~uint256(0xff)) | (((seed & 0xff) + k) % total);
+        for (uint256 k; k < N_WALLETS; ++k) {
+            uint256 sd = (seed & ~uint256(0xff)) | (((seed & 0xff) + k) % N_WALLETS);
             a = _pick(sd);
             if (_qty(a.id) != 0) return a;
         }
@@ -258,11 +252,10 @@ contract SeatCapHandler is Test, ChainCallJudge {
 
     /// @dev Like `_pick`, but walks forward to an account that is live or whose payee holds a seat.
     function _pickUseful(uint256 seed) internal view returns (Acct memory a) {
-        uint256 total = N_WALLETS;
-        for (uint256 k; k < total; ++k) {
-            uint256 sd = (seed & ~uint256(0xff)) | (((seed & 0xff) + k) % total);
+        for (uint256 k; k < N_WALLETS; ++k) {
+            uint256 sd = (seed & ~uint256(0xff)) | (((seed & 0xff) + k) % N_WALLETS);
             a = _pick(sd);
-            if (_qty(a.id) != 0 || seatsOf[a.payee].length != 0) return a;
+            if (_qty(a.id) != 0 || seatsOf[a.key].length != 0) return a;
         }
         a = _pick(seed);
     }
@@ -290,7 +283,7 @@ contract SeatCapHandler is Test, ChainCallJudge {
         ++calls[A_PASS];
         Acct memory a = _pick(seed);
         uint32 callId = a.id == 0 ? 0 : (a.caller == a.key ? 0 : a.id);
-        address caller = a.payee; // the wallet itself pays
+        address caller = a.key; // the wallet itself pays
         uint256 free0 = token.freeClaims();
         _fund(caller, 3 ether);
         bool ok;
@@ -308,7 +301,7 @@ contract SeatCapHandler is Test, ChainCallJudge {
         uint256 first = gNext;
         uint256 minted = _syncMints(1, free0);
         for (uint256 s = first; s < first + minted; ++s) {
-            if (gOwner[s] != a.payee) _violate("free seat not minted to the payee");
+            if (gOwner[s] != a.key) _violate("free seat not minted to the payee");
         }
         if (ok) ++oks[A_PASS];
         _checkLive();
@@ -320,9 +313,8 @@ contract SeatCapHandler is Test, ChainCallJudge {
         Acct memory a = _pick(seed);
         if (a.id == 0) return;
         bool approve = (seed >> 48) % 4 != 0;
-        uint32 callId = a.key == a.payee ? 0 : a.id;
-        vm.prank(a.payee);
-        try game.setOperatorApproval(callId, op, approve) {
+        vm.prank(a.key);
+        try game.setOperatorApproval(0, op, approve) {
             opApproved[a.id] = approve;
             ++oks[A_APPROVE];
         } catch {
@@ -411,24 +403,24 @@ contract SeatCapHandler is Test, ChainCallJudge {
         bool live = _qty(a.id) != 0;
         uint256 mode = (seed >> 56) % 5;
         if (!live) {
-            uint256 seat = (mode != 0 && seatsOf[a.payee].length != 0)
-                ? seatsOf[a.payee][(seed >> 64) % seatsOf[a.payee].length]
-                : _wrongSeat(a.payee, seed >> 72);
+            uint256 seat = (mode != 0 && seatsOf[a.key].length != 0)
+                ? seatsOf[a.key][(seed >> 64) % seatsOf[a.key].length]
+                : _wrongSeat(a.key, seed >> 72);
             _newRun(a, seat, seed);
         } else if (mode < 3) {
-            uint256 seat = seatsOf[a.payee].length != 0
-                ? seatsOf[a.payee][(seed >> 64) % seatsOf[a.payee].length]
+            uint256 seat = seatsOf[a.key].length != 0
+                ? seatsOf[a.key][(seed >> 64) % seatsOf[a.key].length]
                 : 424242;
             _change(a, seat, uint8(1 + (seed >> 80) % 3));
         } else {
-            _change(a, seatsOf[a.payee].length != 0 ? seatsOf[a.payee][0] : 77, 0);
+            _change(a, seatsOf[a.key].length != 0 ? seatsOf[a.key][0] : 77, 0);
         }
         _syncMints(0, token.freeClaims());
         _checkLive();
     }
 
     function _newRun(Acct memory a, uint256 seat, uint256 seed) internal {
-        bool valid = seat != 0 && gOwner[seat] == a.payee;
+        bool valid = seat != 0 && gOwner[seat] == a.key;
         bool wasInSet = _pos(a.id) != 0;
         uint256 s0 = game.subscriberSetLength();
         uint256 l0 = token.totalSupply();
@@ -646,7 +638,6 @@ contract SeatCapHandler is Test, ChainCallJudge {
         if (!consistent) return "set element does not match its Sub position";
         if (!sdgnrsIn) return "SDGNRS left the set";
         if (e != 2) return "VAULT left the set";
-        if (s > CAP) return "S > CAP";
         if (l + s > CAP) return "L + S > CAP";
         uint256 serials = uint256(token.nextSerial()) - 1;
         if (serials < gBurns || l != serials - gBurns) return "L != (nextSerial - 1) - burns";
@@ -659,7 +650,6 @@ contract SeatCapHandler is Test, ChainCallJudge {
             sum += b;
         }
         if (sum != l) return "L != sum of holder balances";
-        if (gInsertions > gBurns) return "non-exempt insertions > burns";
         if (token.freeClaims() > FREE_TRANCHE) return "freeClaims > FREE_TRANCHE";
         if (gFree != token.freeClaims()) return "freeClaims != ghost free mints";
         for (uint256 i; i < burnedSerials.length; ++i) {

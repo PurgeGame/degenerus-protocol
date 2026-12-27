@@ -67,18 +67,13 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
 
     // ---- coverage ----
     uint256 public ghost_buys;
-    uint256 public ghost_rejectedBuys;
     uint256 public ghost_offSaleRejects;
-    uint256 public ghost_ordinary;
-    uint256 public ghost_mines;
-    uint256 public ghost_vrf;
     uint256 public ghost_priced;
     uint256 public ghost_resolved;
     uint256 public ghost_closes;
     uint256 public ghost_burns;
     uint256 public ghost_launched;
     uint256 public ghost_turbo;
-    uint256 public ghost_gameOver;
 
     // ---- mirrors ----
     uint8 internal closedC;
@@ -122,9 +117,7 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
             uint256 spend = ((amount - credit) * 4 + 0.001 ether - 1) / 0.001 ether * 0.001 ether;
             if (spend < 0.01 ether) spend = 0.01 ether;
             vm.prank(p);
-            try game.purchaseOrderFor{value: spend}(0, 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false) {
-                ++ghost_ordinary;
-            } catch {
+            try game.purchaseOrderFor{value: spend}(0, 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false) {} catch {
                 _dropLogs();
             }
         }
@@ -136,7 +129,6 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
             if (!saleDay || !live || malformed) ++bad_buyAccepted;
         } catch {
             _dropLogs();
-            ++ghost_rejectedBuys;
             if (!saleDay) ++ghost_offSaleRejects;
         }
         _observe();
@@ -153,9 +145,7 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
         vm.prank(p);
         try game.purchaseOrderFor{value: tickets * price + box}(
             0, tickets * 400, box == 0 ? 0 : BoxOrderLib.boCustom(box), bytes32(0), MintPaymentKind.DirectEth, false
-        ) {
-            ++ghost_ordinary;
-        } catch {
+        ) {} catch {
             _dropLogs();
         }
         _observe();
@@ -172,7 +162,6 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
         vm.prank(p);
         try game.purchaseOrderFor{value: tickets * price}(0, tickets * 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {
             nextFilled += tickets * price;
-            ++ghost_ordinary;
         } catch {
             _dropLogs();
         }
@@ -186,8 +175,7 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
         vm.prank(actors[actorSeed % actors.length]);
         // A capped-gas call may be refused below the first-unit bound.
         (bool ok,) = _mine(address(game), g, OK_ALL, 1);
-        if (ok) ++ghost_mines;
-        else _dropLogs();
+        if (!ok) _dropLogs();
         _observe();
     }
 
@@ -219,7 +207,6 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
                 _dropLogs();
                 break;
             }
-            ++ghost_mines;
         }
         _observe();
     }
@@ -232,7 +219,6 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
         if (word == 0) word = 1;
         _observe();
         try vrf.fulfillRandomWords(req, word) {
-            ++ghost_vrf;
             return true;
         } catch {
             _dropLogs();
@@ -336,7 +322,6 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
         if (closed < closedC) ++bad_closedRegressed;
         if (dailyIdx >= LAUNCH) ghost_launched = 1;
         if (lvl >= 1 && dailyIdx <= LAUNCH) ghost_turbo = 1;
-        if (over) ghost_gameOver = 1;
 
         for (uint256 c = 1; c <= 7; ++c) {
             uint256 header = _header(c);
@@ -373,18 +358,5 @@ contract DegenesisSaleFlowHandler is Test, ChainCallJudge {
 
     function _volume(uint256 c) internal view returns (uint256) {
         return uint256(uint48(_header(c))) * UNIT;
-    }
-
-    /// @notice Sum of every departure counter.
-    function departures() external view returns (uint256) {
-        return bad_levelDuringSale + bad_buyAccepted + bad_sealedCohortChanged + bad_splitCleared
-            + bad_splitBeforeSeal + bad_closedRegressed + bad_pricedOutOfOrder + bad_pricedBeforeSeal
-            + bad_resolvedTwice + bad_resolvedOutsideActive + bad_closedOutOfOrder + bad_closedWithUnresolved
-            + bad_wordWithoutCohort + bad_liveAfterSeventhClose + bad_liveAfterGameOver + bad_burnNotOnSeventh;
-    }
-
-    /// @notice The highest closed count this run reached.
-    function closedCount() external view returns (uint8) {
-        return closedC;
     }
 }

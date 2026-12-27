@@ -9,6 +9,7 @@ import {IJackpotBattle} from "../../contracts/interfaces/IJackpotBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {PurchaseDailyFixture, PurchaseDailySeeder, FreshWordLeg} from "../gas/PurchaseDailyWorstCase.t.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 
 /// @notice The purchase day on a real request: the request locks the jackpot battle, the word applies
 ///         alone (18), the battle's steps (17) run under the held lock, then the ETH leg (6) and the
@@ -36,8 +37,8 @@ abstract contract PurchaseBattleStagesBase is PurchaseDailyFixture, FreshWordLeg
         assertFalse(_markerAfter(to), "the word applies alone");
         for (uint256 i = from; i < to; ++i) assertFalse(_isMarker(i), "no stage precedes the application");
         assertEq(
-            _countTopic(lastLogs, ETH_WIN_SIG) + _countTopic(lastLogs, TICKET_WIN_SIG)
-                + _countTopic(lastLogs, FLIP_WIN_SIG) + _countTopic(lastLogs, BATTLE_ENTRY_SIG),
+            _countSig(lastLogs, ETH_WIN_SIG) + _countSig(lastLogs, TICKET_WIN_SIG)
+                + _countSig(lastLogs, FLIP_WIN_SIG) + _countSig(lastLogs, BATTLE_ENTRY_SIG),
             0
         );
         assertTrue(game.rngLocked());
@@ -116,13 +117,14 @@ contract PurchaseBattleStagesTest is PurchaseBattleStagesBase {
         (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         // A same-day no-work call may revert; either outcome must not replay the draw.
         ok;
-        assertEq(_countTopic(vm.getRecordedLogs(), BATTLE_ENTRY_SIG), 0, "the battle replayed");
+        assertEq(_countSig(vm.getRecordedLogs(), BATTLE_ENTRY_SIG), 0, "the battle replayed");
     }
 
     function test_MidnightUsesSameFieldBoardsAndWord() public {
         _apply();
         uint24 day = game.currentDayView_g542950();
         uint256 word = game.rngWordForDay(day);
+        assertGt(word, 1, "the day's word is recorded");
         uint256 snap = vm.snapshotState();
         (bytes32 sameDay,) = _battle();
         vm.revertToState(snap);
@@ -132,10 +134,8 @@ contract PurchaseBattleStagesTest is PurchaseBattleStagesBase {
         crapsBattle.setPreferredBoard(0, 3);
         (bytes32 deferred,) = _battle();
         assertEq(deferred, sameDay, "a deferred battle changed its result");
-        // Daily words are retained for today and yesterday only (tagged two-slot storage,
-        // c729ecfc9), so `day`'s record is not readable two days later; the deferred digest
-        // (field, boards and round word) carries the same-word property.
-        word;
+        // Retention follows applied days, not the wall clock: `day` is still the latest one here.
+        assertEq(game.rngWordForDay(day), word, "the deferred day keeps its word");
         assertEq(game.rngWordForDay(day + 1), 0, "revealed word must not resolve a later day");
         assertTrue(game.rngLocked());
         (, Tally memory daily) = _measure();

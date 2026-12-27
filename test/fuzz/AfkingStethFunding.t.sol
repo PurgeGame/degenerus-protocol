@@ -9,7 +9,7 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @dev Registers a wallet without a purchase.
 contract AccountStethHost is AfkingStethHost {
@@ -31,19 +31,6 @@ contract AccountStethHost is AfkingStethHost {
 
 contract AfkingStethFundingTest is DeployProtocol {
 
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-
     AccountStethHost internal host;
     AdversarialAfkingSteth internal badToken;
     address internal constant PLAYER = address(0xA11CE);
@@ -59,11 +46,6 @@ contract AfkingStethFundingTest is DeployProtocol {
         host = AccountStethHost(payable(address(game)));
         vm.deal(address(game), 100 ether);
         host.prepare();
-    }
-
-    function _flags() internal view returns (uint8) {
-        return uint8(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS)))
-            >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET));
     }
 
     function _authorize(address player, uint256 allowance_) internal {
@@ -411,8 +393,8 @@ contract AfkingStethFundingTest is DeployProtocol {
         _work();
         assertGt(host.memberOf(ContractAddresses.VAULT), 0);
         assertGt(host.memberOf(ContractAddresses.SDGNRS), 0);
-        assertTrue(_flags() & 8 != 0, "unfunded Vault is paused");
-        assertTrue(_flags() & 16 != 0, "unfunded sDGNRS is paused");
+        assertTrue(_protocolFlags() & 8 != 0, "unfunded Vault is paused");
+        assertTrue(_protocolFlags() & 16 != 0, "unfunded sDGNRS is paused");
         assertEq(mockStETH.balanceOf(ContractAddresses.VAULT), 1 ether, "vault backing remains reserved");
         assertEq(mockStETH.balanceOf(ContractAddresses.SDGNRS), 1 ether, "redemption backing remains reserved");
         assertEq(mockStETH.allowance(ContractAddresses.VAULT, address(game)), type(uint256).max);

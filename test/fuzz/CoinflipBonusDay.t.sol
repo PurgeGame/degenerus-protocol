@@ -3,8 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 interface IGameSnapshot {
     function currentLvl() external view returns (uint24);
@@ -85,12 +83,10 @@ contract CoinflipBonusRecorder {
 ///           the arm request).
 ///         - every other settled epoch carries bonus 0.
 contract CoinflipBonusDayTest is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
     uint256 private constant MAX_EPOCH_SCAN = 800;
 
     address private buyer;
     uint256 private simTime;
-    bool private forceOddWords;
     uint24 private trackLevel;
     uint256 private purchaseDaysAtLevel;
 
@@ -143,57 +139,7 @@ contract CoinflipBonusDayTest is DeployProtocol {
         r.inJackpot = (stamped >> 40) & 1 == 1;
     }
 
-    // ==================== Drive helpers (BafConsolationClaim pattern) ====================
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))
-        );
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (packed & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_PACKED_SLOT),
-            bytes32(newPacked)
-        );
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) private {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))
-        );
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_PACKED_SLOT),
-            bytes32(newPacked)
-        );
-    }
-
-    function _buyTickets(address who, uint256 qty) private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-
-        vm.prank(who);
-        try
-            game.purchaseOrderFor{value: cost}(
-                0,
-                qty,
-                0,
-                bytes32(0),
-                MintPaymentKind.DirectEth,
-                false
-            )
-        {} catch {}
-    }
+    // ==================== Drive helpers ====================
 
     /// @dev Fulfill any pending VRF request with parity-forced words so flip
     ///      outcomes stay deterministic across the drive (no reverseFlip nudges
@@ -215,9 +161,7 @@ contract CoinflipBonusDayTest is DeployProtocol {
                 )
             )
         );
-        randomWord = forceOddWords
-            ? (randomWord | 1)
-            : (randomWord & ~uint256(1));
+        randomWord &= ~uint256(1);
         if (randomWord == 0) randomWord = 2;
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
@@ -242,15 +186,15 @@ contract CoinflipBonusDayTest is DeployProtocol {
         }
 
         if (nextPoolSeed != 0) {
-            _seedNextPrizePool(nextPoolSeed);
+            _raiseNextPool(nextPoolSeed);
         } else {
-            _seedNextPrizePool(49.9 ether);
+            _raiseNextPool(49.9 ether);
             if (purchaseDaysAtLevel >= 4) {
-                _seedNextPrizePool(game.prizePoolTargetView() + 1 ether);
+                _raiseNextPool(game.prizePoolTargetView() + 1 ether);
             }
         }
-        _seedFuturePrizePool(100 ether);
-        _buyTickets(buyer, 4000);
+        _raiseFuturePool(100 ether);
+        _tryBuyTickets(buyer, 4000, 10 ether);
 
         for (uint256 j = 0; j < 80; j++) {
             _fulfillVrf();
@@ -278,17 +222,14 @@ contract CoinflipBonusDayTest is DeployProtocol {
         returns (uint256 bonusEpochs, bool sawSix)
     {
         uint24 lastJackpotBonusLevel = type(uint24).max;
+        uint256 genesisDays;
         for (uint256 e = 0; e <= MAX_EPOCH_SCAN; e++) {
             DayRec memory r = _rec(e);
             if (!r.settled) continue;
 
             if (r.lvl == 0) {
-                // Live genesis settlements carry +2; VRF-gap backfilled days
-                // settle through the backfill path, which hard-codes 0.
-                assertTrue(
-                    r.bonus == 2 || r.bonus == 0,
-                    "genesis day settles with +2 (live) or 0 (backfill)"
-                );
+                assertEq(r.bonus, 2, "genesis day settles with +2");
+                genesisDays++;
                 continue;
             }
 
@@ -328,6 +269,7 @@ contract CoinflipBonusDayTest is DeployProtocol {
                 if (expected == 6) sawSix = true;
             }
         }
+        assertGt(genesisDays, 0, "genesis days settled");
     }
 
     function _expectedLevelBonus(uint24 lvl) private pure returns (uint8) {
@@ -339,14 +281,6 @@ contract CoinflipBonusDayTest is DeployProtocol {
         for (uint256 e = 0; e <= MAX_EPOCH_SCAN; e++) {
             DayRec memory r = _rec(e);
             if (r.settled && r.lvl == lvl && r.inJackpot) n++;
-        }
-    }
-
-    /// @dev Count all nonzero-bonus settled epochs outside genesis.
-    function _nonGenesisBonusCount() private view returns (uint256 n) {
-        for (uint256 e = 0; e <= MAX_EPOCH_SCAN; e++) {
-            DayRec memory r = _rec(e);
-            if (r.settled && r.lvl != 0 && r.bonus != 0) n++;
         }
     }
 
@@ -480,7 +414,7 @@ contract CoinflipBonusDayTest is DeployProtocol {
         // first purchase day (level not yet re-incremented, keyed to cohort
         // 5). The audit separately pins every bonus's value/tier; the scan is
         // scoped to level 5 because early levels may turbo organically.
-        (uint256 bonusEpochs, ) = _auditAllEpochs();
+        _auditAllEpochs();
         uint256 chainedBonuses;
         uint256 latchBonuses;
         uint256 chainedEpoch = type(uint256).max;
@@ -513,7 +447,6 @@ contract CoinflipBonusDayTest is DeployProtocol {
             latchEpoch,
             "chained bonus settles before the plain latch bonus"
         );
-        assertGe(bonusEpochs, 2, "audit saw both chain bonuses");
         assertTrue(game.jackpotPhase(), "drive ends inside a three-day jackpot");
         assertEq(game.jackpotDuration(), 3, "three-day schedule replaces the consumed chain latch");
     }

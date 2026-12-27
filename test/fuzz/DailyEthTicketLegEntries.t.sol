@@ -2,12 +2,11 @@
 pragma solidity 0.8.38;
 
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
-import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
+import {goldFreeBoard, GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
 
 /// @title DailyEthTicketLegEntries -- the purchase-phase daily jackpot's ticket leg delivers its figure
 /// @notice The daily ETH phase carves four percent of the future pool into a day slice; 75% of the
@@ -43,15 +42,8 @@ contract DailyEthTicketLegEntries is Test {
     /// @dev A mixed-colour board (no golden quadrant) with its four trait buckets seeded deep
     ///      enough that every winner slot finds a distinct holder.
     function _board() internal returns (uint256 word) {
-        word = 0xB0A7D;
         uint8[4] memory traits;
-        while (true) {
-            traits = JackpotBucketLib.getRandomTraits(word);
-            bool hasGold;
-            for (uint8 q; q < 4; ++q) if (((traits[q] >> 3) & 7) == 7) hasGold = true;
-            if (!hasGold) break;
-            ++word;
-        }
+        (word, traits) = goldFreeBoard(0xB0A7D);
         for (uint8 i; i < 4; ++i) {
             uint8 trait = traits[i];
             h.seedBucket(LVL, trait, 80, uint160(0x2000) + uint160(i) * 1000);

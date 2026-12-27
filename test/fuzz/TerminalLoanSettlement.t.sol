@@ -3,33 +3,22 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {LoanDoors} from "../helpers/LoanDoors.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 
 /// @dev Etched over the Game to seed a live level-1 purchase phase, move its deadline, and fund
 ///      or reshape balances. Every measured call runs the production Game runtime.
-contract TerminalLoanSeeder is DegenerusGame {
-    /// @dev A level-1 purchase phase `age` days old, sealed yesterday (DeadVrfEnding's DeadlineSeeder).
+contract TerminalLoanSeeder is DegenerusGame, LoanDoors, GameStateSeeds {
+    /// @dev A level-1 purchase phase `age` days old, sealed yesterday, with the level-2 queue retired.
     function livePurchase(uint24 age) external {
         TQ.retireCompleted(address(this), 2);
-        uint24 day = _wallDay();
-        level = 1;
-        purchaseStartDay = day - age;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        _setLevelPrizePool(1, 10 ether);
-        _setPrizePools(9 ether, 0);
-        currentPrizePool = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
+        _seedLivePurchase(age);
     }
 
     /// @dev Push the purchase phase's start back past its 30-day deadline with the level still
@@ -46,14 +35,6 @@ contract TerminalLoanSeeder is DegenerusGame {
     function fund(uint32 id, uint128 amount) external {
         balancesPacked[id] += amount;
         claimablePool += amount;
-    }
-
-    function setBalances(uint32 id, uint128 claimable, uint128 afking) external {
-        uint256 old = balancesPacked[id];
-        uint128 oldBacked = uint128(old) > 1 ? uint128(old) - 1 : 0;
-        uint128 newBacked = claimable > 1 ? claimable - 1 : 0;
-        claimablePool = claimablePool - oldBacked - uint128(old >> 128) + newBacked + afking;
-        balancesPacked[id] = (uint256(afking) << 128) | claimable;
     }
 
     function seedLevel(uint32 id, uint24 lvl, uint32 entries) external {
@@ -93,6 +74,18 @@ abstract contract TerminalLoanBase is DeployProtocol {
 
     function _fund(uint32 id, uint128 amount) internal { _seeder().fund(id, amount); _restore(); }
 
+    /// @dev A live level-1 purchase phase 500 days in, with the Game holding `gameEth` and sDGNRS funded to lend.
+    function _setUpPurchasePhase(uint256 gameEth, uint128 sdgnrsFunds) internal {
+        _deployProtocol();
+        vm.warp(block.timestamp + 500 days);
+        vm.deal(address(game), gameEth);
+        gameRuntime = address(game).code;
+        lens = new DegenerusGameLens();
+        _seeder().livePurchase(5);
+        _restore();
+        _fund(SDGNRS_ID, sdgnrsFunds);
+    }
+
     function _setBalances(uint32 id, uint256 claimable, uint256 afking) internal {
         _seeder().setBalances(id, uint128(claimable), uint128(afking));
         _restore();
@@ -101,6 +94,14 @@ abstract contract TerminalLoanBase is DeployProtocol {
     function _seedLevel(uint32 id, uint24 lvl, uint32 entries) internal {
         _seeder().seedLevel(id, lvl, entries);
         _restore();
+    }
+
+    /// @dev A funded wallet ID holding the levels the terminal loans are drawn against.
+    function _account(address who) internal returns (uint32 id) {
+        vm.deal(who, 1_000 ether);
+        id = _giveWalletId(who);
+        _seedLevel(id, 60, 4_000);
+        _seedLevel(id, 102, 4_000);
     }
 
     function _payee(uint32 id) internal view returns (address payee) {
@@ -159,6 +160,15 @@ abstract contract TerminalLoanBase is DeployProtocol {
     function _loanIndex() internal view returns (uint256) { return uint32(_goWord() >> GO_LOAN_INDEX_SHIFT); }
     function _jackpotPaid() internal view returns (bool) { return uint8(_goWord() >> 48) != 0; }
     function _swept() internal view returns (bool) { return uint8(_goWord() >> 56) != 0; }
+
+    /// @dev Pass the purchase deadline and record the last request made before the ending.
+    function _decideEnding() internal {
+        _seeder().pastDeadline();
+        _restore();
+        assertTrue(game.livenessTriggered(), "the deadline ending fires");
+        assertEq(game.nextMinerAction(), ACTION_TERMINAL);
+        requestAtDecision = mockVRF.lastRequestId();
+    }
 
     function _fulfillLatest() internal {
         uint256 id = mockVRF.lastRequestId();
@@ -249,21 +259,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
     address private erin = makeAddr("terminal-loan-erin");
 
     function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 500 days);
-        vm.deal(address(game), 100_000 ether);
-        gameRuntime = address(game).code;
-        lens = new DegenerusGameLens();
-        _seeder().livePurchase(5);
-        _restore();
-        _fund(SDGNRS_ID, 5_000 ether);
-    }
-
-    function _account(address who) private returns (uint32 id) {
-        vm.deal(who, 1_000 ether);
-        id = _giveWalletId(who);
-        _seedLevel(id, 60, 4_000);
-        _seedLevel(id, 102, 4_000);
+        _setUpPurchasePhase(100_000 ether, 5_000 ether);
     }
 
     /// @dev Borrow from the Vault: sDGNRS is left below the principal, the Vault funded and its
@@ -277,14 +273,6 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         assertEq(lens.previewBorrow(address(game), id, due, type(uint256).max).lenderId, VAULT_ID);
         principal = _borrow(who, id, due);
         _setBalances(SDGNRS_ID, sdgnrsClaimable, 0);
-    }
-
-    function _decide() private {
-        _seeder().pastDeadline();
-        _restore();
-        assertTrue(game.livenessTriggered(), "the deadline ending fires");
-        assertEq(game.nextMinerAction(), ACTION_TERMINAL);
-        requestAtDecision = mockVRF.lastRequestId();
     }
 
     // ---------------------------------------------------------------- full book
@@ -323,7 +311,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         (uint128 lenderBefore, ) = lens.accountBalances(address(game), SDGNRS_ID);
         uint256 poolBefore = game.claimablePoolView();
         assertEq(sdgnrs.balanceOf(bob), 1e15, "bob holds native sDGNRS going in");
-        _decide();
+        _decideEnding();
 
         vm.recordLogs();
         // The first call only latches the ending and its loan policy.
@@ -408,7 +396,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
             _borrow(owners[i], ids[i], i < 16 ? 5 : 7);
             _setBalances(ids[i], 0, 0);
         }
-        _decide();
+        _decideEnding();
         vm.recordLogs();
         assertTrue(_mine(30_000_000)); // decision only
 
@@ -500,7 +488,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         // The day's request is in flight and young when the deadline ending is decided.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) _mine(30_000_000);
         assertTrue(game.rngLocked(), "the day's request is out");
-        _decide();
+        _decideEnding();
         vm.recordLogs();
         assertTrue(_mine(30_000_000)); // decision: VRF alive, settlement owed
         assertEq(_loanStep(), 1);
@@ -544,7 +532,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         _setBalances(b, 0, 0);
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) _mine(30_000_000);
         assertTrue(game.rngLocked(), "the day's request is out");
-        _decide();
+        _decideEnding();
         assertTrue(_mine(30_000_000)); // decision
         _fulfillLatest(); // the older request's word lands mid-settlement
         assertEq(game.nextMinerAction(), ACTION_TERMINAL);
@@ -556,7 +544,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
     // ---------------------------------------------------------------- empty book
 
     function test_EmptyBookScansInOneCallThenTheEndingProceeds() public {
-        _decide();
+        _decideEnding();
         assertTrue(_mine(30_000_000)); // decision
         assertEq(_loanStep(), 1);
         vm.recordLogs();
@@ -596,7 +584,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
             if (split > total) split = total;
             _setBalances(ids[i], split + 1, total - split);
         }
-        _decide();
+        _decideEnding();
         vm.recordLogs();
         uint256 gasCap = 800_000 + (seed % 2_000_000);
         for (uint256 calls; calls < 200 && _anyOpen(); ++calls) {
@@ -616,7 +604,6 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
 /// @notice A deadman ending can land while the level just entered still has loans pending: the
 ///         ending finishes that batch from its cursor, then every later due level.
 contract TerminalLoanPendingBatchTest is TerminalLoanBase {
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
     address private buyer;
 
     function setUp() public {
@@ -630,29 +617,9 @@ contract TerminalLoanPendingBatchTest is TerminalLoanBase {
         _fund(SDGNRS_ID, 5_000 ether);
     }
 
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(GameSlots.PRIZE_POOLS_PACKED))));
-        if ((packed & POOL_HALF_MASK) >= targetNext) return;
-        vm.store(address(game), bytes32(uint256(GameSlots.PRIZE_POOLS_PACKED)),
-            bytes32((packed & ~POOL_HALF_MASK) | targetNext));
-    }
-
-    function _buyTickets(uint256 qty) private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        vm.prank(buyer);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
     /// @dev Drive the real engine until the request that enters `target` has run; the word stays out.
-    function _driveToTransition(uint24 target) private {
-        _driveDays(target, type(uint256).max, 0);
-    }
-
-    /// @dev The same drive with an idle gap of `gapDays` just before the transition day, so the
-    ///      transition's request is the catch-up request after the gap.
+    ///      An idle gap of `gapDays` falls just before the transition day, so the transition's
+    ///      request is the catch-up request after the gap.
     function _driveToTransitionAfterGap(uint24 target, uint256 gapDays) private {
         uint256 snap = vm.snapshotState();
         uint256 transitionDay = _driveDays(target, type(uint256).max, 0);
@@ -666,12 +633,11 @@ contract TerminalLoanPendingBatchTest is TerminalLoanBase {
             simTime += 1 days + 1;
             if (day == gapDay) simTime += gapDays * 1 days;
             vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(4000);
+            _raiseNextPool(500 ether);
+            _tryBuyTickets(buyer, 4000, 0);
             for (uint256 j; j < 80; ++j) {
                 if (game.currentLvl() >= target) return day;
                 _fulfillLatest();
-                if (game.currentLvl() >= target) return day;
                 (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
                 if (game.currentLvl() >= target) return day;
                 if (!ok) break;

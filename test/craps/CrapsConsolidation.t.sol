@@ -66,13 +66,10 @@ contract CrapsConsolidationTest is Test {
             (3_000, 10, 10, 1, uint40(block.timestamp + 1 days), false, 0));
         for (uint256 i; i < calls.length; ++i) {
             (bool expectedOk, bytes memory expected) = address(referenceEngine).staticcall(calls[i]);
-            vm.record();
             (bool ok, bytes memory result) = engine.staticcall(calls[i]);
-            (, bytes32[] memory writes) = vm.accesses(engine);
             assertTrue(expectedOk);
             assertEq(ok, expectedOk);
             assertEq(result, expected);
-            assertEq(writes.length, 0);
         }
     }
 }

@@ -2,11 +2,10 @@
 pragma solidity 0.8.38;
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfkingDayFixture} from "./helpers/CompleteDayFixtures.sol";
+import {ClaimablePoolIdentity} from "./helpers/ClaimablePoolIdentity.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
 /// @title V56FreezeSolvency -- the solvency proof in three legs against the frozen subject:
@@ -28,29 +27,7 @@ import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 ///   LootBoxOpened at signup or at the pass). The single-roll open seed carries NO block.* entropy, so
 ///   two opens of the SAME stamp at DIFFERENT blocks (vm.roll/warp + perturbed prevrandao/coinbase)
 ///   materialize byte-identical boxes. The afking open is reached only through mineFlip().
-contract V56FreezeSolvency is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    /// @dev Wallet IDs of `a`, registering any that hold none.
-    function _aids(address[] memory a) internal returns (uint32[] memory ids) {
-        ids = new uint32[](a.length);
-        for (uint256 i; i < a.length; ++i) ids[i] = _aid(a[i]);
-    }
-
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ slot 1, byte 16
-    uint256 private constant CLAIMABLE_POOL_OFFBYTES = 16;
-
+contract V56FreezeSolvency is AfkingDayFixture {
     /// @dev keccak256 of the materialized-box event — the byte-identity oracle's source signature.
     bytes32 private constant LOOTBOX_OPENED_SIG =
         keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
@@ -58,10 +35,6 @@ contract V56FreezeSolvency is DeployProtocol {
     /// @dev Whole FLIP a box-mode unit earns per credited day.
     uint256 private constant SLOT0_FLIP_PER_BUY = 100;
 
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
-    uint256 private _deliverNonce;
     DegenerusGameLens private lens;
 
     /// @dev A decoded LootBoxOpened payload — every non-indexed field of the materialized box.
@@ -78,9 +51,11 @@ contract V56FreezeSolvency is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
+        // The Game holds only what the tests deposit, so its VRF subscription is funded directly: a refill
+        // would otherwise come out of sDGNRS's balances, or leave the mid-day requests refused.
+        mockVRF.fundSubscription(admin.subscriptionId(), 1_000 ether);
         _t = block.timestamp + 1 days;
         vm.warp(_t);
-        vm.deal(address(game), 5_000_000 ether);
         lens = new DegenerusGameLens();
         _finishSubscriptionWindow();
     }
@@ -97,10 +72,8 @@ contract V56FreezeSolvency is DeployProtocol {
     function testFuzzSolvencyInvariantUnderChurn(uint256 seq, uint8 rounds) public {
         address a = makeAddr("solv_a");
         address b = makeAddr("solv_b");
-        _grantSeat(a);
-        _grantSeat(b);
-        _fundPool(a, 200 ether);
-        _fundPool(b, 200 ether);
+        _fundAfkingFor(a, 200 ether);
+        _fundAfkingFor(b, 200 ether);
         _subscribeLootbox(a, 1);
         _subscribeLootbox(b, 1);
 
@@ -108,9 +81,9 @@ contract V56FreezeSolvency is DeployProtocol {
 
         // Anchor buy: always deliver one funded day first so the invariant is exercised against a pool a
         // real buy has moved (the fuzzed action stream may otherwise pick no buy at all).
-        uint256 poolBeforeAnchor = _claimablePool();
+        uint256 poolBeforeAnchor = ClaimablePoolIdentity.claimablePool(address(game));
         _deliverDay(uint256(keccak256(abi.encode("solvanchor", seq))) | 1);
-        assertLt(_claimablePool(), poolBeforeAnchor, "non-vacuity: the anchor buy moved the pool");
+        assertLt(ClaimablePoolIdentity.claimablePool(address(game)), poolBeforeAnchor, "non-vacuity: the anchor buy moved the pool");
         _assertSolvent("post-anchor-buy");
 
         uint256 n = 3 + (uint256(rounds) % 6); // 3..8 actions
@@ -121,9 +94,9 @@ contract V56FreezeSolvency is DeployProtocol {
                 _deliverDay(uint256(keccak256(abi.encode("solvbuy", seq, i))) | 1);
             } else if (action == 4) {
                 // claimAfkingFlip: pays the elapsed FLIP — must NOT move claimablePool.
-                uint256 poolBefore = _claimablePool();
+                uint256 poolBefore = ClaimablePoolIdentity.claimablePool(address(game));
                 game.claimAfkingFlip(_aids(_pair(a, b)));
-                assertEq(_claimablePool(), poolBefore, "claimAfkingFlip left claimablePool byte-unchanged (OFF the ETH path)");
+                assertEq(ClaimablePoolIdentity.claimablePool(address(game)), poolBefore, "claimAfkingFlip left claimablePool byte-unchanged (OFF the ETH path)");
             } else if (action == 5) {
                 // cancel a: the record is removed at once; the residual funding stays reserved in the pool.
                 if (_subscriberIndexOf(a) != 0) {
@@ -133,12 +106,12 @@ contract V56FreezeSolvency is DeployProtocol {
             } else if (action == 6) {
                 // re-sub a (a new run) if it is not currently a member.
                 if (_subscriberIndexOf(a) == 0) {
-                    _fundPool(a, 20 ether);
+                    _fundAfkingFor(a, 20 ether);
                     _subscribeLootbox(a, 1);
                 }
             } else {
                 // top up b's funding (deposit credits afkingFunding + claimablePool in tandem).
-                _fundPool(b, 20 ether);
+                _fundAfkingFor(b, 20 ether);
                 if (_subscriberIndexOf(b) == 0) _subscribeLootbox(b, 1);
             }
             _assertSolvent("post-action");
@@ -151,24 +124,24 @@ contract V56FreezeSolvency is DeployProtocol {
     ///         across both.
     function testSolvencyHoldsBuyThenFlipClaim() public {
         address p = makeAddr("solv_repro");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _assertSolvent("post-fund");
 
-        uint256 poolBeforeSignup = _claimablePool();
+        uint256 poolBeforeSignup = ClaimablePoolIdentity.claimablePool(address(game));
         _subscribeLootbox(p, 1);
-        assertEq(_claimablePool(), poolBeforeSignup, "signup buys nothing: the pool is untouched");
+        assertEq(ClaimablePoolIdentity.claimablePool(address(game)), poolBeforeSignup, "signup buys nothing: the pool is untouched");
 
-        uint256 poolBeforeBuy = _claimablePool();
+        uint256 poolBeforeBuy = ClaimablePoolIdentity.claimablePool(address(game));
         _deliverDay(0xB04E0F1);
-        assertLt(_claimablePool(), poolBeforeBuy, "the delivered buy debited claimablePool by its spend");
+        assertLt(ClaimablePoolIdentity.claimablePool(address(game)), poolBeforeBuy, "the delivered buy debited claimablePool by its spend");
         _assertSolvent("post-buy");
         assertEq(_owedFlip(p), SLOT0_FLIP_PER_BUY, "the delivered day owes 100 whole FLIP (OFF the ETH path)");
+        assertEq(lens.subInfoFullById(address(game), game.walletIdOf_g3120(p)).owedAffiliateBase, 70, "and the affiliate base");
 
-        uint256 poolBeforeClaim = _claimablePool();
+        uint256 poolBeforeClaim = ClaimablePoolIdentity.claimablePool(address(game));
         vm.recordLogs();
         game.claimAfkingFlip(_aids(_singleton(p)));
-        assertEq(_claimablePool(), poolBeforeClaim, "claimAfkingFlip: claimablePool byte-unchanged (FLIP is OFF the ETH/pool path)");
+        assertEq(ClaimablePoolIdentity.claimablePool(address(game)), poolBeforeClaim, "claimAfkingFlip: claimablePool byte-unchanged (FLIP is OFF the ETH/pool path)");
         assertEq(_flipClaimed(p), SLOT0_FLIP_PER_BUY, "the FLIP was paid");
         assertEq(_owedFlip(p), 0, "nothing owed after the claim");
         _assertSolvent("post-claim");
@@ -185,8 +158,7 @@ contract V56FreezeSolvency is DeployProtocol {
     ///         claimablePool, and the subscriber's own prepaid balance drops by its own delivered value.
     function testDebitEqualsDeliveredValueExactly() public {
         address p = makeAddr("debit_eq");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         _settleClean(0xDEB17);
         _t += 1 days;
@@ -197,7 +169,7 @@ contract V56FreezeSolvency is DeployProtocol {
         uint256 poolDebit;
         uint256 delivered;
         for (uint256 i; i < DRAIN_MAX_ITERATIONS && delivered == 0; ++i) {
-            uint256 poolBefore = _claimablePool();
+            uint256 poolBefore = ClaimablePoolIdentity.claimablePool(address(game));
             uint256 fundingBefore = game.afkingFundingOf(p);
             vm.recordLogs();
             game.mineRun(0);
@@ -212,35 +184,13 @@ contract V56FreezeSolvency is DeployProtocol {
             }
             if (delivered != 0) {
                 fundingDebit = fundingBefore - game.afkingFundingOf(p);
-                poolDebit = poolBefore - _claimablePool();
+                poolDebit = poolBefore - ClaimablePoolIdentity.claimablePool(address(game));
                 assertEq(poolDebit, total, "claimablePool moved by exactly the delivered values");
             }
         }
         assertGt(delivered, 0, "non-vacuity: the sub's buy was delivered");
         assertEq(fundingDebit, delivered, "the prepaid balance paid exactly the delivered value");
         _assertSolvent("post-debit");
-    }
-
-    /// @notice The FLIP settlement is OFF the ETH/claimablePool path: across a delivered buy that owes both
-    ///         the member reward AND the affiliate base, a claimAfkingFlip leaves the pool byte-unchanged.
-    function testFlipClaimLeavesClaimablePoolUnchanged() public {
-        address p = makeAddr("flip_offpath");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
-        _subscribeLootbox(p, 1);
-        _deliverDay(0xB04E0FF);
-
-        DegenerusGameLens.SubFull memory owed = lens.subInfoFullById(address(game), game.walletIdOf_g3120(p));
-        assertEq(owed.owedFlip, SLOT0_FLIP_PER_BUY, "non-vacuity: one delivered day owes the member reward");
-        assertEq(owed.owedAffiliateBase, 70, "and the affiliate base");
-
-        uint256 poolBefore = _claimablePool();
-        vm.recordLogs();
-        game.claimAfkingFlip(_aids(_singleton(p)));
-        assertEq(_claimablePool(), poolBefore, "FLIP claim: claimablePool byte-unchanged (OFF the ETH path)");
-        assertEq(_flipClaimed(p), owed.owedFlip, "FLIP claim paid via creditFlip_g317 (not an ETH move)");
-        assertEq(_owedFlip(p), 0, "owed zeroed (paid exactly once)");
-        _assertSolvent("post-flip-claim");
     }
 
     // =========================================================================
@@ -254,10 +204,9 @@ contract V56FreezeSolvency is DeployProtocol {
     ///         LootBoxOpened.
     function testPassStampsNoInlineResolve() public {
         address p = makeAddr("stamp_noresolve");
-        _grantSeat(p);
 
         vm.recordLogs();
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         assertEq(_countLootBoxOpened(p), 0, "no LootBoxOpened at signup");
         assertFalse(GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(p)), "signup stamps no box");
@@ -267,7 +216,7 @@ contract V56FreezeSolvency is DeployProtocol {
         assertEq(_countLootBoxOpened(p), 0, "STAMP-not-resolve: no LootBoxOpened at the pass (the box is stamped, not resolved)");
 
         // The box WAS stamped (pending), so the absence of a resolve above is non-vacuous.
-        uint32 stampDay = _resetDay();
+        uint32 stampDay = GameSlotKeys.afkingResetDay(address(game));
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(p)), "non-vacuity: a box was stamped and is pending");
         assertTrue(_lastOpenedDayOf(p) < stampDay, "the opened day trails the stamp day");
 
@@ -284,12 +233,11 @@ contract V56FreezeSolvency is DeployProtocol {
     ///         stamp day (the live day moved between stamp and open).
     function testStampedDayOpenAtTwoBlocksByteIdentical() public {
         address afk = makeAddr("freeze_twoblock");
-        _grantSeat(afk);
-        _fundPool(afk, 50 ether);
+        _fundAfkingFor(afk, 50 ether);
         _subscribeLootbox(afk, 1);
         _stampNewDay(0xF00D01);
 
-        uint32 stampDay = _resetDay();
+        uint32 stampDay = GameSlotKeys.afkingResetDay(address(game));
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(afk)), "non-vacuity: the afking box was stamped");
         assertTrue(_lastOpenedDayOf(afk) < stampDay, "box pending (opened day trails the stamp day)");
 
@@ -303,7 +251,7 @@ contract V56FreezeSolvency is DeployProtocol {
         assertTrue(_rngWordByDay(stampDay) != 0, "the stamped day's word landed before its open");
 
         vm.revertToState(snap);
-        assertEq(_resetDay(), stampDay, "revert restored the stamp day");
+        assertEq(GameSlotKeys.afkingResetDay(address(game)), stampDay, "revert restored the stamp day");
         assertTrue(_lastOpenedDayOf(afk) < stampDay, "revert restored the pending box");
         Box memory box2 = _openAfkingBoxAt(afk, 999_999, 47 minutes, 0xBB22BB22, makeAddr("coinbase_2"));
         assertEq(_lastOpenedDayOf(afk), stampDay, "open#2 materialized the box");
@@ -318,12 +266,11 @@ contract V56FreezeSolvency is DeployProtocol {
     ///         so the single-roll open consumes ONLY the frozen _recordedDailyWord(stampDay).
     function testFuzzTwoBlockOpenNoBlockEntropy(uint256 r1, uint256 r2, uint64 dt1, uint64 dt2) public {
         address afk = makeAddr("freeze_twoblock_fz");
-        _grantSeat(afk);
-        _fundPool(afk, 50 ether);
+        _fundAfkingFor(afk, 50 ether);
         _subscribeLootbox(afk, 1);
         _stampNewDay(0xACE5EED);
 
-        uint32 stampDay = _resetDay();
+        uint32 stampDay = GameSlotKeys.afkingResetDay(address(game));
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(afk)), "non-vacuity: stamped");
         assertTrue(_lastOpenedDayOf(afk) < stampDay, "stamp pending its day's word");
 
@@ -365,7 +312,6 @@ contract V56FreezeSolvency is DeployProtocol {
         address coinbase
     ) internal returns (Box memory) {
         vm.roll(block.number + 1 + uint256(blockBump));
-        if (block.timestamp + warpBump > _t) _t = block.timestamp + warpBump;
         vm.warp(block.timestamp + warpBump);
         vm.prevrandao(bytes32(prevrandao));
         vm.coinbase(coinbase);
@@ -434,34 +380,12 @@ contract V56FreezeSolvency is DeployProtocol {
     ///      term is 0; reading it explicitly keeps the assertion faithful to the contract's invariant shape.
     function _assertSolvent(string memory tag) internal {
         uint256 backing = address(game).balance + mockStETH.balanceOf(address(game));
-        assertGe(backing, _claimablePool(), string(abi.encodePacked("solvency: balance + steth >= claimablePool [", tag, "]")));
+        assertGe(backing, ClaimablePoolIdentity.claimablePool(address(game)), string(abi.encodePacked("solvency: balance + steth >= claimablePool [", tag, "]")));
     }
 
     // =========================================================================
     // Protocol-driving helpers
     // =========================================================================
-
-    /// @dev Deliver ONE funded day to the in-set subs: a new-day STAGE buy (stamps each pending box +
-    ///      debits the fresh-ETH spend + accrues), then settle clean and OPEN every pending box (so the
-    ///      no-orphan guard does not skip the next day's buy). Each delivered day debits claimablePool by the
-    ///      fresh-ETH spend and owes 100 whole FLIP per in-set box sub.
-    function _deliverDay(uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-    }
-
-    /// @dev Drive the per-sub buy STAGE for a NEW day off the accumulating timestamp (the Foundry caching
-    ///      quirk freezes a re-read `block.timestamp + 1 days` after the first warp in a loop).
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
 
     /// @dev Finish the current day, then open a NEW day up to its daily request: the subscriber
     ///      preparation stamps each funded sub's box for that day, and the request commits the day's
@@ -475,108 +399,13 @@ contract V56FreezeSolvency is DeployProtocol {
         assertGt(mockVRF.lastRequestId(), before, "harness: the new day's request is in flight");
     }
 
-    function _settleGame(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    /// @dev A robust settle DEMANDING a clean (`!advanceDue && !rngLocked`) state before returning — used
-    ///      before an afking open so mineFlip reliably takes the OPEN leg (Don't-Hand-Roll).
-    function _settleClean(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
-    function _singleton(address a) internal pure returns (address[] memory arr) {
-        arr = new address[](1);
-        arr[0] = a;
-    }
-
-    function _pair(address a, address b) internal pure returns (address[] memory arr) {
-        arr = new address[](2);
-        arr[0] = a;
-        arr[1] = b;
-    }
-
-    // ---- Lane reads + claimablePool ----
-
-    function _resetDay() internal view returns (uint32) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_RESET_DAY)))
-            >> (GameSlots.AFKING_RESET_DAY_OFFSET * 8));
-    }
+    // ---- Lane reads ----
 
     function _lastOpenedDayOf(address who) internal view returns (uint32) {
         return GameSlotKeys.afkingOpenedDay(address(game), game.walletIdOf_g3120(who));
     }
 
-    /// @dev `who`'s set position + 1; 0 = not in the set.
-    function _subscriberIndexOf(address who) internal view returns (uint256 position1) {
-        (, position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-    }
-
     function _owedFlip(address who) internal view returns (uint256) {
         return lens.subInfoFullById(address(game), game.walletIdOf_g3120(who)).owedFlip;
-    }
-
-    /// @dev Whole FLIP the AfkingFlipClaimed events recorded since the last vm.recordLogs() paid `who`.
-    function _flipClaimed(address who) internal returns (uint256 total) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 sig = keccak256("AfkingFlipClaimed(uint32,uint256)");
-        uint32 id = game.walletIdOf_g3120(who);
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || logs[i].topics[0] != sig) continue;
-            if (uint32(uint256(logs[i].topics[1])) != id) continue;
-            total += abi.decode(logs[i].data, (uint256));
-        }
-    }
-
-    function _claimablePool() internal view returns (uint256) {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        return (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-    }
-
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
     }
 }

@@ -23,7 +23,7 @@ const U32_MASK = (1n << 32n) - 1n;
 export const TICKET_LCG_MULT = 6364136223846793005n;
 
 /// @notice 32-bit input -> color tier, DegenerusTraitUtils.weightedColorBucket.
-function weightedColorBucket(rnd32) {
+export function weightedColorBucket(rnd32) {
   const scaled = Number((rnd32 * 256n) >> 32n);
   if (scaled < 64) return 0;
   if (scaled < 128) return 1;

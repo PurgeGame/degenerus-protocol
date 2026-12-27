@@ -42,7 +42,7 @@ contract CrapsArmRequestBatchingTest is DeployProtocol {
     }
 
     function _seat(address player, uint256 period) internal {
-        (uint128 bankroll,,,,,) = crapsBattle.bonusTermsFor(today, period);
+        (uint128 bankroll,,,,) = crapsBattle.bonusTermsFor(today, period);
         vm.prank(ContractAddresses.GAME);
         coin.mintForGame_g152734(player, uint256(bankroll) * 4);
         Craps.Bets memory board;
@@ -107,7 +107,6 @@ contract CrapsArmRequestBatchingTest is DeployProtocol {
     function test_RefusedRequestKeepsTheArm() public {
         _seat(address(0xBEEF), 1);
         vm.warp(vm.getBlockTimestamp() + 5 hours + 10 minutes);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (5)), 0);
         // Craps requests answer to four times the ceiling.
         vm.fee(21 gwei);

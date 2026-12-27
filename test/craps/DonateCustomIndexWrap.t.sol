@@ -2,21 +2,15 @@
 pragma solidity 0.8.38;
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-import {Craps} from "../../contracts/Craps.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {CrapsPins} from "./CrapsPins.sol";
 import {stdError} from "forge-std/StdError.sol";
-import {BattleHarness} from "./CrapsBattle.t.sol";
+import {BattleHarness, BattleFixture} from "./CrapsBattle.t.sol";
 
-/// @notice Regression: donate(custom = true, index) computed `_CUSTOM_SLOT_BASE + index` unchecked, so
-///         index = slot - 2^40 (mod 2^256) landed on scheduled slot `slot` and skipped the scheduled
-///         period gate (a closed but unarmed window took a donation the normal door refuses). The
-///         addition is now checked: the wrapping index reverts, and the window settles exactly as
-///         the control run with no donation.
-contract DonateCustomIndexWrap is CrapsPins {
-    BattleHarness internal craps;
-
+/// @notice `donate(true, index)` adds the custom base with checked arithmetic, so a wrapping index
+///         reverts instead of reaching a scheduled slot, and that window settles exactly as the
+///         control run with no donation.
+contract DonateCustomIndexWrap is BattleFixture {
     uint256 internal constant PLAIN_WORD = 40 << 8;
     uint256 internal constant PER = 1;
 
@@ -28,32 +22,10 @@ contract DonateCustomIndexWrap is CrapsPins {
         _installPins();
         _warpToTableGenesis();
         craps = new BattleHarness();
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setIndex(0);
-        _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-    }
-
-    function _seven() internal pure returns (Craps.Bets memory c) {
-        c.passLine = 3;
-        c.place8 = 3;
-        c.place9 = 1;
-    }
-
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
-    }
-
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        return period * craps.BONUS_PERIOD() + craps.BONUS_CLOCK_ALIGN();
-    }
-
-    function _slotAt(uint256 period) internal view returns (uint64) {
-        (uint24 day,,) = craps.currentBonusSlot();
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
+        _openFirstTableDay(craps, PLAIN_WORD);
     }
 
     function _seat(address who, uint256 period) internal returns (uint256) {
-        game.setScore(who, craps.SYBIL_SCORE_FLOOR());
         vm.prank(who);
         return craps.throwCraps(period, _seven(), 1);
     }
@@ -62,11 +34,11 @@ contract DonateCustomIndexWrap is CrapsPins {
     function _closedUnarmedWindow() internal returns (uint64 slot, bytes32 key) {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
-        slot = _slotAt(PER);
+        slot = _slotAt(craps, PER);
         key = craps.keyOfSlot(slot);
         _seat(alice, PER);
         _seat(bob, PER);
-        vm.warp(_dayStart() + _closeOf(PER));
+        _warpPastClose(PER);
         assertEq(craps.slotIndexOf(slot), 0, "entry closed, window not armed");
     }
 
@@ -78,7 +50,7 @@ contract DonateCustomIndexWrap is CrapsPins {
         uint256 b0 = coinflip.staked(bob);
         uint48 index = craps.armWindow(slot);
         _setWord(index, uint256(keccak256("donate-wrap-word")));
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         CrapsViews.Battle memory done = craps.battleOf(key);
         assertTrue(done.finalized, "fixture: field finalized");
         credited = coinflip.totalCredited() - before;

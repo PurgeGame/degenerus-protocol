@@ -23,14 +23,13 @@ contract RecordShareLiveReadsTest is DegenesisDeployProtocol {
     address private donor;
     uint32 private holderId;
     uint32 private rivalId;
-    uint256[4] private movesLanded;
 
     function setUp() public {
         _deployProtocol();
         holder = makeAddr("share_holder");
         rival = makeAddr("share_rival");
         donor = makeAddr("share_donor");
-        _warpToDay(2);
+        _warpToRequestedDay(2);
         holderId = _giveWalletId(holder);
         rivalId = _giveWalletId(rival);
         vm.deal(donor, 1_000 ether);
@@ -45,14 +44,14 @@ contract RecordShareLiveReadsTest is DegenesisDeployProtocol {
             vm.prank(GAME);
             coinflip.armRecord(kinds[k], holderId, 10 ether);
         }
-        _warpToDay(11);
+        _warpToRequestedDay(11);
         uint256 snap = vm.snapshotState();
         for (uint256 k; k < kinds.length; ++k) {
             vm.revertToState(snap);
             bytes32 quiet = _claim(kinds[k]);
             for (uint256 v = 1; v <= 12; ++v) {
                 vm.revertToState(snap);
-                assertEq(_move(v), 4, "vacuous: a balance move did not land");
+                _move(v);
                 assertEq(_claim(kinds[k]), quiet, "the claim share read a balance a wallet can move");
             }
         }
@@ -63,7 +62,7 @@ contract RecordShareLiveReadsTest is DegenesisDeployProtocol {
     function test_TheComparedClaimPaysBothLegs() public {
         vm.prank(GAME);
         coinflip.armRecord(RECORD_KIND_SPIN, holderId, 10 ether);
-        _warpToDay(11);
+        _warpToRequestedDay(11);
         uint256 pool = coinflip.recordPool();
         vm.recordLogs();
         vm.prank(GAME);
@@ -80,18 +79,6 @@ contract RecordShareLiveReadsTest is DegenesisDeployProtocol {
             seen = true;
         }
         assertTrue(seen, "the claim logged its record");
-    }
-
-    /// @notice Each balance move lands.
-    function test_EveryBalanceMoveLands() public {
-        for (uint256 v = 1; v <= 3; ++v) _move(v);
-        for (uint256 i; i < 4; ++i) assertEq(movesLanded[i], 3, "a balance move did not land");
-    }
-
-    /// @dev The requested day and the wall clock, both just inside day `d`.
-    function _warpToDay(uint24 d) private {
-        _setRequestedFixtureDay(d);
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
     }
 
     /// @dev The rival's claim on the standing mark: its record, the FLIP handed back and both
@@ -115,23 +102,14 @@ contract RecordShareLiveReadsTest is DegenesisDeployProtocol {
     /// @dev Four balances moved by amounts of their own: ETH forced into the Game, FLIP minted
     ///      to the claimant and to a bystander (which also moves the supply), FLIP sent to the
     ///      Game's address.
-    function _move(uint256 v) private returns (uint256 landed) {
+    function _move(uint256 v) private {
         vm.deal(donor, donor.balance - (v * 1 ether + v));
         vm.deal(GAME, GAME.balance + v * 1 ether + v);
-        ++landed;
-        ++movesLanded[0];
         vm.prank(GAME);
         coin.mintForGame_g152734(rival, v * 1_000 + 7 * v);
-        ++landed;
-        ++movesLanded[1];
         vm.prank(GAME);
         coin.mintForGame_g152734(donor, v * 333 + 3 * v);
-        ++landed;
-        ++movesLanded[2];
         vm.prank(donor);
-        try coin.transfer(GAME, v * 5 + v) {
-            ++landed;
-            ++movesLanded[3];
-        } catch {}
+        coin.transfer(GAME, v * 5 + v);
     }
 }

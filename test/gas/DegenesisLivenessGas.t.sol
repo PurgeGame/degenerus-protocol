@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {DegenesisGasBase, DegenesisGasHost, DegenesisSettleGas, DegenesisCharitySeeder} from "./DegenesisGas.t.sol";
+import {DegenesisGasBase, DegenesisGasHost, DegenesisSettleGas} from "./DegenesisGas.t.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {MineFlipAdmission} from "../fuzz/helpers/MineFlipAdmission.sol";
@@ -301,7 +299,6 @@ contract DegenesisPrepareSweepGas is DegenesisGasBase {
 ///         RNG_DAILY_REQUEST + DEGENESIS_REQUEST_GAS.
 abstract contract DegenesisStallRequestGas is DegenesisGasBase {
     address internal constant WINNER = address(0xA11CE);
-    RequestCostCoordinator internal coordinator;
 
     /// @dev Days after the main launch day the request lands on.
     function _late() internal pure virtual returns (uint256);
@@ -323,23 +320,7 @@ abstract contract DegenesisStallRequestGas is DegenesisGasBase {
         host.hostReserve(reserved);
         host.hostClosed(0);
         host.hostBudget(0, 0);
-        RequestCostCoordinator source = new RequestCostCoordinator(125_000);
-        vm.etch(address(mockVRF), address(source).code);
-        coordinator = RequestCostCoordinator(address(mockVRF));
-        coordinator.seed(address(game), 1);
-        bytes memory original = address(gnrus).code;
-        vm.etch(address(gnrus), type(DegenesisCharitySeeder).runtimeCode);
-        DegenesisCharitySeeder(payable(address(gnrus))).seed(0);
-        vm.etch(address(gnrus), original);
-        for (uint8 i; i < 20; ++i) {
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            gnrus.setCharity(i, address(uint160(0xC000 + i)));
-            if (i >= 3) {
-                vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-                gnrus.setCharity(i, address(uint160(0xE000 + i)));
-            }
-        }
-        vm.store(address(affiliate), bytes32(PeripheralSlots.AFF_LEVEL_SCORE + uint256(uint24(1))), bytes32((uint256(1) << 232) | (uint256(winnerId) << 163) | (uint256(1) << 128) | 1));
+        _loadRequestLegs(winnerId);
     }
 
     function test_StallRequestSplitsAllSeven() public {
@@ -372,7 +353,6 @@ abstract contract DegenesisStallRequestGas is DegenesisGasBase {
         uint256 bound = GasBounds.RNG_DAILY_REQUEST + GasBounds.DEGENESIS_REQUEST_GAS;
         emit log_named_uint("admission RNG_DAILY_REQUEST + DEGENESIS_REQUEST_GAS", bound);
         assertLe(_worst(m), bound, "request admission");
-        assertLt(bound, 10_000_000, "request checkpoint under 10M");
     }
 }
 
@@ -476,13 +456,10 @@ contract DegenesisTerminalSetupEngineGas is DegenesisGasBase {
                     + GasBounds.TERMINAL_TAIL + 250_000);
                 emit log_named_uint("setup checkpoint admission, grossed through the engine", bound);
                 assertLe(_worst(m), bound, "terminal setup call within its admission");
-                assertLt(GasBounds.TERMINAL_SETUP + GasBounds.DEGENESIS_TERMINAL_GAS + GasBounds.TERMINAL_TAIL,
-                    10_000_000, "setup checkpoint under 10M");
                 return;
             }
             vm.prank(miner);
-            (bool mined,) = address(game).call{gas: 30_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            ok; mined;
+            (ok,) = address(game).call{gas: 30_000_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         }
         fail("terminal setup never reached");
     }

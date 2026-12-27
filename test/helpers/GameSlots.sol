@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title GameSlots
 /// @notice DegenerusGame storage roots for tests that address Game storage by slot number
@@ -240,6 +241,43 @@ library CrapsSlots {
 /// @title GameSlotKeys
 /// @notice Derived storage keys and field access for Game state, for tests on a deployed Game.
 library GameSlotKeys {
+    Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    /// @dev The game's stored `dailyIdx`, the logical day.
+    function dailyIdx(address game) internal view returns (uint24) {
+        return uint24(uint256(vm.load(game, bytes32(GameSlots.DAILY_IDX))) >> (8 * GameSlots.DAILY_IDX_OFFSET));
+    }
+
+    /// @dev The game's stored `level`.
+    function level(address game) internal view returns (uint24) {
+        return uint24(uint256(vm.load(game, bytes32(GameSlots.LEVEL))) >> (8 * GameSlots.LEVEL_OFFSET));
+    }
+
+    /// @dev The game's stored `jackpotFlags`.
+    function jackpotFlags(address game) internal view returns (uint8) {
+        return uint8(uint256(vm.load(game, bytes32(GameSlots.JACKPOT_FLAGS))) >> (8 * GameSlots.JACKPOT_FLAGS_OFFSET));
+    }
+
+    /// @dev The game's stored `rngRequestTime`.
+    function rngRequestTime(address game) internal view returns (uint48) {
+        return uint48(uint256(vm.load(game, bytes32(GameSlots.RNG_REQUEST_TIME))) >> (8 * GameSlots.RNG_REQUEST_TIME_OFFSET));
+    }
+
+    /// @dev AFKing boxes stamped by preparation and not yet opened.
+    function pendingBoxCount(address game) internal view returns (uint256) {
+        return uint16(uint256(vm.load(game, bytes32(GameSlots.PENDING_BOX_COUNT))) >> (8 * GameSlots.PENDING_BOX_COUNT_OFFSET));
+    }
+
+    /// @dev The day the current AFKing cohort's boxes are stamped for (`_afkingResetDay`).
+    function afkingResetDay(address game) internal view returns (uint24) {
+        return uint24(uint256(vm.load(game, bytes32(GameSlots.AFKING_RESET_DAY))) >> (8 * GameSlots.AFKING_RESET_DAY_OFFSET));
+    }
+
+    /// @dev The game's stored `vrfRequestId`.
+    function vrfRequestId(address game) internal view returns (uint64) {
+        return uint64(uint256(vm.load(game, bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
+    }
+
     /// @dev Wallet-table element `id` (key 0-159, owner lane 160-191, half passes 192-255).
     function walletElement(uint32 id) internal pure returns (bytes32) {
         return bytes32(uint256(keccak256(abi.encode(GameSlots.WALLETS))) + id);
@@ -251,7 +289,6 @@ library GameSlotKeys {
 
     /// @dev Read the forward registry directly, without an extra Game call in call-count fixtures.
     function mintPacked(address player) internal view returns (bytes32) {
-        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         uint32 id = uint32(uint256(vm.load(ContractAddresses.GAME, walletId(player))));
         return mintPacked(id);
     }
@@ -269,13 +306,32 @@ library GameSlotKeys {
     ///      straight from storage. Lane: id 0-31, quantity-1 32-34, tickets 35, score code
     ///      36-45, checkpoint day 46-67, removal pending 68, checkpoint streak 69-84.
     function subLane(address game, uint32 id) internal view returns (uint256 lane, uint256 position1) {
-        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         uint256 meta = uint256(vm.load(game, keccak256(abi.encode(uint256(id >> 2), GameSlots.SUB_META))));
         position1 = uint64(meta >> ((id & 3) * 64)) & 0x3fff;
         if (position1 == 0) return (0, 0);
         uint256 position = position1 - 1;
         uint256 word = uint256(vm.load(game, bytes32(uint256(keccak256(abi.encode(GameSlots.SUBSCRIBERS))) + position / 3)));
         lane = (word >> ((position % 3) * 85)) & ((uint256(1) << 85) - 1);
+    }
+
+    /// @dev The live afking streak the score reads for `id`: the lane's checkpoint streak plus the
+    ///      credited days past its checkpoint, 0 for a non-member.
+    function liveAfkingStreak(address game, uint32 id) internal view returns (uint32) {
+        (uint256 lane, uint256 position1) = subLane(game, id);
+        if (position1 == 0) return 0;
+        uint256 day = (lane >> 46) & 0x3fffff;
+        uint256 endpoint = (uint256(vm.load(game, bytes32(GameSlots.AFKING_ENDPOINT_DAY)))
+            >> (GameSlots.AFKING_ENDPOINT_DAY_OFFSET * 8)) & 0xffffff;
+        return uint32(((lane >> 69) & 0xffff) + (endpoint > day ? endpoint - day : 0));
+    }
+
+    /// @dev Set the HAS_DEITY_PASS score bit in `id`'s mint word. No DeityPass token is minted.
+    ///      The wallet must be registered first: an unregistered one reads as ID 0.
+    function grantDeityBit(address game, uint32 id) internal {
+        require(id != 0, "grantDeityBit: wallet has no ID");
+        bytes32 slot = mintPacked(id);
+        uint256 word = uint256(vm.load(game, slot)) | (uint256(1) << BitPackingLib.HAS_DEITY_PASS_SHIFT);
+        vm.store(game, slot, bytes32(word));
     }
 
     /// @dev `id`'s daily quantity, 0 for a non-member.
@@ -288,7 +344,6 @@ library GameSlotKeys {
     ///      nonzero, the sub sits in the box section, the opener cursor has not passed it, and a
     ///      protocol seat bought into the cohort.
     function afkingBoxPending(address game, uint32 id) internal view returns (bool) {
-        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         (, uint256 position) = subLane(game, id);
         if (position == 0) return false;
         uint256 packed = uint256(vm.load(game, bytes32(GameSlots.PENDING_BOX_COUNT)));
@@ -303,10 +358,9 @@ library GameSlotKeys {
     /// @dev Day whose box `id` has opened: the cohort's stamp day, one earlier while its box is
     ///      pending; 0 for a non-member.
     function afkingOpenedDay(address game, uint32 id) internal view returns (uint32) {
-        Vm vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
         (, uint256 position) = subLane(game, id);
         if (position == 0) return 0;
-        uint32 stamp = uint24(uint256(vm.load(game, bytes32(GameSlots.AFKING_RESET_DAY))) >> (8 * GameSlots.AFKING_RESET_DAY_OFFSET));
+        uint32 stamp = afkingResetDay(game);
         return afkingBoxPending(game, id) ? stamp - 1 : stamp;
     }
 

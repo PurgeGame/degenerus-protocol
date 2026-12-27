@@ -4,13 +4,12 @@
 //
 // EV-neutrality of the jackpot ticket-roll Bernoulli whole-ticket collapse.
 //
-// `DegenerusGameJackpotModule._jackpotTicketRoll` has an inline Bernoulli round-up: the scaled ticket count
+// `DegenerusGameJackpotDrawModule._jackpotTicketRoll` has an inline Bernoulli round-up: the scaled ticket count
 // `quantityScaled` is collapsed to a whole-ticket count `whole`, with the
 // fractional part `frac` rounding up with probability `frac/TICKET_SCALE`
 // using bits[96..127] of the per-roll `entropy` word. EV-neutrality is the
-// identity `E[whole] * TICKET_SCALE == scaledTickets` (the same identity as the
-// lootbox whole-ticket EV-neutrality); the jackpot inline Bernoulli is the same
-// Bernoulli(frac/100) round-up, so the proof carries to this surface unchanged.
+// identity `E[whole] * TICKET_SCALE == scaledTickets`: `whole` is the floor plus
+// a round-up, so it holds when the round-up rate is frac/100.
 //
 // EV-neutrality via `JackpotBernoulliTester.bernoulliWhole` direct-call is
 // justified because the inline Bernoulli math in `_jackpotTicketRoll`
@@ -25,8 +24,7 @@
 // Heavy-MC validation at N=10K seeds per scaledTickets across the representative
 // sample span {47, 99, 100, 147, 250, 1000, 9999} (≥10K sample size).
 //
-// PLACEMENT: stat/ (heavy-MC tier; wired into the `test:stat` npm script alongside
-// test/stat/LootboxAutoResolveBernoulliEv.test.js).
+// PLACEMENT: stat/ (heavy-MC tier; wired into the `test:stat` npm script).
 //
 // Entropy notes: the per-roll entropy word is evolved via EntropyLib.hash2(RngTags.JACKPOT_TICKET_ROLL, entropy)
 // on _jackpotTicketRoll entry, so it is unknown to the winner at jackpot-resolution
@@ -37,6 +35,8 @@ import { expect } from "chai";
 import hre from "hardhat";
 import fs from "node:fs";
 import path from "node:path";
+import { deployContract } from "../../scripts/lib/deployHelpers.js";
+import { makeRng } from "../helpers/statUtils.js";
 
 const TICKET_SCALE = 100n;
 
@@ -48,24 +48,6 @@ const TESTER_SOURCE_PATH = path.resolve(
   process.cwd(),
   "contracts/test/JackpotBernoulliTester.sol"
 );
-
-async function deployTester() {
-  const Factory = await hre.ethers.getContractFactory("JackpotBernoulliTester");
-  const tester = await Factory.deploy();
-  await tester.waitForDeployment();
-  return tester;
-}
-
-// Deterministic seeded keccak-counter PRNG (mirrors `makeRng` from
-// test/stat/LootboxAutoResolveBernoulliEv.test.js + test/stat/TraitDistribution.test.js).
-function makeRng(seedHex) {
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    return BigInt(hre.ethers.keccak256(seedHex + counterHex));
-  };
-}
 
 // JS replica of the jackpot inline Bernoulli math (mirrors the _jackpotTicketRoll
 // instruction sequence — slice offset >> 96). Drift caught by the source-vs-tester
@@ -92,7 +74,7 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
   // Tester-vs-source drift gate. Runs first — if the
   // production inline predicate drifts from the JackpotBernoulliTester
   // passthrough, this fails BEFORE any stat test runs.
-  describe("Tester-vs-source drift gate — JackpotBernoulliTester.bernoulliWhole is byte-arithmetically identical to the _jackpotTicketRoll inline Bernoulli (T-276B-01)", function () {
+  describe("Tester-vs-source drift gate — JackpotBernoulliTester.bernoulliWhole is byte-arithmetically identical to the _jackpotTicketRoll inline Bernoulli", function () {
     it("[00a] production `_jackpotTicketRoll` contains the canonical inline Bernoulli predicate `(uint32(entropy >> 96) % uint32(QTY_SCALE)) < frac` verbatim", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
       expect(
@@ -143,49 +125,6 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
     });
   });
 
-  describe("EV-neutrality property on the jackpot ticket-roll Bernoulli", function () {
-    // At N=10K i.i.d. samples, the variance of mean(whole) is bounded above by
-    // 0.25/N; sigma of mean*100 is bounded above by 100*sqrt(0.25/10000) ≈ 0.5.
-    // Acceptance: within ±0.5% of scaledTickets — for scaledTickets=100
-    // that's ±0.5; for scaledTickets=9999 that's ±49.995. Using ABSOLUTE bound of
-    // 1.5 (3-sigma) for low scaledTickets and 0.5% relative bound for higher.
-    const N = 10_000;
-    const SCALED_VALUES = [47, 99, 100, 147, 250, 1000, 9999];
-
-    SCALED_VALUES.forEach((scaledTickets) => {
-      it(`mean(whole)*100 within ±max(1.5, 0.5%) of scaledTickets=${scaledTickets} at N=${N}`, async function () {
-        const tester = await deployTester();
-        const rng = makeRng(
-          "0x" +
-            BigInt.asUintN(256, BigInt(0xc0276101 + scaledTickets))
-              .toString(16)
-              .padStart(64, "0")
-        );
-        let sumWhole = 0n;
-        // Spot-check every 1000th sample against the chain.
-        for (let i = 0; i < N; i++) {
-          const seed = rng();
-          const { whole } = jsBernoulliWhole(scaledTickets, seed);
-          sumWhole += whole;
-          if (i % 1000 === 0) {
-            const [chainWhole] = await tester.bernoulliWhole(scaledTickets, seed);
-            expect(chainWhole, `js/chain drift at i=${i}`).to.equal(whole);
-          }
-        }
-        const meanWhole = Number(sumWhole) / N;
-        const meanScaled = meanWhole * 100;
-        const absDeviation = Math.abs(meanScaled - scaledTickets);
-        const tolerance = Math.max(1.5, scaledTickets * 0.005);
-        expect(
-          absDeviation <= tolerance,
-          `scaledTickets=${scaledTickets}: |mean*100 - scaledTickets| = ${absDeviation.toFixed(
-            4
-          )} > tolerance=${tolerance.toFixed(4)} (mean=${meanWhole.toFixed(6)})`
-        ).to.equal(true);
-      });
-    });
-  });
-
   describe("Empirical Bernoulli win-rate sanity (mean(roundedUp) ≈ frac/100)", function () {
     const N = 10_000;
     const CASES = [
@@ -199,25 +138,21 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
     ];
 
     CASES.forEach(({ scaledTickets, expectedRate }) => {
-      it(`mean(roundedUp) within ±0.020 of frac/100 at scaledTickets=${scaledTickets} (N=${N})`, async function () {
-        const tester = await deployTester();
-        const rng = makeRng(
-          "0x" +
-            BigInt.asUintN(256, BigInt(0xc0276102 + scaledTickets))
-              .toString(16)
-              .padStart(64, "0")
-        );
+      it(`mean(roundedUp) within ±0.015 of frac/100 at scaledTickets=${scaledTickets} (N=${N})`, async function () {
+        const tester = await deployContract(hre, "JackpotBernoulliTester");
+        const rng = makeRng(0xc0276102 + scaledTickets);
         let wins = 0;
         for (let i = 0; i < N; i++) {
           const seed = rng();
-          const { roundedUp } = jsBernoulliWhole(scaledTickets, seed);
+          const { whole, roundedUp } = jsBernoulliWhole(scaledTickets, seed);
           if (roundedUp) wins++;
           // Spot-check every 1000th sample against the chain.
           if (i % 1000 === 0) {
-            const [, chainRoundedUp] = await tester.bernoulliWhole(
+            const [chainWhole, chainRoundedUp] = await tester.bernoulliWhole(
               scaledTickets,
               seed
             );
+            expect(chainWhole, `js/chain drift at i=${i}`).to.equal(whole);
             expect(chainRoundedUp, `js/chain drift at i=${i}`).to.equal(
               roundedUp
             );
@@ -225,11 +160,10 @@ describe("JackpotTicketRollBernoulliEv (stat-suite, heavy-MC) — EV-neutrality 
         }
         const empiricalRate = wins / N;
         const deviation = Math.abs(empiricalRate - expectedRate);
-        // 4-sigma at N=10K for Bernoulli(0.5) is sqrt(0.25/N)*4 ≈ 0.020.
-        // We use ±0.020 (~4-sigma) for the non-degenerate cases to keep this
-        // test rock-solid against CI variance, exact match for frac=0
-        // (deterministic roundedUp=false).
-        const tolerance = expectedRate === 0.0 ? 0.0 : 0.02;
+        // Sigma at N=10K is at most sqrt(0.25/N) = 0.005, so ±0.015 is 3-sigma
+        // or wider; the seeds are fixed, so the result is deterministic. Exact
+        // match for frac=0 (roundedUp is always false).
+        const tolerance = expectedRate === 0.0 ? 0.0 : 0.015;
         expect(
           deviation <= tolerance,
           `scaledTickets=${scaledTickets}: |empiricalRate - ${expectedRate}| = ${deviation.toFixed(

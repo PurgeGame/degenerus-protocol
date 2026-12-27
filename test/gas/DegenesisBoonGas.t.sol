@@ -43,7 +43,7 @@ contract DegenesisBoonGasTest is DegenesisGasBase {
             (uint8 day, uint32 index, uint24 types_) = abi.decode(logs[i].data, (uint8, uint32, uint24));
             assertEq(day, 7);
             assertEq(index, companions);
-            assertEq(types_, Ref.selected(5 ether, Ref.root(275, 7, index)));
+            assertEq(types_, Ref.selected(5 ether, Ref.root(275, index)));
             assertEq(Ref.packedCount(types_), 3);
             ++companions;
         }

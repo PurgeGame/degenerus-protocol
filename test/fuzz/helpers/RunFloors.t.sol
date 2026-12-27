@@ -19,10 +19,6 @@ contract RunFloorsOtherProbe {
     function check(string memory name, bool met) external {
         RunFloors.check(name, met, "vacuous: other probe floor");
     }
-
-    function marker() external pure returns (uint256) {
-        return 1;
-    }
 }
 
 contract RunFloorsTest is Test {

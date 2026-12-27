@@ -20,15 +20,13 @@ contract DeclaredRepricer is GasDeclarations {
     ) external returns (GlamsterdamReprice.Result memory r) {
         for (uint256 i; i < decls.length; ++i) {
             PessimalRaise.Decl memory d = decls[i];
-            if (d.kind == PessimalRaise.EXISTS) _alwaysExists(d.account);
-            else if (d.kind == PessimalRaise.WALLETS) _declareWallets(acc, d.account, uint256(d.slot) >> 128, uint128(uint256(d.slot)));
+            if (d.kind == PessimalRaise.WALLETS) _declareWallets(acc, d.account, uint256(d.slot) >> 128, uint128(uint256(d.slot)));
             else if (d.kind == PessimalRaise.RANGE) _declareRange(acc, d.account, uint256(d.slot) >> 128, uint128(uint256(d.slot)));
             else _declare(d.account, d.slot, d.kind);
         }
         r = _repriceDeclared(measured, acc, to);
         _logRaised(r);
         _clearDeclarations();
-        _clearExisting();
     }
 
     /// @dev Declares B the slots first..first + count - 1 of `host` that the records write
@@ -83,8 +81,6 @@ library PessimalRaise {
     /// @dev Declaration kinds, as GasDeclarations: A genesis sticky, B unit precondition.
     uint8 internal constant A = 1;
     uint8 internal constant B = 2;
-    uint8 internal constant F = 3;
-    uint8 internal constant EXISTS = 4;
     /// @dev A range of registered wallet ids (declareWallets).
     uint8 internal constant WALLETS = 5;
     /// @dev A range of contiguous slots (declareRange).
@@ -116,11 +112,6 @@ library PessimalRaise {
     ///      A declaration made after a state snapshot is dropped when the state reverts to it.
     function declare(address account, bytes32 slot, uint8 kind) internal {
         _list().push(Decl(account, slot, kind));
-    }
-
-    /// @dev Declares a codeless account that exists whenever the unit runs.
-    function exists(address account) internal {
-        _list().push(Decl(account, bytes32(0), EXISTS));
     }
 
     /// @dev B for a unit that credits registered wallet `id` of the Game-layout `host` (a bucket
@@ -184,12 +175,7 @@ library PessimalRaise {
         internal
         returns (Raise memory w)
     {
-        GlamsterdamReprice.Result memory s = quote(measured, acc, to);
-        uint256 total = s.glamsterdamExec + s.stateGas;
-        w.osaka = s.osakaPessimal > s.osakaExec ? s.osakaPessimal - s.osakaExec : 0;
-        w.steady = s.steadyGlamsterdamPessimal > total ? s.steadyGlamsterdamPessimal - total : 0;
-        w.first = s.glamsterdamPessimal > total ? s.glamsterdamPessimal - total : 0;
-        w.credit = s.releasedCredit;
+        w = held(quote(measured, acc, to));
     }
 
     /// @dev Writes the declared pessimal figures of the same records into `r`'s pessimal fields.
@@ -295,22 +281,5 @@ library PessimalRaise {
         VM.assertLe(osaka + w.osaka, bound, "pessimal Osaka figure exceeds the bound");
         VM.assertLe(glamsterdam + w.steady, bound, "steady pessimal Glamsterdam figure exceeds the bound");
         VM.assertLe(glamsterdam + w.first, bound, "first-write pessimal Glamsterdam figure exceeds the bound");
-    }
-
-    /// @dev As `check`, with the first-write Glamsterdam figure held to its own bound.
-    function checkSteady(
-        string memory label,
-        string memory boundName,
-        uint256 bound,
-        uint256 firstWriteBound,
-        uint256 osaka,
-        uint256 glamsterdam,
-        Raise memory w
-    ) internal pure {
-        report(label, boundName, bound, osaka, glamsterdam, w);
-        console2.log("  pessimal_first_write_bound:", firstWriteBound);
-        VM.assertLe(osaka + w.osaka, bound, "pessimal Osaka figure exceeds the bound");
-        VM.assertLe(glamsterdam + w.steady, bound, "steady pessimal Glamsterdam figure exceeds the bound");
-        VM.assertLe(glamsterdam + w.first, firstWriteBound, "first-write pessimal Glamsterdam figure exceeds its bound");
     }
 }

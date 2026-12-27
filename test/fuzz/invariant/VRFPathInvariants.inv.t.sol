@@ -4,12 +4,12 @@ pragma solidity 0.8.38;
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {VRFPathHandler} from "../handlers/VRFPathHandler.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title VRFPathInvariants -- Proves VRF path lifecycle invariants
-/// @notice Asserts lootboxRngIndex never skips/double-increments, stall-to-recovery
-///         state transitions are valid, and gap backfill produces nonzero words for all
-///         gap days.
-contract VRFPathInvariants is DeployProtocol {
+/// @notice Asserts lootboxRngIndex never skips or double-increments, a coordinator swap keeps
+///         the lock state, and logical days never skip and agree with Coinflip.
+contract VRFPathInvariants is DeployProtocol, RunTally {
     VRFPathHandler public handler;
 
     function setUp() public virtual {
@@ -117,10 +117,5 @@ contract VRFPathInvariants is DeployProtocol {
         assertGt(recoveries, 0, "VRFPath: no post-swap recovery was ever evaluated - unexercised");
         if (runs < 1024) return;
         assertGt(gaps, 0, "VRFPath: no recovery ever spanned a skipped day - delayed logical recovery unexercised");
-    }
-
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 }

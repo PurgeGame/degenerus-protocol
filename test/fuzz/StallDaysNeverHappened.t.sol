@@ -27,7 +27,6 @@ contract StallDaysNeverHappened is LogicalDaysFixture {
         assertEq(game.currentDayView_g542950(), day + 1);
         (,uint24 sent,) = game.dailySessionState();
         assertEq(sent, game.currentWallDayView(), "actual send window owns pacing");
-        assertEq(game.currentDayView_g542950(), day + 1);
     }
     function test_LateEntropyCannotRescueExpiredProgressDeadline() public {
         vm.warp(vm.getBlockTimestamp() + 1 days);

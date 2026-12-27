@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {SeizureGasSeeder, LoanSeizureGasBase} from "../gas/LoanSeizureGas.t.sol";
@@ -100,7 +99,6 @@ contract ChainPinLoansTest is LoanSeizureGasBase {
         _seedLevel(second, 8, 400);
         _loadAccount(borrower, root, 10);
         _loadAccount(other, second, 31);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 1 ether)), 0);
         _etch();
         _pin().fund(VAULT_ID, 100 ether);

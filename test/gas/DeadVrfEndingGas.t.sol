@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DeadVrfSeeder} from "../fuzz/helpers/DeadVrfSeeder.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {txIntrinsicGas} from "../helpers/TxIntrinsicGas.sol";
 
 contract DeadVrfGasSeeder is DeadVrfSeeder {
     function seedRegistry(uint24 lvl, uint256 count) external {
@@ -243,10 +243,7 @@ contract DeadVrfClaimGas is DeployProtocol {
         }
         uint32 ownerId = game.walletIdOf_g3120(OWNER);
         bytes memory payload = abi.encodeCall(game.claimDeadVrf, (ownerId, refs));
-        uint256 intrinsic = 21_000;
-        for (uint256 i; i < payload.length; ++i) {
-            intrinsic += payload[i] == 0 ? 4 : 16;
-        }
+        uint256 intrinsic = txIntrinsicGas(payload);
 
         uint256 beforeGas = gasleft();
         game.claimDeadVrf{gas: 11_500_000 - intrinsic}(ownerId, refs);

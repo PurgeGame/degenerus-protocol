@@ -216,7 +216,7 @@ export async function verifyDeployment(options) {
         `missing [${expectedKeys.filter((k) => !recordKeys.includes(k))}] extra [${recordKeys.filter((k) => !expectedKeys.includes(k))}]`);
       DEPLOY_ORDER.forEach((key, index) => {
         const row = rows.find((r) => r.key === key);
-        const nonce = startingNonce + (row.nonceOffset ?? index);
+        const nonce = startingNonce + index;
         check(`2.${key}`, `${key} = CREATE(deployer, nonce ${nonce})`, same(addr(key), predicted.get(key)), addr(key));
         for (const alias of row.aliases.filter((name) => name !== key)) {
           check(`2.${alias}`, `${alias} (alias of ${key}) = the ${key} prediction`, same(addr(alias), predicted.get(alias)), addr(alias));
@@ -379,7 +379,6 @@ export async function verifyDeployment(options) {
       }
       const coder = AbiCoder.defaultAbiCoder();
       for (const [index, key] of DEPLOY_ORDER.entries()) {
-        const row = rows.find((r) => r.key === key);
         const entry = recorded[key];
         if (typeof entry?.txHash !== "string") throw new Error(`record deploymentBlocks has no transaction for ${key}`);
         const contract = KEY_TO_CONTRACT[key];
@@ -388,7 +387,7 @@ export async function verifyDeployment(options) {
         if (!out) throw new Error(`${contract}: build-info holds no creation bytecode`);
         if (Object.keys(out.linkReferences ?? {}).length > 0) throw new Error(`${contract}: creation code has unresolved library links`);
         if (`0x${out.object}` !== artifact.bytecode) throw new Error(`${contract}: artifact creation code differs from its build-info`);
-        const nonce = startingNonce + (row.nonceOffset ?? index);
+        const nonce = startingNonce + index;
         const tx = await provider.getTransaction(entry.txHash);
         const receipt = await provider.getTransactionReceipt(entry.txHash);
         const problems = [];

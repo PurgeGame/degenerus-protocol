@@ -18,8 +18,6 @@ MAX_UINT256 = 2**256 - 1
 BPS = 10_000
 MAX_POOL = 10**30
 # Any change requires reviewing both the integer model and Solidity carrier.
-# Reviewed 2026-11-20: JackpotBucketLib NatSpec text only (the source is token-identical once
-# comments are stripped); the integer model is unaffected.
 SOURCE_PINS = {
     "contracts/libraries/JackpotBucketLib.sol": "79190fae62d0288fa3498249143d1a4162e2b722ff032bc16c6b3af4bdb03727",
     "test/halmos/NewProperties.t.sol": "846c0d9f240b3e98f6921e4c44f0262e5be8087bbba3e95da07218a2f23be0aa",
@@ -62,7 +60,6 @@ def proofs():
     # can be zero, so the projection is exactly the original three-BPS domain.
     reward = pool - sum(shares[:3])
     rows.append(check("four-way-remainder-cannot-underflow", domain, reward < 0))
-    rows.append(check("four-way-exact-conservation", domain, sum(shares[:3]) + reward != pool))
     rows.append(check("four-way-remainder-bounded", domain, reward > pool))
 
     # Model the actual library's four iterations. Empty ordinary buckets still

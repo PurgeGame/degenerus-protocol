@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {SolvencyObligations} from "./helpers/SolvencyObligations.sol";
 import {TerminalLoanBase} from "./TerminalLoanSettlement.t.sol";
@@ -18,29 +18,18 @@ import {TerminalLoanBase} from "./TerminalLoanSettlement.t.sol";
 contract TerminalLoanConservationTest is TerminalLoanBase {
 
     function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 500 days);
-        vm.deal(address(game), 100_000 ether);
-        gameRuntime = address(game).code;
-        lens = new DegenerusGameLens();
-        _seeder().livePurchase(5);
-        _restore();
-        _fund(SDGNRS_ID, 5_000 ether);
+        _setUpPurchasePhase(100_000 ether, 5_000 ether);
         _fund(VAULT_ID, 5_000 ether);
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+        vault.setLiquidationBuyFallback(true, 1 ether);
     }
 
-    function _account(address who) private returns (uint32 id) {
-        vm.deal(who, 1_000 ether);
-        id = _giveWalletId(who);
-        _seedLevel(id, 60, 4_000);
-        _seedLevel(id, 102, 4_000);
-    }
-
-    function _decide() private {
-        _seeder().pastDeadline();
-        _restore();
-        assertTrue(game.livenessTriggered(), "the deadline ending fires");
-        requestAtDecision = mockVRF.lastRequestId();
+    /// @dev Borrow with sDGNRS left unable to fund, so the Vault lends, then restore sDGNRS.
+    function _borrowFromVault(address who, uint32 id, uint24 due) private {
+        (uint128 claimable, uint128 afking) = lens.accountBalances(address(game), SDGNRS_ID);
+        _setBalances(SDGNRS_ID, 1 ether, 0);
+        _borrow(who, id, due);
+        _setBalances(SDGNRS_ID, claimable, afking);
     }
 
     function _held(uint32 id) private view returns (uint256) {
@@ -73,15 +62,18 @@ contract TerminalLoanConservationTest is TerminalLoanBase {
             uint256 r = uint256(keccak256(abi.encode(seed, i)));
             address owner = makeAddr(string(abi.encode("conservation-borrower", i)));
             b.ids[i] = _account(owner);
-            _borrow(owner, b.ids[i], uint24(2 + r % 99));
+            bool fromVault = i % 2 == 0;
+            if (fromVault) _borrowFromVault(owner, b.ids[i], uint24(2 + r % 99));
+            else _borrow(owner, b.ids[i], uint24(2 + r % 99));
             b.owed[i] = _owedNow(b.ids[i]);
             b.lenders[i] = lens.loanOf(address(game), b.ids[i]).lenderId;
+            assertEq(b.lenders[i], fromVault ? VAULT_ID : SDGNRS_ID, "the book is split between both lenders");
             b.covers[i] = (r >> 32) & 1 == 1;
             uint256 total = b.covers[i] ? b.owed[i] : b.owed[i] - 1;
             uint256 split = (r >> 40) % (total + 1);
             _setBalances(b.ids[i], split + 1, total - split);
         }
-        _decide();
+        _decideEnding();
         for (uint256 i; i < n; ++i) b.heldBefore[i] = _held(b.ids[i]);
         uint256 vaultBefore = _claimableOf(VAULT_ID);
         uint256 sdgnrsBefore = _claimableOf(SDGNRS_ID);

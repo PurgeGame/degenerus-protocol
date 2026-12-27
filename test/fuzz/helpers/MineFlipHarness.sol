@@ -8,6 +8,7 @@ import {MultiLevelHandler} from "../handlers/MultiLevelHandler.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
+import {_hash, _insert, _contains} from "../../helpers/MemHashSet.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {CoinflipStakeSetter} from "../../helpers/CoinflipStakeSetter.sol";
@@ -197,7 +198,6 @@ abstract contract MineFlipHarness is DeployProtocol {
         bool ambiguous;
         uint256 swallowed;
         uint256 hooks;
-        uint256 rawLogs;
         uint256 maxEntry;
         address[] wrAcc;
         bytes32[] wrSlot;
@@ -285,7 +285,6 @@ abstract contract MineFlipHarness is DeployProtocol {
     uint256 internal edgeSwallowed;
     uint256 internal edgeCalls;
     address internal idProbe;
-    bool internal debugIds;
     uint256 internal dayBase;
     uint256 internal freshGame;
     /// @dev Nonzero only in the interleaved test's control run: every word then differs.
@@ -315,28 +314,14 @@ abstract contract MineFlipHarness is DeployProtocol {
     /// @dev Players (four EOAs and the three hostile contracts) with ETH, FLIP, WWXRP, passes,
     ///      sDGNRS and seats; a paid EOA miner and a paid contract miner.
     function _setupActors() internal {
-        vm.deal(address(this), 400 ether);
-        mockVRF.fundSubscriptionWithNative{value: 200 ether}(1);
-        GameFunding.credit(2, 100 ether);
+        _fundFixture();
         for (uint256 i; i < N_EOA; ++i) actors.push(address(uint160(0xD7E0000 + i)));
         for (uint256 i; i < 3; ++i) {
             hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
             actors.push(address(hostile[i]));
             harness[address(hostile[i])] = true;
         }
-        harness[address(this)] = true;
-        harness[KEEPER] = true;
-        harness[PAID] = true;
-        harness[CALLER] = true;
-        harness[address(vm)] = true;
-        for (uint256 i; i < actors.length; ++i) {
-            vm.deal(actors[i], 100_000 ether);
-            vm.startPrank(address(game));
-            coin.mintForGame_g152734(actors[i], 50_000_000);
-            wwxrp.mintPrize(actors[i], 1_000_000);
-            vm.stopPrank();
-        }
-        _settle();
+        _flagAndFundActors();
         for (uint256 i; i < actors.length; ++i) {
             bool passed = _door(2, actors[i], address(game), 20 ether, abi.encodeWithSignature(
                 "purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
@@ -359,6 +344,30 @@ abstract contract MineFlipHarness is DeployProtocol {
         slotProbe = address(0x51075);
         vm.etch(slotProbe, type(MineFlipStakeSlots).runtimeCode);
         harness[slotProbe] = true;
+        _settle();
+    }
+
+    function _fundFixture() internal {
+        vm.deal(address(this), 400 ether);
+        mockVRF.fundSubscriptionWithNative{value: 200 ether}(1);
+        GameFunding.credit(2, 100 ether);
+    }
+
+    /// @dev Marks the fixture's own accounts as harness, gives each actor ETH, FLIP and WWXRP,
+    ///      and settles.
+    function _flagAndFundActors() internal {
+        harness[address(this)] = true;
+        harness[KEEPER] = true;
+        harness[PAID] = true;
+        harness[CALLER] = true;
+        harness[address(vm)] = true;
+        for (uint256 i; i < actors.length; ++i) {
+            vm.deal(actors[i], 100_000 ether);
+            vm.startPrank(address(game));
+            coin.mintForGame_g152734(actors[i], 50_000_000);
+            wwxrp.mintPrize(actors[i], 1_000_000);
+            vm.stopPrank();
+        }
         _settle();
     }
 
@@ -451,27 +460,13 @@ abstract contract MineFlipHarness is DeployProtocol {
     /// @dev The small state of the corroboration tests: two EOAs and the three hostile contracts,
     ///      no passes, no loans; enough ETH, FLIP and WWXRP for the small doors.
     function _setupSmall() internal {
-        vm.deal(address(this), 400 ether);
-        mockVRF.fundSubscriptionWithNative{value: 200 ether}(1);
-        GameFunding.credit(2, 100 ether);
+        _fundFixture();
         for (uint256 i; i < 2; ++i) actors.push(address(uint160(0xD7E0000 + i)));
         for (uint256 i; i < 3; ++i) {
             hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
             harness[address(hostile[i])] = true;
         }
-        harness[address(this)] = true;
-        harness[KEEPER] = true;
-        harness[PAID] = true;
-        harness[CALLER] = true;
-        harness[address(vm)] = true;
-        for (uint256 i; i < actors.length; ++i) {
-            vm.deal(actors[i], 100_000 ether);
-            vm.startPrank(address(game));
-            coin.mintForGame_g152734(actors[i], 50_000_000);
-            wwxrp.mintPrize(actors[i], 1_000_000);
-            vm.stopPrank();
-        }
-        _settle();
+        _flagAndFundActors();
         for (uint256 i; i < actors.length; ++i) {
             if (game.walletIdOf_g3120(actors[i]) == 0) _giveWalletId(actors[i]);
             ids.push(game.walletIdOf_g3120(actors[i]));
@@ -614,10 +609,6 @@ abstract contract MineFlipHarness is DeployProtocol {
     function _liveDoor(uint256 pick) internal returns (bool) {
         address who = actors[pick % actors.length];
         uint256 which = (pick >> 8) % 8;
-        if (debugIds) {
-            emit log_named_uint("door kind", which);
-            emit log_named_uint("  actor wallet", ids[pick % actors.length]);
-        }
         if (which == 0) {
             (,,,, uint256 price) = game.purchaseInfo_g1027();
             return _purchase(24, who, 800, BoxOrderLib.boCustomFloor(1 ether), price * 2 + 1 ether);
@@ -709,47 +700,18 @@ abstract contract MineFlipHarness is DeployProtocol {
         if (s.op == OP_MINE) logs = _toLastMinerWork(logs);
         _collectWrites(o, acc);
         _collectLogs(o, logs);
-        if (debugIds) _debugLogs(s, o, logs);
         if (o.ok) o.swallowed = _swallowed(acc);
         if (o.swallowed != 0) _reportSwallowed(acc);
     }
 
-    /// @dev Diagnostics for the interleaved variant: every identity record of a step, and the
-    ///      door each door step ran.
-    function _debugLogs(Spec memory s, StepOut memory o, Vm.Log[] memory logs) internal {
-        if (s.op == OP_DOOR) {
-            emit log_named_uint(o.ok ? "door landed (pick)" : "door refused (pick)", s.arg);
-            return;
-        }
-        if (!o.ok) return;
-        for (uint256 i; i < logs.length; ++i) {
-            Vm.Log memory l = logs[i];
-            if (harness[l.emitter] || l.topics.length == 0) continue;
-            if (MineFlipIdProbe(idProbe).idKeyOf(l) == bytes32(0) && l.topics[0] != TRAITS_SIG) continue;
-            emit log_named_bytes32("id record", l.topics[0]);
-            if (l.topics.length > 1) emit log_named_bytes32("  t1", l.topics[1]);
-            if (l.topics.length > 2) emit log_named_bytes32("  t2", l.topics[2]);
-            emit log_named_uint("  w0", _w(l.data, 0));
-            emit log_named_uint("  w1", _w(l.data, 1));
-        }
-    }
-
     function _reportSwallowed(Vm.AccountAccess[] memory acc) internal {
         for (uint256 i; i < acc.length; ++i) {
-            if (!acc[i].reverted || acc[i].depth < 2 || harness[acc[i].account]) continue;
-            if (acc[i].kind == VmSafe.AccountAccessKind.Resume) continue;
-            for (uint256 j = i; j > 0; --j) {
-                Vm.AccountAccess memory p = acc[j - 1];
-                if (p.depth + 1 != acc[i].depth) continue;
-                if (!p.reverted && !harness[p.account]) {
-                    emit log_named_address("swallowed inner failure: callee", acc[i].account);
-                    emit log_named_address("  caller", acc[i].accessor);
-                    emit log_named_uint("  kind", uint256(acc[i].kind));
-                    emit log_named_uint("  depth", acc[i].depth);
-                    emit log_named_bytes("  calldata head", _head(acc[i].data));
-                }
-                break;
-            }
+            if (!_isSwallowed(acc, i)) continue;
+            emit log_named_address("swallowed inner failure: callee", acc[i].account);
+            emit log_named_address("  caller", acc[i].accessor);
+            emit log_named_uint("  kind", uint256(acc[i].kind));
+            emit log_named_uint("  depth", acc[i].depth);
+            emit log_named_bytes("  calldata head", _head(acc[i].data));
         }
     }
 
@@ -953,15 +915,19 @@ abstract contract MineFlipHarness is DeployProtocol {
     ///      bounded dependency call). Frames of harness accounts (hostile hooks) are left out.
     function _swallowed(Vm.AccountAccess[] memory acc) internal view returns (uint256 n) {
         for (uint256 i; i < acc.length; ++i) {
-            if (!acc[i].reverted || acc[i].depth < 2 || harness[acc[i].account]) continue;
-            if (acc[i].kind == VmSafe.AccountAccessKind.Resume) continue;
-            for (uint256 j = i; j > 0; --j) {
-                Vm.AccountAccess memory p = acc[j - 1];
-                if (p.depth + 1 != acc[i].depth) continue;
-                if (!p.reverted && !harness[p.account]) ++n;
-                break;
-            }
+            if (_isSwallowed(acc, i)) ++n;
         }
+    }
+
+    function _isSwallowed(Vm.AccountAccess[] memory acc, uint256 i) internal view returns (bool) {
+        if (!acc[i].reverted || acc[i].depth < 2 || harness[acc[i].account]) return false;
+        if (acc[i].kind == VmSafe.AccountAccessKind.Resume) return false;
+        for (uint256 j = i; j > 0; --j) {
+            Vm.AccountAccess memory p = acc[j - 1];
+            if (p.depth + 1 != acc[i].depth) continue;
+            return !p.reverted && !harness[p.account];
+        }
+        return false;
     }
 
     function _collectWrites(StepOut memory o, Vm.AccountAccess[] memory acc) internal view {
@@ -1040,7 +1006,6 @@ abstract contract MineFlipHarness is DeployProtocol {
     ///      the whole log) and summed records (`_aggregate`, keyed by their key). MinerWork and
     ///      Advance are taken apart (see `_keepRecord`); a failed call's logs are dropped.
     function _collectLogs(StepOut memory o, Vm.Log[] memory logs) internal view {
-        o.rawLogs = logs.length;
         o.recs = new bytes32[](logs.length);
         o.tops = new bytes32[](logs.length);
         o.t1s = new bytes32[](logs.length);
@@ -1133,31 +1098,7 @@ abstract contract MineFlipHarness is DeployProtocol {
         o.wroteTable = new bytes32[](capacity * 2);
     }
 
-    function _hash(address account, bytes32 slot) internal pure returns (bytes32 h) {
-        h = keccak256(abi.encode(account, slot));
-        if (h == bytes32(0)) h = bytes32(uint256(1));
-    }
-
-    function _insert(bytes32[] memory table, bytes32 h) internal pure returns (bool added) {
-        uint256 mask = table.length - 1;
-        for (uint256 i = uint256(h) & mask; ; i = (i + 1) & mask) {
-            if (table[i] == h) return false;
-            if (table[i] == bytes32(0)) {
-                table[i] = h;
-                return true;
-            }
-        }
-    }
-
-    function _contains(bytes32[] memory table, bytes32 h) internal pure returns (bool) {
-        uint256 mask = table.length - 1;
-        for (uint256 i = uint256(h) & mask; ; i = (i + 1) & mask) {
-            if (table[i] == h) return true;
-            if (table[i] == bytes32(0)) return false;
-        }
-    }
-
-    function _fold(Outcome memory o, StepOut memory st, bool records) internal view {
+    function _fold(Outcome memory o, StepOut memory st) internal view {
         for (uint256 i; i < st.wAccount.length; ++i) {
             if (harness[st.wAccount[i]]) continue;
             if (!_insert(o.keyTable, _hash(st.wAccount[i], st.wSlot[i]))) continue;
@@ -1181,7 +1122,6 @@ abstract contract MineFlipHarness is DeployProtocol {
             for (uint256 k; k < o.advCount && !seen; ++k) seen = o.advs[k] == st.advs[i];
             if (!seen && o.advCount < maxRecords / 8) o.advs[o.advCount++] = st.advs[i];
         }
-        records;
         if (st.first != 255) o.firsts |= uint256(1) << st.first;
         if (st.ambiguous) ++o.ambiguous;
         if (st.maxEntry > o.maxEntry) o.maxEntry = st.maxEntry;
@@ -1296,7 +1236,7 @@ abstract contract MineFlipHarness is DeployProtocol {
             }
         }
         if (s.op == OP_MINE) vm.deleteStateSnapshot(pre);
-        _fold(o, st, s.op != OP_DOOR);
+        _fold(o, st);
         if (s.op == OP_MINE && st.ok) _foldWrote(o, st);
         if (st.recs.length == 0 && s.op != OP_MINE) return st;
         if (s.op == OP_DOOR) o.doorMined += st.recs.length;
@@ -1443,7 +1383,7 @@ abstract contract MineFlipHarness is DeployProtocol {
             for (uint256 k; k < below.length; ++k) {
                 if (below[k] >= hi || hi - below[k] < gmin) break;
                 uint256 g = hi - below[k];
-                (bool ok, bool clean, uint256 sw) = _probeTree(s, g, targets[t], froms[t]);
+                (bool ok,, uint256 sw) = _probeTree(s, g, targets[t], froms[t]);
                 ++probes;
                 if (sw != 0) {
                     ++swallowedProbes;
@@ -1453,7 +1393,6 @@ abstract contract MineFlipHarness is DeployProtocol {
                     ++seen;
                     if (chosen == 0 || (pick >> k) & 1 != 0) chosen = g;
                 }
-                clean;
             }
             if (chosen != 0) gas = chosen;
         }

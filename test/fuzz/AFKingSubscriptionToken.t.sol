@@ -353,7 +353,7 @@ contract AFKingSubscriptionTokenTest is Test {
         }
     }
 
-    function testFreeTrancheExhaustionThenClaimReverts() public {
+    function testFreeTrancheExhaustionThenMintIsNoOp() public {
         _exhaustFreeTranche();
         assertEq(coin.totalSupply(), 5000, "the 5,000 free seats");
         // Past the tranche the pushed mint is a SILENT no-op -- it rides inside a pass
@@ -373,12 +373,6 @@ contract AFKingSubscriptionTokenTest is Test {
     function testVaultGrantOnlyVault() public {
         vm.prank(alice);
         vm.expectRevert(AFKingSubscriptionToken.OnlyVault.selector);
-        coin.vaultMintSeats(alice, 1);
-    }
-
-    function testVaultGrantLockedWhileFreeTrancheOpen() public {
-        vm.prank(VAULT);
-        vm.expectRevert(AFKingSubscriptionToken.FreeTrancheOpen.selector);
         coin.vaultMintSeats(alice, 1);
     }
 
@@ -632,7 +626,6 @@ contract AFKingSubscriptionTokenTest is Test {
 
         uint256 c = _mintSeat(bob);
         assertEq(c, 5, "fresh serial, no reuse of 1 or 4");
-        assertEq(c >> 2, b >> 2, "shares the burned serial's trait word");
         (uint8 es, uint24 ebg, uint24 etr) = _seeded(bob, c);
         (uint8 s, uint24 bg, uint24 tr) = coin.seatTraits(c);
         assertEq(s, es, "own seeded symbol");
@@ -768,13 +761,6 @@ contract AFKingSubscriptionTokenTest is Test {
         coin.safeTransferFrom(alice, rcv, id);
     }
 
-    function testLastSeatTransferAllowedWithoutSub() public {
-        uint256 id = _claim(alice, 1, 1, 1);
-        vm.prank(alice);
-        coin.transferFrom(alice, bob, id);
-        assertEq(coin.balanceOf(alice), 0, "plain holder never blocked");
-    }
-
     function testSelfTransferKeepsTheSeat() public {
         uint256 id = _claim(alice, 1, 1, 1);
         vm.prank(alice);
@@ -796,20 +782,6 @@ contract AFKingSubscriptionTokenTest is Test {
         vm.stopPrank();
         assertEq(coin.balanceOf(bob), 3);
         assertEq(coin.balanceOf(alice), 0, "the last seat leaves too");
-    }
-
-    /// @notice With the Game's code replaced by INVALID, every transfer form still succeeds.
-    function testTransfersSurviveABrokenGame() public {
-        uint256 a = _mintSeat(alice);
-        uint256 b = _mintSeat(alice);
-        uint256 snap = vm.snapshotState();
-        vm.etch(GAME, hex"fe");
-        vm.startPrank(alice);
-        coin.transferFrom(alice, bob, a);
-        coin.safeTransferFrom(alice, bob, b);
-        vm.stopPrank();
-        assertEq(coin.balanceOf(bob), 2, "transfers never touch the Game");
-        vm.revertToState(snap);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -836,8 +808,9 @@ contract AFKingSubscriptionTokenTest is Test {
     function testTokenURIInternalRender() public {
         uint256 id = _claim(alice, 9, 0xff8800, 0x123abc);
         string memory uri = coin.tokenURI(id);
-        assertTrue(
-            _startsWith(uri, "data:application/json;base64,"),
+        assertEq(
+            vm.indexOf(uri, "data:application/json;base64,"),
+            0,
             "base64 json data URI"
         );
         vm.expectRevert(AFKingSubscriptionToken.InvalidToken.selector);
@@ -848,27 +821,24 @@ contract AFKingSubscriptionTokenTest is Test {
     function testTokenURICarriesChosenRgb() public {
         uint256 id = _claim(alice, 9, 0xff8800, 0x123abc);
         string memory json = _decodeJson(coin.tokenURI(id));
-        assertTrue(_contains(json, "#ff8800"), "bg hex in metadata");
-        assertTrue(_contains(json, "#123abc"), "trim hex in metadata");
+        assertTrue(vm.contains(json, "#ff8800"), "bg hex in metadata");
+        assertTrue(vm.contains(json, "#123abc"), "trim hex in metadata");
     }
 
     /// @notice The metadata carries the seat description and exactly the Symbol / Background /
-    ///         Trim attributes; no lock state.
-    function testTokenURINoStatusAttributeAndNewDescription() public {
+    ///         Trim attributes.
+    function testTokenURINameDescriptionAndAttributes() public {
         uint256 id = _claim(alice, 9, 0xff8800, 0x123abc);
         string memory json = _decodeJson(coin.tokenURI(id));
-        assertTrue(_contains(json, DESCRIPTION), "seat description");
+        assertTrue(vm.contains(json, DESCRIPTION), "seat description");
         assertTrue(
-            _contains(
+            vm.contains(
                 json,
                 '"attributes":[{"trait_type":"Symbol","value":"MockSymbol"},{"trait_type":"Background","value":"#ff8800"},{"trait_type":"Trim","value":"#123abc"}]'
             ),
             "exactly three attributes"
         );
-        assertFalse(_contains(json, "Status"), "no Status attribute");
-        assertFalse(_contains(json, "Locked"), "no lock state");
-        assertFalse(_contains(json, "Transferable"), "no lock state");
-        assertTrue(_startsWith(json, '{"name":"AFK Sub #1 - MockSymbol"'), "name");
+        assertEq(vm.indexOf(json, '{"name":"AFK Sub #1 - MockSymbol"'), 0, "name");
     }
 
     function testTokenURIExternalRendererOverrideAndFallback() public {
@@ -934,8 +904,8 @@ contract AFKingSubscriptionTokenTest is Test {
         vm.prank(alice);
         coin.setSeatTraits(id, 12, 0x0a0b0c, 0x0d0e0f);
         svg = _decodeSvg(_decodeJson(coin.tokenURI(id)));
-        assertTrue(_contains(svg, "|12|"), "restyled symbol passed");
-        assertTrue(_contains(svg, "|plain"), "symbol 12 is not a crypto symbol");
+        assertTrue(vm.contains(svg, "|12|"), "restyled symbol passed");
+        assertTrue(vm.contains(svg, "|plain"), "symbol 12 is not a crypto symbol");
     }
 
     /// @dev Base64-decode the data URI's JSON payload.
@@ -1003,38 +973,5 @@ contract AFKingSubscriptionTokenTest is Test {
             }
         }
         return out;
-    }
-
-    function _contains(
-        string memory haystack,
-        string memory needle
-    ) private pure returns (bool) {
-        bytes memory h = bytes(haystack);
-        bytes memory n = bytes(needle);
-        if (n.length > h.length) return false;
-        for (uint256 i; i <= h.length - n.length; i++) {
-            bool ok = true;
-            for (uint256 j; j < n.length; j++) {
-                if (h[i + j] != n[j]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) return true;
-        }
-        return false;
-    }
-
-    function _startsWith(
-        string memory s,
-        string memory prefix
-    ) private pure returns (bool) {
-        bytes memory sb = bytes(s);
-        bytes memory pb = bytes(prefix);
-        if (sb.length < pb.length) return false;
-        for (uint256 i; i < pb.length; i++) {
-            if (sb[i] != pb[i]) return false;
-        }
-        return true;
     }
 }

@@ -2,13 +2,13 @@
 pragma solidity 0.8.38;
 
 import {Coinflip} from "../../contracts/Coinflip.sol";
-import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {VaultBafRig} from "../repro/VaultBafSettlement.t.sol";
+import {SweepVaultSeeder, SweepHost} from "../repro/MineFlipGasSweep.t.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {VaultBackstopHost} from "../fuzz/VaultFlipBackstop.t.sol";
 import {ICoinflip} from "../../contracts/interfaces/ICoinflip.sol";
@@ -31,8 +31,8 @@ import {VmSafe} from "forge-std/Vm.sol";
 ///           vault walks the full 90-day window, each beside a pre-settled control. Each chunk
 ///           stays at or under 10M.
 
-/// @dev Writes the vault's coinflip history through Coinflip's own lane helpers.
-contract VaultSettleSeeder is CoinflipStakeSetter {
+/// @dev Adds unlimited-rebuy histories with chosen loss patterns to the vault history seeder.
+contract VaultSettleSeeder is SweepVaultSeeder {
     /// @dev Patterns 0..4: all wins, middle loss, final loss, alternating, all losses.
     ///      Patterns 5..94 place a single loss at each of the 90 possible positions.
     function seedUnlimitedHistory(uint32 id, uint24 latest, uint8 pattern) external {
@@ -55,66 +55,14 @@ contract VaultSettleSeeder is CoinflipStakeSetter {
         }
         flipsClaimableDay = latest;
     }
-
-    function seedVaultHistory(uint24 latest, uint24 gap, bool rebuy) external {
-        address v = ContractAddresses.VAULT;
-        PlayerCoinflipState storage s = playerState[degenerusGame.walletIdOf_g3120(v)];
-        uint24 last = latest - gap;
-        s.claimableStored = 0;
-        s.lastClaim = last;
-        s.autoRebuyStartDay = rebuy ? last : 0;
-        s.autoRebuyEnabled = rebuy;
-        s.autoRebuyUnlimited = false;
-        // A stop that never divides a payout: every win banks a slice and rolls a carry.
-        s.autoRebuyStop = rebuy ? 7 ether : 0;
-        s.autoRebuyCarry = 0;
-        uint24 lossDay = last + gap / 2;
-        for (uint24 d = last + 1; d <= latest; ++d) {
-            _setFlipStake(d, 1, 5_000 ether);
-            _storeDayResult(d, 150, d != lossDay);
-        }
-        flipsClaimableDay = latest;
-    }
 }
 
-/// @dev Production facade plus native seams for the daily cycle after the request.
-contract VaultSettleHost is DegenerusGame {
+/// @dev The sweep's native seams plus the two protocol settlements and a bounded daily phase.
+contract VaultSettleHost is SweepHost {
     function settleAccounts(uint8 mask) external {
         ICoinflip flips = ICoinflip(ContractAddresses.COINFLIP);
         if (mask & 1 != 0) flips.playCoinflip(1, 0);
         if (mask & 2 != 0) flips.playCoinflip(3, 0);
-    }
-
-    function publishOnly() external {
-        _native(ContractAddresses.GAME_RNG_MODULE, abi.encodeWithSignature("publishRng_g4514()"));
-    }
-
-    function ticketsOnly() external returns (bool done) {
-        uint24 anchor = !jackpotPhaseFlag && lastPurchaseDay && rngLockedFlag ? level : level + 1;
-        MineFlipGas.Result memory result = abi.decode(_native(ContractAddresses.GAME_TICKET_MODULE,
-            abi.encodeWithSignature("runTicketWork_g1150(uint24,uint256)", anchor, uint256(9_000_000))),
-            (MineFlipGas.Result));
-        done = result.done;
-        if (done) {
-            // Identical normalization to Miner after a completed native read.
-            ticketsFullyProcessed = true;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        }
-    }
-
-    function applyOnly() external {
-        _native(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("applyDailyWord_g1652()"));
-    }
-
-    function dailyWith(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        return abi.decode(_native(ContractAddresses.GAME_ADVANCE_MODULE,
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)), (MineFlipGas.Result));
-    }
-
-    function _native(address target, bytes memory data) private returns (bytes memory result) {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-        return reason;
     }
 }
 
@@ -199,7 +147,8 @@ contract VaultSettleCallGas90Plain is VaultSettleCallGas {
 // The real sealing chunk
 // -------------------------------------------------------------------------
 
-abstract contract VaultSealChunkGas is VaultBafRig {
+/// @dev The game driven to its latch-day seal, with no tests of its own.
+abstract contract VaultSealChunkRig is VaultBafRig {
     uint256 internal constant ALLOWANCE = 9_000_000;
     uint256 internal constant CHUNK_CAP = 10_000_000;
 
@@ -298,7 +247,9 @@ abstract contract VaultSealChunkGas is VaultBafRig {
         (, , bool lastPurchaseDay_, , ) = game.purchaseInfo_g1027();
         return lastPurchaseDay_;
     }
+}
 
+abstract contract VaultSealChunkGas is VaultSealChunkRig {
     /// @dev The first call of the test: the latch day's last purchase leg and its seal, cold.
     function test_SealCrankCold() public {
         uint24 gnrusBefore = _lastClaim(ContractAddresses.GNRUS);
@@ -477,27 +428,6 @@ contract ProtocolSettleUnlimitedGas is DeployProtocol {
     function test_vaultAlone90Unlimited() public { _measure(1); }
     function test_gnrusAlone90Unlimited() public { _measure(2); }
     function test_both90Unlimited() public { _measure(3); }
-
-    function test_completeBackstop90UnlimitedBelow10M() public {
-        require(vm.envOr("FOUNDRY_ISOLATE", false), "cold measurement requires isolation");
-        for (uint8 pattern; pattern < 95; ++pattern) {
-            uint256 snap = vm.snapshotState();
-            _seed(pattern);
-            vm.etch(address(game), type(VaultBackstopHost).runtimeCode);
-            VaultBackstopHost host = VaultBackstopHost(payable(address(game)));
-            host.seedPhase(LATEST, LATEST - 90, 0);
-            MineFlipGas.Result memory result = host.phase(9_000_000);
-            uint256 used = vm.lastCallGas().gasTotalUsed;
-            assertTrue(result.progressed);
-            assertFalse(result.done);
-            assertEq(host.stamp(), LATEST);
-            assertLt(used, 10_000_000);
-            emit log_named_uint("checkpoint_pattern", pattern);
-            emit log_named_uint("complete_backstop_gas", used);
-            assertTrue(vm.revertToState(snap));
-            vm.deleteStateSnapshot(snap);
-        }
-    }
 }
 
 /// @notice The complete Vault-only backstop checkpoint on both schedules.
@@ -519,10 +449,11 @@ contract VaultBackstopRepricedGas is DeployProtocol, MinerloopGasProbe {
     function _measure(uint8 pattern) private {
         this.seedBackstop(pattern);
         (GlamsterdamReprice.Result memory r, bytes memory returned) = _probe(address(game), address(this),
-            abi.encodeCall(VaultBackstopHost.phase, (uint256(9_000_000))), 9_500_000);
+            abi.encodeCall(NativeStageHost.dailyWith, (uint256(9_000_000))), 9_500_000);
         MineFlipGas.Result memory result = abi.decode(returned, (MineFlipGas.Result));
         assertTrue(result.progressed);
         assertFalse(result.done);
+        assertEq(VaultBackstopHost(payable(address(game))).stamp(), LATEST);
         _report(string.concat("vault_backstop_pattern_", vm.toString(pattern)), r, GasBounds.BAF_VAULT_SETTLE);
         assertLe(r.osakaExec, GasBounds.BAF_VAULT_SETTLE);
         assertLe(r.glamsterdamExec + r.stateGas, GasBounds.BAF_VAULT_SETTLE);

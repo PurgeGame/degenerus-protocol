@@ -12,9 +12,14 @@ import {Vm} from "forge-std/Vm.sol";
 /// @notice Integration test for a box open after a swap re-sends a stalled request. The reissued
 ///         word finishes the day the request was sent for: a stall creates no logical days.
 contract StallResilience is DeployProtocol {
+    address private buyer;
+    uint48 private sealedBuffer; // the buffer the stalled day's orders accumulate in
+
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
+        buyer = makeAddr("lootBuyer");
+        vm.deal(buyer, 200 ether);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
@@ -32,39 +37,24 @@ contract StallResilience is DeployProtocol {
         _finishReadConsumers();
     }
 
-    /// @dev The physical write-buffer tag (what the lootbox index now is), read through RecyclingState.writeBuffer.
-    function _lootboxRngIndex() internal view returns (uint48) {
+    /// @dev The tag of the buffer new box orders accumulate in (0 or 1).
+    function _writeBuffer() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
     }
 
-    /// @dev Read the lootbox word for the buffer `index` through RecyclingState.word (nonzero only for the published read buffer).
-    function _lootboxRngWord(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev Deploy a new MockVRFCoordinator, wire it up, and call
-    ///      updateVrfCoordinatorAndSub via admin prank. No time warp.
-    function _doCoordinatorSwap() internal returns (MockVRFCoordinator newVRF) {
-        newVRF = new MockVRFCoordinator();
-        uint256 newSubId = newVRF.createSubscription();
-        newVRF.addConsumer(newSubId, address(game));
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(newVRF), newSubId, bytes32(uint256(1)), 300_000);
+    /// @dev The word for `buffer` (nonzero only for the published read buffer).
+    function _bufferWord(uint48 buffer) internal view returns (uint256) {
+        return RecyclingState.word(address(game), buffer);
     }
 
     /// @dev Warp forward by gapDays, then do coordinator swap.
     function _stallAndSwap(uint256 gapDays) internal returns (MockVRFCoordinator newVRF) {
         vm.warp(block.timestamp + gapDays * 1 days);
-        return _doCoordinatorSwap();
+        return _rotateCoordinator(0);
     }
 
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
-
-    /// @dev Read dailyIdx (slot 0, uint24 at bit offset 24).
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(0))) >> 24);
-    }
 
     /// @dev One engine step. The miner's explicit stop signals (waiting on a word, nothing to
     ///      do) end a drive loop; any other revert is a real failure and fails the test.
@@ -80,21 +70,16 @@ contract StallResilience is DeployProtocol {
 
     // ── Lootbox open after a stall and coordinator swap ────
 
-    /// @notice Proves the lootbox index reserved by a stalled daily request gets a word once
-    ///         the swap-reissued request is answered, and the engine opens the box on that word.
-    function test_lootboxOpenAfterOrphanedIndexBackfill() public {
-        // Setup buyer with enough ETH for lootbox purchases
-        address buyer = makeAddr("lootBuyer");
-        vm.deal(buyer, 200 ether);
-
+    /// @notice Proves the buffer sealed by a stalled daily request gets a word once the
+    ///         swap-reissued request is answered, and the engine opens the box on that word.
+    function test_lootboxOpenAfterStallAndCoordinatorSwap() public {
         // Day 1: purchase with lootbox amount
         vm.prank(buyer);
         game.purchaseOrderFor{value: 1.01 ether}(0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
 
         _completeDay(0x10070001);
 
-        // Record the current lootbox index (should be 2 now)
-        uint48 preStallIndex = _lootboxRngIndex();
+        sealedBuffer = _writeBuffer();
 
         // Warp to day 2
         vm.warp(block.timestamp + 1 days);
@@ -107,23 +92,18 @@ contract StallResilience is DeployProtocol {
         game.mineRun(0);
         assertTrue(game.rngLocked(), "Day 2 VRF pending");
 
-        // The stalled request reserved preStallIndex
-        uint48 orphanedIndex = preStallIndex;
+        assertEq(_bufferWord(sealedBuffer), 0, "Sealed buffer has no RNG word before swap");
 
-        // Verify no RNG word yet for orphaned index
-        assertEq(_lootboxRngWord(orphanedIndex), 0, "Orphaned index has no RNG word before swap");
-
-        // Stall + swap: the swap re-sends the request for the same reserved index
+        // Stall + swap: the swap re-sends the request for the same sealed buffer
         MockVRFCoordinator newVRF = _stallAndSwap(3);
-        // Two physical buffers (6d0e64b09): the request sealed preStallIndex as the read side.
-        assertEq(_lootboxRngIndex(), preStallIndex ^ 1, "Swap keeps the reserved index");
-        assertEq(_lootboxRngWord(orphanedIndex), 0, "Reserved index has no word before the reissued word");
+        assertEq(_writeBuffer(), sealedBuffer ^ 1, "Swap keeps the sealed buffer");
+        assertEq(_bufferWord(sealedBuffer), 0, "Sealed buffer has no word before the reissued word");
 
-        // Resume: the reissued request's word finalizes the reserved index. Publication is the
+        // Resume: the reissued request's word finalizes the sealed buffer. Publication is the
         // first action of the next call, before any consumer reads the word.
         uint256 reissued = newVRF.lastRequestId();
         newVRF.fulfillRandomWords(reissued, 0x1007CAFE);
-        uint24 sealedBefore = _dailyIdx();
+        uint24 sealedBefore = _fixtureGameDay();
         vm.recordLogs();
         game.mineRun(0);
 
@@ -131,11 +111,11 @@ contract StallResilience is DeployProtocol {
         // the stalled cohort resolves on that word in the engine's human-box stage, which must
         // finish before any later request may retire the buffer: its queue entry opens
         // (the open reports an event indexed by the buyer).
-        for (uint256 i = 0; i < 50 && _dailyIdx() == sealedBefore; i++) {
+        for (uint256 i = 0; i < 50 && _fixtureGameDay() == sealedBefore; i++) {
             if (!_step()) break;
         }
-        assertGt(_dailyIdx(), sealedBefore, "the stalled day sealed");
-        uint256 entry = RecyclingState.boxEntry(address(game), orphanedIndex & 1, 0);
+        assertGt(_fixtureGameDay(), sealedBefore, "the stalled day sealed");
+        uint256 entry = RecyclingState.boxEntry(address(game), sealedBuffer, 0);
         assertTrue(entry != 0, "the stalled cohort's box entry exists");
         assertEq(BoxOrderLib.boId(entry), game.walletIdOf_g3120(buyer), "the entry belongs to the buyer");
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -146,9 +126,9 @@ contract StallResilience is DeployProtocol {
             if (logs[i].emitter != address(game) || logs[i].topics.length == 0
                 || logs[i].topics[0] != keccak256("LootboxRngApplied(uint48,uint256,uint256)")) continue;
             (uint48 idx, uint256 w, uint256 rid) = abi.decode(logs[i].data, (uint48, uint256, uint256));
-            if (idx == orphanedIndex && rid == reissued && w != 0) ++applied;
+            if (idx == sealedBuffer && rid == reissued && w != 0) ++applied;
         }
-        assertEq(applied, 1, "Reserved index finalized by the reissued word");
+        assertEq(applied, 1, "Sealed buffer finalized by the reissued word");
         bool opened;
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(game) && logs[i].topics.length > 1

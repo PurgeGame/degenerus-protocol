@@ -3,9 +3,8 @@ pragma solidity 0.8.38;
 
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title FFKeyComputer -- Exposes internal key computation helpers for test inspection
 /// @notice Inherits DegenerusGameStorage solely to access _tqFarFutureKey as public pure.
@@ -22,9 +21,9 @@ contract FFKeyComputer is DegenerusGameStorage {
 ///         verifies that `runTicketWork_g1150` (`_drainQueue`) drains FF
 ///         queues after the lastPurchaseDay latch.
 ///
-///         The constructor pre-queues 16 sDGNRS + 16 vault tickets for levels 1-100.
-///         At construction time (level=0), `_mintCeiling()` = level+1 = 1, so only level 1 is
-///         "near" (write key); levels 2-100 have targetLevel > _mintCeiling(), so they route to
+///         Genesis deity initialisation (`initProtocolDeity`) queues 4 entries each for sDGNRS and
+///         VAULT at levels 1-100. At that point (level=0), `_mintCeiling()` = level+1 = 1, so only level 1
+///         is "near" (write key); levels 2-100 have targetLevel > _mintCeiling(), so they route to
 ///         FF key. This test proves those entries are processed (drained) when the game reaches
 ///         those levels. Unlike the near-window read side (which sweeps a live range every
 ///         advance), the far-future pool for level L+2 mints only once, one level at a time,
@@ -44,12 +43,6 @@ contract FFKeyComputer is DegenerusGameStorage {
 ///      the level transition without burning gas on prize pool accumulation.
 ///      Storage layout: prizePoolsPacked at slot 2 = [future:128 | next:128].
 contract FarFutureIntegrationTest is DeployProtocol {
-    /// @dev Storage slot of ticketQueue mapping in DegenerusGameStorage (confirmed via forge inspect)
-    uint256 private constant TICKET_QUEUE_SLOT = GameSlots.TICKET_QUEUE;
-
-    /// @dev Storage slot of prizePoolsPacked in DegenerusGameStorage (confirmed via forge inspect)
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     FFKeyComputer private ffComputer;
     address private buyer;
 
@@ -78,13 +71,13 @@ contract FarFutureIntegrationTest is DeployProtocol {
         // The queue packs wallet IDs: 2 wallets (sDGNRS and VAULT) at each level, so its length
         // is 2. Each wallet's entry count is tracked outside the queue.
         uint256 ffLen6 = _ffQueueLength(6);
-        assertEq(ffLen6, 2, "Constructor should pre-queue 2 FF addresses at level 6 (sDGNRS + VAULT)");
+        assertEq(ffLen6, 2, "Genesis should queue 2 FF wallets at level 6 (sDGNRS + VAULT)");
 
         uint256 ffLen7 = _ffQueueLength(7);
-        assertEq(ffLen7, 2, "Constructor should pre-queue 2 FF addresses at level 7 (sDGNRS + VAULT)");
+        assertEq(ffLen7, 2, "Genesis should queue 2 FF wallets at level 7 (sDGNRS + VAULT)");
 
         uint256 ffLen8 = _ffQueueLength(8);
-        assertEq(ffLen8, 2, "Constructor should pre-queue 2 FF addresses at level 8 (sDGNRS + VAULT)");
+        assertEq(ffLen8, 2, "Genesis should queue 2 FF wallets at level 8 (sDGNRS + VAULT)");
 
         // Verify level 1 is NOT in FF key (1 <= _mintCeiling()=1 at deploy, routes to write key).
         uint256 ffLen1 = _ffQueueLength(1);
@@ -116,10 +109,10 @@ contract FarFutureIntegrationTest is DeployProtocol {
             // Set next to 49.9 ether (just below 50 ether BOOTSTRAP_PRIZE_POOL target)
             // Future stays at 0.
             // This only takes effect if the pool hasn't already been filled.
-            _seedNextPrizePool(49.9 ether);
+            _raiseNextPool(49.9 ether);
 
             // Buy tickets to push over the target and create actual ticket entries
-            _buyTickets(buyer, 4000);
+            _tryBuyTickets(buyer, 4000, 10 ether);
 
             // Drive mineFlip + VRF fulfillment until nothing more to do today
             for (uint256 j = 0; j < 50; j++) {
@@ -159,60 +152,10 @@ contract FarFutureIntegrationTest is DeployProtocol {
         return TQ.length(address(game), ffKey);
     }
 
-    /// @notice Seed the next prize pool to accelerate level transitions
-    /// @dev Sets prizePoolsPacked slot 2: the low 128 bits = nextPrizePool.
-    ///      Preserves the future half.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = currentPacked & ((uint256(1) << 128) - 1);
-        // Only seed if current next pool is below target
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (currentPacked & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    /// @notice Buy tickets for the buyer at the current price
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-
-        // Cannot purchase while RNG is locked or game over
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        // Cost calculation matches production: priceWei is per 400 tickets
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-
-        // Ensure buyer has enough ETH (top up if needed)
-        if (who.balance < cost) {
-            vm.deal(who, cost + 10 ether);
-        }
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(
-            0,
-            qty,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth, false
-        ) {} catch {}
-    }
-
     /// @notice Check for pending VRF request and fulfill it with a deterministic random word
     function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-
-        // Use deterministic random word derived from current state
-        uint256 randomWord = uint256(keccak256(abi.encode(
-            block.timestamp,
-            game.currentLvl(),
-            reqId
-        )));
-
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
+        OpenVrfRequest.answer(
+            mockVRF, uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), mockVRF.lastRequestId())))
+        );
     }
 }

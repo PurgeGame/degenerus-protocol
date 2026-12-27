@@ -39,28 +39,6 @@ contract DegenesisLivenessHandler is Test {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
 
-    uint8 internal constant A_IDLE = 0;
-    uint8 internal constant A_TERMINAL = 1;
-    uint8 internal constant A_WAIT = 2;
-    uint8 internal constant A_PUBLISH = 3;
-    uint8 internal constant A_TICKETS = 4;
-    uint8 internal constant A_DAILY_APPLY = 5;
-    uint8 internal constant A_DAILY_PHASE = 6;
-    uint8 internal constant A_REDEMPTION = 7;
-    uint8 internal constant A_AFKING = 8;
-    uint8 internal constant A_HUMAN_BOXES = 9;
-    uint8 internal constant A_DEGENERETTE = 10;
-    uint8 internal constant A_DECIMATOR = 11;
-    uint8 internal constant A_CRAPS = 12;
-    uint8 internal constant A_CERTIFY = 13;
-    uint8 internal constant A_PREPARE_SUBS = 14;
-    uint8 internal constant A_MAINTENANCE = 15;
-    uint8 internal constant A_REQUEST_DAILY = 16;
-    uint8 internal constant A_REQUEST_MIDDAY = 17;
-    uint8 internal constant A_GROWTH = 18;
-    uint8 internal constant A_SEIZE_LOANS = 19;
-    uint8 internal constant A_DEGENESIS_SETTLE = 20;
-
     uint256 internal constant DAY_OFFSET = 82_620;
     uint256 internal constant MAX_GAS = 30_000_000;
     /// @dev This horizon deliberately permits the 14-day no-completed-session deadline.
@@ -111,10 +89,7 @@ contract DegenesisLivenessHandler is Test {
     uint256 public ghost_minGasCalls; // calls given exactly the action's minimum
     uint256 public ghost_tightSteps; // cheapest-progressing calls
     uint256 public ghost_belowMinOtherReverts; // below-minimum reverts that are not gas refusals
-    uint256 public ghost_ticketBuys;
-    uint256 public ghost_boxBuys;
     uint256 public ghost_bigBoxBuys; // a 2,000 ETH box or a 100-box order
-    uint256 public ghost_foilBuys;
     uint256 public ghost_flipBuys; // FLIP-paid ticket buys
     uint256 public ghost_whaleBuys;
     uint256 public ghost_degenesisBuys;
@@ -131,11 +106,6 @@ contract DegenesisLivenessHandler is Test {
     uint256 public ghost_stalls;
     uint256 public ghost_stallAcrossReset;
     uint256 public ghost_gapDays;
-    uint256 public ghost_forcedFulfils;
-    uint256 public ghost_poolSeeds;
-    uint256 public ghost_maxLevel;
-    uint256 public ghost_maxClosed;
-    mapping(uint8 => uint256) public ghost_actionCalls;
 
     // ---- completion (filled by finish) ----
     bool public finishRan;
@@ -144,7 +114,6 @@ contract DegenesisLivenessHandler is Test {
     uint24 public finishLevel;
     uint256 public finishDays;
     uint256 public finishDrainCapHits;
-    uint256 public finishTicketChunks; // extra chunks a moving ticket drain earned
     /// @dev Diagnostics: the slot-0 word and wall day when liveness first fired during finish.
     uint256 public finishLivenessSlot0;
     uint24 public finishLivenessDay;
@@ -234,7 +203,6 @@ contract DegenesisLivenessHandler is Test {
         }
         vm.prank(a);
         try game.purchaseOrderFor{value: value}(0, 0, order, bytes32(0), MintPaymentKind.DirectEth, false) {
-            ++ghost_boxBuys;
             if (qty == 100 || kind == 4) ++ghost_bigBoxBuys;
         } catch {}
     }
@@ -243,9 +211,7 @@ contract DegenesisLivenessHandler is Test {
         if (game.gameOver()) return;
         (,,,, uint256 price) = game.purchaseInfo_g1027();
         vm.prank(_actor(actorSeed));
-        try game.purchaseOrderFor{value: price * 80}(0, 0, 0, bytes32(0), MintPaymentKind.DirectEth, true) {
-            ++ghost_foilBuys;
-        } catch {}
+        try game.purchaseOrderFor{value: price * 80}(0, 0, 0, bytes32(0), MintPaymentKind.DirectEth, true) {} catch {}
     }
 
     /// @dev 1 to 10 passes, or the 1,000-pass whale cap.
@@ -279,9 +245,7 @@ contract DegenesisLivenessHandler is Test {
             uint256 spend = (amount - credit) * 4 + 0.04 ether;
             vm.prank(a);
             try game.purchaseOrderFor{value: spend}(0, 0, BoxOrderLib.boCustoms(1, _floorUnit(spend)), bytes32(0),
-                MintPaymentKind.DirectEth, false) {
-                ++ghost_boxBuys;
-            } catch {}
+                MintPaymentKind.DirectEth, false) {} catch {}
             credit = game.degenesisCreditOf(a);
             if (credit < amount) return;
         }
@@ -401,7 +365,7 @@ contract DegenesisLivenessHandler is Test {
             for (uint256 k; k < 60; ++k) {
                 vm.prank(a);
                 uint8 next = game.minerAction();
-                if (next == A_DEGENESIS_SETTLE || next == A_IDLE || next == A_WAIT) break;
+                if (next == MineFlipAdmission.DEGENESIS_SETTLE || next == MineFlipAdmission.IDLE || next == MineFlipAdmission.WAIT) break;
                 if (!_tightStep(a)) break;
                 ++ghost_tightSteps;
             }
@@ -490,10 +454,9 @@ contract DegenesisLivenessHandler is Test {
             }
             if (!drained) {
                 ++finishDrainCapHits;
-                if (ticketChunks < FINISH_TICKET_CHUNKS && game.nextMinerAction() == A_TICKETS
+                if (ticketChunks < FINISH_TICKET_CHUNKS && game.nextMinerAction() == MineFlipAdmission.TICKETS
                     && _ticketDrainMark() != mark && gasleft() > FINISH_CHUNK_GAS) {
                     ++ticketChunks;
-                    ++finishTicketChunks;
                 }
                 continue;
             }
@@ -552,7 +515,7 @@ contract DegenesisLivenessHandler is Test {
         }
         return deadlineEvidenceValid() && !ghost_unjustifiedTerminal && game.gameOver()
             && uint48(ending) >= deadlineObservedAt && uint48(ending) <= block.timestamp
-            && uint8(ending >> 48) != 0 && uint8(rng >> 232) != 0 && game.nextMinerAction() == A_IDLE
+            && uint8(ending >> 48) != 0 && uint8(rng >> 232) != 0 && game.nextMinerAction() == MineFlipAdmission.IDLE
             && game.currentDayView_g542950() == uint24(deadlineSlot0 >> 24)
             && game.currentLvl() == uint24(deadlineSlot0 >> 96)
             && vm.load(address(game), bytes32(GameSlots.DEGENESIS_ACTIVE)) == bytes32(0)
@@ -579,28 +542,27 @@ contract DegenesisLivenessHandler is Test {
     /// @dev One call. Returns false when the engine reports nothing to do or waits.
     function _mineJudged(address caller, uint256 gasSeed) internal returns (bool) {
         _observeDeadline();
-        if (game.gameOver() && game.nextMinerAction() == A_IDLE) return false;
+        if (game.gameOver() && game.nextMinerAction() == MineFlipAdmission.IDLE) return false;
         vm.prank(caller);
         uint8 a = game.minerAction();
         uint256 minimum = minGas(a);
         uint256 g = _drawGas(minimum, gasSeed);
         if (g == minimum) ++ghost_minGasCalls;
         ++ghost_mineCalls;
-        ++ghost_actionCalls[a];
-        if (a == A_DEGENESIS_SETTLE) ++ghost_settleCalls;
+        if (a == MineFlipAdmission.DEGENESIS_SETTLE) ++ghost_settleCalls;
         bool sale = _degenesisClosed() < 7;
-        if (a == A_REQUEST_DAILY && sale) ++ghost_saleRequests;
-        if ((a == A_DAILY_APPLY) && sale) ++ghost_saleApplies;
+        if (a == MineFlipAdmission.REQUEST_DAILY && sale) ++ghost_saleRequests;
+        if ((a == MineFlipAdmission.DAILY_APPLY) && sale) ++ghost_saleApplies;
         vm.prank(caller);
         (bool ok, bytes memory ret) = address(game).call{gas: g}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         _observe();
         bytes4 sel = ret.length >= 4 ? bytes4(ret) : bytes4(0);
-        if (a == A_IDLE) {
+        if (a == MineFlipAdmission.IDLE) {
             if (ok || sel != E_NO_WORK) _violate(a, sel, g, minimum);
             else ++ghost_noWork;
             return false;
         }
-        if (a == A_WAIT) {
+        if (a == MineFlipAdmission.WAIT) {
             if (ok || sel != E_RNG_NOT_READY) _violate(a, sel, g, minimum);
             else ++ghost_rngNotReady;
             return false;
@@ -679,7 +641,7 @@ contract DegenesisLivenessHandler is Test {
         }
         vm.prank(caller);
         uint8 next = game.minerAction();
-        return next != A_DEGENESIS_SETTLE && next != A_IDLE && next != A_WAIT;
+        return next != MineFlipAdmission.DEGENESIS_SETTLE && next != MineFlipAdmission.IDLE && next != MineFlipAdmission.WAIT;
     }
 
     /// @dev Sale progress read from state (log capture would grow handler memory without bound):
@@ -687,10 +649,7 @@ contract DegenesisLivenessHandler is Test {
     ///      the active cursor) and the seventh close.
     function _observe() internal {
         _observeDeadline();
-        uint24 lvl = game.currentLvl();
-        if (lvl > ghost_maxLevel) ghost_maxLevel = lvl;
         uint8 closed = _degenesisClosed();
-        if (closed > ghost_maxClosed) ghost_maxClosed = closed;
         uint256 split;
         uint256 settled;
         for (uint256 c = 1; c <= 7; ++c) {
@@ -719,9 +678,7 @@ contract DegenesisLivenessHandler is Test {
         if (game.gameOver()) return;
         (,,,, uint256 price) = game.purchaseInfo_g1027();
         vm.prank(a);
-        try game.purchaseOrderFor{value: price * tickets}(0, tickets * 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {
-            ++ghost_ticketBuys;
-        } catch {}
+        try game.purchaseOrderFor{value: price * tickets}(0, tickets * 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
     }
 
     function _seedNextPool(uint256 want) internal {
@@ -732,7 +689,6 @@ contract DegenesisLivenessHandler is Test {
         vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED),
             bytes32((packed & ~uint256(type(uint128).max)) | want));
         vm.deal(address(game), address(game).balance + (want - cur));
-        ++ghost_poolSeeds;
     }
 
     function _floorUnit(uint256 w) internal pure returns (uint256) {
@@ -750,7 +706,6 @@ contract DegenesisLivenessHandler is Test {
             _lastReqAt = block.timestamp;
         }
         if (_pending() && block.timestamp > _lastReqAt + FORCE_FULFILL_AFTER) {
-            ++ghost_forcedFulfils;
             _fulfillPending();
         }
     }

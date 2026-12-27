@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
+import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title BafFarFutureTicketsTest -- BAF ticket legs paid under the daily RNG lock never revert
 ///        on a far-future roll, so the level-10 BAF completes and the game moves past it.
@@ -24,10 +23,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///      than mineFlip's own stop errors fails the run; a halted stage would leave the game at level
 ///      10, caught by assertGt(finalLevel, 10).
 contract BafFarFutureTicketsTest is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     address private buyer;
     address[20] private bafPlayers;
+    bool private bafAwardsRan;
 
     function setUp() public {
         _deployProtocol();
@@ -46,40 +44,10 @@ contract BafFarFutureTicketsTest is DeployProtocol {
     /// @notice Fuzz: BAF must complete without RngLocked revert for any VRF word.
     /// @param vrfSeed Fuzz input used to derive VRF words during advancement.
     function testBafFarFutureTicketsNoRevert(uint256 vrfSeed) public {
-        uint256 simTime = block.timestamp;
-        bool bafInjected = false;
-
-        for (uint256 day = 0; day < 600; day++) {
-            uint24 currentLevel = game.currentLvl();
-            if (game.gameOver()) break;
-            if (currentLevel > 10) break;
-
-            // Inject BAF entries once we're approaching level 10
-            if (currentLevel >= 9 && !bafInjected) {
-                _injectBafPlayers(10);
-                bafInjected = true;
-            }
-
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
-
-            _crankDay(vrfSeed);
-        }
-
-        uint24 finalLevel = game.currentLvl();
-        assertGt(finalLevel, 10, "Game must advance past level 10 (BAF fires here)");
-        assertTrue(bafInjected, "BAF players were injected");
+        _runWithSeed(vrfSeed);
     }
 
-    /// @notice Deterministic: run with several known seeds to catch the far-future path.
-    function testBafFarFutureSeed0xDEAD() public { _runWithSeed(0xDEAD); }
-    function testBafFarFutureSeed0xBEEF() public { _runWithSeed(0xBEEF); }
-    function testBafFarFutureSeed0xCAFE() public { _runWithSeed(0xCAFE); }
-    function testBafFarFutureSeedRegression() public { _runWithSeed(uint256(keccak256("far_future_regression"))); }
+    /// @notice Deterministic: one fixed seed, independent of the fuzz seed.
     function testBafFarFutureSeedRngLocked() public { _runWithSeed(uint256(keccak256("rng_locked_bug"))); }
 
     function _runWithSeed(uint256 vrfSeed) private {
@@ -99,15 +67,16 @@ contract BafFarFutureTicketsTest is DeployProtocol {
             simTime += 1 days + 1;
             vm.warp(simTime);
 
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(49.9 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
 
             _crankDay(vrfSeed);
         }
 
         uint24 finalLevel = game.currentLvl();
         assertTrue(bafInjected, "BAF players were injected");
+        assertTrue(bafAwardsRan, "the level-10 BAF award stage ran");
         assertGt(finalLevel, 10, "Game must advance past level 10 (BAF fires here)");
     }
 
@@ -132,9 +101,13 @@ contract BafFarFutureTicketsTest is DeployProtocol {
     function _crankDay(uint256 vrfSeed) private {
         for (uint256 j = 0; j < MAX_CRANKS_PER_DAY; j++) {
             _fulfillVrfIfPending(vrfSeed);
+            // Logs are kept only until the level-10 award stage has been seen.
+            bool watch = !bafAwardsRan && game.currentLvl() == 10;
+            if (watch) vm.recordLogs();
             (bool ok, bytes memory err) = address(game).call{gas: CRANK_GAS}(
                 abi.encodeWithSignature("mineRun(uint32)", uint32(0))
             );
+            if (watch && ok && _sawBafAwardStage(vm.getRecordedLogs())) bafAwardsRan = true;
             if (ok) continue;
             bytes4 sel = err.length >= 4 ? bytes4(err) : bytes4(0);
             assertTrue(
@@ -146,6 +119,20 @@ contract BafFarFutureTicketsTest is DeployProtocol {
         fail("day never stopped within the call budget");
     }
 
+    /// @dev True when the game reported an `Advance` of the BAF award stage.
+    function _sawBafAwardStage(Vm.Log[] memory logs) private view returns (bool) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length == 0 || logs[i].topics[0] != ADVANCE_SIG) {
+                continue;
+            }
+            (uint8 stage,) = abi.decode(logs[i].data, (uint8, uint24));
+            if (stage == STAGE_BAF_AWARDS) return true;
+        }
+        return false;
+    }
+
+    bytes32 private constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
+    uint8 private constant STAGE_BAF_AWARDS = 19;
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes4 private constant INSUFFICIENT_EXECUTION_GAS = bytes4(keccak256("InsufficientExecutionGas()"));
@@ -161,35 +148,6 @@ contract BafFarFutureTicketsTest is DeployProtocol {
         }
     }
 
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (packed & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
     function _fulfillVrfIfPending(uint256 seed) internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
@@ -198,6 +156,8 @@ contract BafFarFutureTicketsTest is DeployProtocol {
         if (fulfilled) return;
 
         uint256 randomWord = uint256(keccak256(abi.encode(seed, block.timestamp, game.currentLvl(), reqId)));
+        // The level-10 transition word decides the BAF flip: force the winning branch.
+        if (game.currentLvl() == 10 && !game.jackpotPhase()) randomWord |= 1;
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

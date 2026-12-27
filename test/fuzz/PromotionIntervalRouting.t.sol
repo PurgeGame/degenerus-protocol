@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {PromotionIntervalFixture} from "./helpers/PromotionIntervalFixture.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @notice The routed ticket level from the request that ends a purchase phase: buys stay on the
@@ -154,16 +153,12 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         address buyer = _newActor("lateFlip");
         _fundFlip(buyer);
         assertEq(_routed(), NEXT, "non-vacuity: the final request routes to the next level");
-        vm.prank(buyer);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        game.redeemFlip(0, 400);
+        _assertFlipRefused(buyer);
 
         _toNextPurchasePhase();
         assertFalse(game.livenessTriggered());
         assertLe(game.nextPrizePoolView(), game.prizePoolTargetView(), "non-vacuity: the next target is unmet");
-        vm.prank(buyer);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        game.redeemFlip(0, 400);
+        _assertFlipRefused(buyer);
 
         _fillNextPoolPastTarget();
         _redeemOneTicket(buyer);
@@ -273,9 +268,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         assertLe(game.nextPrizePoolView(), game.prizePoolTargetView(), "non-vacuity: the target is unmet");
         address buyer = _newActor("earlyFlip");
         _fundFlip(buyer);
-        vm.prank(buyer);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        game.redeemFlip(0, 400);
+        _assertFlipRefused(buyer);
         assertFalse(_windowOpen());
 
         _fillNextPoolPastTarget();
@@ -301,9 +294,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         assertFalse(_windowOpen(), "the final jackpot request clears the window");
         address late = _newActor("late");
         _fundFlip(late);
-        vm.prank(late);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        game.redeemFlip(0, 400);
+        _assertFlipRefused(late);
     }
 
     /// @notice An early-turbo promoting request is its final jackpot request: it clears a window
@@ -321,9 +312,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
         assertEq(_routed(), NEXT);
         address late = _newActor("late");
         _fundFlip(late);
-        vm.prank(late);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        game.redeemFlip(0, 400);
+        _assertFlipRefused(late);
     }
 
     /// @dev Real ETH ticket buys until the next pool exceeds the target (90% of a buy goes to next).
@@ -668,7 +657,6 @@ contract PromotionIntervalRetryTest is PromotionIntervalFixture {
         _toInterval();
         uint256 original = requestId;
         vm.warp(vm.getBlockTimestamp() + 20 hours + 1);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         uint256 retried = mockVRF.lastRequestId();
         assertGt(retried, original, "non-vacuity: the owner re-sent the daily request");

@@ -3,8 +3,8 @@ pragma solidity 0.8.38;
 import {PeripheralSlots} from "./PeripheralSlots.sol";
 
 import {BafViews} from "./BafViews.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "./NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BafDrawSeed} from "./BafDrawSeed.sol";
 import {BucketSeed} from "./BucketSeed.sol";
@@ -15,7 +15,7 @@ import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
 /// @dev Production facade plus seeding and native worker seams for the BAF award stage.
 ///      The seams delegatecall the production modules exactly as the engine does; nothing
 ///      here replaces production work inside a measured or asserted call.
-contract BafStageHost is DegenerusGame, BucketSeed {
+contract BafStageHost is NativeStageHost, BucketSeed {
     struct WorkView {
         uint128 budget;
         uint128 paid;
@@ -150,10 +150,7 @@ contract BafStageHost is DegenerusGame, BucketSeed {
     }
 
     function daily(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        return abi.decode(
-            _native(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)),
-            (MineFlipGas.Result)
-        );
+        return dailyWith(allowance);
     }
 
     function terminal(uint256 allowance) external returns (MineFlipGas.Result memory) {
@@ -235,12 +232,6 @@ contract BafStageHost is DegenerusGame, BucketSeed {
 
     function livenessView() external view returns (bool) {
         return _livenessTriggered();
-    }
-
-    function _native(address target, bytes memory data) private returns (bytes memory result) {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-        return reason;
     }
 }
 
@@ -523,7 +514,6 @@ abstract contract BafBracketFixture is DeployProtocol {
         }
     }
 
-    /// @dev The ETH credited to claimable in `logs` (every credit the stage makes emits one).
     /// @dev Claimable ETH credited in `logs`: each ETH leg's `JackpotEthWin` amount plus each
     ///      logged remainder credit (`PlayerCredited`, whale-pass remainders).
     function _creditedIn(Vm.Log[] memory logs) internal view returns (uint256 total) {

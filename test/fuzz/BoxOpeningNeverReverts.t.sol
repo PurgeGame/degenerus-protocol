@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {MultiLevelHandler} from "./handlers/MultiLevelHandler.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -59,11 +60,7 @@ abstract contract BoxOpeningNeverRevertsBase is DeployProtocol {
 
     function _fulfill() private returns (bool) {
         uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return false;
-        (,, bool done) = mockVRF.pendingRequests(id);
-        if (done) return false;
-        mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(answerSeed, id))));
-        return true;
+        return OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(answerSeed, id))));
     }
 
     function _buy(uint256 i, Order memory o) private returns (uint256 boxes) {
@@ -164,9 +161,7 @@ contract BoxOpeningNeverRevertsMatureTest is BoxOpeningNeverRevertsBase {
         opening.judgeCheck("BoxOpeningNeverReverts");
         assertGe(game.currentLvl(), 10, "fixture: real mature opening");
         for (uint256 i; i < 2_000 && game.nextMinerAction() != 0; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            (,, bool done) = mockVRF.pendingRequests(id);
-            if (id != 0 && !done) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode("mature", id))));
+            OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode("mature", mockVRF.lastRequestId()))));
             game.mineRun{gas: 30_000_000}(0);
         }
     }

@@ -192,10 +192,6 @@ contract RngVectorCompactBoxFreeze is DegenesisHarness {
         return uint32(uint256(vm.load(address(game), bytes32(GameSlots.BOX_READ_COUNT))) >> (GameSlots.BOX_READ_COUNT_OFFSET * 8));
     }
 
-    function _boxCursor() internal view returns (uint256) {
-        return uint48(uint256(vm.load(address(game), bytes32(GameSlots.BOX_CURSOR))) >> (GameSlots.BOX_CURSOR_OFFSET * 8));
-    }
-
     function _queueWord(uint48 buf, uint256 i) internal view returns (uint256) {
         bytes32 base = keccak256(abi.encode(bytes32(GameSlots.BOX_QUEUE + uint256(buf))));
         return uint256(vm.load(address(game), bytes32(uint256(base) + i)));
@@ -359,6 +355,6 @@ contract RngVectorCompactBoxFreeze is DegenesisHarness {
         _drive(uint256(keccak256("cb-neighbours")));
         bytes32[] memory got = _settlementsOf(vm.getRecordedLogs(), game.walletIdOf_g3120(buyers[0]));
         assertEq(got.length, 3, "three neighbours settled, one event each");
-        assertTrue(got[0] != got[1] || got[1] != got[2], "neighbours draw distinct seeds");
+        assertTrue(got[0] != got[1] && got[0] != got[2] && got[1] != got[2], "neighbours draw distinct seeds");
     }
 }

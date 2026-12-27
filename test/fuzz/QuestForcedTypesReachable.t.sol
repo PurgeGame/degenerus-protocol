@@ -3,8 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title QuestForcedTypesReachableTest -- FOIL and DECIMATOR quests actually roll.
 ///
@@ -23,8 +21,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///      the rolled quest types every day, so it exercises the game loop's own
 ///      gate decisions rather than calling the roll with hand-supplied flags.
 contract QuestForcedTypesReachableTest is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     uint8 private constant QUEST_TYPE_FOIL = 4;
     uint8 private constant QUEST_TYPE_DECIMATOR = 5;
 
@@ -40,7 +36,6 @@ contract QuestForcedTypesReachableTest is DeployProtocol {
     bool private sawDecimatorWhileWindowOpen;
     bool private sawArmingDay;
     bool private sawDecimatorOnArmingDay;
-    uint256 private foilDays;
     // For each day the foil quest was forced: purchaseStartDay as it stood once
     // the day's advances finished. The transition stamps it with the day the
     // drain completes, so on a correct foil day it equals that very day.
@@ -61,51 +56,6 @@ contract QuestForcedTypesReachableTest is DeployProtocol {
     }
 
     // ==================== Drive helpers ====================
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))
-        );
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_PACKED_SLOT),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) private {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))
-        );
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_PACKED_SLOT),
-            bytes32((packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128))
-        );
-    }
-
-    function _buyTickets(address who, uint256 qty) private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-        vm.prank(who);
-        try
-            game.purchaseOrderFor{value: cost}(
-                0,
-                qty,
-                0,
-                bytes32(0),
-                MintPaymentKind.DirectEth,
-                false
-            )
-        {} catch {}
-    }
 
     function _fulfillVrf() private {
         uint256 reqId = mockVRF.lastRequestId();
@@ -139,12 +89,12 @@ contract QuestForcedTypesReachableTest is DeployProtocol {
             purchaseDaysAtLevel++;
         }
 
-        _seedNextPrizePool(49.9 ether);
+        _raiseNextPool(49.9 ether);
         if (purchaseDaysAtLevel >= 4) {
-            _seedNextPrizePool(game.prizePoolTargetView() + 1 ether);
+            _raiseNextPool(game.prizePoolTargetView() + 1 ether);
         }
-        _seedFuturePrizePool(100 ether);
-        _buyTickets(buyer, 4000);
+        _raiseFuturePool(100 ether);
+        _tryBuyTickets(buyer, 4000, 10 ether);
 
         for (uint256 j = 0; j < 80; j++) {
             _fulfillVrf();
@@ -173,7 +123,6 @@ contract QuestForcedTypesReachableTest is DeployProtocol {
             uint8 t = active[s].questType;
             if (t == QUEST_TYPE_FOIL) {
                 sawFoilDaily = true;
-                foilDays++;
                 if (!inJackpot) sawFoilInPurchasePhase = true;
                 // purchaseStartDay is slot 0 bytes [0:3] (uint24).
                 foilPsdAtDayEnd.push(
@@ -227,9 +176,9 @@ contract QuestForcedTypesReachableTest is DeployProtocol {
         );
         // Once per level, not a stuck flag: the drive crossed several
         // transitions, and the forced day is a single day within each level.
-        assertGe(foilDays, 2, "FOIL forced on more than one level");
+        assertGe(foilQuestDays.length, 2, "FOIL forced on more than one level");
         assertLe(
-            foilDays,
+            foilQuestDays.length,
             game.currentLvl() + 1,
             "FOIL forced at most once per level crossed"
         );

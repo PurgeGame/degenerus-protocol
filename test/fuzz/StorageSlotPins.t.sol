@@ -177,12 +177,12 @@ contract CrapsSlotHarness is CrapsBattleStorage {
 
     function dayStaked() external pure returns (uint256 s) { assembly { s := _dayStaked.slot } }
     function highField() external pure returns (uint256 s) { assembly { s := _highField.slot } }
-    function passCreditsById() external pure returns (uint256 s) { assembly { s := _passCreditsById.slot } }
     function firstWindowDay() external pure returns (uint256 s, uint256 o) { assembly { s := _firstWindowDay.slot o := _firstWindowDay.offset } }
     function lootboxCrapsPins() external pure returns (uint256, uint256, uint256, uint256) {
         return (RNG_STATE_SLOT, LOOTBOX_RNG_WORD_SLOT, RNG_WORD_BY_DAY_SLOT, RNG_DAY_TAGS_SLOT);
     }
     function dailyRequestWallDayPin() external pure returns (uint256) { return DAILY_REQUEST_WALL_DAY_SLOT; }
+    function walletIdsPin() external pure returns (uint256) { return WALLET_IDS_SLOT; }
 }
 
 /// @dev Reads the stETH mock's share mapping slot.
@@ -220,62 +220,31 @@ contract StorageSlotPinsTest is Test {
         (s, o) = h.s_lastDailyRequestWallDay();
         assertEq(c.dailyRequestWallDayPin(), s, "LootboxCraps.DAILY_REQUEST_WALL_DAY_SLOT");
         assertEq(o * 8, 216, "LootboxCraps wall-day shift");
+        assertEq(c.walletIdsPin(), h.s_walletIds(), "LootboxCraps.WALLET_IDS_SLOT");
 
         (s,) = h.s_boonPacked(); assertEq((new WwxrpSlotHarness()).boonPackedSlot(), s, "WWXRP.GAME_BOON_PACKED_SLOT");
 
         (s,) = h.s_wallets(); assertEq(WalletTableLib.OWNERS_SLOT, s, "WalletTableLib.OWNERS_SLOT");
     }
 
-    function test_CrapsLens_BATTLES_SLOT() public {
+    function test_CrapsLensSlotConstants() public {
         CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.BATTLES_SLOT, c.lens__battles(), "CrapsLensReader.BATTLES_SLOT");
-    }
-
-    function test_CrapsLens_BATTLE_DAYS_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.BATTLE_DAYS_SLOT, c.lens__battleDays(), "CrapsLensReader.BATTLE_DAYS_SLOT");
-    }
-
-    function test_CrapsLens_SLOT_STATE_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.SLOT_STATE_SLOT, c.lens__slotState(), "CrapsLensReader.SLOT_STATE_SLOT");
-    }
-
-    function test_CrapsLens_CUSTOM_BATTLE_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.CUSTOM_BATTLE_SLOT, c.lens__customBattle(), "CrapsLensReader.CUSTOM_BATTLE_SLOT");
-    }
-
-    function test_CrapsLens_HIGH_ROLLER_RESERVE_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.HIGH_ROLLER_RESERVE_SLOT, c.lens__highRollerReserve(), "CrapsLensReader.HIGH_ROLLER_RESERVE_SLOT");
-    }
-
-    function test_CrapsLens_JACKPOT_ROUNDS_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.JACKPOT_ROUNDS_SLOT, c.lens__jackpotRounds(), "CrapsLensReader.JACKPOT_ROUNDS_SLOT");
-    }
-
-    function test_CrapsLens_BONUS_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.BONUS_SLOT, c.lens__bonus(), "CrapsLensReader.BONUS_SLOT");
-    }
-
-    function test_CrapsLens_PASS_CREDITS_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.PASS_CREDITS_SLOT, c.lens__passCreditsById(), "CrapsLensReader.PASS_CREDITS_SLOT");
-    }
-
-    function test_CrapsLens_PROGRESSIVE_SLOT() public {
-        CrapsSlotHarness c = new CrapsSlotHarness();
         assertEq(CrapsLensReader.PROGRESSIVE_SLOT, c.lens__progressive(), "CrapsLensReader.PROGRESSIVE_SLOT");
     }
 
     function test_CrapsSlotConstants() public {
         CrapsSlotHarness c = new CrapsSlotHarness();
         // JackpotBattleFieldLib reads boards from the ID-keyed pass word in Craps storage.
-        assertEq(CrapsPreferenceLib.PASS_SLOT, c.passCreditsById(), "CrapsPreferenceLib.PASS_SLOT");
-        assertEq(CrapsSlots.PASS_CREDITS_BY_ID, c.passCreditsById(), "CrapsSlots.PASS_CREDITS_BY_ID");
+        assertEq(CrapsPreferenceLib.PASS_SLOT, c.lens__passCreditsById(), "CrapsPreferenceLib.PASS_SLOT");
+        assertEq(CrapsSlots.PASS_CREDITS_BY_ID, c.lens__passCreditsById(), "CrapsSlots.PASS_CREDITS_BY_ID");
         assertEq(CrapsSlots.DAY_STAKED, c.dayStaked(), "CrapsSlots.DAY_STAKED");
         assertEq(CrapsSlots.HIGH_FIELD, c.highField(), "CrapsSlots.HIGH_FIELD");
         (uint256 s, uint256 o) = c.firstWindowDay();
@@ -358,7 +327,6 @@ contract StorageSlotPinsTest is Test {
         assertEq(GameSlots.TICKET_FAR_FUTURE_KEY_BIT, h.farFutureKeyBit(), "GameSlots.TICKET_FAR_FUTURE_KEY_BIT");
         (s, o) = h.s_lastDailyCompletedAt(); assertEq(s, GameSlots.LAST_DAILY_COMPLETED_AT, "lastDailyCompletedAt.slot"); assertEq(o, GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET, "lastDailyCompletedAt.offset");
         (s, o) = h.s_vrfCallbackGasLimit(); assertEq(s, GameSlots.VRF_CALLBACK_GAS_LIMIT, "vrfCallbackGasLimit.slot"); assertEq(o, GameSlots.VRF_CALLBACK_GAS_LIMIT_OFFSET, "vrfCallbackGasLimit.offset");
-        (s, o) = h.s_vrfCallbackGasLimit(); assertEq(s, GameSlots.VRF_COORDINATOR, "vrfCallbackGasLimit.slot"); assertEq(o, 20, "vrfCallbackGasLimit.offset");
         (s, o) = h.s_vrfKeyHash(); assertEq(s, GameSlots.VRF_KEY_HASH, "vrfKeyHash.slot"); assertEq(o, 0, "vrfKeyHash.offset");
         (s, o) = h.s_vrfSubscriptionId(); assertEq(s, GameSlots.VRF_SUBSCRIPTION_ID, "vrfSubscriptionId.slot"); assertEq(o, 0, "vrfSubscriptionId.offset");
         (s, o) = h.s_lootboxRngPacked(); assertEq(s, GameSlots.LOOTBOX_RNG_PACKED, "lootboxRngPacked.slot"); assertEq(o, 0, "lootboxRngPacked.offset");

@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {DegenerusGameLootboxModule} from "../../contracts/modules/DegenerusGameLootboxModule.sol";
 
 /// @dev Exposes the production box-queue append/read and order decode unchanged.
 contract CompactQueueHarness is DegenerusGameStorage {

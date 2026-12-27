@@ -13,10 +13,8 @@ import {Test} from "forge-std/Test.sol";
 import {RequestCostCoordinator, RequestStethEnvelope} from "../helpers/RequestCostCoordinator.sol";
 import {VRFRandomWordsRequest, IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {MockStETH} from "../../contracts/mocks/MockStETH.sol";
-import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGameRngUtils} from "../../contracts/modules/DegenerusGameRngUtils.sol";
-import {GameFunding} from "../helpers/GameFunding.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract RequestCloseProbe is DegenerusGameRngUtils {
@@ -148,9 +146,10 @@ contract RequestMaintenanceSeeder is CrapsBattle {
     function frozenPaidCount() external view returns (uint256) { return _jackpotRounds[(_activeJackpotSlot) & 511].paidCount; }
 }
 
-contract MineFlipRequestGasTest is DeployProtocol {
+/// @dev Deployment, request scenarios and the cold-request entry point; holds no tests.
+abstract contract MineFlipRequestFixture is DeployProtocol {
     // Dispatcher, caller credit and prerequisite stage work outside the request itself.
-    uint256 private constant REQUEST_FRAME_GAS = 1_000_000;
+    uint256 internal constant REQUEST_FRAME_GAS = 1_000_000;
 
     uint24 internal constant DAY = 1000;
     RequestGameSeeder internal host;
@@ -174,12 +173,6 @@ contract MineFlipRequestGasTest is DeployProtocol {
     uint8 private funding = 2;
     uint8 private backingMode = 2;
 
-    function _daily() internal view returns (bool) { return dailyCase; }
-    function _transition() internal view returns (bool) { return transitionCase; }
-    function _redemption() internal view returns (bool) { return redemptionCase; }
-    function _funding() internal view returns (uint8) { return funding; }
-    function _arm() internal view returns (bool) { return armCase; }
-    function _certify() internal view returns (bool) { return certifyCase; }
     function _shape() internal view returns (uint8) { return shape; }
 
     function setUp() public { _deployProtocol(); }
@@ -205,20 +198,20 @@ contract MineFlipRequestGasTest is DeployProtocol {
         vm.fee(1 gwei);
         vm.etch(address(game), type(RequestGameSeeder).runtimeCode);
         host = RequestGameSeeder(payable(address(game)));
-        host.seed(_daily(), _transition(), _certify());
+        host.seed(dailyCase, transitionCase, certifyCase);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         bytes memory flipCode = address(coinflip).code;
         vm.etch(address(coinflip), type(RequestFlipSeeder).runtimeCode);
-        RequestFlipSeeder(address(coinflip)).resolvedFrontier(_daily() ? DAY - 1 : DAY);
+        RequestFlipSeeder(address(coinflip)).resolvedFrontier(dailyCase ? DAY - 1 : DAY);
         vm.etch(address(coinflip), flipCode);
         burnerId = _giveWalletId(BURNER);
-        if (!_daily() && !_arm()) host.pendingMidday(_shape(), burnerId);
+        if (!dailyCase && !armCase) host.pendingMidday(_shape(), burnerId);
         // Cover populated foil swaps and the costlier first toggle of an empty foil slot.
-        if (_daily() || _shape() == 3) host.seedWriteCounts(_daily() && !paidField);
+        if (dailyCase || _shape() == 3) host.seedWriteCounts(dailyCase && !paidField);
 
         vm.etch(address(crapsBattle), type(RequestMaintenanceSeeder).runtimeCode);
         table = RequestMaintenanceSeeder(address(crapsBattle));
-        table.seedHead(DAY, _arm() ? 1 : 6, _arm() ? 1 : 0);
+        table.seedHead(DAY, armCase ? 1 : 6, armCase ? 1 : 0);
         if (paidField) table.seedPaidJackpot(DAY - 1);
         slot = uint64(uint256(DAY) * 8 + 1);
 
@@ -229,7 +222,7 @@ contract MineFlipRequestGasTest is DeployProtocol {
         // Admin creates a dedicated subscription and adds only GAME, including on rotation.
         coordinator.seed(address(game), 1);
 
-        if (_transition()) {
+        if (transitionCase) {
             bytes memory original = address(gnrus).code;
             vm.etch(address(gnrus), type(RequestCharitySeeder).runtimeCode);
             RequestCharitySeeder(payable(address(gnrus))).seed(13);
@@ -249,9 +242,9 @@ contract MineFlipRequestGasTest is DeployProtocol {
             (uint32 top,) = affiliate.affiliateTop(14);
             assertEq(top, burnerId, "native affiliate fixture");
         }
-        if (_redemption()) {
+        if (redemptionCase) {
             host.claimableBacking(10_000 ether);
-            vm.deal(address(game), _funding() == 0 ? 10_000 ether : _funding() == 1 ? 0 : 1 wei);
+            vm.deal(address(game), funding == 0 ? 10_000 ether : funding == 1 ? 0 : 1 wei);
             mockStETH.mint(address(game), 10_000 ether);
             vm.deal(address(sdgnrs), 0);
             burned = sdgnrs.totalSupply() / 100;
@@ -260,7 +253,7 @@ contract MineFlipRequestGasTest is DeployProtocol {
             vm.prank(BURNER); sdgnrs.burn(burned);
             bytes memory original = address(coinflip).code;
             vm.etch(address(coinflip), type(RequestFlipSeeder).runtimeCode);
-            RequestFlipSeeder(address(coinflip)).seedBacking(_daily() ? DAY - 1 : DAY, backingMode);
+            RequestFlipSeeder(address(coinflip)).seedBacking(dailyCase ? DAY - 1 : DAY, backingMode);
             vm.etch(address(coinflip), original);
             MockStETH implementation = new MockStETH();
             RequestStethEnvelope proxy = new RequestStethEnvelope(address(implementation));
@@ -279,33 +272,33 @@ contract MineFlipRequestGasTest is DeployProtocol {
         uint256 fullId = uint256(keccak256(abi.encode(keyHash, preSeed)));
         assertEq(request, uint64(fullId), "the game stores the real ID's low 64 bits");
         assertTrue(coordinator.commitments(fullId) != bytes32(0), "real-shaped commitment written");
-        assertEq(day, _daily() ? DAY : 0, "request identity");
+        assertEq(day, dailyCase ? DAY : 0, "request identity");
         assertFalse(game.rngComplete(), "new cohort frozen");
-        assertEq(game.rngLocked(), _daily(), "daily-only lock");
-        if (_daily() || _shape() == 3) {
+        assertEq(game.rngLocked(), dailyCase, "daily-only lock");
+        if (dailyCase || _shape() == 3) {
             (uint256 boxes, uint256 bets, uint256 foils) = host.frozenCounts();
             assertEq(boxes, 1, "box count frozen");
             assertEq(bets, 1, "bet count frozen");
-            assertEq(foils, _daily() && !paidField ? 1 : 0, "foils remain daily-only");
+            assertEq(foils, dailyCase && !paidField ? 1 : 0, "foils remain daily-only");
         }
         if (paidField) assertEq(table.frozenPaidCount(), 4, "paid seats and day tickets frozen");
-        if (_daily() && !_transition()) assertEq(game.currentLvl(), 13, "ordinary daily does not transition");
-        if (!_daily()) {
+        if (dailyCase && !transitionCase) assertEq(game.currentLvl(), 13, "ordinary daily does not transition");
+        if (!dailyCase) {
             (bool complete, bool writeSlot, uint24 early, uint256 latch) = host.ticketState();
             if (_shape() == 1) { assertFalse(complete); assertTrue(writeSlot); assertEq(latch, 1); }
             if (_shape() == 2) { assertFalse(complete); assertEq(early, 15); assertEq(latch, 2); }
             if (_shape() == 4) { assertTrue(complete); assertFalse(writeSlot); assertEq(latch, 0); }
         }
-        if (_transition()) {
+        if (transitionCase) {
             assertEq(game.currentLvl(), 14, "level transitioned");
             assertEq(gnrus.currentLevel(), 14, "charity resolved");
             assertEq(gnrus.pendingEditSet(), 0, "all charity edits flushed");
             assertGt(gnrus.balanceOf(address(0xC013)), 0, "charity winner paid");
             assertGt(sdgnrs.balanceOf(BURNER), 0, "affiliate winner paid");
         }
-        if (_redemption()) _assertClosed();
+        if (redemptionCase) _assertClosed();
     }
-    function _assertClosed() private view {
+    function _assertClosed() internal view {
             (uint32 open, uint32 settling,, uint256 escrow) = sdgnrs.redemptionBatchState();
             assertEq(open, 2);
             assertEq(settling, 1);
@@ -320,17 +313,17 @@ contract MineFlipRequestGasTest is DeployProtocol {
             // Plus the 1-wei registration sentinel, which the redemption pull never takes.
             assertEq(game.claimableWinningsOf(address(sdgnrs)), 10_000 ether + 1 - payout, "claimable debited");
             uint256 state = uint256(vm.load(address(coinflip), keccak256(abi.encode(uint32(2), uint256(2)))));
-            assertEq(uint24(state >> 128), _daily() ? DAY - 1 : DAY, "backing remains at the completed result");
+            assertEq(uint24(state >> 128), dailyCase ? DAY - 1 : DAY, "backing remains at the completed result");
     }
 
     /// @dev All setup is in the preceding transaction. Use --isolate for committed SSTORE
     /// values and cold accounts/slots. gasTotalUsed is gross execution, before refunds.
-    function _measureRequest(Scenario scenario) private {
+    function _measureRequest(Scenario scenario) internal {
         this.configure(scenario);
         uint256 used = this.measureRequestAtBasefee();
         emit log_named_uint("cold_request_operation", used);
-        uint256 bound = _daily() ? Bounds.RNG_DAILY_REQUEST : Bounds.RNG_MIDDAY_REQUEST;
-        if (_redemption()) bound += Bounds.RNG_REDEMPTION_CLOSE;
+        uint256 bound = dailyCase ? Bounds.RNG_DAILY_REQUEST : Bounds.RNG_MIDDAY_REQUEST;
+        if (redemptionCase) bound += Bounds.RNG_REDEMPTION_CLOSE;
         // The phase-ending request is the one the miner admits with GNRUS's ticket buy.
         if (scenario == Scenario.Transition) bound += Bounds.GNRUS_TICKET_PURCHASE;
         assertLe(used, bound, "complete cold request fits its operation bound");
@@ -343,12 +336,15 @@ contract MineFlipRequestGasTest is DeployProtocol {
         require(msg.sender == address(this));
         vm.fee(1 gwei);
         vm.prank(_shape() == 3 ? BURNER : address(this));
-        uint256 allowance = (_daily() ? Bounds.RNG_DAILY_REQUEST + Bounds.DEGENESIS_REQUEST_GAS
+        uint256 allowance = (dailyCase ? Bounds.RNG_DAILY_REQUEST + Bounds.DEGENESIS_REQUEST_GAS
             : Bounds.RNG_MIDDAY_REQUEST) + Bounds.RNG_REDEMPTION_CLOSE + REQUEST_FRAME_GAS
-            + (_transition() ? Bounds.GNRUS_TICKET_PURCHASE : 0);
-        host.requestOnly{gas: allowance}(_daily());
+            + (transitionCase ? Bounds.GNRUS_TICKET_PURCHASE : 0);
+        host.requestOnly{gas: allowance}(dailyCase);
         return vm.lastCallGas().gasTotalUsed;
     }
+}
+
+contract MineFlipRequestGasTest is MineFlipRequestFixture {
     function test_ColdMidday() public { _measureRequest(Scenario.Midday); }
     function test_ColdMiddayTicketSwap() public { _measureRequest(Scenario.TicketSwap); }
     function test_ColdMiddayTicketActivation() public { _measureRequest(Scenario.TicketActivation); }

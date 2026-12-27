@@ -5,11 +5,11 @@ import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {CrapsRngSealHandler} from "../handlers/CrapsRngSealHandler.sol";
-import {CrapsBattle} from "../../../contracts/CrapsBattle.sol";
 import {CrapsViews} from "../../craps/CrapsViews.sol";
 import {Craps} from "../../../contracts/Craps.sol";
 import {LootboxCraps} from "../../../contracts/LootboxCraps.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
+import {RunFloors} from "../helpers/RunFloors.sol";
 
 /// @title CrapsRngSeal — the craps lane of the RNG-freeze net, against the real VRF lifecycle.
 ///
@@ -22,7 +22,7 @@ import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 ///         it, no slip moves after its field shuts, no settlement runs on a zero word, and no craps
 ///         door moves the game's enumerated consumed set while a protocol VRF window is open.
 ///
-/// @dev Test-only: ZERO contracts/*.sol mutation. The only vm.store is inside the excluded
+/// @dev Test-only. The only vm.store is inside the excluded
 ///      falsifiability seam and the focused falsifiability test below.
 contract CrapsRngSeal is DeployProtocol {
     CrapsRngSealHandler public handler;
@@ -94,46 +94,28 @@ contract CrapsRngSeal is DeployProtocol {
     // =========================================================================
 
     /// @dev A run that ends in game over (a sequence can warp past the VRF deadman) stops driving the
-    ///      table once the latch lands, so the per-run floors apply to runs still live at the end. Each
-    ///      floor is also counted over the process (vm.setEnv, suite-unique prefix); once MIN_RUNS runs
-    ///      have finished, every floor must have been met by some run.
-    uint256 private constant MIN_RUNS = 16;
-
-    function _vacuityPrefix() internal pure virtual returns (string memory) {
-        return "CRAPS_RNG_SEAL_";
-    }
-
-    function _floor(string memory k, bool met, bool live, string memory reason, uint256 runs) private {
-        k = string.concat(_vacuityPrefix(), k);
-        uint256 total = vm.envOr(k, uint256(0)) + (met ? 1 : 0);
-        vm.setEnv(k, vm.toString(total));
-        if (live) assertTrue(met, reason);
-        if (runs >= MIN_RUNS) assertGt(total, 0, reason);
-    }
-
+    ///      table once the latch lands, so the floors apply to runs still live at the end. Each is
+    ///      judged over the campaign (`RunFloors`).
     function afterInvariant() public {
         ChainCallTally.tally("CrapsRngSeal", handler);
         ChainStallProbe.check("CrapsRngSeal", address(game), mockVRF);
         bool live = !game.gameOver();
-        string memory runsKey = string.concat(_vacuityPrefix(), "RUNS");
-        uint256 runs = vm.envOr(runsKey, uint256(0)) + 1;
-        vm.setEnv(runsKey, vm.toString(runs));
-        _floor("DAYS", handler.ghost_daysSeenOpen() > 1, live,
-            "vacuous: the campaign never opened a second craps day", runs);
-        _floor("ENTRIES", handler.ghost_entries() > 0, live, "vacuous: no entry ever bound", runs);
-        _floor("ARMS", handler.ghost_arms() > 0, live, "vacuous: no field ever shut", runs);
-        _floor("ARMS_IN_WINDOW",
-            handler.ghost_armsWhileDailyLocked() + handler.ghost_armsWhileMidDayInFlight() > 0, live,
-            "vacuous: no field shut while a protocol VRF window was open", runs);
-        _floor("AMENDS", handler.ghost_postArmAmendAttempts() > 0, live,
-            "vacuous: no amendment was ever tried on a shut field", runs);
-        _floor("SETTLES", handler.ghost_settlesWithWord() > 0, live,
-            "vacuous: no field ever settled on a real word", runs);
-        _floor("DOORS_IN_WINDOW",
-            handler.ghost_inWindowCrapsActions() + handler.ghost_midDayInWindowCrapsActions() > 0, live,
-            "vacuous: no craps door was tried inside a protocol VRF window", runs);
-        _floor("FULFILMENTS", handler.ghost_fulfilments() > 0, live,
-            "vacuous: the VRF machinery never delivered a word", runs);
+        RunFloors.checkIf("DAYS", live, handler.ghost_daysSeenOpen() > 1,
+            "vacuous: the campaign never opened a second craps day");
+        RunFloors.checkIf("ENTRIES", live, handler.ghost_entries() > 0, "vacuous: no entry ever bound");
+        RunFloors.checkIf("ARMS", live, handler.ghost_arms() > 0, "vacuous: no field ever shut");
+        RunFloors.checkIf("ARMS_IN_WINDOW", live,
+            handler.ghost_armsWhileDailyLocked() + handler.ghost_armsWhileMidDayInFlight() > 0,
+            "vacuous: no field shut while a protocol VRF window was open");
+        RunFloors.checkIf("AMENDS", live, handler.ghost_postArmAmendAttempts() > 0,
+            "vacuous: no amendment was ever tried on a shut field");
+        RunFloors.checkIf("SETTLES", live, handler.ghost_settlesWithWord() > 0,
+            "vacuous: no field ever settled on a real word");
+        RunFloors.checkIf("DOORS_IN_WINDOW", live,
+            handler.ghost_inWindowCrapsActions() + handler.ghost_midDayInWindowCrapsActions() > 0,
+            "vacuous: no craps door was tried inside a protocol VRF window");
+        RunFloors.checkIf("FULFILMENTS", live, handler.ghost_fulfilments() > 0,
+            "vacuous: the VRF machinery never delivered a word");
     }
 
     // =========================================================================
@@ -202,7 +184,7 @@ contract CrapsRngSeal is DeployProtocol {
         Craps.Bets memory other;
         other.dontPass = 2;
         vm.prank(who);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("BonusPeriodSpent()")));
         crapsBattle.amendSlip(betId, other);
         CrapsViews.Bet memory after_ = crapsBattle.betOf(betId);
         assertEq(after_.chips, before.chips, "the packed board moved after the arm");
@@ -216,7 +198,7 @@ contract CrapsRngSeal is DeployProtocol {
         uint48 index = crapsBattle.armWindow(slot);
         assertEq(crapsBattle.wordAt(index), 0);
         vm.expectRevert(LootboxCraps.RngNotReady.selector);
-        crapsBattle.settleSlot(slot, type(uint64).max);
+        crapsBattle.settleSlot(slot);
     }
 
     /// @notice FALSIFIABILITY: seed a word onto the leaf the next arm will bind and prove the

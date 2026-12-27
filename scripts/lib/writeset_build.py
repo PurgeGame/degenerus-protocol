@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import tarfile
@@ -80,9 +79,9 @@ def parse_source_digest(text: str) -> dict:
 def node_modules_of(root: Path) -> Path:
     """node_modules for the OpenZeppelin imports: the tree's own, else the main checkout's (a git
     worktree shares no untracked files)."""
-    for cand in (root / "node_modules",):
-        if (cand / "@openzeppelin").is_dir():
-            return cand.resolve()
+    own = root / "node_modules"
+    if (own / "@openzeppelin").is_dir():
+        return own.resolve()
     common = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True,
                             text=True, check=True).stdout.strip()
     main = (root / common).resolve().parent / "node_modules"

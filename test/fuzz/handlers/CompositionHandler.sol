@@ -28,14 +28,6 @@ contract CompositionHandler is Test, ChainCallJudge {
     uint256 public ghost_whalePurchases;
     uint256 public ghost_mineFlips;
     uint256 public ghost_vrfFulfillments;
-    uint256 public ghost_maxLevel;
-
-    // --- Call counters ---
-    uint256 public calls_purchaseThenAdvance;
-    uint256 public calls_whaleThenPurchase;
-    uint256 public calls_advanceFullCycle;
-    uint256 public calls_purchaseOnly;
-    uint256 public calls_warpDay;
 
     // --- Actor management ---
     address[] public actors;
@@ -65,22 +57,10 @@ contract CompositionHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_purchaseThenAdvance++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 2000);
-
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 ticketCost = (priceWei * qty) / 400;
-        if (ticketCost == 0 || ticketCost > currentActor.balance) return;
-
-        vm.prank(currentActor);
-        try game.purchaseOrderFor{value: ticketCost}(
-            0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false
-        ) {
-            ghost_purchases++;
-        } catch {}
+        if (!_buy(qty)) return;
 
         // Now advance
         vm.prank(currentActor);
@@ -99,8 +79,6 @@ contract CompositionHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_whaleThenPurchase++;
-
         if (game.gameOver()) return;
 
         // A whale pass needs an unlocked game: answer the daily request and drain the day first.
@@ -117,16 +95,7 @@ contract CompositionHandler is Test, ChainCallJudge {
 
         // Then purchase tickets
         qty = bound(qty, 100, 1000);
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 ticketCost = (priceWei * qty) / 400;
-        if (ticketCost > 0 && ticketCost <= currentActor.balance) {
-            vm.prank(currentActor);
-            try game.purchaseOrderFor{value: ticketCost}(
-                0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false
-            ) {
-                ghost_purchases++;
-            } catch {}
-        }
+        _buy(qty);
 
         _checkCompositionInvariants();
     }
@@ -135,14 +104,7 @@ contract CompositionHandler is Test, ChainCallJudge {
     function _settleDay() private {
         for (uint256 i; i < 8 && game.rngLocked(); ++i) {
             uint256 reqId = vrf.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(block.timestamp, reqId)))) {
-                        ghost_vrfFulfillments++;
-                    } catch {}
-                }
-            }
+            _fulfil(reqId, reqId);
             vm.prank(currentActor);
             (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 2);
             if (mrOk) { ghost_mineFlips++; }
@@ -157,21 +119,10 @@ contract CompositionHandler is Test, ChainCallJudge {
     function action_advanceFullCycle(
         uint256 actorSeed
     ) external useActor(actorSeed) {
-        calls_advanceFullCycle++;
-
         if (game.gameOver()) return;
 
         // First ensure actor has purchased today (daily gate)
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 ticketCost = (priceWei * 100) / 400;
-        if (ticketCost > 0 && ticketCost <= currentActor.balance) {
-            vm.prank(currentActor);
-            try game.purchaseOrderFor{value: ticketCost}(
-                0, 100, 0, bytes32(0), MintPaymentKind.DirectEth, false
-            ) {
-                ghost_purchases++;
-            } catch {}
-        }
+        _buy(100);
 
         // Try to advance 3 times (may trigger VRF, jackpot, etc.)
         for (uint256 i = 0; i < 3; i++) {
@@ -181,15 +132,7 @@ contract CompositionHandler is Test, ChainCallJudge {
         }
 
         // Try to fulfill VRF if pending
-        uint256 reqId = vrf.lastRequestId();
-        if (reqId != 0) {
-            (, , bool fulfilled) = vrf.pendingRequests(reqId);
-            if (!fulfilled) {
-                try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(block.timestamp, actorSeed)))) {
-                    ghost_vrfFulfillments++;
-                } catch {}
-            }
-        }
+        _fulfil(vrf.lastRequestId(), actorSeed);
 
         // Advance again after VRF
         vm.prank(currentActor);
@@ -204,7 +147,6 @@ contract CompositionHandler is Test, ChainCallJudge {
     // =========================================================================
 
     function action_warpDay(uint256 extra) external {
-        calls_warpDay++;
         vm.warp(block.timestamp + 1 days + bound(extra, 0, 6 hours));
     }
 
@@ -217,14 +159,23 @@ contract CompositionHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_purchaseOnly++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 4000);
+        if (!_buy(qty)) return;
+
+        _checkCompositionInvariants();
+    }
+
+    // =========================================================================
+    // Shared action steps
+    // =========================================================================
+
+    /// @dev Buy `qty` for the current actor. False when the actor cannot pay, so nothing was tried.
+    function _buy(uint256 qty) private returns (bool affordable) {
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
         uint256 ticketCost = (priceWei * qty) / 400;
-        if (ticketCost == 0 || ticketCost > currentActor.balance) return;
+        if (ticketCost == 0 || ticketCost > currentActor.balance) return false;
 
         vm.prank(currentActor);
         try game.purchaseOrderFor{value: ticketCost}(
@@ -232,8 +183,17 @@ contract CompositionHandler is Test, ChainCallJudge {
         ) {
             ghost_purchases++;
         } catch {}
+        return true;
+    }
 
-        _checkCompositionInvariants();
+    /// @dev Fulfil `reqId` if it exists and is still pending.
+    function _fulfil(uint256 reqId, uint256 salt) private {
+        if (reqId == 0) return;
+        (, , bool fulfilled) = vrf.pendingRequests(reqId);
+        if (fulfilled) return;
+        try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(block.timestamp, salt)))) {
+            ghost_vrfFulfillments++;
+        } catch {}
     }
 
     // =========================================================================
@@ -261,7 +221,6 @@ contract CompositionHandler is Test, ChainCallJudge {
             ghost_levelDecreased++;
         }
         ghost_lastSeenLevel = currentLevel;
-        if (currentLevel > ghost_maxLevel) ghost_maxLevel = currentLevel;
     }
 
     /// @dev Check gameOver is a one-way latch

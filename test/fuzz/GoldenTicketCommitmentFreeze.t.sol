@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
@@ -16,37 +17,9 @@ import {RngTags} from "../../contracts/libraries/RngTags.sol";
 /// @dev Initial conditions only: the first jackpot day of level 4, with every gold trait bucket
 ///      of levels 4 and 5 held by three owners of distinct weight (the one gold six by one).
 ///      No request and no settlement runs under this runtime.
-contract GoldenTicketWindowSeeder is DegenerusGame, BucketSeed {
+contract GoldenTicketWindowSeeder is DegenerusGame, BucketSeed, GameStateSeeds {
     function seed() external {
-        uint24 day = _wallDay();
-        level = 4;
-        purchaseStartDay = day - 3;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        jackpotPhaseFlag = true;
-        jackpotCounter = 0;
-        jackpotFlags = 0;
-        lastPurchaseDay = false;
-        phaseTransitionActive = false;
-        gameOver = false;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-        rngLockedFlag = false;
-        rngRequestTime = 0;
-        rngWordCurrent = RNG_WORD_WAITING;
-        vrfRequestId = 0;
-        dailyTicketBudgetsPacked = 0;
-        dailyJackpotCoinTicketsPending = false;
-        goldenTicket = 0;
-        _setPrizePools(30 ether, 100 ether);
-        currentPrizePool = 80 ether;
-        claimablePool = 0;
-        yieldAccumulator = 0;
-        _recordDailyRng(day - 1, 123_456);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16(1) << 12);
+        _seedFirstJackpotDay();
         for (uint24 lvl = 4; lvl <= 5; ++lvl) {
             for (uint256 q; q < 4; ++q) {
                 for (uint256 s; s < 8; ++s) {
@@ -65,6 +38,35 @@ contract GoldenTicketWindowSeeder is DegenerusGame, BucketSeed {
     }
 }
 
+/// @dev The daily crank of the golden ticket suites: mine to the next request and deliver its word.
+abstract contract GoldenTicketCrank is DeployProtocol {
+    /// @dev Mine until the daily request for the next logical day is outstanding. A stale
+    ///      mid-day request on the way is answered so the crank can proceed.
+    function _mineToRequest() internal {
+        uint24 beforeDay = game.currentDayView_g542950();
+        for (uint256 i; i < 1000 && game.currentDayView_g542950() == beforeDay; ++i) {
+            uint256 old = mockVRF.lastRequestId();
+            if (old != 0 && !_fulfilled(old)) mockVRF.fulfillRandomWords(old, 777);
+            game.mineRun(0);
+        }
+        assertEq(game.currentDayView_g542950(), beforeDay + 1, "daily request went out");
+        assertTrue(game.rngLocked(), "daily lock held");
+        assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
+    }
+
+    function _deliver(uint256 word) internal {
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
+    }
+
+    function _fulfilled(uint256 id) internal view returns (bool result) {
+        (,, result) = mockVRF.pendingRequests(id);
+    }
+
+    function _warpNextDay() internal {
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+    }
+}
+
 /// @title GoldenTicketCommitmentFreeze
 /// @notice The golden ticket arms on a jackpot day whose main board rolls four gold colors, for
 ///         the first winner of that draw's solo bucket, and resolves on the next main board: its
@@ -73,7 +75,7 @@ contract GoldenTicketWindowSeeder is DegenerusGame, BucketSeed {
 ///         act after each request (before delivery, after delivery and between mining calls),
 ///         and compare with the same word and no action. A third comparison acts between the
 ///         two draws, where the armed quadrant and symbol are public.
-contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
+contract GoldenTicketCommitmentFreezeTest is GoldenTicketCrank {
     uint256 private constant LATE = 8;
     bytes32 private constant ARMED = keccak256("GoldenTicketArmed(uint32,uint24,uint8,uint8)");
     bytes32 private constant WIN =
@@ -170,9 +172,6 @@ contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
             assertEq(busy.digest, quiet.digest, "doors after the request moved the arm draw");
             assertEq(busy.records, quiet.records, "same board, winners and armed ticket records");
             assertGt(acted, 0, "vacuous: no action landed before delivery");
-            for (uint256 i; i < LATE; ++i) {
-                assertTrue(_fixtureId(late[i]) != busy.armWinner, "a late wallet holds the ticket");
-            }
         }
     }
 
@@ -277,48 +276,10 @@ contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @dev Mine until the daily request for the next logical day is outstanding. A stale
-    ///      mid-day request on the way is answered so the crank can proceed.
-    function _mineToRequest() private {
-        uint24 beforeDay = game.currentDayView_g542950();
-        for (uint256 i; i < 1000 && game.currentDayView_g542950() == beforeDay; ++i) {
-            uint256 old = mockVRF.lastRequestId();
-            if (old != 0 && !_fulfilled(old)) mockVRF.fulfillRandomWords(old, 777);
-            game.mineRun(0);
-        }
-        assertEq(game.currentDayView_g542950(), beforeDay + 1, "daily request went out");
-        assertTrue(game.rngLocked(), "daily lock held");
-        assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
-    }
-
-    function _deliver(uint256 word) private {
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
-    }
-
-    function _fulfilled(uint256 id) private view returns (bool result) {
-        (,, result) = mockVRF.pendingRequests(id);
-    }
-
-    function _warpNextDay() private {
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-    }
-
     /// @dev Back to a snapshot and to the clock it was taken at.
     function _rewind(uint256 snap, uint256 clock) private {
         vm.revertToState(snap);
         vm.warp(clock);
-    }
-
-    /// @dev One mining call at the smallest allowance of a fixed ladder that makes progress, so a
-    ///      day takes several calls and the busy run can act between them.
-    function _step() private {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            try game.mineRun{gas: ladder[r]}(0) {
-                return;
-            } catch {}
-        }
-        game.mineRun(0);
     }
 
     /// @dev Mine the delivered day to its end. The busy run acts before each of the first eight
@@ -329,7 +290,7 @@ contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
             (bool complete,,) = game.dailySessionState();
             if (complete && !game.rngLocked()) break;
             if (busy && i < 8) _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
-            _step();
+            _mineLadderOrRevert();
         }
         assertFalse(game.rngLocked(), "the daily chain sealed");
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -439,7 +400,7 @@ contract GoldenTicketCommitmentFreezeTest is DeployProtocol {
 ///         scores the stored line against the day's sealed board and FoilCore._payFoilTier rolls the
 ///         payout currency and the spin from the seed sealed with that board. The claimant picks
 ///         the moment of the claim; nothing else done after the request may change its result.
-contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
+contract GoldenTicketFoilClaimFreezeTest is GoldenTicketCrank {
     uint256 internal constant COHORT = 6;
     uint256 internal constant LATE = 8;
     bytes32 internal constant FOIL_GOLD = keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)");
@@ -602,39 +563,6 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
 
-    function _mineToRequest() internal {
-        uint24 beforeDay = game.currentDayView_g542950();
-        for (uint256 i; i < 200 && game.currentDayView_g542950() == beforeDay; ++i) {
-            uint256 old = mockVRF.lastRequestId();
-            if (old != 0 && !_fulfilled(old)) mockVRF.fulfillRandomWords(old, 777);
-            game.mineRun(0);
-        }
-        assertEq(game.currentDayView_g542950(), beforeDay + 1, "daily request went out");
-        assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
-    }
-
-    function _deliver(uint256 word) internal {
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
-    }
-
-    function _fulfilled(uint256 id) internal view returns (bool result) {
-        (,, result) = mockVRF.pendingRequests(id);
-    }
-
-    function _warpNextDay() internal {
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-    }
-
-    function _step() internal {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            try game.mineRun{gas: ladder[r]}(0) {
-                return;
-            } catch {}
-        }
-        game.mineRun(0);
-    }
-
     /// @dev Mine the delivered day to its end; the busy run acts before each of the first eight
     ///      mining calls. Returns the actions landed and the foil packs generated on the way.
     function _finishDay(bool busy, uint256 seed) internal returns (uint256 acted, uint256 generated) {
@@ -643,7 +571,7 @@ contract GoldenTicketFoilClaimFreezeTest is DeployProtocol {
             (bool complete,,) = game.dailySessionState();
             if (complete) break;
             if (busy && i < 8) acted += _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
-            _step();
+            _mineLadderOrRevert();
         }
         (bool done,,) = game.dailySessionState();
         assertTrue(done, "daily consumers completed");

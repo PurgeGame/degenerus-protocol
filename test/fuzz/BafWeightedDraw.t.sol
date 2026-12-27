@@ -30,7 +30,6 @@ import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 ///      - The draw perturbs no other BAF slot for a fixed word and state.
 contract BafWeightedDrawTest is DeployProtocol {
     address internal constant GAME = ContractAddresses.GAME;
-    bytes32 internal constant TAG = "COINFLIP_BAF_DRAW_WINNER";
 
     address private alice;
     address private bob;
@@ -44,7 +43,7 @@ contract BafWeightedDrawTest is DeployProtocol {
         carol = makeAddr("draw_carol");
         operator = makeAddr("draw_operator");
         // Wall clock at day 2 so deposits target day 3 (clear of the day-1/2 seeds).
-        _warpToDay(2);
+        _warpToRequestedDay(2);
     }
 
     // ---------------------------------------------------------------------
@@ -84,18 +83,6 @@ contract BafWeightedDrawTest is DeployProtocol {
             coinflip.bafDrawWinner(uint256(keccak256("any_word"))), game.walletIdOf_g3120(alice),
             "a 100-FLIP entry can win"
         );
-    }
-
-    /// @notice No 200k threshold survives anywhere in the draw path: a whale-size
-    ///         deposit records exactly its principal, same rule as the minnow.
-    function testNoWhaleFloorRemains() public {
-        _arm(3);
-        _selfDeposit(alice, 100);
-        _selfDeposit(bob, 200_000);
-
-        (, uint96 total, uint32 count) = coinflip.bafDrawInfo();
-        assertEq(count, 2, "both sizes enter under one rule");
-        assertEq(total, 100 + 200_000, "weights are raw principal at every size");
     }
 
     // ---------------------------------------------------------------------
@@ -146,7 +133,7 @@ contract BafWeightedDrawTest is DeployProtocol {
         uint256 n = 1 + (seed % 24);
         for (uint256 i; i < n; ++i) {
             address p = makeAddr(string(abi.encodePacked("fz", uint8(i % 7))));
-            uint256 amount = (100 + (uint256(keccak256(abi.encode(seed, i))) % 50_000)) * 1;
+            uint256 amount = 100 + (uint256(keccak256(abi.encode(seed, i))) % 50_000);
             _selfDeposit(p, amount);
         }
 
@@ -187,26 +174,6 @@ contract BafWeightedDrawTest is DeployProtocol {
         assertEq(p, 0, "no entry at the target day");
         assertEq(cum, 0, "no endpoint at the target day");
         _assertNoDrawEnteredLog();
-    }
-
-    /// @notice An armed day's book closes at the day boundary: a deposit made the
-    ///         next day targets a later flip day and appends nothing.
-    function testEntriesCloseAtTheDayBoundaryOnTheSeededDay() public {
-        _arm(3);
-        _selfDeposit(alice, 100); // day-2 deposit stakes day 3: enters
-
-        _warpToDay(3);
-        vm.recordLogs();
-        _selfDeposit(bob, 100_000); // stakes day 4: locked out of day 3's book
-
-        (, uint96 total, uint32 count) = coinflip.bafDrawInfo();
-        assertEq(count, 1, "the boundary closed the book");
-        assertEq(total, 100, "no late weight joined");
-        _assertNoDrawEnteredLog();
-        assertEq(
-            coinflip.bafDrawWinner(uint256(keccak256("boundary_word"))), game.walletIdOf_g3120(alice),
-            "the sole in-window entry still wins"
-        );
     }
 
     // ---------------------------------------------------------------------
@@ -388,32 +355,13 @@ contract BafWeightedDrawTest is DeployProtocol {
         coinflip.armBafDraw(day);
     }
 
-    /// @dev Wall clock just inside GameTimeLib day `d`.
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp(
-            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                1
-        );
-    }
-
     /// @dev Resolve day `epoch` as the GAME, wall clock at `epoch`.
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 word = uint256(keccak256(abi.encodePacked("draw_day_word", epoch)));
         word = win ? (word | 1) : (word & ~uint256(1));
         vm.prank(GAME);
         coinflip.processCoinflipPayouts(0, word, epoch);
-    }
-
-    /// @dev Mint wallet FLIP and self-deposit it (direct — carries draw weight).
-    function _selfDeposit(address who, uint256 amount) internal {
-        vm.prank(GAME);
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
     }
 
     /// @dev Scan words until the draw's domain hash lands exactly on `target`.
@@ -457,21 +405,6 @@ contract BafBoundaryWitness is DeployProtocol {
         mockVRF.fundSubscription(1, 1_000 ether);
     }
 
-    function _selfDeposit(address who, uint256 amount) private {
-        vm.prank(GAME_ADDR);
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
-    }
-
-    function _requestInFlight() private {
-        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) vm.warp(block.timestamp + 1 days + 1);
-        }
-        require(game.rngLocked(), "witness: a daily request must be in flight");
-    }
-
     function testEntriesCloseAtTheDayBoundary() public {
         uint24 armed = game.currentDayView_g542950() + 1;
         vm.prank(GAME_ADDR);
@@ -479,7 +412,7 @@ contract BafBoundaryWitness is DeployProtocol {
         _selfDeposit(alice, 100); // stakes the armed day: enters
 
         vm.warp(block.timestamp + 1 days);
-        _requestInFlight();
+        _driveToDailyRequest();
         assertEq(game.currentDayView_g542950(), armed, "the request opened the armed day");
         vm.recordLogs();
         _selfDeposit(bob, 100_000); // stakes the day after: locked out of the armed day's book

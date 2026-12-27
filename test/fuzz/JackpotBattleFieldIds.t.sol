@@ -8,17 +8,13 @@ import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.s
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @dev Stands in for the table's raw reader at `ContractAddresses.CRAPS`: both `extsload` forms
-///      over its own storage, so a fixture plants pass words with `vm.store`.
 contract CrapsPassRootProbe is CrapsBattleStorage {
     function passRoot() external pure returns (uint256 slot) { assembly { slot := _passCreditsById.slot } }
 }
 
+/// @dev Stands in for the table's raw reader at `ContractAddresses.CRAPS`: the batched `extsload`
+///      over its own storage, so a fixture plants pass words with `vm.store`.
 contract CrapsReaderStub {
-    function extsload_g2807007(bytes32 slot) external view returns (bytes32 value) {
-        assembly ("memory-safe") { value := sload(slot) }
-    }
-
     function extsload(bytes32[] calldata slots) external view returns (bytes32[] memory out) {
         out = new bytes32[](slots.length);
         for (uint256 i; i < slots.length; ++i) {

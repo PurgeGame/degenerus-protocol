@@ -7,7 +7,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract GnrusAffiliateSubSeeder is WalletSeed {
@@ -221,30 +220,6 @@ contract GnrusAffiliateTest is DegenesisDeployProtocol {
         assertEq(afterB, b);
         assertEq(wwxrp.claimable(3), consolation);
         assertEq(coin.balanceOf(ContractAddresses.GNRUS), 0);
-    }
-}
-
-contract GnrusBootstrapDuplicateTest is DegenesisDeployProtocol {
-    function _affiliateBootstrap() internal pure override returns (
-        address[] memory owners, bytes32[] memory codes, uint8[] memory kicks,
-        address[] memory players, bytes32[] memory refs
-    ) {
-        owners = new address[](1);
-        codes = new bytes32[](1);
-        kicks = new uint8[](1);
-        owners[0] = address(0xABCD);
-        codes[0] = bytes32("GNRUS");
-        kicks[0] = 10;
-        players = new address[](0);
-        refs = new bytes32[](0);
-    }
-
-    function deployAll() external { _deployProtocol(); }
-
-    function test_duplicateBootstrapCodeRevertsDeployment() public {
-        // deployCode wraps the constructor revert; the direct constructor test pins CodeTaken.
-        vm.expectRevert(bytes("StdCheats deployCode(string,bytes): Deployment failed."));
-        this.deployAll();
     }
 }
 

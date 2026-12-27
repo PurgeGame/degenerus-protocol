@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {GameAfkingModule} from "../../contracts/modules/GameAfkingModule.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";

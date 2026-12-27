@@ -10,7 +10,6 @@ import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {ColdAccessPremium} from "../helpers/ColdAccessPremium.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
@@ -24,18 +23,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// (ColdAccessPremium), and both are held to the same admission.
 contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     // -------------------------------------------------------------------------
-    // Storage-slot constants (DegenerusGame; confirmed via `forge inspect storage`)
-    // -------------------------------------------------------------------------
-
-    /// @dev lootboxRngPacked at slot 34 (forge inspect DegenerusGame storageLayout); lootboxRngIndex is
-    ///      the low 48 bits.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    /// @dev lootboxRngWordByIndex mapping root slot (uint48 index => word).
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-    /// @dev prizePoolsPacked at slot 2 ([future:128 | next:128]).
-    uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
-    // -------------------------------------------------------------------------
     // Worst-case / measurement constants
     // -------------------------------------------------------------------------
 
@@ -44,13 +31,9 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     uint8 internal constant MAX_SPINS_ETH = 25;
     uint8 internal constant MAX_SPINS_FLIP = 15;
 
-    /// @dev The legacy 10-spin reference count (the former MAX_SPINS_PER_BET). Kept so the
-    ///      per-1-spin-item marginal and the 10-vs-25 absorption comparison both have a stable
-    ///      reference point. The sweep (`mineFlip`'s Degenerette stage) that resolves these bets
-    ///      is the only door; these numbers are pure gas-shape measurements.
+    /// @dev The 10-spin reference: the per-1-spin-item marginal and the 25-spin absorption check
+    ///      (under 2.5x) are both measured against it.
     uint8 internal constant LEGACY_WORST_SPINS = 10;
-
-    bytes1 private constant QUICK_PLAY_SALT = 0x51; // 'Q' — first-spin salt
 
     uint48 private constant INDEX = 1; // default lootboxRngIndex seeded in setUp
     /// @dev Per-ticket bet amount: large enough that every winning spin's payout exceeds the
@@ -65,8 +48,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     uint256 private constant WORD_SEARCH_BUDGET = 2000;
 
     /// @dev PayoutCapped topic0 — emitted once per spin whose ETH share exceeds the 10% pool cap and
-    ///      flips into the lootbox branch (`DegenerusGameDegeneretteModule._distributePayout`). A count of 10 proves all 10 spins
-    ///      drove a real lootbox materialization (the per-spin maximum branch).
+    ///      flips into the lootbox branch (`DegenerusGameDegeneretteModule._distributePayout`).
     bytes32 private constant PAYOUT_CAPPED_SIG =
         keccak256("PayoutCapped(uint32,uint256,uint256)");
 
@@ -104,31 +86,27 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         vm.deal(cranker, 1_000_000 ether);
         vm.deal(address(game), 10_000_000 ether);
 
-        // betDegenerette requires lootboxRngIndex != 0 and the word at that index == 0.
-        // Seed index = 1 (word stays 0 until injected post-placement).
-        uint256 lrPacked = uint256(vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT))));
+        // Select write buffer 1; its word is injected only after the bets are placed.
         RecyclingState.seedWriteBuffer(address(game), INDEX);
-        vm.store(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)), bytes32(lrPacked));
 
         // The sweep (mineFlip) is permissionless (any caller may settle any queued bet;
         // payouts always credit the bet's owner), so no operator-approval dance is needed for
         // the cranker/keeper to resolve `player`'s bets.
 
-        // Pin the legacy 10-spin worst-case reference.
-        (worstCaseWord, worstCaseTicket) = _findWorstCase(INDEX, LEGACY_WORST_SPINS);
-        // Pin the 25-spin worst-case (all 25 spins win -> all 25 materialize a lootbox).
-        (worstCaseWord25, worstCaseTicket25) = _findWorstCase(INDEX, MAX_SPINS_ETH);
+        // Pin the 10-spin reference.
+        (worstCaseWord, worstCaseTicket) = _findWorstCase(LEGACY_WORST_SPINS);
+        // Pin the 25-spin case with the most paying spins.
+        (worstCaseWord25, worstCaseTicket25) = _findWorstCase(MAX_SPINS_ETH);
     }
 
     // =========================================================================
     // Test A — 10-spin worst case (the fit-check)
     // =========================================================================
 
-    /// @notice Worst-case-FIRST: a single sweep-resolved item with a `ticketCount == 10`
-    ///         bet where every spin wins ETH and flips into the lootbox branch (10 materializations).
-    ///         Asserts the scenario IS the maximum (ticketCount == 10 AND all 10 spins materialized a
-    ///         lootbox) BEFORE the measurement is trusted, and asserts the measured gas < 30M mainnet.
-    function testWorstCaseResolveBet10SpinAllMatchFitsBlockGasLimit() public {
+    /// @notice A single sweep-resolved 10-spin ETH bet in which every paying spin flips into the
+    ///         lootbox branch. Asserts ticketCount == 10, all 10 spins resolved and one cap flip per
+    ///         paying spin, and that the stage stays inside its declared admission (at most 10M).
+    function testWorstCaseResolveBet10SpinFitsBlockGasLimit() public {
         uint64 betId = _placeWorstCaseBet(player);
         // Inject a small pool so the 10% ETH-win cap flips every winning spin into the lootbox branch.
         _setFuturePool(SMALL_POOL_WEI);
@@ -155,7 +133,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         // (10) and that the achieved cap-flip count equals the achieved winning-spin count (every
         // winning spin flips — the per-spin max branch) and is materially non-vacuous.
         assertEq(spinResults, LEGACY_WORST_SPINS, "all 10 spins resolved (packed into the one DegeneretteResolved event)");
-        uint8 winningSpins10 = _countWinningSpins(INDEX, worstCaseWord, worstCaseTicket, LEGACY_WORST_SPINS);
+        uint8 winningSpins10 = _countWinningSpins(worstCaseWord, worstCaseTicket, LEGACY_WORST_SPINS);
         assertEq(
             lootboxFlips,
             uint256(winningSpins10),
@@ -168,11 +146,11 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
 
         // The headline assertion, per checkpoint: the worst case resolves inside the
         // admission the engine charges for it (the declared bound, itself far under 10M).
-        assertLe(stageGas, bound, "10-spin all-match resolve stays inside its declared admission");
-        _assertGlamsterdam(lastCrankPre, bound, "10-spin all-match resolve");
+        assertLe(stageGas, bound, "10-spin resolve stays inside its declared admission");
+        _assertGlamsterdam(lastCrankPre, bound, "10-spin resolve");
         assertLe(bound, 10_000_000, "the declared admission is one realistic chunk");
 
-        emit log_named_uint("worst_case_resolve_bet_10spin_allmatch_gas", stageGas);
+        emit log_named_uint("worst_case_resolve_bet_10spin_gas", stageGas);
         emit log_named_uint("worst_case_resolve_bet_10spin_mineflip_gas", gasUsed);
         emit log_named_uint("declared_10spin_admission", bound);
         emit log_named_uint("worst_case_resolve_bet_lootbox_materializations", lootboxFlips);
@@ -233,7 +211,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         // The calibration input, read from the test log.
         emit log_named_uint("per_1spin_item_resolve_marginal_gas", perItemMarginal);
         emit log_named_uint("per_1spin_item_resolve_batch_total_gas", totalGas);
-        emit log_named_uint("worst_case_resolve_bet_10spin_allmatch_gas", worstCaseGas);
+        emit log_named_uint("worst_case_resolve_bet_10spin_gas", worstCaseGas);
         _assertGlamsterdam(itemsPre, declared, "8 one-spin items");
     }
 
@@ -241,31 +219,12 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     // Test C — 25-spin ETH worst case (DERIVE-THEN-MEASURE)
     // =========================================================================
 
-    /// @notice Worst-case-FIRST. The per-currency cap sets the ETH spin loop at
-    ///         up to MAX_SPINS_ETH = 25 — 2.5x the roll work. This test
-    ///         proves the raised cap's worst case is ABSORBED (fits the 30M mainnet block gas limit),
-    ///         because the write-batching replaces N per-spin storage writes with a SINGLE
-    ///         end-of-call flush (one mint per currency, one claimable+claimablePool write, one pool
-    ///         write, one box per betId).
-    ///
-    ///         DERIVATION (in writing, BEFORE measuring):
-    ///           - The single most expensive resolveBets item is ONE ETH bet at ticketCount ==
-    ///             MAX_SPINS_ETH == 25 where EVERY spin (a) wins ETH (matches >= 2 -> payout > 0)
-    ///             AND (b) flips into the lootbox-conversion branch (ethShare exceeds the 10%-of-pool
-    ///             ETH_WIN_CAP_BPS cap), driving 25 PayoutCapped emits and ONE per-bet
-    ///             `resolveLootboxDirect` materialization on the summed-per-bet lootbox share
-    ///             (one box per betId, NOT 25 boxes). This is the per-spin maximum branch
-    ///             (ETH-win + cap-flip) repeated to the structural cap.
-    ///           - 2.5x the old 10-spin roll work (25 result-seed keccaks + 25 payout computations +
-    ///             25 cap evaluations against the running-pool local).
-    ///           - OFFSETTING SAVINGS (why it is absorbed): the single end-of-call flush replaces what
-    ///             was, pre-batching, up to 25 separate `_addClaimableEth` (claimable + claimablePool)
-    ///             writes and 25 prize-pool writes with ONE of each; the box is rolled ONCE per bet,
-    ///             not per spin. So the 25-spin cost is far below a naive 2.5x of the old per-spin-write
-    ///             10-spin number.
-    ///         MEASURE: assert ticketCount == 25, all 25 spins resolved, gas < 30M with comfortable
-    ///         margin. A block-limit overflow would be a real finding (the cap would be unsafe).
-    function testWorstCaseResolveBet25SpinAllMatchFitsBlockGasLimit() public {
+    /// @notice The ETH cap's stress case: one bet of MAX_SPINS_ETH = 25 spins, every paying spin
+    ///         over the 10%-of-pool ETH cap. Settlement flushes once per bet (one claimable write,
+    ///         one pool write, one box), not once per spin, so the cost stays under 2.5x the 10-spin
+    ///         reference. Asserts ticketCount == 25, all 25 spins resolved and the stage inside its
+    ///         declared admission (at most 10M).
+    function testWorstCaseResolveBet25SpinFitsBlockGasLimit() public {
         // Take the 10-spin reference FIRST, from the same cold fixture Test A measures it in.
         // Measured after the 25-spin bet instead, the reference inherits whatever one-time
         // slot initialization that bet's placement performed — most visibly the all-time
@@ -282,7 +241,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         // worstCaseWord25/worstCaseTicket25 are entropy-specific to index 1 and would not be a
         // genuine worst case at a different index).
         uint48 idx = _currentActiveIndex();
-        (uint256 word25, uint32 ticket25) = _findWorstCase(idx, MAX_SPINS_ETH);
+        (uint256 word25, uint32 ticket25) = _findWorstCase(MAX_SPINS_ETH);
         uint64 betId = _placeWorstCaseBetN(player, MAX_SPINS_ETH, ticket25);
         // Small pool so the 10% ETH-win cap flips every winning spin into the lootbox branch.
         _setFuturePool(SMALL_POOL_WEI);
@@ -307,7 +266,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         // ran fully (25) and that the achieved cap-flip count equals the achieved winning-spin count
         // (every winning spin flips, the per-spin max branch) and is materially non-vacuous.
         assertEq(spinResults, MAX_SPINS_ETH, "all 25 spins resolved (full loop; packed into the one DegeneretteResolved event)");
-        uint8 winningSpins = _countWinningSpins(idx, word25, ticket25, MAX_SPINS_ETH);
+        uint8 winningSpins = _countWinningSpins(word25, ticket25, MAX_SPINS_ETH);
         assertEq(
             lootboxFlips,
             uint256(winningSpins),
@@ -320,8 +279,8 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
 
         // Headline assertion, per checkpoint: the 25-spin worst case resolves inside the
         // admission the engine charges for it (the declared bound, itself far under 10M).
-        assertLe(gasUsed, bound, "25-spin all-match resolve stays inside its declared admission");
-        _assertGlamsterdam(lastCrankPre, bound, "25-spin all-match resolve");
+        assertLe(gasUsed, bound, "25-spin resolve stays inside its declared admission");
+        _assertGlamsterdam(lastCrankPre, bound, "25-spin resolve");
         assertLe(bound, 10_000_000, "the declared admission is one realistic chunk");
 
         // Absorption: compare with the 10-spin reference measured above in this test's own state, and assert
@@ -333,7 +292,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
             "absorption: 25-spin cost < 2.5x the 10-spin worst case (single-flush savings)"
         );
 
-        emit log_named_uint("worst_case_resolve_bet_25spin_allmatch_gas", gasUsed);
+        emit log_named_uint("worst_case_resolve_bet_25spin_gas", gasUsed);
         emit log_named_uint("legacy_10spin_worst_case_gas", legacyGas);
         emit log_named_uint("worst_case_resolve_bet_25spin_lootbox_materializations", lootboxFlips);
         emit log_named_uint("declared_25spin_admission", bound);
@@ -345,11 +304,10 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     // per-index word/ticket instead, since some reuse the sweep more than once per test).
     // =========================================================================
 
-    /// @notice Via the sweep: the same 25-spin all-match ETH worst case, resolved by
-    ///         `mineFlip` once the index's word lands and the active lootbox index moves past
-    ///         it (the sweep's own trigger condition — see DegeneretteSweep.t.sol `_landWord`).
-    ///         Proves the automatic path absorbs the identical worst case, not just the manual one.
-    function testWorstCaseResolveBet25SpinAllMatchViaSweepFitsBlockGasLimit() public {
+    /// @notice The 25-spin ETH case on the setUp-pinned word and ticket, resolved by `mineFlip`
+    ///         once the index's word lands and the active lootbox index moves past it (the sweep's
+    ///         own trigger condition — see DegeneretteSweep.t.sol `_landWord`).
+    function testWorstCaseResolveBet25SpinViaSweepFitsBlockGasLimit() public {
         uint64 betId = _placeWorstCaseBetN(player, MAX_SPINS_ETH, worstCaseTicket25);
         _setFuturePool(SMALL_POOL_WEI);
         _injectLootboxRngWord(INDEX, worstCaseWord25);
@@ -364,7 +322,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         betIds[0] = betId;
         (uint256 spinResults, uint256 lootboxFlips) = _countResolveEffects(betIds);
         assertEq(spinResults, MAX_SPINS_ETH, "sweep: all 25 spins resolved");
-        uint8 winningSpins = _countWinningSpins(INDEX, worstCaseWord25, worstCaseTicket25, MAX_SPINS_ETH);
+        uint8 winningSpins = _countWinningSpins(worstCaseWord25, worstCaseTicket25, MAX_SPINS_ETH);
         assertEq(
             lootboxFlips,
             uint256(winningSpins),
@@ -374,11 +332,11 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
 
         assertEq(game.degeneretteBetInfo(INDEX, betId), 0, "non-vacuity: bet resolved via the sweep");
 
-        assertLe(gasUsed, bound, "sweep: 25-spin all-match resolve stays inside its declared admission");
-        _assertGlamsterdam(lastCrankPre, bound, "sweep: 25-spin all-match resolve");
+        assertLe(gasUsed, bound, "sweep: 25-spin resolve stays inside its declared admission");
+        _assertGlamsterdam(lastCrankPre, bound, "sweep: 25-spin resolve");
         assertLe(bound, 10_000_000, "the declared admission is one realistic chunk");
 
-        emit log_named_uint("worst_case_resolve_bet_25spin_allmatch_via_sweep_gas", gasUsed);
+        emit log_named_uint("worst_case_resolve_bet_25spin_via_sweep_gas", gasUsed);
         emit log_named_uint("worst_case_resolve_bet_25spin_mineflip_gas", callGas);
         emit log_named_uint("declared_25spin_admission", bound);
     }
@@ -387,7 +345,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     ///         a MAX_SPINS_FLIP (15) FLIP bet in one batch, resolved automatically by `mineFlip`.
     function testWorstCaseMixedCurrencyBatchGasViaSweep() public {
         uint128 flipPerTicket = 200; // FLIP has 0 decimals; minimum is 100 whole FLIP.
-        _fundFlip(player, uint256(flipPerTicket) * MAX_SPINS_FLIP + 1);
+        _mintFlipAsGame(player, uint256(flipPerTicket) * MAX_SPINS_FLIP + 1);
 
         uint64 ethBet = _placeWorstCaseBetN(player, MAX_SPINS_ETH, worstCaseTicket25);
         uint64 flipBet = _placeCurrencyBet(player, 1, flipPerTicket, MAX_SPINS_FLIP, worstCaseTicket25);
@@ -448,7 +406,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         while (done < ids.length && calls < 20) {
             // A realistic allowance: the engine admits bets only while the remaining allowance
             // covers each one's declared bound, so a saturated cohort splits across calls.
-            _cool();
+            DQ.coolResolveAccounts(vm);
             vm.recordLogs();
             vm.prank(cranker);
             game.mineRun{gas: 10_000_000 - 21_000}(0);
@@ -474,8 +432,8 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
             uint256 candidate = uint256(keccak256(abi.encode("correlated high-score gas", k)));
             for (uint8 hero; hero < 8; ++hero) {
                 for (uint8 spin; spin < MAX_SPINS_ETH; ++spin) {
-                    (uint8 score,) = Ref.score(Ref.player(candidate, uint32(INDEX), hero, spin, false),
-                        Ref.house(candidate, uint32(INDEX), spin, false));
+                    (uint8 score,) = Ref.score(Ref.player(candidate, hero, spin),
+                        Ref.house(candidate, spin));
                     if (score >= 7) return (candidate, hero);
                 }
             }
@@ -483,9 +441,9 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         revert("no high-score stress word found");
     }
 
-    /// @dev Place a worst-case ETH bet of `spins` tickets with `ticket` so every spin wins
-    ///      (matches >= 2). Placement adds totalBet to the pool; the caller resets the pool to
-    ///      SMALL_POOL_WEI afterward so the 10% cap flips each spin into the lootbox.
+    /// @dev Place an ETH bet of `spins` spins on `ticket`'s symbol. Placement adds totalBet to the
+    ///      pool; the caller resets the pool to SMALL_POOL_WEI afterward so the 10% cap flips each
+    ///      paying spin into the lootbox.
     function _placeWorstCaseBetN(address better, uint8 spins, uint32 ticket)
         internal
         returns (uint64 betId)
@@ -515,12 +473,6 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         betId = DQ.lastBetId(vm, address(game), INDEX);
     }
 
-    /// @dev Mint FLIP to `who` via the GAME-gated mintForGame_g152734 (keeps supply consistent).
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
-
     /// @dev Place a single 1-spin winning bet (the typical item the marginal calibrates against).
     function _placeOneSpinBet(address better) internal returns (uint64 betId) {
         vm.prank(better);
@@ -534,7 +486,7 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     ///      word and ticket, not the ones setUp pinned for index 1.
     function _measureTenSpinWorstCase() internal returns (uint256 gasUsed) {
         uint48 idx = _currentActiveIndex();
-        (uint256 word, uint32 ticket) = _findWorstCase(idx, LEGACY_WORST_SPINS);
+        (uint256 word, uint32 ticket) = _findWorstCase(LEGACY_WORST_SPINS);
         uint64 betId = _placeWorstCaseBetN(player, LEGACY_WORST_SPINS, ticket);
         _setFuturePool(SMALL_POOL_WEI);
         _injectLootboxRngWord(idx, word);
@@ -553,12 +505,12 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     /// hero. The player ticket is generated afresh for each spin, exactly as in production.
     /// This stresses the full loop plus the most cap conversions found in the search;
     /// it is a sampled stress case, not proof of the absolute gas maximum.
-    function _findWorstCase(uint48 index, uint8 spins) internal pure returns (uint256 word, uint32 ticket) {
+    function _findWorstCase(uint8 spins) internal pure returns (uint256 word, uint32 ticket) {
         uint8 bestWins;
         for (uint256 k; k < WORD_SEARCH_BUDGET; ++k) {
             uint256 candidate = uint256(keccak256(abi.encodePacked("crank_resolve_worst_case_word", k, spins)));
-            uint32 t = Ref.house(candidate, uint32(index), 0, false);
-            uint8 wins = _countWinningSpins(index, candidate, t, spins);
+            uint32 t = Ref.house(candidate, 0);
+            uint8 wins = _countWinningSpins(candidate, t, spins);
             if (wins > bestWins) {
                 bestWins = wins;
                 word = candidate;
@@ -569,14 +521,14 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         require(bestWins > 0, "no winning word found");
     }
 
-    function _countWinningSpins(uint48 index, uint256 word, uint32 ticket, uint8 spins)
+    function _countWinningSpins(uint256 word, uint32 ticket, uint8 spins)
         internal pure returns (uint8 wins)
     {
         uint8 symbol = uint8(ticket & 7);
         for (uint8 spinIdx; spinIdx < spins; ++spinIdx) {
             (uint8 score,) = Ref.score(
-                Ref.player(word, uint32(index), symbol, spinIdx, false),
-                Ref.house(word, uint32(index), spinIdx, false));
+                Ref.player(word, symbol, spinIdx),
+                Ref.house(word, spinIdx));
             if (score >= 3) ++wins;
         }
     }
@@ -599,21 +551,6 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         vm.store(address(game), bytes32(0), bytes32(slot0));
     }
 
-    /// @dev Measured calls pay cold access, as a fresh keeper transaction does.
-    function _cool() internal {
-        vm.cool(address(game));
-        vm.cool(address(coin));
-        vm.cool(address(coinflip));
-        vm.cool(address(sdgnrs));
-        vm.cool(address(wwxrp));
-        vm.cool(ContractAddresses.GAME_MINER_MODULE);
-        vm.cool(ContractAddresses.GAME_AFKING_MODULE);
-        vm.cool(ContractAddresses.GAME_TICKET_MODULE);
-        vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE);
-        vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE);
-        vm.cool(ContractAddresses.GAME_BOON_MODULE);
-    }
-
     /// @dev Resolve the delivered cohort with one cold mineFlip. Bets resolve only as the engine's
     ///      Degenerette read consumer; `stageGas` isolates that stage: the same call against the
     ///      same state with the read bet count zeroed is the baseline every other stage shares.
@@ -625,13 +562,13 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         uint256 readSlot = uint256(vm.load(address(game), bytes32(GameSlots.DEGENERETTE_READ_COUNT)));
         vm.store(address(game), bytes32(GameSlots.DEGENERETTE_READ_COUNT),
             bytes32(readSlot & ~(uint256(type(uint32).max) << (GameSlots.DEGENERETTE_READ_COUNT_OFFSET * 8))));
-        _cool();
+        DQ.coolResolveAccounts(vm);
         vm.prank(cranker);
         uint256 g = gasleft();
         game.mineRun(0);
         uint256 baseline = g - gasleft();
         vm.revertToStateAndDelete(snap);
-        _cool();
+        DQ.coolResolveAccounts(vm);
         vm.recordLogs();
         vm.prank(cranker);
         g = gasleft();
@@ -706,14 +643,8 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
     function _checkPessimal(string memory label, uint256 admission, uint256 osaka, uint256 total,
         PessimalRaise.Raise memory full, PessimalRaise.Raise memory base) private pure
     {
-        PessimalRaise.Raise memory w = _unitRaise(full, base);
+        PessimalRaise.Raise memory w = PessimalRaise.minus(full, base);
         PessimalRaise.check(label, "declared stage admission", admission, osaka, total, w);
-    }
-
-    function _unitRaise(PessimalRaise.Raise memory full, PessimalRaise.Raise memory base)
-        private pure returns (PessimalRaise.Raise memory)
-    {
-        return PessimalRaise.minus(full, base);
     }
 
     /// @dev The engine's admission for one ETH bet of `spins` (MineFlipGasBounds), plus the stage's
@@ -731,23 +662,13 @@ contract KeeperResolveBetWorstCaseGas is DeployProtocol {
         if ((betWord >> 43) & 1 != 0) b += GasBounds.DEGENERETTE_RECORD_GAS;
     }
 
-    /// @dev Set the futurePrizePool (future half, bits 128-255 of slot 2), keeping next intact.
-    function _setFuturePool(uint128 future) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_SLOT))));
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_SLOT)),
-            bytes32((packed & ~(((uint256(1) << 128) - 1) << 128)) | (uint256(future) << 128))
-        );
-    }
-
     /// @dev Decode the spinCount from the bet word at `INDEX` (DQ.spinCount, bits 37..41).
     function _betTicketCount(uint64 id) internal view returns (uint8) {
         return DQ.spinCount(game.degeneretteBetInfo(INDEX, id));
     }
 
     /// @dev Advance the active lootbox index past `idx`, the sweep's own trigger condition once
-    ///      `idx`'s word has landed (mirrors DegeneretteSweep.t.sol's `_landWord`/`_setActiveIndex`).
+    ///      `idx`'s word has landed (mirrors DegeneretteSweep.t.sol's `_landWord`).
     function _advanceActiveIndexPast(uint48 idx) internal {
         RecyclingState.seedWriteBuffer(address(game), idx ^ 1);
     }

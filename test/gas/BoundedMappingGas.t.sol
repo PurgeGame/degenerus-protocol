@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {BoundedDeployProtocol} from "../helpers/BoundedDeployProtocol.sol";
+import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
+import {coveringAccessList, coldSurcharge} from "../helpers/BoundedGasProbe.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 
 contract BoundedGameSeeder is DegenerusGameStorage, WalletSeed {
@@ -44,14 +45,14 @@ contract BoundedGameSeeder is DegenerusGameStorage, WalletSeed {
 /// @dev Run through the bounded runner with FOUNDRY_ISOLATE=true. The external
 ///      measurement wrapper gives each cold case a fresh transaction, while gas is
 ///      captured in its nested production frame. Warm cases use explicit access lists.
-contract BoundedMappingGasTest is BoundedDeployProtocol {
+contract BoundedMappingGasTest is DeployProtocol {
     address private constant PLAYER = address(0xA11CE);
     address private constant DEITY = address(0xDE17);
     uint32 private deityId;
     uint32 private playerId;
 
     function setUp() public {
-        _deployBounded(true);
+        _deployProtocol(true);
         vm.deal(DEITY, 1_000 ether);
         vm.prank(DEITY);
         game.purchaseDeityPass{value: 24 ether}(0, 1, bytes32(0));
@@ -105,22 +106,7 @@ contract BoundedMappingGasTest is BoundedDeployProtocol {
         this.measured(sender, value, data, false, new VmSafe.AccountAccess[](0));
         VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
         assertTrue(vm.revertToState(snapshot));
-        {
-            uint256 n = accesses.length;
-            for (uint256 i; i < accesses.length; ++i) n += accesses[i].storageAccesses.length;
-            VmSafe.AccessListItem[] memory list = new VmSafe.AccessListItem[](n);
-            uint256 next;
-            for (uint256 i; i < accesses.length; ++i) {
-                list[next++] = VmSafe.AccessListItem(accesses[i].account, new bytes32[](0));
-                for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
-                    VmSafe.StorageAccess memory a = accesses[i].storageAccesses[j];
-                    bytes32[] memory keys = new bytes32[](1);
-                    keys[0] = a.slot;
-                    list[next++] = VmSafe.AccessListItem(a.account, keys);
-                }
-            }
-            vm.accessList(list);
-        }
+        vm.accessList(coveringAccessList(accesses));
         (uint256 warmGas, int64 warmRefund) = this.measured(sender, value, data, false, accesses);
         vm.noAccessList();
         VmSafe.AccountAccess[] memory acc = accesses;
@@ -130,7 +116,7 @@ contract BoundedMappingGasTest is BoundedDeployProtocol {
             acc[count++] = acc[i];
         }
         assembly ("memory-safe") { mstore(acc, count) }
-        (uint256 surcharge, uint256 firstWrites) = _surcharge(acc, sender);
+        (uint256 surcharge,, uint256 firstWrites) = coldSurcharge(acc, sender, address(game));
         emit log_named_uint("cold_frame_crosscheck", coldGas);
         emit log_named_uint("warm_frame_crosscheck", warmGas);
         emit log_named_uint("cold_surcharge", surcharge);
@@ -150,33 +136,6 @@ contract BoundedMappingGasTest is BoundedDeployProtocol {
         emit log_named_uint("first_write_cold_slots", firstWrites);
         emit log_named_uint("new_slots", g.newSlots);
         emit log_named_uint("sstores", g.sstores);
-    }
-
-    function _surcharge(VmSafe.AccountAccess[] memory acc, address sender) private view returns (uint256 charge, uint256 firstWrites) {
-        address[] memory accounts = new address[](acc.length);
-        address[] memory slotAccounts = new address[](4096);
-        bytes32[] memory slots = new bytes32[](4096);
-        uint256 na;
-        uint256 ns;
-        for (uint256 i; i < acc.length; ++i) {
-            address account = acc[i].account;
-            if (acc[i].kind != VmSafe.AccountAccessKind.Resume && account != sender
-                && account != address(game) && uint160(account) > 0x100) {
-                bool seen;
-                for (uint256 j; j < na; ++j) if (accounts[j] == account) seen = true;
-                if (!seen) { accounts[na++] = account; charge += 2500; }
-            }
-            for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
-                VmSafe.StorageAccess memory a = acc[i].storageAccesses[j];
-                bool seen;
-                for (uint256 k; k < ns; ++k) if (slotAccounts[k] == a.account && slots[k] == a.slot) seen = true;
-                if (seen) continue;
-                require(ns < 4096, "surcharge capacity");
-                slotAccounts[ns] = a.account; slots[ns++] = a.slot;
-                charge += a.isWrite ? 2100 : 2000;
-                if (a.isWrite) ++firstWrites;
-            }
-        }
     }
 
     function _boonData() private view returns (bytes memory) {

@@ -82,11 +82,8 @@ if [ "${XSOLVER_EXACT:-0}" = 1 ]; then
     s/\(declare-fun f_evm_(bvudiv|bvurem|bvsdiv|bvsrem)_(\d+)\s*\(\(_ BitVec \2\) \(_ BitVec \2\)\)\s*\(_ BitVec \2\)\)/(define-fun f_evm_$1_$2 ((x (_ BitVec $2)) (y (_ BitVec $2))) (_ BitVec $2) (ite (= y (_ bv0 $2)) (_ bv0 $2) ($1 x y)))/g;
   ' "$f" > "$q" || exit 2
 fi
-# Time cap of voter $1 (0 = none). The remaining budget is shared in proportion to weights 2, 2, 1, 1, ... for the
-# voters not yet run: the first two voters need a verdict, a third is only a fallback and gets what is left. So an
-# earlier voter's cap never cuts a needed answer short while time remains (a two-voter run gives the second voter
-# everything left). XSOLVER_CAP1 (first voter) and XSOLVER_CAP (the others) override. $2 = the number of leading
-# voters that run at the same time (parallel mode), default 1.
+# Time cap of voter $1 (0 = none; see XSOLVER_BUDGET above). $2 = the number of leading voters that run at the
+# same time (parallel mode), default 1.
 capfor() {
   local i=$1 par=${2:-1} n=${#voters[@]} j sum=0 w rem c
   if [ "$i" = 0 ] && [ -n "${XSOLVER_CAP1:-}" ]; then echo "$XSOLVER_CAP1"; return; fi

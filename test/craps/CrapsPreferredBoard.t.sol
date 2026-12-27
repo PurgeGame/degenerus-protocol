@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
@@ -31,19 +30,15 @@ contract CrapsPreferredBoardTest is CrapsPins {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _setIndex(0);
         _setDailyWord(c.currentDayIndex(), 40 << 8);
-        game.setScore(alice, c.SYBIL_SCORE_FLOOR());
-        game.setScore(bob, c.SYBIL_SCORE_FLOOR());
         aliceId = game.registerWallet_g9539(alice, true);
         bobId = game.registerWallet_g9539(bob, true);
     }
 
     /// @dev Pass balances and preference share the sole ID-keyed word.
-    function _key(address p) private view returns (bytes32) { return _idKey(p); }
     function _idKey(address p) private view returns (bytes32) {
         return keccak256(abi.encode(uint256(game.walletIdOf_g3120(p)), CrapsPreferenceLib.PASS_SLOT));
     }
     function _word(address p) private view returns (uint256) { return uint256(c.extsload_g2807007(_idKey(p))); }
-    function _raw(address p) private view returns (uint256) { return _word(p); }
     function _save(address p, uint32 b) private { vm.prank(p); c.setPreferredBoard(0, b); }
     function _dayChips(uint24 day, address p) private view returns (uint256) {
         return c.betOf((uint256(day) * 8 << 64) | c.daySeatNumberOf(day, p)).chips;
@@ -65,7 +60,7 @@ contract CrapsPreferredBoardTest is CrapsPins {
         assertEq(_word(alice), INIT);
 
         assertEq(_events(), 1);
-        assertEq(_raw(bob), 0);
+        assertEq(_word(bob), 0);
         // No RNG read is allowed on an initialized equal board.
         vm.mockCallRevert(ContractAddresses.GAME, abi.encodeWithSignature("rngLocked()"), "unexpected lock read");
         vm.record();
@@ -105,7 +100,7 @@ contract CrapsPreferredBoardTest is CrapsPins {
 
     function testFuzz_BatchedRawReadsPreserveOrderAndFullWords(bytes32 a, bytes32 b) public {
         bytes32[] memory slots = new bytes32[](4);
-        slots[0] = _key(alice); slots[1] = _key(bob); slots[2] = slots[0]; slots[3] = _key(address(0));
+        slots[0] = _idKey(alice); slots[1] = _idKey(bob); slots[2] = slots[0]; slots[3] = _idKey(address(0));
         vm.store(address(c), slots[0], a);
         vm.store(address(c), slots[1], b);
         bytes32[] memory values = c.extsload(slots);
@@ -116,8 +111,14 @@ contract CrapsPreferredBoardTest is CrapsPins {
 
     function test_InvalidBoardsCannotInitialize() public {
         uint32[4] memory bad = [uint32(1 << 30), uint32(4 << 12), uint32(1 | (1 << 27)), uint32(3 | (3 << 3) | (2 << 6))];
+        bytes4[4] memory why = [
+            CrapsBattleStorage.BadRandomCount.selector,
+            CrapsBattleStorage.TooManyChipsOnALeg.selector,
+            CrapsBattleStorage.BoardPlaysBothSides.selector,
+            CrapsBattleStorage.BadRandomCount.selector
+        ];
         for (uint256 i; i < bad.length; ++i) {
-            vm.prank(alice); vm.expectRevert(); c.setPreferredBoard(0, bad[i]);
+            vm.prank(alice); vm.expectRevert(why[i]); c.setPreferredBoard(0, bad[i]);
             assertEq(_word(alice), 0);
         }
     }
@@ -166,7 +167,6 @@ contract CrapsPreferredBoardTest is CrapsPins {
         _save(alice, 4 << 27);
         _save(alice, 0);
         assertEq(_word(alice), neighbors | INIT);
-        assertEq((_word(alice) >> 86) & type(uint32).max, 0, "memory ID leaked");
     }
 
     function test_LockBlocksFirstChangeClearButAllowsEqualAndRead() public {
@@ -344,20 +344,10 @@ contract CrapsPreferredBoardTest is CrapsPins {
         }
     }
 
-    function test_FirstAutomaticZeroInitializesAndLockedPassesUseExplicitBoardOnTheMockedTable() public {
+    function test_FirstAutomaticZeroInitializesOnTheMockedTable() public {
         uint24 day = c.currentDayIndex() + 1;
         vm.prank(alice); c.buyFutureCrapsDays(day, 1, false, 0);
         assertEq(_word(alice), INIT);
-        _save(bob, BOARD);
-        vm.prank(ContractAddresses.GAME); c.creditPasses(bobId, 1, 0);
-        game.setRngLocked(true);
-        vm.prank(bob); c.applyCrapsPasses(day, 1, false, 0);
-        assertEq(_dayChips(day, bob), 0);
-        assertEq(c.preferredBoardOf(game.walletIdOf_g3120(bob)), BOARD);
-        uint256 bet = (uint256(day) * 8 << 64) | c.daySeatNumberOf(day, bob);
-        vm.prank(bob); c.amendSlip(bet, uint32(2));
-        assertEq(_dayChips(day, bob), 2);
-        assertEq(c.preferredBoardOf(game.walletIdOf_g3120(bob)), BOARD);
     }
 
     function test_EqualPaidBoardHasNoPreferenceWriteEventOrLockRead() public {
@@ -368,7 +358,6 @@ contract CrapsPreferredBoardTest is CrapsPins {
         vm.prank(alice); c.enterBattle(slot, BOARD, 1);
         (, bytes32[] memory writes) = vm.accesses(address(c));
         for (uint256 i; i < writes.length; ++i) {
-            assertNotEq(writes[i], _key(alice));
             assertNotEq(writes[i], _idKey(alice));
         }
         assertEq(_events(), 0);
@@ -427,7 +416,7 @@ contract CrapsPreferredBoardTest is CrapsPins {
         uint32 count = game.walletCount();
         vm.prank(carol); vm.expectRevert(CrapsBattleStorage.NoWalletId.selector); c.setPreferredBoard(0, BOARD);
         assertEq(game.walletCount(), count, "free door must not allocate");
-        assertEq(_raw(carol), 0);
+        assertEq(_word(carol), 0);
     }
 
     function test_FreeDoorFillsExistingIdWithoutAllocating() public {
@@ -448,7 +437,6 @@ contract CrapsPreferredBoardTest is CrapsPins {
     function test_PaidDoorAllocatesOnFirstChange() public {
         game.setStrictWalletIds(true);
         address erin = makeAddr("preferred-erin");
-        game.setScore(erin, c.SYBIL_SCORE_FLOOR());
         _openToday();
         assertEq(game.walletIdOf_g3120(erin), 0);
         vm.prank(erin); c.throwCraps(5, BOARD, 1);

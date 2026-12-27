@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {V61Fixture} from "./helpers/V61Fixture.sol";
+import {ClaimablePoolIdentity} from "./helpers/ClaimablePoolIdentity.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
+import {afkingSpentAmount} from "../helpers/AfkingSpent.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title V61RngFreezeIntact — the AFPAY / PACK / CURSE / SMITE surfaces read NO
 ///        VRF-derived or block entropy in a player-manipulable window, proven EMPIRICALLY by a two-block
@@ -43,47 +41,17 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   accessors) via vm.readFile (foundry.toml fs_permissions grants read access to ./contracts) and asserts
 ///   they contain NO `rngWord` token — a structural attestation backing the dynamic proof.
 ///
-/// @dev Reuses the canonical-layout seeders + the dailyIdx seed + the real-deity-pass mint + the FLIP mint
-///   from V61CurseSet / V61Smite / V61AfpayWaterfall. Seeded-fuzz deterministic (foundry seed 0xdeadbeef).
-///   Test-only: ZERO contracts/*.sol mutation.
-contract V61RngFreezeIntact is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
+/// @dev Seeded-fuzz deterministic (foundry seed 0xdeadbeef).
+contract V61RngFreezeIntact is V61Fixture {
 
     // -------------------------------------------------------------------------
     // Prize pool slots and the smite burn
     // -------------------------------------------------------------------------
-    uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ byte 16
-    uint256 private constant CLAIMABLE_POOL_OFFBYTES = 16;
     uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED; // prizePoolsPacked [future:128 | next:128]
     uint256 private constant PRIZE_POOL_PENDING_SLOT = GameSlots.PRIZE_POOL_PENDING_PACKED; // prizePoolPendingPacked (frozen-phase sink)
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-
-    uint256 private constant DAY_SHIFT = BitPackingLib.DAY_SHIFT; // lastEthDay (24 bits)
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT; // HAS_DEITY_PASS (1 bit)
-    uint256 private constant AFFILIATE_BONUS_LEVEL_SHIFT = BitPackingLib.AFFILIATE_BONUS_LEVEL_SHIFT; // (24 bits)
-    uint256 private constant AFFILIATE_BONUS_POINTS_SHIFT = BitPackingLib.AFFILIATE_BONUS_POINTS_SHIFT; // (6 bits)
-    uint256 private constant CURSE_COUNT_SHIFT = BitPackingLib.CURSE_COUNT_SHIFT; // (5 bits)
 
     uint256 private constant PRICE_COIN_UNIT = 1000;
     uint256 private constant SMITE_BURN = PRICE_COIN_UNIT / 5; // 200 FLIP
-
-    bytes32 private constant AFKING_SPENT_SIG = keccak256("AfkingSpent(uint32,uint256)");
-
-    uint256 private _t;
-    // Symbols 0 and 6 are the genesis deities (VAULT / SDGNRS); mint players from 1, skipping 6.
-    uint8 private _nextDeityId = 1;
 
     // The observable outcome of an AFPAY waterfall spend (everything a VRF/block-entropy read could perturb).
     struct AfpayOutcome {
@@ -94,10 +62,9 @@ contract V61RngFreezeIntact is DeployProtocol {
         uint256 afkingSpent; // the AfkingSpent event amount (0 if none)
     }
 
-    function setUp() public {
+    function setUp() public override {
         _deployProtocol();
-        _t = block.timestamp + 1 days;
-        vm.warp(_t);
+        vm.warp(block.timestamp + 1 days);
         vm.deal(address(game), 5_000_000 ether);
         // Staleness basis is dailyIdx (the monotonic advance counter), seeded to 100 so a lastEthDay-0 claimant
         // is stale by construction. Held FIXED across every two-block replay below (it is NOT block state).
@@ -212,7 +179,7 @@ contract V61RngFreezeIntact is DeployProtocol {
     function testSmiteByteIdenticalTwoBlocks() public {
         (address deity, uint256 deityId) = _mintDeity("smite_freeze_deity");
         address smitee = makeAddr("smite_freeze_smitee");
-        _fundFlip(deity, SMITE_BURN * 2); // funded for both runs (each run burns 200; revert restores it)
+        _mintFlipAsGame(deity, SMITE_BURN * 2); // funded for both runs (each run burns 200; revert restores it)
         uint256 snap = vm.snapshotState();
 
         uint8 c1 = _runSmite(deity, deityId, smitee, 5, 11 minutes, 0xAA11AA11, "cb_s1");
@@ -265,12 +232,22 @@ contract V61RngFreezeIntact is DeployProtocol {
     ///         + the balance accessors. The dynamic two-block replay above is the PRIMARY evidence; this guards
     ///         against a future edit wiring a VRF read into these bodies.
     function testStaticNoRngWordInV61Bodies() public view {
-        // GameAfkingModule: maybeCurse / decurse / smite share a region; assert no rngWord between the SET
-        // function and the end-of-file (the afking-BOX rngWord refs are ABOVE maybeCurse, out of scope).
-        string memory afking = vm.readFile("./contracts/modules/GameAfkingClaims.sol");
+        // GameAfkingClaims: from the curse SET function to end-of-file.
+        string memory claims = vm.readFile("./contracts/modules/GameAfkingClaims.sol");
         assertFalse(
-            _regionContains(afking, "function _maybeCurse", "", "rngWord"),
-            "maybeCurse/decurse/smite region must contain NO rngWord token"
+            _regionContains(claims, "function _maybeCurse", "", "rngWord"),
+            "the maybeCurse region must contain NO rngWord token"
+        );
+
+        // GameAfkingModule: from decurse to end-of-file, which takes in smite.
+        string memory afking = vm.readFile("./contracts/modules/GameAfkingModule.sol");
+        assertFalse(
+            _regionContains(afking, "function decurse(", "", "rngWord"),
+            "the decurse/smite region must contain NO rngWord token"
+        );
+        assertTrue(
+            _regionContains(afking, "function decurse(", "", "function smite("),
+            "grep non-vacuity: smite sits inside the scanned region"
         );
 
         // MintStreakUtils: the curse APPLY + _applyCurseStack + _clearCurse must read no rngWord. Bound the
@@ -315,7 +292,7 @@ contract V61RngFreezeIntact is DeployProtocol {
 
         uint256 claimableBefore = game.claimableWinningsOf(buyer);
         uint256 afkingBefore = game.afkingFundingOf(buyer);
-        uint256 poolBefore = _claimablePool();
+        uint256 poolBefore = ClaimablePoolIdentity.claimablePool(address(game));
         uint256 prizeBefore = _prizePoolTotal();
 
         vm.deal(buyer, ethSent);
@@ -325,9 +302,9 @@ contract V61RngFreezeIntact is DeployProtocol {
 
         o.claimableDelta = claimableBefore - game.claimableWinningsOf(buyer);
         o.afkingDelta = afkingBefore - game.afkingFundingOf(buyer);
-        o.poolDelta = poolBefore - _claimablePool();
+        o.poolDelta = poolBefore - ClaimablePoolIdentity.claimablePool(address(game));
         o.prizeDelta = _prizePoolTotal() - prizeBefore;
-        o.afkingSpent = _afkingSpentAmount(buyer);
+        o.afkingSpent = afkingSpentAmount(vm.getRecordedLogs(), address(game), game.walletIdOf_g3120(buyer));
         // The cost is fully funded by the three tiers (msg.value + claimable + afking), so prizeContribution
         // equals the cost — captured here so a divergence in any tier is visible in the prizeDelta too.
         assertEq(o.prizeDelta, cost, "buy funded the full cost (prizeContribution == cost)");
@@ -381,9 +358,7 @@ contract V61RngFreezeIntact is DeployProtocol {
         string memory coinbaseName
     ) internal {
         vm.roll(block.number + 1 + uint256(blockBump));
-        uint256 newTs = block.timestamp + 1 + warpBump;
-        if (newTs > _t) _t = newTs;
-        vm.warp(newTs);
+        vm.warp(block.timestamp + 1 + warpBump);
         vm.prevrandao(bytes32(prevrandao));
         vm.coinbase(makeAddr(coinbaseName));
     }
@@ -391,11 +366,6 @@ contract V61RngFreezeIntact is DeployProtocol {
     // =========================================================================
     // Reads
     // =========================================================================
-
-    function _claimablePool() internal view returns (uint256) {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        return (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-    }
 
     function _prizePoolTotal() internal view returns (uint256) {
         uint256 active = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_SLOT))));
@@ -408,22 +378,6 @@ contract V61RngFreezeIntact is DeployProtocol {
             ((active >> 128) & ((uint256(1) << 128) - 1)) +
             (pending & ((uint256(1) << 128) - 1)) +
             ((pending >> 128) & ((uint256(1) << 127) - 1)); // bit 255 is the pending sentinel
-    }
-
-    function _afkingSpentAmount(address who) internal returns (uint256) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
-            if (logs[i].topics[0] != AFKING_SPENT_SIG) continue;
-            if (logs[i].topics[1] != bytes32(uint256(game.walletIdOf_g3120(who)))) continue;
-            return abi.decode(logs[i].data, (uint256));
-        }
-        return 0;
-    }
-
-    function _oneTicketCost() internal view returns (uint256) {
-        uint24 targetLevel = game.jackpotPhase() ? game.currentLvl() : game.currentLvl() + 1;
-        return PriceLookupLib.priceForLevel(targetLevel);
     }
 
     /// @dev Does the substring of `hay` from the first occurrence of `from` to the first occurrence of `to`
@@ -475,15 +429,6 @@ contract V61RngFreezeIntact is DeployProtocol {
     // Afking balance seeder
     // =========================================================================
 
-    function _seedClaimable(address who, uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(_giveWalletId(who)), uint256(BALANCES_PACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        uint256 oldLow = uint128(packed);
-        uint256 high = packed >> 128;
-        vm.store(address(game), slot, bytes32((high << 128) | uint128(amount)));
-        _bumpClaimablePool(int256(amount) - int256(oldLow));
-    }
-
     function _seedAfking(address who, uint256 amount) internal {
         bytes32 slot = keccak256(abi.encode(uint256(_giveWalletId(who)), uint256(BALANCES_PACKED_SLOT)));
         uint256 packed = uint256(vm.load(address(game), slot));
@@ -491,61 +436,5 @@ contract V61RngFreezeIntact is DeployProtocol {
         uint256 oldHigh = packed >> 128;
         vm.store(address(game), slot, bytes32((amount << 128) | low));
         _bumpClaimablePool(int256(amount) - int256(oldHigh));
-    }
-
-    function _bumpClaimablePool(int256 delta) internal {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        uint256 lowOther = slot1 & ((uint256(1) << (CLAIMABLE_POOL_OFFBYTES * 8)) - 1);
-        uint256 pool = (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-        uint256 newPool = delta >= 0 ? pool + uint256(delta) : pool - uint256(-delta);
-        vm.store(
-            address(game),
-            bytes32(uint256(CLAIMABLE_POOL_SLOT)),
-            bytes32(lowOther | (uint256(uint128(newPool)) << (CLAIMABLE_POOL_OFFBYTES * 8)))
-        );
-    }
-
-    function _seedField(address who, uint256 shift, uint256 mask, uint256 value) internal {
-        bytes32 slot = keccak256(abi.encode(_giveWalletId(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed &= ~(mask << shift);
-        packed |= (value & mask) << shift;
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    function _seedCurse(address who, uint256 points) internal {
-        _seedField(who, CURSE_COUNT_SHIFT, BitPackingLib.MASK_5, points);
-    }
-
-    function _seedAffiliateBase(address who, uint256 points) internal {
-        _seedField(who, AFFILIATE_BONUS_POINTS_SHIFT, 0x3F, points);
-        _seedField(who, AFFILIATE_BONUS_LEVEL_SHIFT, 0xFFFFFF, game.currentLvl());
-    }
-
-    function _seedDailyIdx(uint256 day) internal {
-        // Wall time alone creates no game day: seed the logical headers, mirrors and Craps cursor,
-        // and start the purchase phase on the seeded day so no purchase deadline has passed.
-        _seedLogicalFixtureDay(uint24(day));
-        _seedCrapsFixtureCursor(uint24(day));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        slot0 = (slot0 & ~uint256(0xFFFFFF)) | (day & 0xFFFFFF);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(slot0));
-    }
-
-    // =========================================================================
-    // Deity pass + FLIP
-    // =========================================================================
-
-    function _mintDeity(string memory name) internal returns (address holder, uint256 deityId) {
-        holder = makeAddr(name);
-        deityId = _nextDeityId++;
-        if (deityId == 6) deityId = _nextDeityId++;
-        vm.prank(address(game));
-        deityPass.mint(holder, deityId);
-    }
-
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
     }
 }

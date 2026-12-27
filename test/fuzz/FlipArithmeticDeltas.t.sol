@@ -2,14 +2,13 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {FLIP} from "../../contracts/FLIP.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title FlipArithmeticDeltas -- deterministic foundry coverage of FLIP mint/transfer/burn
 ///        arithmetic. FLIP's arithmetic is also asserted by the Hardhat suite
-///        (test/unit/FLIP.test.js), and the foundry `CoinSupplyInvariant` is a tautology
-///        (a+b == a+b). This adds FOUNDRY-side exact-delta coverage so a change to `_mint`,
-///        `_transfer` or `_burn` is caught.
+///        (test/unit/FLIP.test.js), and the foundry `CoinSupplyInvariant` reconciles supply against
+///        event totals. This adds FOUNDRY-side exact per-operation deltas for `_mint`,
+///        `_transfer` and `_burn`.
 /// @dev FLIP supply is NOT conserved — it is an inflationary/deflationary game token; the property
 ///      asserted here is per-operation arithmetic correctness (a mint/burn moves supply by exactly
 ///      `amount`, a transfer moves exactly `amount` between two non-vault holders), not any total.

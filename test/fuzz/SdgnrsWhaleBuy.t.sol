@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LazyPassFixture} from "./helpers/LazyPassFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGameWhaleModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameFunding} from "../helpers/GameFunding.sol";
 import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
@@ -40,24 +40,22 @@ contract WhaleModuleForwarder is DegenerusGameStorage {
 }
 
 /// @title SdgnrsWhaleBuy -- sDGNRS's once-per-level automatic whale-pass purchase.
-/// @notice Replaces the sDGNRS 5%-of-claimable level-start box. On the first afking process
-///         STAGE pass of each new level, `DegenerusGameWhaleModule.purchaseWhalePassForSdgnrs_g470`
-///         buys the largest whole group of five paid passes whose canonical quote fits a quarter
-///         of sDGNRS's game-side claimable (cap 1,000 paid passes), nothing below one group. The
-///         proof of firing is the `WhalePassPurchased(SDGNRS, qty, price)` log plus the claimable
-///         debit, the aggregate ticket shape across the 100-level span, and the batched DGNRS
-///         minter reward (poolBalance read once, ONE transferFromPool_g106128, per-pass 1% rounding kept).
+/// @notice On the first afking process STAGE pass of each new level,
+///         `DegenerusGameWhaleModule.purchaseWhalePassForSdgnrs_g470` buys the largest whole group
+///         of five paid passes whose canonical quote fits a quarter of sDGNRS's game-side claimable
+///         (cap 1,000 paid passes), nothing below one group. The proof of firing is the
+///         `WhalePassPurchased(SDGNRS, qty, price)` log plus the claimable debit, the aggregate
+///         ticket shape across the 100-level span, and the batched DGNRS minter reward (poolBalance
+///         read once, ONE transferFromPool_g106128, per-pass 1% rounding kept).
 ///         Pins every external callee the automatic purchase reaches on the crank
 ///         (payAffiliate / creditFlip_g317 / creditPasses / poolBalance / transferFromPool_g106128 /
 ///         recordCoverBox / mintSeatFor) under the adversarial states the STAGE can meet.
-///         Test-only: ZERO contracts/*.sol mutation.
-contract SdgnrsWhaleBuy is DeployProtocol {
+contract SdgnrsWhaleBuy is LazyPassFixture {
     uint256 private constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED; // balancesPacked root (low-128 = claimable)
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // claimablePool uint128 @ slot 1, high-128
     uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR; // cursor slot; _sdgnrsBonusLevel uint24 @ byte 17
     uint256 private constant SDGNRS_BONUS_OFFBYTES = GameSlots.SDGNRS_BONUS_LEVEL_OFFSET;
     uint256 private constant LEVEL_OFFBYTES = 12; // `level` uint24 @ slot 0, byte 12
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // mapping(uint32 => uint256)
     uint256 private constant BOON_SLOT = GameSlots.BOON_PACKED; // mapping(uint32 => BoonPacked), slot0 first
     uint256 private constant BP_WHALE_DAY_SHIFT = 200;
     uint256 private constant BP_WHALE_TIER_SHIFT = 248;
@@ -74,7 +72,6 @@ contract SdgnrsWhaleBuy is DeployProtocol {
 
     bytes32 private constant WHALE_PURCHASED_SIG = keccak256("WhalePassPurchased(uint32,uint256,uint256)");
 
-    uint256 private _lastFulfilledReqId;
     uint256 private _t;
     bytes private _facadeCode;
 
@@ -157,7 +154,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     function test_TopUp_SpecExample_80_4_SkipsTwentyEthGroup() public {
         _setLevel(4);
         _setAfking(ContractAddresses.SDGNRS, 4 ether);
-        _setClaimable(ContractAddresses.SDGNRS, 80 ether);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 80 ether);
         _nextDay(0x5D70A00);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (bool bought,,) = _whalePurchaseIn(logs);
@@ -214,7 +211,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         assertEq(_sdgnrsBonusLevel(), 4, "latched at 4");
 
         // Same level, next day, richer again: no second purchase.
-        _setClaimable(ContractAddresses.SDGNRS, 1_000 ether);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 1_000 ether);
         _nextDay(0x5D70301);
         assertEq(_storedLevel(), 4, "the target held the level");
         (bool b2,,) = _lastWhalePurchase();
@@ -223,7 +220,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
 
         // New level: buys again once.
         _setLevel(5);
-        _setClaimable(ContractAddresses.SDGNRS, 1_000 ether);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 1_000 ether);
         _nextDay(0x5D70302);
         (bool b3,,) = _lastWhalePurchase();
         assertTrue(b3, "level 5 buys");
@@ -238,7 +235,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         assertEq(_sdgnrsBonusLevel(), 4, "the attempt latched the level");
 
         // Richer the next day, same level: no second attempt.
-        _setClaimable(ContractAddresses.SDGNRS, 1_000 ether);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 1_000 ether);
         _nextDay(0x5D70401);
         assertEq(_storedLevel(), 4, "the target held the level");
         (bool b2,,) = _lastWhalePurchase();
@@ -247,7 +244,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
 
         // The next level gets its own single attempt; 20,000 ETH affords more than the cap.
         _setLevel(5);
-        _setClaimable(ContractAddresses.SDGNRS, 20_000 ether);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 20_000 ether);
         _nextDay(0x5D70402);
         (bool b3, uint256 qty,) = _lastWhalePurchase();
         assertTrue(b3, "level 5: its one attempt buys");
@@ -372,7 +369,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     function test_Boon_QuoteAndDebitAgree_BoonConsumed() public {
         _setLevel(4);
         _setAfking(ContractAddresses.SDGNRS, 0);
-        _setClaimable(ContractAddresses.SDGNRS, 79 ether + TOP_UP);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), 79 ether + TOP_UP);
         _t += 1 days;
         vm.warp(_t);
         _injectWhaleBoon(ContractAddresses.SDGNRS, game.currentDayView_g542950(), 3);
@@ -383,7 +380,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         assertEq(qty, 5, "one group");
         assertEq(price, 2.6 ether + 4 * STANDARD, "boon quote: 18.6 ETH");
         assertLe(price, 79 ether / 4, "<= 25%");
-        (uint24 whaleDay,, uint8 tier) = _readWhaleLane(ContractAddresses.SDGNRS);
+        (uint24 whaleDay, uint8 tier) = _readWhaleLane(ContractAddresses.SDGNRS);
         assertEq(whaleDay, 0, "boon consumed");
         assertEq(tier, 0, "boon tier cleared");
     }
@@ -416,7 +413,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     function _runLevelStage(uint24 lvl, uint256 claimable, uint256 vrfWord) internal {
         _setLevel(lvl);
         _setAfking(ContractAddresses.SDGNRS, 0);
-        _setClaimable(ContractAddresses.SDGNRS, claimable);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), claimable);
         _nextDay(vrfWord);
     }
 
@@ -431,7 +428,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     ///      so the module entry can be driven directly in GAME context.
     function _prepareDirectEntry(uint24 lvl, uint256 claimable) internal {
         _setLevel(lvl);
-        _setClaimable(ContractAddresses.SDGNRS, claimable);
+        GameFunding.setClaimable(_fixtureId(ContractAddresses.SDGNRS), claimable);
         vm.etch(address(game), address(new WhaleModuleForwarder()).code);
     }
 
@@ -465,7 +462,7 @@ contract SdgnrsWhaleBuy is DeployProtocol {
     /// @dev Force `who`'s AFKing funding (balancesPacked high-128), moving claimablePool in tandem.
     function _setAfking(address who, uint256 amount) internal {
         uint256 mask128 = (uint256(1) << 128) - 1;
-        bytes32 cwSlot = keccak256(abi.encode(_walletId(who), uint256(GAME_CLAIMABLE_SLOT)));
+        bytes32 cwSlot = keccak256(abi.encode(_fixtureId(who), uint256(GAME_CLAIMABLE_SLOT)));
         uint256 packed = uint256(vm.load(address(game), cwSlot));
         uint256 prev = packed >> 128;
         vm.store(address(game), cwSlot, bytes32((packed & mask128) | (amount << 128)));
@@ -487,68 +484,13 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         return uint24(uint256(vm.load(address(game), bytes32(uint256(0)))) >> (LEVEL_OFFBYTES * 8));
     }
 
-    function _setLevel(uint24 lvl) internal {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        uint24 previous = uint24(s0 >> (LEVEL_OFFBYTES * 8));
-        if (lvl > previous) TQ.retireCompleted(address(game), lvl + 1);
-        s0 &= ~(uint256(0xFFFFFF) << (LEVEL_OFFBYTES * 8));
-        s0 |= (uint256(lvl) & 0xFFFFFF) << (LEVEL_OFFBYTES * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
-    }
-
     function _settleGame(uint256 vrfWord) internal {
         _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    /// @dev Wallet ID read from storage (the facade may be etched away by the forwarder).
-    function _walletId(address who) internal view returns (uint256) {
-        // Low 32 bits select the current gameplay ID; high 32 bits retain the identity.
-        return uint32(uint256(vm.load(address(game), GameSlotKeys.walletId(who))));
-    }
-
-    /// @dev Force `who`'s claimable (slot 7 low-128) to `amount`, preserving the afking half, AND
-    ///      move `claimablePool` (slot 1, high-128) in tandem so the solvency invariant holds.
-    function _setClaimable(address who, uint256 amount) internal {
-        uint256 mask128 = (uint256(1) << 128) - 1;
-        bytes32 cwSlot = keccak256(abi.encode(_walletId(who), uint256(GAME_CLAIMABLE_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), cwSlot));
-        uint256 prev = packed & mask128;
-        uint256 high = packed & ~mask128;
-        vm.store(address(game), cwSlot, bytes32(high | (amount & mask128)));
-
-        bytes32 s1 = bytes32(uint256(CLAIMABLE_POOL_SLOT));
-        uint256 p1 = uint256(vm.load(address(game), s1));
-        uint128 pool = uint128(p1 >> 128);
-        if (amount >= prev) {
-            pool += uint128(amount - prev);
-        } else {
-            uint128 dec = uint128(prev - amount);
-            pool = pool >= dec ? pool - dec : 0;
-        }
-        p1 = (p1 & mask128) | (uint256(pool) << 128);
-        vm.store(address(game), s1, bytes32(p1));
+        _drainDelivering(vrfWord, DRAIN_MAX_ITERATIONS);
     }
 
     function _boonSlot0(address player) internal view returns (bytes32) {
-        return keccak256(abi.encode(_walletId(player), BOON_SLOT));
+        return keccak256(abi.encode(_fixtureId(player), BOON_SLOT));
     }
 
     /// @dev Lootbox-rolled whale boon (deityWhaleDay 0 => 4-day window from `whaleDay`).
@@ -560,15 +502,14 @@ contract SdgnrsWhaleBuy is DeployProtocol {
         vm.store(address(game), slot, bytes32(current));
     }
 
-    function _readWhaleLane(address player) internal view returns (uint24 whaleDay, uint24 deityWhaleDay, uint8 tier) {
+    function _readWhaleLane(address player) internal view returns (uint24 whaleDay, uint8 tier) {
         uint256 s0 = uint256(vm.load(address(game), _boonSlot0(player)));
         whaleDay = uint24(s0 >> BP_WHALE_DAY_SHIFT);
-        deityWhaleDay = uint24(s0 >> 224);
         tier = uint8(s0 >> BP_WHALE_TIER_SHIFT) & 3;
     }
 
     function _claimableOf(address who) internal view returns (uint256) {
-        return uint256(vm.load(address(game), keccak256(abi.encode(_walletId(who), uint256(GAME_CLAIMABLE_SLOT))))) & ((uint256(1) << 128) - 1);
+        return uint256(vm.load(address(game), keccak256(abi.encode(_fixtureId(who), uint256(GAME_CLAIMABLE_SLOT))))) & ((uint256(1) << 128) - 1);
     }
 
     function _sdgnrsBonusLevel() internal view returns (uint24) {

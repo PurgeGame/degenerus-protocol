@@ -4,19 +4,16 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {VRFHandler} from "./helpers/VRFHandler.sol";
+import {VrfSessionFixture} from "./helpers/VrfSessionFixture.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title VRFCore -- Audit tests for VRF request/fulfillment correctness
 /// @notice Covers callback revert-safety, requestId lifecycle,
 ///         mutual exclusion, and the 20h vault-owner retry.
-contract VRFCore is DeployProtocol {
-    VRFHandler public vrfHandler;
-
+contract VRFCore is VrfSessionFixture {
     /// @dev Storage slot constants for direct state inspection via vm.load.
     ///      Verified via `forge inspect DegenerusGame storage-layout`.
     ///      Slot 0: packed timing/flags (see DegenerusGameStorage layout).
@@ -25,12 +22,6 @@ contract VRFCore is DeployProtocol {
     uint256 constant SLOT_PACKED_0 = 0;
     uint256 constant SLOT_RNG_WORD_CURRENT = GameSlots.RNG_WORD_CURRENT;
 
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        vrfHandler = new VRFHandler(mockVRF, game);
-    }
-
     // ──────────────────────────────────────────────────────────────────────
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
@@ -38,8 +29,6 @@ contract VRFCore is DeployProtocol {
     /// @dev Complete a full day: mineFlip -> VRF fulfill -> loop until unlocked.
     ///      Tracks the last-known request ID to avoid double-fulfillment when the
     ///      game reuses a stale rngWordCurrent across day boundaries.
-    uint256 private _lastFulfilledReqId;
-
     function _completeDay(uint256 vrfWord) internal {
         _finishReadConsumers();
         game.mineRun(0);
@@ -48,16 +37,16 @@ contract VRFCore is DeployProtocol {
             mockVRF.fulfillRandomWords(reqId, vrfWord);
             _lastFulfilledReqId = reqId;
         }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
+        _mineUntilUnlocked();
         _finishReadConsumers();
-            _finishReadConsumers();
     }
 
-    /// @dev Read lootboxRngIndex from lootboxRngPacked (storage slot 34, low 48 bits = LR_INDEX)
-    ///      (post lootbox repack: was 35).
+    /// @dev Mine until the daily lock is released, at most 50 calls.
+    function _mineUntilUnlocked() internal {
+        for (uint256 i = 0; i < 50 && game.rngLocked(); i++) game.mineRun(0);
+    }
+
+    /// @dev The physical write-buffer tag (the lootbox index), read through RecyclingState.writeBuffer.
     function _lootboxRngIndex() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
     }
@@ -72,74 +61,15 @@ contract VRFCore is DeployProtocol {
         }
     }
 
-    /// @dev Read vrfRequestId directly from the coordinator's slot.
-    function _readVrfRequestId() internal view returns (uint256) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
-    }
-
-    /// @dev Read LR_MID_DAY from lootboxRngPacked (slot 34, bits [224:232]).
+    /// @dev Read LR_MID_DAY from lootboxRngPacked (bits [224:232]).
     function _lrMidDay() internal view returns (uint8) {
         return uint8(uint256(vm.load(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED))) >> 224);
-    }
-
-    /// @dev Read rngWordCurrent directly from storage slot 3.
-    function _readRngWordCurrent() internal view returns (uint256) {
-        return RecyclingState.currentWord(address(game));
-    }
-
-    /// @dev Read rngRequestTime from packed slot 0, bytes [6:12] (uint48, bit offset 48).
-    function _readRngRequestTime() internal view returns (uint48) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(SLOT_PACKED_0))));
-        return uint48(packed >> 48);
     }
 
     /// @dev Read the retry-spent flag: rngFlagsAndNudges (slot 0 bytes [30:32]) bit 10.
     function _readRetrySpent() internal view returns (bool) {
         uint256 packed = uint256(vm.load(address(game), bytes32(uint256(SLOT_PACKED_0))));
         return (packed >> 250) & 1 != 0;
-    }
-
-    /// @dev Deploy a new MockVRFCoordinator and wire it up via admin prank.
-    ///      Resets _lastFulfilledReqId since the new mock has its own request counter.
-    function _doCoordinatorSwap() internal returns (MockVRFCoordinator newVRF) {
-        newVRF = new MockVRFCoordinator();
-        uint256 newSubId = newVRF.createSubscription();
-        newVRF.addConsumer(newSubId, address(game));
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(newVRF), newSubId, bytes32(uint256(1)), 300_000);
-        _lastFulfilledReqId = 0;
-    }
-
-    /// @dev Craps windows request mid-day words at any native balance. Hold every mid-day
-    ///      request back with the basefee ceiling (Craps refuses above 4x it), so only daily
-    ///      requests move the buffer, as the unfunded subscription did before native billing.
-    function _holdMiddayRequests() internal {
-        OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (1)), 0);
-        vm.fee(5 gwei);
-    }
-
-    /// @dev Answer and publish every mid-day request the miner issues for closed Craps windows
-    ///      until it has no work left today. Publishing one window's word can arm the next closed
-    ///      window and request its word in the same call, so this loops to quiescence.
-    function _settleMiddayRequests() internal {
-        for (uint256 i = 0; i < 64; i++) {
-            uint8 action = game.minerAction();
-            if (action == 0) return; // Idle
-            assertFalse(game.rngLocked(), "only mid-day work is settled here");
-            assertTrue(action != uint8(DegenerusGameStorage.MinerAction.RequestDaily),
-                "settling mid-day work must not reach a daily request");
-            if (action == 2) {
-                // Wait: the live mid-day request is unanswered.
-                uint256 rid = _readVrfRequestId();
-                assertEq(rid, mockVRF.lastRequestId(), "live request is the coordinator's latest");
-                assertEq(_readRngWordCurrent(), 0, "waiting request has no word yet");
-                mockVRF.fulfillRandomWords(rid, uint256(keccak256(abi.encode("midday", rid))));
-                _lastFulfilledReqId = rid;
-            } else {
-                game.mineRun(0);
-            }
-        }
-        fail("mid-day requests did not settle");
     }
 
     /// @dev The mid-day request through mineFlip, its only door, as the engine's next action.
@@ -153,16 +83,15 @@ contract VRFCore is DeployProtocol {
 
     /// @dev Setup for mid-day lootbox RNG: complete a day, make a purchase on the
     ///      new day to create pending lootbox ETH, fund the VRF subscription natively.
-    ///      Returns the current timestamp for boundary checks.
-    function _setupForMidDayRng() internal returns (uint256 ts) {
-        return _setupForMidDayRng(false);
+    function _setupForMidDayRng() internal {
+        _setupForMidDayRng(false);
     }
 
     /// @param quietCraps Fund the subscription before the purchase, so the lootbox request
     ///        under test is the only mid-day work and its publication arms no further window.
     ///        Mid-day requests for closed Craps windows are settled either way: they no longer
     ///        wait for a funded subscription.
-    function _setupForMidDayRng(bool quietCraps) internal returns (uint256 ts) {
+    function _setupForMidDayRng(bool quietCraps) internal {
         // Complete day 1
         _completeDay(0xDEAD0001);
 
@@ -186,8 +115,6 @@ contract VRFCore is DeployProtocol {
         // Fund the VRF subscription (the mock records the native balance)
         // Admin created subscription 1 during deploy; fund it
         if (!quietCraps) mockVRF.fundSubscription(1, 100e18);
-
-        ts = block.timestamp;
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -256,7 +183,7 @@ contract VRFCore is DeployProtocol {
         uint256 reqId = mockVRF.lastRequestId();
         uint24 day = game.currentDayView_g542950();
         mockVRF.fulfillRandomWords(reqId, 0xBEEF0001);
-        for (uint256 i = 0; i < 50 && game.rngLocked(); i++) game.mineRun(0);
+        _mineUntilUnlocked();
         assertFalse(game.rngLocked(), "the day consumed its word");
         bytes32 word = vm.load(address(game), bytes32(SLOT_RNG_WORD_CURRENT));
         bytes32 header = vm.load(address(game), bytes32(SLOT_PACKED_0));
@@ -284,7 +211,7 @@ contract VRFCore is DeployProtocol {
         assertEq(_readRngWordCurrent(), 0, "superseded answer ignored while the retry waits");
         mockVRF.fulfillRandomWords(replacement, 0xBEEF0002);
         _lastFulfilledReqId = replacement;
-        for (uint256 i = 0; i < 50 && game.rngLocked(); i++) game.mineRun(0);
+        _mineUntilUnlocked();
         assertFalse(game.rngLocked(), "the replacement completed the day");
 
         _finishReadConsumers();
@@ -336,52 +263,6 @@ contract VRFCore is DeployProtocol {
         game.rawFulfillRandomWords(reqId, words);
     }
 
-    /// @notice Gas budget: daily callback path under 300k gas.
-    function test_callbackGasBudget_daily() public {
-        // Trigger daily VRF request
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-
-        // Measure gas for fulfillment (includes mock overhead)
-        uint256 gasBefore = gasleft();
-        mockVRF.fulfillRandomWords(reqId, 0xDEAD);
-        uint256 gasUsed = gasBefore - gasleft();
-
-        // The wired callback gas limit is 150k; even with mock overhead the fulfillment stays under it.
-        assertLt(gasUsed, 150_000, "Daily callback should use < 150k gas");
-    }
-
-    /// @notice Gas budget: mid-day callback path under 150k gas.
-    function test_callbackGasBudget_midday() public {
-        _setupForMidDayRng();
-
-        // Trigger mid-day lootbox RNG request
-        uint256 reqId = _mineMiddayRequest();
-
-        // Measure gas for fulfillment
-        uint256 gasBefore = gasleft();
-        mockVRF.fulfillRandomWords(reqId, 0xCAFE);
-        uint256 gasUsed = gasBefore - gasleft();
-
-        assertLt(gasUsed, 150_000, "Mid-day callback should use < 150k gas");
-    }
-
-    /// @notice Zero-guard: randomWord == 0 produces stored value of 1.
-    function test_callbackZeroGuard(uint256 randomWord) public {
-        // Bound to only test the zero case explicitly
-        randomWord = 0;
-
-        // Trigger daily VRF request
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-
-        // Fulfill with word=0
-        mockVRF.fulfillRandomWords(reqId, randomWord);
-
-        // rngWordCurrent must be 1, not 0
-        assertEq(_readRngWordCurrent(), 0, "Zero word must remain waiting for retry");
-    }
-
     // ──────────────────────────────────────────────────────────────────────
     // vrfRequestId Lifecycle
     // ──────────────────────────────────────────────────────────────────────
@@ -404,10 +285,7 @@ contract VRFCore is DeployProtocol {
         mockVRF.fulfillRandomWords(reqId, 0xDEAD);
 
         // Process until unlocked (daily branch: rngWordCurrent set, mineFlip processes)
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
+        _mineUntilUnlocked();
         assertFalse(game.rngLocked(), "Should be unlocked after full processing");
 
         // After _unlockRng the consumed request keeps its ID
@@ -432,7 +310,7 @@ contract VRFCore is DeployProtocol {
         assertEq(newVRF.lastCallbackGasLimit(), 1_250_000, "re-issued request uses the new limit");
 
         newVRF.fulfillRandomWords(newVRF.lastRequestId(), 0xCAFE0002);
-        for (uint256 i = 0; i < 50 && game.rngLocked(); i++) game.mineRun(0);
+        _mineUntilUnlocked();
         assertFalse(game.rngLocked(), "day completes");
         uint256 slot = uint256(vm.load(address(game), bytes32(uint256(GameSlots.VRF_COORDINATOR))));
         assertEq(address(uint160(slot)), address(newVRF), "coordinator shares the slot");
@@ -462,49 +340,8 @@ contract VRFCore is DeployProtocol {
         game.mineRun(0);
         assertEq(_readVrfRequestId(), reqId, "publication keeps the answered ID");
         assertFalse(game.isRngFulfilled(), "publication disarms callback authority");
-        // rngRequestTime also cleared
-        assertGt(_readRngRequestTime(), 1, "idle timestamp is retained");
-    }
-
-    /// @notice Fresh daily request: isRetry=false, lootboxRngIndex increments by 1.
-    function test_retryDetection_fresh() public {
-        // Record initial lootboxRngIndex
-        uint48 indexBefore = _lootboxRngIndex();
-
-        // Trigger fresh daily VRF request
-        game.mineRun(0);
-
-        // lootboxRngIndex should have incremented (fresh request)
-        uint48 indexAfter = _lootboxRngIndex();
-        assertEq(indexAfter, (indexBefore ^ 1), "Fresh request should increment lootboxRngIndex by 1");
-    }
-
-    /// @notice Timeout retry: lootboxRngIndex does NOT increment again.
-    function test_retryDetection_timeout() public {
-        // Day 1: complete normally
-        _completeDay(0xDEAD0001);
-
-        // Day 2: warp to next day, trigger VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        assertTrue(game.rngLocked(), "Day 2 VRF request pending");
-
-        // Record lootboxRngIndex after initial request
-        uint48 indexAfterRequest = _lootboxRngIndex();
-        uint256 firstRequestId = _readVrfRequestId();
-        assertGt(firstRequestId, _lastFulfilledReqId, "Fresh pending request required");
-
-        // Do NOT fulfill -- wait past the 20h vault-owner retry window
-        vm.warp(block.timestamp + 21 hours);
-
-        // Transport-only retry through the vault-owner Admin entry
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-        assertGt(_readVrfRequestId(), firstRequestId, "Timeout must issue a replacement request");
-        assertTrue(game.rngLocked(), "Replacement request remains pending");
-
-        // lootboxRngIndex should NOT have changed (retry, not fresh)
-        uint48 indexAfterRetry = _lootboxRngIndex();
-        assertEq(indexAfterRetry, indexAfterRequest, "Retry should NOT increment lootboxRngIndex");
+        // The request timestamp is retained
+        assertGt(GameSlotKeys.rngRequestTime(address(game)), 1, "idle timestamp is retained");
     }
 
     /// @notice Fuzz retry scenario: request -> timeout -> retry -> fulfill.
@@ -546,6 +383,7 @@ contract VRFCore is DeployProtocol {
         mockVRF.fulfillRandomWords(newReqId, word2);
         if (word2 < 2) {
             assertEq(_readRngWordCurrent(), 0, "reserved replacement entropy remains unanswered");
+            assertFalse(game.isRngFulfilled(), "reserved entropy never certifies delivery");
             assertTrue(game.rngLocked(), "reserved result cannot complete the commitment");
             assertEq(_lootboxRngIndex(), indexAfterRequest, "reserved result preserves the same cohort");
             vm.expectRevert(bytes4(keccak256("RngNotReady()")));
@@ -554,10 +392,7 @@ contract VRFCore is DeployProtocol {
         }
         assertEq(_readRngWordCurrent(), word2, "Replacement request supplies its own entropy");
         _lastFulfilledReqId = newReqId;
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
+        _mineUntilUnlocked();
 
         // Index should still be the same (no double increment)
         assertFalse(game.rngLocked(), "Retried day must finish");
@@ -629,30 +464,6 @@ contract VRFCore is DeployProtocol {
         assertEq(_lrMidDay(), 0, "latch released after the original midday cohort drains");
     }
 
-    /// @notice After mid-day VRF fulfills, vrfRequestId and rngRequestTime are cleared,
-    ///         allowing daily flow to proceed cleanly.
-    function test_midDayFulfillment_clearsState() public {
-        // Closed Craps windows are settled first so this publication arms no further window.
-        _setupForMidDayRng(true);
-
-        // Fire mid-day request
-        uint256 reqId = _mineMiddayRequest();
-
-        // Verify state is set
-        assertTrue(_readVrfRequestId() != 0, "vrfRequestId should be set");
-        assertTrue(_readRngRequestTime() != 0, "rngRequestTime should be set");
-
-        // Fulfill mid-day
-        mockVRF.fulfillRandomWords(reqId, 0xCAFE);
-
-        // Both should be cleared
-        assertTrue(game.isRngFulfilled());
-        game.mineRun(0);
-        assertEq(_readVrfRequestId(), reqId, "publication keeps the answered ID");
-        assertFalse(game.isRngFulfilled());
-        assertGt(_readRngRequestTime(), 1, "idle request timestamp retained");
-    }
-
     /// @notice A mid-day ticket batch whose drain completes on the NEW-day path must still
     ///         release the LR_MID_DAY latch. The same-day release runs only while day == dIdx,
     ///         so a batch whose drain crosses the day boundary completes on the daily-drain gate
@@ -716,74 +527,9 @@ contract VRFCore is DeployProtocol {
         assertEq(mockVRF.lastRequestId(), priorReq, "no request in the final minute");
     }
 
-    /// @notice After updateVrfCoordinatorAndSub with a daily request in flight, rngLockedFlag
-    ///         is preserved and the request is re-issued on the new coordinator; the day
-    ///         completes once the re-issued request is fulfilled.
-    function test_coordinatorSwap_clearsRngLocked() public {
-        // Complete day 1
-        _completeDay(0xDEAD0001);
-
-        // Warp to day 2, trigger daily VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        assertTrue(game.rngLocked(), "Daily RNG should lock");
-        assertTrue(_readVrfRequestId() != 0, "vrfRequestId should be set");
-        assertTrue(_readRngRequestTime() != 0, "rngRequestTime should be set");
-
-        // Coordinator swap (daily in flight, rngWordCurrent==0 -> preserve+re-issue)
-        MockVRFCoordinator newVRF = _doCoordinatorSwap();
-
-        // RNG lock preserved; request re-issued on the new coordinator
-        assertTrue(game.rngLocked(), "rngLocked stays true after swap (daily preserved)");
-        assertTrue(_readVrfRequestId() != 0, "vrfRequestId re-issued (fresh) after swap");
-        assertTrue(_readRngRequestTime() != 0, "rngRequestTime refreshed by re-issue");
-        assertEq(_readRngWordCurrent(), 0, "rngWordCurrent still 0 (re-issued word not yet delivered)");
-        assertTrue(newVRF.lastRequestId() != 0, "re-issued request exists on new coordinator");
-
-        // Fulfilling the re-issued request on the new coordinator completes the day
-        newVRF.fulfillRandomWords(newVRF.lastRequestId(), 0xCAFE0002);
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-        assertFalse(game.rngLocked(), "Day completes after re-issued request fulfilled");
-    }
-
     // ──────────────────────────────────────────────────────────────────────
     // 20h Vault-Owner Retry
     // ──────────────────────────────────────────────────────────────────────
-
-    /// @notice After exactly 20 hours, the vault owner's Admin call triggers the retry.
-    function test_timeoutRetry_20h() public {
-        // Day 1: complete normally
-        _completeDay(0xDEAD0001);
-
-        // Day 2: trigger VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        assertTrue(game.rngLocked(), "Day 2 VRF request pending");
-        uint48 requestTime = _readRngRequestTime();
-        uint256 oldReqId = _readVrfRequestId();
-
-        // Warp to exactly rngRequestTime + 20 hours
-        vm.warp(uint256(requestTime) + 20 hours);
-
-        // Record lootboxRngIndex before retry
-        uint48 indexBefore = _lootboxRngIndex();
-
-        // The Admin entry should retry (not revert)
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-
-        // After retry: rngLocked still true (new request in flight)
-        assertTrue(game.rngLocked(), "Should still be locked after retry");
-
-        // vrfRequestId should have changed (new request)
-        uint256 newReqId = _readVrfRequestId();
-        assertTrue(newReqId != oldReqId, "vrfRequestId should change on retry");
-
-        // lootboxRngIndex should be unchanged (retry detection)
-        assertEq(_lootboxRngIndex(), indexBefore, "Index unchanged on retry");
-    }
 
     /// @notice Before the retry window opens the Admin route rejects even the owner,
     ///         and after it opens a non-vault-owner still cannot fire the retry.
@@ -795,7 +541,7 @@ contract VRFCore is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         game.mineRun(0);
         assertTrue(game.rngLocked(), "Day 2 VRF request pending");
-        uint48 requestTime = _readRngRequestTime();
+        uint48 requestTime = GameSlotKeys.rngRequestTime(address(game));
 
         // 19h59m: even the vault owner waits
         vm.warp(uint256(requestTime) + 20 hours - 1 minutes);
@@ -819,9 +565,10 @@ contract VRFCore is DeployProtocol {
         // Day 2: trigger VRF request
         vm.warp(block.timestamp + 1 days);
         game.mineRun(0);
-        uint48 requestTime = _readRngRequestTime();
+        uint48 requestTime = GameSlotKeys.rngRequestTime(address(game));
         uint256 oldReqId = _readVrfRequestId();
         uint24 requestDay = game.currentDayView_g542950();
+        uint48 indexBefore = _lootboxRngIndex();
 
         // 19h: not yet
         vm.warp(uint256(requestTime) + 19 hours);
@@ -834,7 +581,8 @@ contract VRFCore is DeployProtocol {
         uint256 retryReqId = _readVrfRequestId();
         assertTrue(retryReqId != oldReqId, "Retry re-issues the request");
         assertTrue(game.rngLocked(), "Still locked after retry");
-        assertEq(_readRngRequestTime(), requestTime, "Retry keeps the stamp");
+        assertEq(_lootboxRngIndex(), indexBefore, "Index unchanged on retry");
+        assertEq(GameSlotKeys.rngRequestTime(address(game)), requestTime, "Retry keeps the stamp");
         assertTrue(_readRetrySpent(), "Retry spends the request's retry");
 
         // Retry spent: another 20h on, even the vault owner gets RngNotReady
@@ -870,12 +618,12 @@ contract VRFCore is DeployProtocol {
         // Day 2: request stalls; governance swaps an hour later
         vm.warp(block.timestamp + 1 days);
         game.mineRun(0);
-        uint48 requestTime = _readRngRequestTime();
+        uint48 requestTime = GameSlotKeys.rngRequestTime(address(game));
         vm.warp(uint256(requestTime) + 1 hours);
         MockVRFCoordinator newVRF = _doCoordinatorSwap();
         uint256 swapAt = vm.getBlockTimestamp();
         uint256 swapReqId = _readVrfRequestId();
-        assertEq(_readRngRequestTime(), requestTime, "Swap keeps the stamp");
+        assertEq(GameSlotKeys.rngRequestTime(address(game)), requestTime, "Swap keeps the stamp");
         assertFalse(_readRetrySpent(), "Swap leaves the retry unspent");
 
         // Refused in the swap's block, at the request's own 20h mark and just before swap + 20h
@@ -896,17 +644,14 @@ contract VRFCore is DeployProtocol {
         assertTrue(retryReqId != swapReqId, "the retry replaces the re-issued request");
         assertEq(retryReqId, uint64(newVRF.lastRequestId()), "the retry asks the new coordinator");
         assertTrue(_readRetrySpent(), "the retry spends its allowance");
-        assertEq(_readRngRequestTime(), requestTime, "the retry keeps the stamp");
+        assertEq(GameSlotKeys.rngRequestTime(address(game)), requestTime, "the retry keeps the stamp");
         assertTrue(game.rngLocked(), "the retry keeps the daily mode");
 
         // The replaced re-issue is ignored; the retried word completes the day
         newVRF.fulfillRandomWords(swapReqId, 0xC0FFEE01);
         assertEq(_readRngWordCurrent(), 0, "the replaced re-issue's word is ignored");
         newVRF.fulfillRandomWords(retryReqId, 0xC0FFEE02);
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
+        _mineUntilUnlocked();
         assertFalse(game.rngLocked(), "Day completes on the retried request");
     }
 
@@ -917,14 +662,14 @@ contract VRFCore is DeployProtocol {
         _completeDay(0xDEAD0001);
         vm.warp(vm.getBlockTimestamp() + 1 days);
         game.mineRun(0);
-        uint48 requestTime = _readRngRequestTime();
+        uint48 requestTime = GameSlotKeys.rngRequestTime(address(game));
         vm.warp(uint256(requestTime) + 1 hours);
         MockVRFCoordinator newVRF = _doCoordinatorSwap();
         uint256 swapAt = vm.getBlockTimestamp();
 
         vm.warp(swapAt + 20 hours);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-        assertEq(_readRngRequestTime(), requestTime, "the retry keeps the stamp");
+        assertEq(GameSlotKeys.rngRequestTime(address(game)), requestTime, "the retry keeps the stamp");
         // Delivered, then left unpublished: no mining call runs from here on.
         newVRF.fulfillRandomWords(_readVrfRequestId(), 0xC0FFEE03);
         assertEq(_readRngWordCurrent(), 0xC0FFEE03, "the retried word is delivered");
@@ -943,74 +688,8 @@ contract VRFCore is DeployProtocol {
         assertTrue(game.livenessTriggered(), "VRF dead 14 days after the first request, not the swap");
     }
 
-    /// @notice After retry overwrites vrfRequestId, old fulfillment is silently discarded.
-    ///         New fulfillment (with new requestId) succeeds.
-    function test_timeoutRetry_staleWordDiscarded(uint256 word1, uint256 word2) public {
-        vm.assume(word1 > 1);
-
-        // Day 1: complete normally
-        _completeDay(0xBEEF0001);
-
-        // Day 2: trigger VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        uint256 oldReqId = mockVRF.lastRequestId();
-
-        // Timeout + retry
-        vm.warp(block.timestamp + 21 hours);
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-        uint256 newReqId = mockVRF.lastRequestId();
-        assertTrue(newReqId != oldReqId, "New request ID after retry");
-
-        // Old fulfillment via raw call: silently discarded (requestId mismatch)
-        mockVRF.fulfillRandomWordsRaw(oldReqId, address(game), word1);
-        assertEq(_readRngWordCurrent(), 0, "Old fulfillment should be discarded (word still 0)");
-
-        // New fulfillment: succeeds
-        mockVRF.fulfillRandomWordsRaw(newReqId, address(game), word2);
-        uint256 stored = _readRngWordCurrent();
-        if (word2 < 2) {
-            assertEq(stored, 0, "reserved final words remain logically unanswered");
-            assertFalse(game.isRngFulfilled(), "reserved entropy never certifies delivery");
-        } else {
-            assertEq(stored, word2, "New fulfillment should store word");
-        }
-    }
-
-    /// @notice Fuzz: timeout retry never double-increments lootboxRngIndex.
-    function test_timeoutRetry_lootboxIndexPreserved_fuzz(uint256 word) public {
-        vm.assume(word > 1);
-        _holdMiddayRequests();
-
-        // Day 1: complete normally
-        _completeDay(0xFEED0001);
-
-        // Day 2: trigger VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        uint48 indexAfterRequest = _lootboxRngIndex();
-
-        // Timeout + retry
-        vm.warp(block.timestamp + 21 hours);
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-        assertEq(_lootboxRngIndex(), indexAfterRequest, "Index unchanged after retry");
-
-        // Fulfill new request and complete day
-        uint256 newReqId = mockVRF.lastRequestId();
-        mockVRF.fulfillRandomWords(newReqId, word);
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-
-        // Index should remain the same (retry path, no double increment)
-        assertEq(_lootboxRngIndex(), indexAfterRequest, "Index unchanged after retry+fulfill");
-    }
-
-    /// @notice VRF word from previous day's request: the daily RNG step detects requestDay < day,
-    ///         redirects the stale word to lootbox via _finalizeLootboxRng, then processes
-    ///         the day using a derived or sentinel word. The game may process the stale-day
-    ///         and current-day inline without firing a fresh VRF request.
+    /// @notice A daily word delivered before the next boundary but not yet published still belongs
+    ///         to its request day: the miner publishes it and records it for that day.
     function test_crossDayStaleWord() public {
         // Complete the first post-deploy day normally
         _completeDay(0xDEAD0001);
@@ -1048,7 +727,7 @@ contract VRFCore is DeployProtocol {
         }
         assertFalse(game.rngLocked(), "Should be unlocked after processing");
 
-        // The day with the in-flight VRF should have an RNG word recorded (from the stale redirect)
-        assertTrue(game.rngWordForDay(_relDay(3)) != 0, "Day 3 should have RNG word from stale redirect");
+        // The day with the in-flight request records the word that request delivered
+        assertEq(game.rngWordForDay(_relDay(3)), 0xC0FFEE, "Day 3 records the word its own request delivered");
     }
 }

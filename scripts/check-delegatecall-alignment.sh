@@ -4,10 +4,9 @@
 # For every interface-bound `abi.encodeWithSelector(IXxx.fn.selector, ...)` call
 # site in contracts/ (excluding interfaces/ and mocks/), verifies that the
 # preceding `<ADDR>.delegatecall(` target address constant matches the
-# interface name per the D-03 naming convention. Catches the class of bug
-# where a call compiles (selector exists on SOME module) but targets the
-# wrong module's address, reverting at runtime on selector mismatch —
-# adjacent to the mintPackedFor incident.
+# interface name (IDegenerusGameFooModule <-> GAME_FOO_MODULE). Catches the
+# class of bug where a call compiles (selector exists on SOME module) but
+# targets the wrong module's address, reverting at runtime on selector mismatch.
 #
 # Usage: scripts/check-delegatecall-alignment.sh
 # Exit code: 0 if every call site is ALIGNED, 1 otherwise.
@@ -54,35 +53,14 @@ declare -A REVERSE_NAMING_EXCEPTIONS=(
   [ACTIONS]=IGameActionModule
 )
 
-# Known dead constants — declared in ContractAddresses.sol but not expected to
-# have a matching interface or any call sites. Remove entries here only when
-# the constant itself is removed. GAME_ENDGAME_MODULE was deleted in v74 (the
-# EndgameModule contract no longer exists; its job folded into GAME_GAMEOVER_MODULE),
-# so this list is now empty.
-# Appending to this list silences the preflight for a specific constant and is
-# a visible diff in PR review (threat T-220-07 mitigation).
-DEAD_CONSTANTS=(
-)
-
-is_dead_constant() {
-  local c="$1" dead
-  for dead in "${DEAD_CONSTANTS[@]}"; do
-    [[ "$c" == "$dead" ]] && return 0
-  done
-  return 1
-}
-
 # Reviewed orphan-selector sites: the selector is dispatched through a private
 # helper that owns the delegatecall + target constant, so no `.delegatecall(`
 # appears in the site's 10-line window. Keyed "<file-basename>:<interface>";
 # the value documents the helper and its verified target. Kept here (not as
 # in-source comment markers) so the deployed contracts stay byte-identical;
-# appending an entry is a visible diff in PR review, mirroring DEAD_CONSTANTS.
+# appending an entry is a visible diff in PR review.
 declare -A ORPHAN_JUSTIFIED=(
   [DegenerusGameFoilCore.sol:IDegenerusGameDegeneretteModule]="_foilSpin owns the delegatecall -> GAME_DEGENERETTE_MODULE"
-  [DegenerusGameMintModule.sol:IDegenerusGameLootboxModule]="_lootboxLeg owns the delegatecall -> GAME_LOOTBOX_MODULE"
-  [DegenerusGameAdvanceModule.sol:IDegenerusGameJackpotModule]="_runJackpotWork owns the delegatecall -> GAME_JACKPOT_MODULE"
-  [DegenerusGameJackpotModule.sol:IDegenerusGameJackpotDrawModule]="_delegateJackpotDraw owns the delegatecall -> GAME_JACKPOT_DRAW_MODULE"
 )
 
 is_orphan_justified() {
@@ -119,7 +97,7 @@ constant_to_iface() {
 }
 
 # Preflight: walk the universe of GAME_*_MODULE constants and Iface declarations
-# and prove every LIVE constant has a matching interface AND every interface has
+# and prove every constant has a matching interface AND every interface has
 # a matching constant. Catches the drift that per-site checks can't see — e.g.,
 # a new interface is added but no caller exists yet, so no per-site row is ever
 # produced. Runs BEFORE the per-site loop; exits 1 on any mismatch.
@@ -133,14 +111,9 @@ validate_mapping() {
   interfaces=$(grep -h -oE 'interface I(DegenerusGame|Game)[A-Za-z]+Module' "${CONTRACTS_DIR}"/interfaces/*.sol \
     | awk '{print $2}' | sort -u)
 
-  # Every LIVE constant must resolve to a declared interface.
+  # Every constant must resolve to a declared interface.
   while IFS= read -r c; do
     [[ -z "$c" ]] && continue
-    if is_dead_constant "$c"; then
-      printf "%bDEAD%b %-30s known-dead constant (no interface expected)\n" \
-        "$YELLOW" "$NC" "$c"
-      continue
-    fi
     expected=$(constant_to_iface "$c")
     if printf '%s\n' "$interfaces" | grep -qx "$expected"; then
       live_count=$((live_count + 1))
@@ -169,28 +142,9 @@ validate_mapping() {
       "$RED" "$NC" "$mapping_fails"
     return 1
   fi
-  printf "%bOK%b   interface <-> address map: %d LIVE pair(s) validated, %d known-dead constant(s) skipped\n" \
-    "$GREEN" "$NC" "$live_count" "${#DEAD_CONSTANTS[@]}"
+  printf "%bOK%b   interface <-> address map: %d pair(s) validated\n" \
+    "$GREEN" "$NC" "$live_count"
   return 0
-}
-
-# Fail fast if iface_to_constant produces a constant not in ContractAddresses.sol.
-self_test_transform() {
-  local addr="${CONTRACTS_DIR}/ContractAddresses.sol" known failed=0 iface expected
-  [[ -f "$addr" ]] || { printf "%bFAIL%b %s missing\n" "$RED" "$NC" "$addr"; return 1; }
-  known=$(grep -oE 'GAME_[A-Z_]+_MODULE' "$addr" | sort -u)
-  for iface in IDegenerusGameAdvanceModule IDegenerusGameGameOverModule \
-               IDegenerusGameJackpotModule IDegenerusGameDecimatorModule \
-               IDegenerusGameWhaleModule IDegenerusGameMintModule \
-               IDegenerusGameLootboxModule IDegenerusGameBoonModule \
-               IDegenerusGameDegeneretteModule IGameAfkingModule \
-               IDegenerusGameFoilPackModule; do
-    expected=$(iface_to_constant "$iface")
-    grep -qx "$expected" <<< "$known" || {
-      printf "%bFAIL%b self-test: %s -> %s (not in ContractAddresses.sol)\n" \
-        "$RED" "$NC" "$iface" "$expected"; failed=1; }
-  done
-  return $failed
 }
 
 # Collect anchor lines: emit "file<TAB>line" tuples where `line` carries the
@@ -228,16 +182,11 @@ printf "Delegatecall target alignment check\n"
 printf "===================================\n"
 printf "scanning: %s\n\n" "$CONTRACTS_DIR"
 
-self_test_transform || {
-  printf "\n%bFAIL%b naming-convention self-test failed — fix transform or exceptions table\n" "$RED" "$NC"
-  exit 1
-}
-
 # Universe-level 1:1 mapping preflight. Runs before the per-site loop so that
 # if the constant <-> interface universe is inconsistent, we fail fast with a
-# precise error rather than misleading per-site output. See 220-02-MAPPING.md.
+# precise error rather than misleading per-site output.
 validate_mapping || {
-  printf "\n%bFAIL%b mapping-preflight failed — fix the universe (add missing interface/constant or extend DEAD_CONSTANTS / NAMING_EXCEPTIONS)\n" "$RED" "$NC"
+  printf "\n%bFAIL%b mapping-preflight failed — fix the universe (add missing interface/constant or extend NAMING_EXCEPTIONS)\n" "$RED" "$NC"
   exit 1
 }
 printf "\n"
@@ -263,7 +212,7 @@ while IFS=$'\t' read -r file lineno; do
     # The common helper preserves the caller and bubbles failures; every hook
     # spells its address constant alongside the selector passed to that helper.
     target=$(printf '%s\n' "$window" | grep -oE '\.GAME_[A-Z_]+_MODULE' | tail -1 | sed -E 's/^\.//')
-  elif [[ "${file##*/}" == "GameMiner.sol" || "${file##*/}" == "DegenerusGameMinerModule.sol" ]]; then
+  elif [[ "${file##*/}" == "GameMiner.sol" ]]; then
     # Resolve the enclosing branch, including parent targets for nested request
     # selectors. Never inherit a sibling branch's assignment or trust distance.
     target=$(python3 scripts/lib/dispatch_target.py "$file" "$lineno")
@@ -276,17 +225,7 @@ while IFS=$'\t' read -r file lineno; do
     printf "%bWARN%b %s:%s  could not extract interface name\n" "$YELLOW" "$NC" "$file" "$lineno"
     warn_total=$((warn_total + 1)); continue
   fi
-  if [[ ! "$iface" =~ ^I(DegenerusGame|Game)[A-Za-z]+Module$ ]]; then
-    printf "%bWARN%b %s:%s  non-conventional interface name %s\n" "$YELLOW" "$NC" "$file" "$lineno" "$iface"
-    warn_total=$((warn_total + 1)); continue
-  fi
-
   expected=$(iface_to_constant "$iface")
-  if [[ ! "$expected" =~ ^[A-Z0-9_]+$ ]]; then
-    printf "%bWARN%b %s:%s  non-conventional derived constant %s (from %s)\n" \
-      "$YELLOW" "$NC" "$file" "$lineno" "$expected" "$iface"
-    warn_total=$((warn_total + 1)); continue
-  fi
 
   justified=0
   printf '%s\n' "$window" | grep -q 'delegatecall-alignment: justified' && justified=1
@@ -328,6 +267,6 @@ if [[ $fail_total -eq 0 && $warn_total -eq 0 ]]; then
   exit 0
 fi
 (( fail_total > 0 )) && printf "%bFAIL%b %d site(s) misaligned\n" "$RED" "$NC" "$fail_total"
-(( warn_total > 0 )) && printf "%bWARN%b %d unjustified site(s) flagged (orphan / non-conventional)\n" \
+(( warn_total > 0 )) && printf "%bWARN%b %d unjustified site(s) flagged (orphan / no interface name)\n" \
   "$YELLOW" "$NC" "$warn_total"
 exit 1

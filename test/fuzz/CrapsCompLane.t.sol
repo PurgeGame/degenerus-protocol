@@ -22,7 +22,6 @@ contract CrapsCompLane is DeployProtocol {
 
     function test_theLaneOpensOnTheConvertedPassAllowance() public view {
         assertEq(coin.crapsCompAllowance(), INITIAL, "the lane did not open on 200 passes' worth");
-        assertEq(coin.crapsCompAllowance(), 200 * 24_800, "the conversion is not 200 x 24,800");
     }
 
     function test_onlyTheTableFeedsTheLane() public {

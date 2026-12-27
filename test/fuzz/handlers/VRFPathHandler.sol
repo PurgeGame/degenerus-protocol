@@ -9,6 +9,7 @@ import {DegenerusAdmin} from "../../../contracts/DegenerusAdmin.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
+import {ICoinflip} from "../../../contracts/interfaces/ICoinflip.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 
 /// @title VRFPathHandler -- Invariant handler for VRF path lifecycle testing
@@ -29,7 +30,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
     // exactly once per committed request and never elsewhere; ghost_expectedIndex mirrors it.
     uint48 public ghost_expectedIndex;
     uint256 public ghost_freshRequests;
-    uint48 internal recoveryFrom;
     uint256 public ghost_indexSkipViolations;
     uint256 public ghost_doubleIncrementCount;
     uint256 public ghost_orphanedIndices;
@@ -51,14 +51,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
     uint256 public ghost_advances;
     uint256 public ghost_fulfillments;
 
-    // --- Call counters ---
-    uint256 public calls_purchase;
-    uint256 public calls_advanceGame;
-    uint256 public calls_fulfillVrf;
-    uint256 public calls_coordinatorSwap;
-    uint256 public calls_requestMidday;
-    uint256 public calls_warpTime;
-
     /// @dev The physical write-buffer tag (what the lootbox index now is), read through RecyclingState.writeBuffer.
     function _lootboxRngIndex() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
@@ -76,17 +68,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
         return uint48(uint24(raw >> 24));
     }
 
-    /// @dev Read the lootbox word for the buffer `index` through RecyclingState.word (nonzero only for the published read buffer).
-    function _lootboxRngWord(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev The game's own liveness trigger. Once true at an mineFlip entry, that advance routes
-    ///      into the terminal flow, which by design does not backfill gap days.
-    function _livenessMirror() internal view returns (bool) {
-        return game.livenessTriggered();
-    }
-
     /// @dev A request is in flight with no word yet (active bit, rngWordCurrent == WAITING).
     function _unansweredRequest() internal view returns (bool) {
         return uint256(vm.load(address(game), bytes32(0))) & (uint256(1) << 254) != 0
@@ -94,11 +75,7 @@ contract VRFPathHandler is Test, ChainCallJudge {
     }
 
     function _coinflipSettled(uint24 day) internal view returns (bool) {
-        (bool ok, bytes memory data) = ContractAddresses.COINFLIP.staticcall(
-            abi.encodeWithSignature("getCoinflipDayResult(uint24)", day)
-        );
-        if (!ok) return false;
-        (uint16 rewardPercent, bool win) = abi.decode(data, (uint16, bool));
+        (uint16 rewardPercent, bool win) = ICoinflip(ContractAddresses.COINFLIP).getCoinflipDayResult(day);
         return rewardPercent != 0 || win;
     }
 
@@ -150,8 +127,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
         uint256 qty,
         uint256 lootboxAmt
     ) external useActor(actorSeed) {
-        calls_purchase++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 4000);
@@ -172,15 +147,11 @@ contract VRFPathHandler is Test, ChainCallJudge {
             MintPaymentKind.DirectEth, false
         ) {
             ghost_purchases++;
-        } catch {
-            return;
-        }
+        } catch {}
     }
 
     /// @notice Advance game while tracking index lifecycle and recovery state
     function mineFlip() external {
-        calls_advanceGame++;
-
         if (game.gameOver()) return;
 
         uint48 indexBefore = _lootboxRngIndex();
@@ -189,8 +160,8 @@ contract VRFPathHandler is Test, ChainCallJudge {
         // Capture dailyIdx before mineFlip updates it, for the one-day step check.
         uint48 dailyIdxBefore = _dailyIdx();
         // Latch liveness at entry: an advance that runs while the trigger holds routes into the
-        // terminal flow (gap backfill not owed from then on).
-        if (_livenessMirror()) ghost_livenessLatched = true;
+        // terminal flow, so no post-swap recovery is owed from then on.
+        if (game.livenessTriggered()) ghost_livenessLatched = true;
 
         (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
         if (!mrOk) { return; }
@@ -206,7 +177,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
         if (mirrored != dailyIdxAfter) ++ghost_logicalDayViolations;
         if (ghost_swapPending && ghost_livenessLatched) {
             ghost_swapPending = false;
-            recoveryFrom = 0;
         }
         if (ghost_swapPending && !game.gameOver() && _coinflipSettled(uint24(ghost_dayBeforeSwap))) {
             uint256 elapsedResets = game.currentWallDayView() > ghost_dayBeforeSwap
@@ -218,13 +188,10 @@ contract VRFPathHandler is Test, ChainCallJudge {
         // Clear swap flag if game ended (no recovery possible)
         if (ghost_swapPending && game.gameOver()) {
             ghost_swapPending = false;
-            recoveryFrom = 0;
         }
     }
 
     function fulfillVrf(uint256 randomWord) external {
-        calls_fulfillVrf++;
-
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return;
 
@@ -251,8 +218,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
     ///         index lifecycle. Mines only when the request is the engine's next action, so the
     ///         call is the request alone.
     function requestMidday() external {
-        calls_requestMidday++;
-
         if (game.gameOver() || game.rngLocked()) return;
         if (game.nextMinerAction() != 17) return;
 
@@ -269,8 +234,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
 
     /// @notice Perform coordinator swap and track stall-to-recovery state
     function coordinatorSwap() external {
-        calls_coordinatorSwap++;
-
         if (game.gameOver()) return;
 
         ghost_dayBeforeSwap = game.currentDayView_g542950();
@@ -311,7 +274,6 @@ contract VRFPathHandler is Test, ChainCallJudge {
     }
 
     function warpTime(uint256 delta) external {
-        calls_warpTime++;
         delta = bound(delta, 1 minutes, 30 days);
         vm.warp(block.timestamp + delta);
     }

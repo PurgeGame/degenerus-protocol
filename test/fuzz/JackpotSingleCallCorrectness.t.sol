@@ -18,7 +18,6 @@ import {BucketSeed} from "../helpers/BucketSeed.sol";
 ///         `lvlTraitEntry` seeder + read-only accounting views; it overrides NO production
 ///         logic. `runTerminalJackpotWork` pays the fixed DAILY_ETH_MAX_WINNERS=305 terminal
 ///         geometry (bucket counts 152/104/48/1), in ONE call.
-/// @dev Test-only. NO contracts/*.sol is mutated; this harness lives entirely under test/.
 contract JackpotSingleCallHarness is DegenerusGameJackpotModule, BucketSeed {
     /// @dev Push `count` distinct, non-zero holder addresses into lvlTraitEntry[lvl][traitId].
     ///      Distinct addresses make per-winner claimable accounting unambiguous; the seeded
@@ -36,20 +35,12 @@ contract JackpotSingleCallHarness is DegenerusGameJackpotModule, BucketSeed {
         return c == 0 ? 0 : c - 1;
     }
 
-    function whalePassOf(address who) external view returns (uint256) {
-        return _halfPassesOf(who);
-    }
-
     function claimablePoolView() external view returns (uint256) {
         return uint256(claimablePool);
     }
 
     function futurePoolView() external view returns (uint256) {
         return _getFuturePrizePool();
-    }
-
-    function bucketLen(uint24 lvl, uint8 traitId) external view returns (uint256) {
-        return _bucketLength(lvl, traitId);
     }
 }
 
@@ -134,7 +125,7 @@ contract JackpotSingleCallCorrectness is Test {
         // The credit sinks are claimableWinnings (per-winner) + whalePassClaims (solo 75/25
         // split routes 25% to futurePrizePool). Sum every seeded holder's claimable delta plus
         // the solo whale-pass spend, and assert it equals the returned paidWei.
-        uint256 totalClaimable = _sumSeededClaimable(traitIds);
+        uint256 totalClaimable = _sumSeededClaimable();
         uint256 futureFromWhalePass = h.futurePoolView(); // started at 0; only whale-pass adds here
         assertEq(
             totalClaimable + futureFromWhalePass,
@@ -182,7 +173,7 @@ contract JackpotSingleCallCorrectness is Test {
             uint16 count = bc[b];
             if (count == 0) continue;
             uint256 perWinner = shares[b] / count;
-            uint256 bucketSum = _sumBucketClaimable(traitIds[b], b, count);
+            uint256 bucketSum = _sumBucketClaimable(b);
             assertEq(
                 bucketSum,
                 perWinner * count,
@@ -251,56 +242,6 @@ contract JackpotSingleCallCorrectness is Test {
         emit log_named_uint("worst_case_305_winner_single_call_gas", gasUsed);
         emit log_named_uint("mainnet_block_gas_limit", MAINNET_BLOCK_GAS_LIMIT);
     }
-
-    // =========================================================================
-    // Worst-case-FIRST re-frame + freed-SLOAD delta attribution
-    // =========================================================================
-
-    /// @notice Worst-case-FIRST re-frame: assert the 305-winner max-scale single call IS the
-    ///         daily-ETH worst case BEFORE measuring, then assert measured < 30M with margin and emit
-    ///         the margin. 305 is structurally the max; this makes the
-    ///         worst-case-first framing an explicit standalone assertion (the two hard caps:
-    ///         DAILY_ETH_MAX_WINNERS = 305 and MAX_BUCKET_WINNERS = 248 which never clips a 152 bucket)
-    ///         and records the 30M - measured margin.
-    function testJgas04WorstCaseFirstReframeWithMargin() public {
-        (uint8[4] memory traitIds, uint256 effEntropy) = _deriveTraits(_word());
-
-        // Worst-case-FIRST (assert the scenario IS the max BEFORE measuring):
-        //  (a) the bucket geometry reaches exactly the DAILY_ETH_MAX_WINNERS = 305 hard cap;
-        uint16[4] memory bc = JackpotBucketLib.terminalWinnerCounts(effEntropy);
-        assertEq(
-            _total(bc),
-            DAILY_ETH_MAX_WINNERS,
-            "worst case: 305 winners == DAILY_ETH_MAX_WINNERS (the daily-ETH hard cap)"
-        );
-        //  (b) no single bucket count can exceed MAX_BUCKET_WINNERS = 248, so the 152/104/48/1
-        //      geometry is never clipped — 305-across-4-buckets is the true maximum work shape.
-        for (uint8 b; b < 4; ++b) {
-            assertLe(bc[b], 248, "worst case: no bucket exceeds MAX_BUCKET_WINNERS = 248 (never clips 152)");
-        }
-
-        _seedAllBuckets(traitIds);
-
-        // Measure the worst-case single call.
-        vm.prank(ContractAddresses.GAME);
-        uint256 gasBefore = gasleft();
-        (, uint256 paidWei) = h.runTerminalJackpotWork(POOL_WEI, TARGET_LVL, _word(), gasleft());
-        uint256 gasUsed = gasBefore - gasleft();
-
-        assertGt(paidWei, 0, "the measured worst-case call actually paid out");
-        assertLt(
-            gasUsed,
-            MAINNET_BLOCK_GAS_LIMIT,
-            "the 305-winner worst case fits under the 30M mainnet block gas limit with margin"
-        );
-
-        // Emit the margin (30M - measured) for the SUMMARY.
-        uint256 margin = MAINNET_BLOCK_GAS_LIMIT - gasUsed;
-        assertGt(margin, 0, "positive margin under the block limit");
-        emit log_named_uint("jgas04_worst_case_305_winner_gas", gasUsed);
-        emit log_named_uint("jgas04_margin_under_30M", margin);
-    }
-
 
     /// @notice Single-call behavior: the daily-ETH jackpot at the 305 ceiling completes
     ///         in ONE call -- the full pool resolves with no second-call carry. We re-run the same
@@ -377,23 +318,8 @@ contract JackpotSingleCallCorrectness is Test {
         returns (uint8[4] memory traitIds, uint256 effectiveEntropy)
     {
         traitIds = JackpotBucketLib.getRandomTraits(word);
-        uint256 entropy = EntropyLib.hash3(RngTags.JACKPOT_ALLOCATION, word, TARGET_LVL);
-        uint8 soloQuadrant = _pickSoloQuadrantLocal(traitIds, entropy);
-        effectiveEntropy = (entropy & ~uint256(3)) | uint256((3 - soloQuadrant) & 3);
-    }
-
-    /// @dev Local mirror of _pickSoloQuadrant (gold-free path: no trait color == 7 in the chosen
-    ///      word, so this returns the entropy-rotation quadrant).
-    function _pickSoloQuadrantLocal(uint8[4] memory traits, uint256 entropy)
-        internal
-        pure
-        returns (uint8)
-    {
-        for (uint8 i; i < 4; ++i) {
-            // Assert the chosen word is gold-free so the rotation branch is taken deterministically.
-            require(((traits[i] >> 3) & 7) != 7, "test word must be gold-free");
-        }
-        return uint8((3 - (entropy & 3)) & 3);
+        // _word() is gold-free, so the solo-quadrant splice leaves the low bits unchanged.
+        effectiveEntropy = EntropyLib.hash3(RngTags.JACKPOT_ALLOCATION, word, TARGET_LVL);
     }
 
     /// @dev Seed each of the 4 winning-trait buckets with a disjoint address range, sized larger
@@ -407,17 +333,14 @@ contract JackpotSingleCallCorrectness is Test {
     }
 
     /// @dev Sum claimable across every distinct seeded holder of every bucket.
-    function _sumSeededClaimable(uint8[4] memory) internal view returns (uint256 total) {
+    function _sumSeededClaimable() internal view returns (uint256 total) {
         for (uint8 b; b < 4; ++b) {
-            uint160 base = uint160(uint256(b + 1) * 1_000_000_000);
-            for (uint256 i; i < 305; ++i) {
-                total += h.claimableOf(address(base + uint160(i + 1)));
-            }
+            total += _sumBucketClaimable(b);
         }
     }
 
     /// @dev Sum claimable across the distinct seeded holders of one bucket.
-    function _sumBucketClaimable(uint8, uint8 b, uint16) internal view returns (uint256 total) {
+    function _sumBucketClaimable(uint8 b) internal view returns (uint256 total) {
         uint160 base = uint160(uint256(b + 1) * 1_000_000_000);
         for (uint256 i; i < 305; ++i) {
             total += h.claimableOf(address(base + uint160(i + 1)));

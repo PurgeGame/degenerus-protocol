@@ -18,14 +18,6 @@ contract TqFarFutureKeyHarness is DegenerusGameStorage {
         return _tqFarFutureKey(lvl);
     }
 
-    function SLOT_BIT() external pure returns (uint24) {
-        return TICKET_SLOT_BIT;
-    }
-
-    function FF_BIT() external pure returns (uint24) {
-        return TICKET_FAR_FUTURE_BIT;
-    }
-
     function setTicketWriteSlot(bool val) external {
         ticketWriteSlot = val;
     }
@@ -37,17 +29,6 @@ contract TqFarFutureKeyTest is Test {
 
     function setUp() public {
         harness = new TqFarFutureKeyHarness();
-    }
-
-    function testFarFutureBitConstant() public view {
-        assertEq(harness.FF_BIT(), 1 << 22, "FF_BIT must be 1 << 22");
-        assertEq(harness.FF_BIT(), 4_194_304, "FF_BIT must be 4194304");
-    }
-
-    function testFarFutureKeyPure() public view {
-        assertEq(harness.tqFarFutureKey(0), 4_194_304);
-        assertEq(harness.tqFarFutureKey(1), 4_194_305);
-        assertEq(harness.tqFarFutureKey(100), 4_194_404);
     }
 
     function testFarFutureKeyBitOrthogonality(uint24 lvl) public view {

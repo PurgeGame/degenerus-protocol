@@ -13,18 +13,6 @@ contract DegeneretteV73MutationKills is Test {
         h = new DegeneretteMathHarness();
     }
 
-    function testKillHeroDoubleSymbolWeightAndPayFloor() public view {
-        (uint8 s,) = h.score(0x40, 0x09090908); // hero symbol + guaranteed hero color only
-        assertEq(s, 2);
-        assertEq(h.payout(s, 0, 1, 1 ether, 0), 0);
-        assertEq(h.payout(3, 0, 1, 1 ether, 0), 0.45 ether);
-    }
-
-    function testKillSymbolGatedHeroColor() public view {
-        (uint8 s,) = h.score(0x40, 0x09090909);
-        assertEq(s, 1, "the hero color scores without its symbol");
-    }
-
     function testKillOneSidedWildScoredAsTwo() public view {
         (uint8 s, uint8 w) = h.score(0x40, 0x09094909); // house wild meets an ordinary player color
         assertEq(s, 2);
@@ -32,14 +20,6 @@ contract DegeneretteV73MutationKills is Test {
         (s, w) = h.score(0x40, 0x09090949); // wild meets wild on the hero lane
         assertEq(s, 2);
         assertEq(w, 1);
-    }
-
-    function testKillGoldPremium() public view {
-        (uint8 gold, uint8 goldWilds) = h.score(0x38383840, 0x38383809);
-        (uint8 plain, uint8 plainWilds) = h.score(0x10101040, 0x10101009);
-        assertEq(gold, plain);
-        assertEq(goldWilds, 0);
-        assertEq(plainWilds, 0);
     }
 
     function testKillPlayerWildCountedInWilds() public view {

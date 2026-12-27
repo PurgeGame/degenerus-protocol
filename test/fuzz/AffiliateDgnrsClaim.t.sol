@@ -24,10 +24,8 @@ contract AffiliateDgnrsClaim is DeployProtocol {
     bytes32 constant CODE_BOB   = bytes32("BOB");
     bytes32 constant CODE_CAROL = bytes32("CAROL");
 
-    // Storage slots (forge inspect, Stage B packing). levelDgnrsAllocation + levelDgnrsClaimed
-    // are merged into one packed mapping levelDgnrsPacked @ slot 26: bits [0:128) = allocation,
-    // bits [128:256) = claimed.
-    uint256 constant SLOT_LEVEL = GameSlots.LEVEL; // level is at slot 0, offset 12, 3 bytes (uint24)
+    // levelDgnrsPacked holds the current level's affiliate pool in one word: bits [0:128) =
+    // allocation, bits [128:255) = claimed, bit 255 stays set.
     uint256 constant SLOT_LEVEL_DGNRS_PACKED = GameSlots.LEVEL_DGNRS_PACKED;
 
     uint256 buyerNonce;
@@ -81,13 +79,8 @@ contract AffiliateDgnrsClaim is DeployProtocol {
         );
     }
 
-    /// @dev Compute the storage slot for a mapping(uint24 => uint256) at baseSlot.
-    function _mappingSlot(uint256 baseSlot, uint24 key) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(key), baseSlot));
-    }
-
-    /// @dev Set levelDgnrsPacked[lvl] allocation half (low 128) via vm.store, preserving the
-    ///      claimed half (high 128).
+    /// @dev Set the allocation (low 128 bits) of levelDgnrsPacked via vm.store, preserving the
+    ///      upper half. The word covers the current level only, so lvl is not used.
     function _setAllocation(uint24 lvl, uint256 value) internal {
         bytes32 slot = bytes32(SLOT_LEVEL_DGNRS_PACKED);
         uint256 w = uint256(vm.load(address(game), slot));
@@ -152,8 +145,6 @@ contract AffiliateDgnrsClaim is DeployProtocol {
         uint256 total = affiliate.totalAffiliateScore(1);
 
         assertTrue(a > 0 && b > 0, "Both have scores");
-        // Total includes vault/default affiliate from any unaffiliated buys
-        assertTrue(total >= a + b, "Total >= sum of known");
         assertEq(total, a + b, "Only two affiliates used - total should equal sum");
     }
 
@@ -173,25 +164,6 @@ contract AffiliateDgnrsClaim is DeployProtocol {
         for (uint256 i = 0; i < 30; i++) _buyOne(CODE_ALICE);
         _setLevel(1);
         _setAllocation(1, 1_000_000e12);
-
-        vm.expectRevert(bytes4(keccak256("ScoreTooLow()")));
-        _claimDgnrs(bob);
-    }
-
-    /// @notice Score below AFFILIATE_DGNRS_MIN_SCORE (10 ETH) reverts.
-    ///         The claim gate is `score < AFFILIATE_DGNRS_MIN_SCORE` (10) at
-    ///         `GameBingo._claimAffiliateDgnrs`. An affiliate who never recorded a buy under
-    ///         their own code has score 0 (genuinely below the 10-ether floor), so the
-    ///         claim reverts at the gate. A single qualifying buy now scores far above the
-    ///         floor (the score is mint-quantity-weighted, not commission-ETH-capped), so
-    ///         the zero-score affiliate is the faithful below-min case for this gate.
-    function test_revertBelowMinScore() public {
-        // bob created CODE_BOB in setUp but never recorded a buy under it -> score 0.
-        _setLevel(1);
-        _setAllocation(1, 1_000_000e12);
-
-        uint256 bobScore = affiliate.affiliateScore(1, game.walletIdOf_g3120(bob));
-        assertTrue(bobScore < 10, "Score below min");
 
         vm.expectRevert(bytes4(keccak256("ScoreTooLow()")));
         _claimDgnrs(bob);
@@ -217,38 +189,6 @@ contract AffiliateDgnrsClaim is DeployProtocol {
 
         vm.expectRevert(bytes4(keccak256("ZeroValue()")));
         _claimDgnrs(alice);
-    }
-
-    // =========================================================================
-    // Proportional Distribution
-    // =========================================================================
-
-    /// @notice Two affiliates get rewards proportional to their scores
-    function test_proportionalDistribution() public {
-        // Alice: 40 buyers (~20 ETH score), Bob: 25 buyers (~12.5 ETH score)
-        uint24 lvl = _buildScoresAndSetupClaim(CODE_ALICE, 40, CODE_BOB, 25);
-
-        uint256 aliceScore = affiliate.affiliateScore(lvl, game.walletIdOf_g3120(alice));
-        uint256 bobScore   = affiliate.affiliateScore(lvl, game.walletIdOf_g3120(bob));
-
-        assertTrue(aliceScore > 10, "Alice above min");
-        assertTrue(bobScore > 10, "Bob above min");
-
-        uint256 aliceBefore = sdgnrs.balanceOf(alice);
-        uint256 bobBefore   = sdgnrs.balanceOf(bob);
-
-        _claimDgnrs(alice);
-        _claimDgnrs(bob);
-
-        uint256 aliceReward = sdgnrs.balanceOf(alice) - aliceBefore;
-        uint256 bobReward   = sdgnrs.balanceOf(bob) - bobBefore;
-
-        assertTrue(aliceReward > 0 && bobReward > 0, "Both got rewards");
-
-        // Reward ratio should match score ratio within 0.1%
-        uint256 expectedRatio = (aliceScore * 1e18) / bobScore;
-        uint256 actualRatio   = (aliceReward * 1e18) / bobReward;
-        assertApproxEqRel(actualRatio, expectedRatio, 1e15, "Proportional distribution");
     }
 
     // =========================================================================

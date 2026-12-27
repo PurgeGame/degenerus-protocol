@@ -5,7 +5,6 @@ import {ChainCallJudge} from "../helpers/ChainCallJudge.sol";
 import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {DegenerusVault, DegenerusVaultShare} from "../../../contracts/DegenerusVault.sol";
-import {FLIP} from "../../../contracts/FLIP.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 
@@ -17,15 +16,12 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 contract VaultHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     DegenerusVault public vault;
-    FLIP public coin;
     MockVRFCoordinator public vrf;
 
     // --- Ghost variables ---
     uint256 public ghost_ethBurned;      // Total DGVE shares burned
     uint256 public ghost_ethReceived;    // Total ETH+stETH received from burns
     uint256 public ghost_coinBurned;     // Total DGVF shares burned
-    uint256 public ghost_coinReceived;   // Total FLIP received from burns
-    uint256 public ghost_depositsTriggered;
     uint256 public ghost_burnEthSuccess;
     uint256 public ghost_burnCoinSuccess;
     uint256 public ghost_totalDeposited;
@@ -34,11 +30,6 @@ contract VaultHandler is Test, ChainCallJudge {
 
     DegenerusVaultShare public ethShare;
     DegenerusVaultShare public flipShare;
-
-    // --- Call counters ---
-    uint256 public calls_burnEth;
-    uint256 public calls_burnCoin;
-    uint256 public calls_purchase;
 
     // --- Creator is the test contract that holds initial shares ---
     address public creator;
@@ -55,14 +46,12 @@ contract VaultHandler is Test, ChainCallJudge {
     constructor(
         DegenerusGame game_,
         DegenerusVault vault_,
-        FLIP coin_,
         MockVRFCoordinator vrf_,
         address creator_,
         uint256 numActors
     ) {
         game = game_;
         vault = vault_;
-        coin = coin_;
         vrf = vrf_;
         creator = creator_;
         flipShare = DegenerusVaultShare(vm.computeCreateAddress(address(vault_), 1));
@@ -78,8 +67,6 @@ contract VaultHandler is Test, ChainCallJudge {
     /// @notice Burn DGVE shares for ETH (acts as creator)
     /// @param amount Raw shares; includes full burns to exercise supply refill.
     function burnEth(uint256 amount) external {
-        calls_burnEth++;
-
         uint256 held = ethShare.balanceOf(creator);
         if (held == 0) return;
         amount = amount % 8 == 0 ? held : bound(amount, 1, held);
@@ -97,26 +84,21 @@ contract VaultHandler is Test, ChainCallJudge {
     /// @notice Burn DGVF shares for FLIP (acts as creator)
     /// @param amount Raw shares; includes full burns to exercise supply refill.
     function burnCoin(uint256 amount) external {
-        calls_burnCoin++;
-
         uint256 held = flipShare.balanceOf(creator);
         if (held == 0) return;
         amount = amount % 8 == 0 ? held : bound(amount, 1, held);
         uint256 supplyBefore = flipShare.totalSupply();
 
         vm.prank(creator);
-        try vault.burnCoin(amount) returns (uint256 flipOut) {
+        try vault.burnCoin(amount) {
             ghost_burnCoinSuccess++;
             ghost_coinBurned += amount;
-            ghost_coinReceived += flipOut;
             if (amount == supplyBefore) ghost_coinRefills++;
         } catch {}
     }
 
     /// @notice Purchase tickets to drive ETH into the protocol
     function purchase(uint256 actorSeed, uint256 qty) external useActor(actorSeed) {
-        calls_purchase++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 4000);
@@ -133,7 +115,6 @@ contract VaultHandler is Test, ChainCallJudge {
             bytes32(0),
             MintPaymentKind.DirectEth, false
         ) {
-            ghost_depositsTriggered++;
             ghost_totalDeposited += cost;
         } catch {}
     }

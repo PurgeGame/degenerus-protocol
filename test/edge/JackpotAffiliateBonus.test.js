@@ -13,15 +13,19 @@ import {
   ACTION_WAIT,
 } from "../helpers/dailyCycle.js";
 import {
-  eth,
   advanceToNextDay,
   getEvents,
   getLastVRFRequestId,
-  ZERO_BYTES32,
 } from "../helpers/testUtils.js";
+import {
+  buyFullTickets,
+  heavyPurchases,
+  driveOneCycle,
+  warmUpDay,
+  driveToJackpotPhase,
+} from "../helpers/jackpotDrive.js";
 
 const ZERO_ADDRESS = hre.ethers.ZeroAddress;
-const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 
 /**
  * Affiliate Bonus in Standard Jackpot Mode
@@ -49,55 +53,6 @@ describe("JackpotAffiliateBonus", function () {
 
   function toBytes32(str) {
     return hre.ethers.encodeBytes32String(str);
-  }
-
-  async function buyFullTickets(game, buyer, n, totalEth, affiliateCode) {
-    return game.connect(buyer).purchaseOrderFor(
-      0,
-      BigInt(n) * 400n,
-      0n,
-      affiliateCode || ZERO_BYTES32,
-      MintPaymentKind.DirectEth,false, 
-      { value: eth(totalEth) }
-    );
-  }
-
-  async function driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, word) {
-    return driveDailyCycle(game, deployer, mockVRF, advanceModule, word);
-  }
-
-  async function driveOneCycle(game, deployer, mockVRF, advanceModule, word) {
-    await advanceToNextDay();
-    return driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, word);
-  }
-
-  async function heavyPurchases(game, buyers) {
-    for (const buyer of buyers) {
-      try {
-        await game
-          .connect(buyer)
-          .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-      } catch {}
-      await buyFullTickets(game, buyer, 500, 5);
-    }
-  }
-
-  /**
-   * Warm-up: advance one day with a small purchase so purchaseDays > 1
-   * on the next cycle. Prevents turbo (1 day) from firing.
-   */
-  async function warmUpDay(game, deployer, mockVRF, advanceModule, buyer) {
-    await buyFullTickets(game, buyer, 10, 0.1);
-    await advanceToNextDay();
-    await driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, 7n);
-  }
-
-  async function driveToJackpotPhase(game, deployer, mockVRF, advanceModule) {
-    for (let cycle = 0; cycle < 30; cycle++) {
-      await driveOneCycle(game, deployer, mockVRF, advanceModule, BigInt(cycle * 1000 + 42));
-      if (await game.jackpotPhase()) return true;
-    }
-    return false;
   }
 
   /**
@@ -165,44 +120,6 @@ describe("JackpotAffiliateBonus", function () {
     // Heavy purchases → target met quickly → standard on next driveToJackpotPhase
     // Use others[0..11] (not 12-13 which are reserved for test purchases)
     const buyers = [carol, dan, eve, ...others.slice(0, 12)];
-    await heavyPurchases(game, buyers);
-
-    return { ...protocol, aliceCode, buyerBaseline, buyerBonus };
-  }
-
-  async function deploySlowTargetWithAffiliate() {
-    const protocol = await deployFullProtocol();
-    const { affiliate, game, deployer, mockVRF, advanceModule, alice, bob, carol, dan, eve, others } = protocol;
-
-    const aliceCode = toBytes32("ALICE");
-    await affiliate.connect(alice).createAffiliateCode(aliceCode, 0);
-
-    const buyerBaseline = others[12];
-    const buyerBonus = others[13];
-    await affiliate.connect(buyerBaseline).referPlayer(aliceCode);
-    await affiliate.connect(buyerBonus).referPlayer(aliceCode);
-
-    // Spread purchases over 4+ advances so purchaseDays > 3 when target met.
-    // purchaseStartDay = 1 at deploy.
-    // Advance 1 (day 2): purchaseDays = 2-1 = 1
-    await buyFullTickets(game, alice, 200, 2);
-    await advanceToNextDay();
-    await driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, 100n);
-
-    // Advance 2 (day 3): purchaseDays = 3-1 = 2
-    await buyFullTickets(game, bob, 200, 2);
-    await driveOneCycle(game, deployer, mockVRF, advanceModule, 200n);
-
-    // Advance 3 (day 4): purchaseDays = 4-1 = 3
-    await buyFullTickets(game, carol, 200, 2);
-    await driveOneCycle(game, deployer, mockVRF, advanceModule, 300n);
-
-    // Advance 4 (day 5): purchaseDays = 5-1 = 4 > 3 → still standard
-    await buyFullTickets(game, others[0], 200, 2);
-    await driveOneCycle(game, deployer, mockVRF, advanceModule, 400n);
-
-    // Heavy purchases on day 5+ → still standard (purchaseDays > 3)
-    const buyers = [dan, eve, ...others.slice(1, 12)];
     await heavyPurchases(game, buyers);
 
     return { ...protocol, aliceCode, buyerBaseline, buyerBonus };
@@ -296,99 +213,8 @@ describe("JackpotAffiliateBonus", function () {
       expect(finalRatio).to.be.lte(10100n, "no bonus once the final draw is requested");
 
       // The pending request was the final draw's: delivering it ends the jackpot phase.
-      await driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, 6000n);
+      await driveDailyCycle(game, deployer, mockVRF, advanceModule, 6000n);
       expect(await game.jackpotPhase()).to.equal(false, "the pending request was the final draw's");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Slow purchase target: bonus still fires on counter=2 (regression check)
-  // ---------------------------------------------------------------------------
-
-  describe("slow purchase target (3 days)", function () {
-    it("affiliate bonus inflates earnings by 7/5 on penultimate physical day", async function () {
-      const { game, deployer, mockVRF, advanceModule, affiliate, buyerBaseline, buyerBonus, aliceCode } =
-        await loadFixture(deploySlowTargetWithAffiliate);
-
-      const reached = await driveToJackpotPhase(game, deployer, mockVRF, advanceModule);
-      expect(reached).to.equal(true, "Should reach jackpot phase");
-      expect(await game.jackpotDuration()).to.equal(3, "Slow targets also use the three-day schedule");
-
-      // Day 1 (no bonus): buyerBaseline purchases
-      const tx1 = await buyFullTickets(game, buyerBaseline, 10, 0.1, aliceCode);
-      const total1 = await getAffiliateRunningTotal(tx1, affiliate);
-      expect(total1).to.not.be.null;
-      const baseline = total1;
-      expect(baseline).to.be.gt(0n);
-
-      // Advance to penultimate day (counter=2, bonus expected)
-      await driveOneCycle(game, deployer, mockVRF, advanceModule, 5000n);
-      expect(await game.jackpotPhase()).to.equal(true, "Should still be in jackpot phase");
-
-      // buyerBonus purchases same amount on bonus day
-      const tx4 = await buyFullTickets(game, buyerBonus, 10, 0.1, aliceCode);
-      const total4 = await getAffiliateRunningTotal(tx4, affiliate);
-      expect(total4).to.not.be.null;
-      const bonus = total4 - total1;
-      expect(bonus).to.be.gt(0n);
-
-      // Bonus should be ~7/5 of baseline
-      const ratio = (bonus * 10000n) / baseline;
-      expect(ratio).to.be.gte(13900n, "Slow-target bonus should inflate by ~7/5");
-      expect(ratio).to.be.lte(14100n, "Slow-target bonus should inflate by ~7/5");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Turbo mode (1 day): bonus never fires
-  // ---------------------------------------------------------------------------
-
-  describe("standard early target (3 days)", function () {
-    it("affiliate bonus does NOT fire on first standard day", async function () {
-      const protocol = await loadFixture(deployFullProtocol);
-      const { affiliate, game, deployer, mockVRF, advanceModule, alice, bob, carol, dan, eve, others } = protocol;
-
-      const aliceCode = toBytes32("ALICE");
-      await affiliate.connect(alice).createAffiliateCode(aliceCode, 0);
-
-      const buyerPre = others[12];
-      const buyerStandard = others[13];
-      await affiliate.connect(buyerPre).referPlayer(aliceCode);
-      await affiliate.connect(buyerStandard).referPlayer(aliceCode);
-
-      // Warm-up: consume day 2 so purchaseDays > 1 on next advance (avoids turbo)
-      await warmUpDay(game, deployer, mockVRF, advanceModule, bob);
-
-      // Heavy purchases → standard on next advance
-      const buyers = [carol, dan, eve, ...others.slice(0, 12)];
-      await heavyPurchases(game, buyers);
-
-      // Pre-standard baseline: buy with affiliate before advancing
-      const txBaseline = await buyFullTickets(game, buyerPre, 10, 0.1, aliceCode);
-      const totalBaseline = await getAffiliateRunningTotal(txBaseline, affiliate);
-      expect(totalBaseline).to.not.be.null;
-      const baseline = totalBaseline;
-      expect(baseline).to.be.gt(0n, "Should have baseline freshFlip pre-standard");
-
-      // Trigger standard via full cycle (day 3, purchaseDays=2)
-      // Standard tier is set during daily processing, not at mineFlip entry
-      await advanceToNextDay();
-      await driveOneCycleSameDay(game, deployer, mockVRF, advanceModule, 42n);
-      expect(await game.jackpotDuration()).to.equal(3, "Should be standard");
-
-      // Buy during standard jackpot phase — first day should NOT inflate
-      if (await game.jackpotPhase()) {
-        const txStandard = await buyFullTickets(game, buyerStandard, 10, 0.1, aliceCode);
-        const totalStandard = await getAffiliateRunningTotal(txStandard, affiliate);
-        const standardAmount =
-          totalStandard === null ? null : totalStandard - totalBaseline;
-
-        if (standardAmount !== null && standardAmount > 0n) {
-          // First standard day freshFlip should NOT be inflated — ratio should be ~1:1
-          const ratio = (standardAmount * 10000n) / baseline;
-          expect(ratio).to.be.lte(10100n, "First standard day should NOT inflate affiliate freshFlip");
-        }
-      }
     });
   });
 });

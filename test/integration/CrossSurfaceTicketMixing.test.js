@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Verify jackpot event entries match their queue values, and exercise the human
 // box path through VRF settlement with nonzero ticket awards and unchanged remainder.
-import { readEntriesOwed, entryOwnerRecordSlot } from "../helpers/bucketSeed.js";
+import { readEntriesOwed } from "../helpers/bucketSeed.js";
 
 import { expect } from "chai";
 import hre from "hardhat";
 import fs from "node:fs";
 import path from "node:path";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
-import {
-  deployFullProtocol,
-  restoreAddresses,
-} from "../helpers/deployFixture.js";
+import { restoreAddresses } from "../helpers/deployFixture.js";
 import {
   eth,
   ZERO_BYTES32,
@@ -26,7 +23,6 @@ import { boCustom } from "../helpers/boxOrder.js";
 // `farFutureOwed[id]`. The helper decodes the selected queue lane from the layout oracle;
 // the public accessor independently attests owed totals.
 async function readTicketsOwedSlot(gameAddress, wk, buyer) {
-  const slot = await entryOwnerRecordSlot(gameAddress, wk, buyer);
   const word = await readEntriesOwed(gameAddress, wk, buyer);
   // The value is uint80, but owed (bits [8..39]) and rem (bits [0..7]) both sit
   // in the low 40 bits; masking there isolates them below the bit-40 snap-done
@@ -34,7 +30,7 @@ async function readTicketsOwedSlot(gameAddress, wk, buyer) {
   const packed = word & ((1n << 40n) - 1n);
   const rem = Number(packed & 0xffn); // low 8 bits
   const owed = packed >> 8n; // owed-entries count
-  return { slot, packed, owed, rem };
+  return { owed, rem };
 }
 
 const JACKPOT_SOURCE_PATH = path.resolve(
@@ -49,9 +45,8 @@ const TICKET_MODULE_SOURCE_PATH = path.resolve(
   process.cwd(),
   "contracts/modules/DegenerusGameTicketModule.sol"
 );
-// The same two award surfaces now live in separate pinned modules. 95d88f68b moved the
-// queued main-daily ticket leg (`_resumeQueuedJackpotTickets`) verbatim from the jackpot
-// module into the ticket module, so the scan covers all three, ticket leg first.
+// The two emit sites live in the ticket and jackpot-draw modules. The scan covers those and
+// the jackpot module, ticket module first: [03b] expects that order.
 function jackpotAwardSource() {
   return fs.readFileSync(TICKET_MODULE_SOURCE_PATH, "utf8") + "\n" +
     fs.readFileSync(JACKPOT_SOURCE_PATH, "utf8") + "\n" +
@@ -104,36 +99,6 @@ describe("Cross-surface ticket events and remainder preservation", function () {
   });
 
   describe("`JackpotTicketWin` entries-basis emit regression", function () {
-    it("[03a] there are exactly 2 `emit JackpotTicketWin` sites and none multiply the 4th (ticketCount) arg by QTY_SCALE", function () {
-      const src = jackpotAwardSource();
-      const emitMatches = [...src.matchAll(/emit JackpotTicketWin\(/g)];
-      expect(
-        emitMatches.length,
-        "there must be exactly 2 JackpotTicketWin emit sites"
-      ).to.equal(2);
-      for (const m of emitMatches) {
-        const emitArgList = extractCallArgs(
-          src.slice(m.index),
-          "emit JackpotTicketWin("
-        );
-        expect(emitArgList, "JackpotTicketWin emit args not parsed").to.not.equal(
-          null
-        );
-        const args = splitTopLevelArgs(emitArgList);
-        expect(
-          args.length,
-          "every JackpotTicketWin emit must supply 7 args"
-        ).to.equal(7);
-        // The 4th positional arg (index 3) is `ticketCount`. It carries the
-        // entries count queued (`uint32(entriesEach)` / `wholeTicketsToEntries(whole)`)
-        // — never a `* QTY_SCALE` scaled value.
-        expect(
-          /QTY_SCALE/.test(args[3]),
-          `JackpotTicketWin 4th arg \`${args[3]}\` must not reference QTY_SCALE — emit the queued entries count`
-        ).to.equal(false);
-      }
-    });
-
     it("[03b] the 2 emit sites emit the resumed-plan and whole-ticket entries counts", function () {
       const src = jackpotAwardSource();
       const emitMatches = [...src.matchAll(/emit JackpotTicketWin\(/g)];
@@ -190,25 +155,19 @@ describe("Cross-surface ticket events and remainder preservation", function () {
 
   });
 
-  describe("cross-surface `rem`-byte regression (live-state `entriesOwedPacked` read)", function () {
+  describe("cross-surface `rem`-byte regression (live-state owed-record read)", function () {
     // -----------------------------------------------------------------------
     // PRIMARY ASSERTION: a live-state raw
-    // `provider.getStorage` read of the genuinely-shared
-    // `entriesOwedPacked[wk][buyer]` slot, driven full-stack through mineFlip, the
-    // only box-opening door (purchase -> mid-day request stage -> VRF fulfill ->
-    // human-box stage). The lootbox ticket path routes through
+    // `provider.getStorage` read of the buyer's owed record, driven full-stack
+    // through mineFlip, the only box-opening door (purchase -> mid-day request
+    // stage -> VRF fulfill -> human-box stage). The lootbox ticket path routes through
     // `_queueEntries` (entries, via `wholeTicketsToEntries(whole)`), which carries
-    // the `rem` byte of the packed slot UNTOUCHED — so `rem` must stay 0 across
+    // the record's `rem` byte UNTOUCHED — so `rem` must stay 0 across
     // every open. Only `_queueEntriesScaled` (the mint-boost path) ever writes a
     // non-zero `rem`.
     //
     async function reachOpenableLootbox(fixture) {
       const { game, deployer, mockVRF, alice } = fixture;
-      const layout = JSON.parse(fs.readFileSync("scripts/layout/golden/DegenerusGame.json", "utf8"));
-      const root = layout.find((entry) => entry.label === "rngFlagsAndNudges");
-      expect(root, "current RNG buffer storage root").to.not.be.undefined;
-      const flags = BigInt(await hre.ethers.provider.getStorage(await game.getAddress(), root.slot)) >> (BigInt(root.offset) * 8n);
-      const index = (flags >> 12n) & 1n;
       await game.connect(alice).purchaseOrderFor(0, 0n, boCustom(eth(1)), ZERO_BYTES32, 0, false, { value: eth(1) });
       // 1 ETH of pending box value meets the mid-day threshold: an ordinary mineFlip requests.
       const request = await requestMiddayRng(game, deployer, mockVRF);
@@ -235,18 +194,17 @@ describe("Cross-surface ticket events and remainder preservation", function () {
           await mockVRF.fulfillRandomWords(request, word);
           await game.connect(deployer).mineRun(0, { gasLimit: 1_000_000 });
           expect(await game.rngConsumerStage_g379(), "selected trial remains unopened").to.equal(3n);
-          return index;
+          return;
         }
       }
       throw new Error("fixture did not find a nonzero ordinary-box ticket award");
     }
 
-    // Resolve the live `entriesOwedPacked` slot for `player` at `lvl` by
-    // probing the three candidate write-keys (`lvl`, `lvl | TICKET_SLOT_BIT`
-    // — the double-buffer toggle — and the far-future key `lvl | 1<<22`) and
-    // selecting the key whose slot read's `owed` matches the public
-    // `entriesOwedView(lvl, player)` accessor. This makes the slot math
-    // self-validating without needing the internal `ticketWriteSlot` bool.
+    // Read `player`'s owed record at `lvl` by probing the four candidate queue keys
+    // (`lvl`, with TICKET_SLOT_BIT for the double buffer, with the far-future bit, and
+    // with both) and selecting the first whose `owed` equals the public
+    // `entriesOwedView(lvl, player)` total. This checks the slot derivation against the
+    // view without needing the internal write-slot flag; it throws when none matches.
     async function resolveLiveTicketsOwed(game, gameAddress, lvl, player) {
       const TICKET_SLOT_BIT = 1n << 23n;
       const FAR_FUTURE_BIT = 1n << 22n;
@@ -262,53 +220,17 @@ describe("Cross-surface ticket events and remainder preservation", function () {
       for (const wk of candidateKeys) {
         const read = await readTicketsOwedSlot(gameAddress, wk, player.address);
         if (read.owed === viewWhole) {
-          return { ...read, wk, viewWhole, matched: true };
+          return read;
         }
       }
-      // No candidate matched — return the primary write-key read plus the
-      // view value so the caller can assert / diagnose.
-      const fallback = await readTicketsOwedSlot(
-        gameAddress,
-        BigInt(lvl),
-        player.address
-      );
-      return { ...fallback, wk: BigInt(lvl), viewWhole, matched: false };
+      throw new Error(`no queue key at level ${lvl} matches entriesOwedView (${viewWhole})`);
     }
 
-    it("live-state: a freshly-deployed player's `entriesOwedPacked` slot reads `rem == 0` (baseline snapshot via raw provider.getStorage)", async function () {
-      const fixture = await loadFixture(deployFullProtocol);
-      const { game, alice } = fixture;
-      const gameAddress = await game.getAddress();
-      const currentLevel = BigInt(await game.currentLvl()) + 1n;
-
-      // Before any ticket activity, the shared slot is empty: rem == 0 AND
-      // owed == 0. This also pins the slot-derivation math against a known
-      // all-zero ground truth.
-      const snap = await resolveLiveTicketsOwed(
-        game,
-        gameAddress,
-        currentLevel,
-        alice
-      );
-      expect(
-        snap.rem,
-        `freshly-deployed player's entriesOwedPacked rem byte must be 0 (raw slot read ${snap.slot})`
-      ).to.equal(0);
-      expect(
-        snap.owed,
-        "freshly-deployed player's entriesOwedPacked owed count must be 0"
-      ).to.equal(0n);
-      expect(
-        snap.viewWhole,
-        "entriesOwedView must agree the player has 0 whole tickets at baseline"
-      ).to.equal(0n);
-    });
-
-    it("live-state: opening the box full-stack through mineFlip leaves the shared `entriesOwedPacked` `rem` byte at 0 (whole-ticket path never writes rem)", async function () {
+    it("live-state: opening the box full-stack through mineFlip leaves the owed record's `rem` byte at 0 (whole-ticket path never writes rem)", async function () {
       const fixture = await loadFixture(readyDailyFixture);
       const { game, alice } = fixture;
       const gameAddress = await game.getAddress();
-      const index = await reachOpenableLootbox(fixture);
+      await reachOpenableLootbox(fixture);
 
       // Snapshot the owed record BEFORE the open across the plausible target
       // levels (the lootbox roll picks a target level >= currentLevel).
@@ -326,7 +248,7 @@ describe("Cross-surface ticket events and remainder preservation", function () {
         );
         expect(
           before.rem,
-          `pre-open: entriesOwedPacked rem byte for level ${lvl} must be 0`
+          `pre-open: owed-record rem byte for level ${lvl} must be 0`
         ).to.equal(0);
       }
 
@@ -349,7 +271,7 @@ describe("Cross-surface ticket events and remainder preservation", function () {
         );
         expect(
           after.rem,
-          `post-open: entriesOwedPacked rem byte for level ${lvl} must STILL be 0 ` +
+          `post-open: owed-record rem byte for level ${lvl} must STILL be 0 ` +
             `— the human lootbox open routes through _queueEntries (whole), which ` +
             `never writes the rem byte`
         ).to.equal(0);
@@ -362,11 +284,11 @@ describe("Cross-surface ticket events and remainder preservation", function () {
 
 
 
-    it("live-state: opening the box full-stack through mineFlip delivers owed-entries == the entries basis (~4x the pre-fix whole count) at the roll level", async function () {
+    it("live-state: opening the box full-stack through mineFlip delivers owed-entries == the entries basis (4 per whole ticket) at the roll level", async function () {
       const fixture = await loadFixture(readyDailyFixture);
       const { game, alice } = fixture;
       const gameAddress = await game.getAddress();
-      const index = await reachOpenableLootbox(fixture);
+      await reachOpenableLootbox(fixture);
 
       // Fresh fixture: alice has 0 owed-entries everywhere.
       // Pin before == 0 across the plausible target-level band so the post-open owed
@@ -418,10 +340,6 @@ describe("Cross-surface ticket events and remainder preservation", function () {
         rollLevel,
         alice
       );
-      expect(
-        after.matched,
-        "the derived owed slot must resolve against entriesOwedView at the roll level"
-      ).to.equal(true);
       const delta = after.owed;
 
       // The lootbox leg queues `wholeTicketsToEntries(whole)` where
@@ -433,14 +351,9 @@ describe("Cross-surface ticket events and remainder preservation", function () {
       const expectedEntries = roundedUp ? hi : lo;
 
       expect(
-        delta === lo || delta === hi,
-        `lootbox owed-entries delta ${delta} must equal the entries basis ` +
-          `(lo=${lo} or round-up hi=${hi}) for scaledTickets=${scaledTickets}`
-      ).to.equal(true);
-      expect(
         delta,
         `lootbox owed-entries delta must equal wholeTicketsToEntries(whole) = ` +
-          `${expectedEntries} (roundedUp=${roundedUp})`
+          `${expectedEntries} (roundedUp=${roundedUp}, scaledTickets=${scaledTickets})`
       ).to.equal(expectedEntries);
 
 

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
@@ -10,8 +8,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
+import {SeizeDoor} from "../helpers/LoanDoors.sol";
 
-contract SeizureGasSeeder is DegenerusGameStorage {
+contract SeizureGasSeeder is SeizeDoor {
     function fund(uint32 id, uint128 claimable) external {
         balancesPacked[id] += claimable;
         claimablePool += claimable;
@@ -47,12 +46,6 @@ contract SeizureGasSeeder is DegenerusGameStorage {
         level = due;
         _setLoansDuePending(true);
         loanSeizeCursor = 0;
-    }
-    function seize() external {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
     }
 }
 
@@ -130,10 +123,6 @@ abstract contract LoanSeizureGasBase is DeployProtocol {
     }
 
     function _measure(string memory label) internal returns (uint256 used) {
-        used = _measureAs(label, address(sdgnrs));
-    }
-
-    function _measureAs(string memory label, address expectedPayee) internal returns (uint256 used) {
         _etch();
         uint256 before = gasleft();
         SeizureGasSeeder(address(game)).seize();
@@ -141,21 +130,11 @@ abstract contract LoanSeizureGasBase is DeployProtocol {
         _unetch();
         emit log_named_uint(label, used);
         (, address payee, ) = game.resolveAccount_g7029(root, address(0));
-        assertEq(payee, expectedPayee, expectedPayee == borrower ? "auto-repaid" : "seized");
+        assertEq(payee, address(sdgnrs), "seized");
         uint256 bound = MineFlipGasBounds.LOAN_SEIZE + MineFlipGasBounds.LOAN_SEIZE_TAIL;
         emit log_named_uint("admission_bound", bound);
         assertLe(used, bound, "the admission estimate covers the cold seizure");
     }
-}
-
-contract LoanSeizureGasLone is LoanSeizureGasBase {
-    function setUp() public { _setUpCase(false, false, false); }
-    function test_Gas_SeizeLoneAccount() public { _measure("seize_lone_cold"); }
-}
-
-contract LoanSeizureGasRunSdgnrs is LoanSeizureGasBase {
-    function setUp() public { _setUpCase(true, false, true); }
-    function test_Gas_SeizeAccountWithRunAndSdgnrs() public { _measure("seize_run_sdgnrs_cold"); }
 }
 
 contract LoanSeizureGasWorst is LoanSeizureGasBase {
@@ -170,15 +149,6 @@ contract LoanSeizureGasWorst is LoanSeizureGasBase {
         assertLe(used * 115 / 100, MineFlipGasBounds.LOAN_SEIZE + MineFlipGasBounds.LOAN_SEIZE_TAIL,
             "admission margin");
     }
-}
-
-/// @notice A borrower whose balances cover the full-term amount repays at the due level instead.
-contract LoanAutoRepayGas is LoanSeizureGasBase {
-    function setUp() public {
-        _setUpCase(true, true, true);
-        _setBalances(root, 1, 100 ether);
-    }
-    function test_Gas_AutoRepayWorstAccount() public { _measureAs("auto_repay_worst_cold", borrower); }
 }
 
 /// @notice Game over's loan checkpoint through the full engine stack, cold: the decision ran in

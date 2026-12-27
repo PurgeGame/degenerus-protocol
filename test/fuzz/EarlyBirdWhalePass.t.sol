@@ -7,6 +7,7 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {JackpotReference} from "../helpers/JackpotReference.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
@@ -55,7 +56,7 @@ contract EarlyBirdWhaleHarness is DegenerusGameJackpotModule, BucketSeed {
     }
 }
 
-contract EarlyBirdWhalePassTest is Test {
+contract EarlyBirdWhalePassTest is Test, JackpotReference {
     bytes32 private constant PASS = keccak256("JackpotWhalePassWin(uint32,uint256,uint8)");
     bytes32 private constant TICKET = keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
     EarlyBirdWhaleHarness private h;
@@ -154,16 +155,6 @@ contract EarlyBirdWhalePassTest is Test {
         }
     }
 
-    /// @dev Independent doubling reference: 1, doubled at 40, 160, 640, ... ETH, at most `max`.
-    function _mult(uint256 value, uint256 max) private pure returns (uint256 m) {
-        m = 1;
-        uint256 step = 40 ether;
-        while (m < max && value >= step) {
-            m *= 2;
-            step *= 4;
-        }
-    }
-
     struct Plan {
         uint256 slots;
         uint256 entries;
@@ -179,7 +170,7 @@ contract EarlyBirdWhalePassTest is Test {
         uint256 tickets = entries / 4;
         if (tickets == 0) return m;
         uint256 value = entries * (p / 4);
-        uint256 n = 96 * _mult(value, 4);
+        uint256 n = _ticketCap(value);
         if (tickets < n) n = tickets;
         if (n >= 8) n = (n / 8) * 8;
         uint256 each = tickets / n;

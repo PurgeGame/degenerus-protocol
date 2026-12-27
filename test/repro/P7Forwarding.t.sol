@@ -30,7 +30,7 @@ contract P7ForwardingHarness {
     uint256 public prefix;
     P7Dependency public target = new P7Dependency();
     receive() external payable {}
-    function run(uint32 factor, uint256 mode, bool valueCall) external returns (bool ok, uint256 left) {
+    function run(uint32 factor, uint256 mode, bool valueCall) external returns (bool ok) {
         // A nonzero ancestor reserve must survive the child even after progress.
         MineFlipGas.Meter memory meter = MineFlipGas.start(MineFlipGas.budget(gasleft() - 250_000 * factor, factor * 10_000, false));
         require(MineFlipGas.canRun(meter, 500_000, 100_000));
@@ -44,15 +44,13 @@ contract P7ForwardingHarness {
         while (start - gasleft() < 60_000 * factor) {}
         prefix = 2;
         MineFlipGas.finish(meter);
-        left = gasleft();
-        require(left >= meter.floor);
+        require(gasleft() >= meter.floor);
     }
-    function invoke(uint32 factor, uint256 mode, bool valueCall) external returns (bool, uint256) {
+    function invoke(uint32 factor, uint256 mode, bool valueCall) external returns (bool) {
         (bool ok, bytes memory data) = address(this).call{gas: 4_000_000 * factor}(
             abi.encodeCall(this.run, (factor, mode, valueCall)));
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        (bool succeeded,) = abi.decode(data, (bool, uint256));
-        return (succeeded, 0);
+        return abi.decode(data, (bool));
     }
 }
 contract P7ForwardingTest is Test {
@@ -62,7 +60,7 @@ contract P7ForwardingTest is Test {
         for (uint32 factor = 1; factor <= 5; ++factor) {
             for (uint256 mode; mode <= 4; ++mode) {
                 uint256 snap = vm.snapshotState();
-                (bool ok,) = harness.invoke(factor, mode, false);
+                bool ok = harness.invoke(factor, mode, false);
                 assertEq(ok, mode == 4); assertEq(harness.prefix(), 2);
                 assertTrue(vm.revertToState(snap)); vm.deleteStateSnapshot(snap);
             }
@@ -71,9 +69,9 @@ contract P7ForwardingTest is Test {
     function testValueCallStipendDoesNotSpendFloor() public {
         for (uint32 factor = 1; factor <= 5; ++factor) {
             uint256 beforeBalance = address(harness.target()).balance;
-            (bool ok,) = harness.invoke(factor, 0, true);
+            bool ok = harness.invoke(factor, 0, true);
             assertFalse(ok); assertEq(address(harness.target()).balance, beforeBalance);
-            (ok,) = harness.invoke(factor, 4, true);
+            ok = harness.invoke(factor, 4, true);
             assertTrue(ok);
         }
     }

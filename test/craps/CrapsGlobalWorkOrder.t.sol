@@ -3,12 +3,10 @@ pragma solidity 0.8.38;
 
 import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {Vm} from "forge-std/Vm.sol";
 
 contract CrapsGlobalWorkOrderTest is CrapsPins {
     CrapsViews private table;

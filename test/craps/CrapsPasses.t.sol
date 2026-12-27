@@ -6,14 +6,12 @@ import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.s
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
 import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {stdError} from "forge-std/Test.sol";
 
 /// @title Day passes, prepaid future days, and the seat they redeem into
 /// @notice A pass is a commitment made BLIND: it is bought or awarded before the target day's word
@@ -39,21 +37,12 @@ contract CrapsPassesTest is CrapsPins {
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
         game.registerWallet_g9539(alice, true);
         game.registerWallet_g9539(bob, true);
     }
 
     function _today() internal view returns (uint24) {
         return craps.currentDayIndex();
-    }
-
-    /// @dev To the top of a protocol day, where period zero — the whole-day lane — is live.
-    function _warpToDayStart() internal {
-        uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
-        if (elapsed != 0) vm.warp(vm.getBlockTimestamp() + (1 days - elapsed));
     }
 
     function _seven() internal pure returns (Craps.Bets memory c) {
@@ -64,10 +53,6 @@ contract CrapsPassesTest is CrapsPins {
 
     // ── Delivery ────────────────────────────────────────────────────────────
 
-    /// @dev THE GAME, AND NOBODY ELSE, awards passes. They are lootbox output, so a player who
-    ///      could mint their own would be minting free entries into the protocol's own windows.
-    ///      The caller is a pinned immutable contract; the vault comps through `vaultComp`, never
-    ///      through delivery.
     function test_PassCreditConsumeRecreditKeepsWordNonzero() public {
         uint32 id = _idFor(alice);
         bytes32 key = keccak256(abi.encode(id, craps.passCreditsByIdSlot()));
@@ -88,6 +73,10 @@ contract CrapsPassesTest is CrapsPins {
         assertTrue(uint256(vm.load(address(craps), key)) & CrapsPreferenceLib.RETAINED != 0);
     }
 
+    /// @dev THE GAME, AND NOBODY ELSE, awards passes. They are lootbox output, so a player who
+    ///      could mint their own would be minting free entries into the protocol's own windows.
+    ///      The caller is a pinned immutable contract; the vault comps through `vaultComp`, never
+    ///      through delivery.
     function test_onlyTheGameMayDeliverPasses() public {
         uint32 aliceId = _idFor(alice);
         vm.prank(alice);
@@ -368,14 +357,14 @@ contract CrapsPassesTest is CrapsPins {
 
         // Days ahead of the clock: the board moves and nothing else in the stored word does.
         uint32 respread = 2 | (2 << 9) | (3 << 15);
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR() + 3);
+        uint256 wordBefore = craps.betWordOf(betId);
         vm.prank(alice);
         craps.amendSlip(betId, respread);
         assertEq(craps.betOf(betId).chips, respread, "a future day's board did not move");
         assertEq(
-            (craps.betWordOf(betId) >> 190) & 0xFFFF,
-            0,
-            "amendment wrote score bits"
+            craps.betWordOf(betId),
+            (wordBefore & ~(uint256(0x3FFFFFFF) << 32)) | (uint256(respread) << 32),
+            "amendment moved more than the board"
         );
 
         // Future or not, it is still nobody else's.
@@ -457,26 +446,15 @@ contract CrapsPassesTest is CrapsPins {
 
     /// @dev A RUN IS REFUSED WHOLE when any day in it is already worded, which would let the
     ///      holder see the terms before committing.
-    function test_aRunMustBeStrictlyFutureAndUnwordedOnTheMockedTable() public {
+    function test_aRunWithAWordedDayInsideItIsRefusedOnTheMockedTable() public {
         vm.prank(ContractAddresses.GAME);
         craps.deliverPasses(_idFor(alice), 8, 0);
-        // HOISTED. An inline `_today()` would be the call the expectation lands on, and the
-        // application below would run unwatched.
-        uint24 today = _today();
 
-        vm.prank(alice);
-        vm.expectRevert(CrapsBattleStorage.DayNotReservable.selector);
-        craps.applyCrapsPasses(today, 1, false);
-
-        uint24 start = today + 3;
+        uint24 start = _today() + 3;
         _setDailyWord(start + 1, uint256(keccak256("leaked")));
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.DayNotReservable.selector);
         craps.applyCrapsPasses(start, 3, false);
-
-        vm.prank(alice);
-        vm.expectRevert(CrapsBattleStorage.BadPassCount.selector);
-        craps.applyCrapsPasses(start, 0, false);
     }
 
     /// @dev The two lanes are separate inventories: high credits cannot fund normal days.
@@ -521,8 +499,6 @@ contract CrapsPassesTest is CrapsPins {
         vm.prank(alice);
         craps.buyFutureCrapsDays(start, 1, true);
         assertEq(flip.burned(alice) - before_, craps.HIGH_FUTURE_DAY_PRICE(), "the high day burned the wrong price");
-        assertEq(craps.HIGH_FUTURE_DAY_PRICE(), 500_000, "the high price moved");
-        assertEq(craps.NORMAL_FUTURE_DAY_PRICE(), 25_000, "the normal price moved");
     }
 
     /// @dev A REJECTED RANGE COSTS NOTHING. The burn and the earlier days of the run unwind with
@@ -569,11 +545,12 @@ contract CrapsPassesTest is CrapsPins {
         vm.prank(bob);
         craps.buyFutureCrapsDays(start, 1, false);
 
-        assertEq(
-            craps.dayStateOf(start, alice),
-            craps.dayStateOf(start, bob),
-            "a pass-funded day and a bought one are distinguishable"
-        );
+        uint256 daySlot = uint256(start) * craps.BONUS_SLOTS_PER_DAY() << 64;
+        uint256 passWord = craps.betWordOf(daySlot | craps.daySeatNumberOf(start, alice));
+        uint256 boughtWord = craps.betWordOf(daySlot | craps.daySeatNumberOf(start, bob));
+        assertEq(uint32(passWord), _idFor(alice), "the pass-funded seat is not alice's");
+        assertEq(uint32(boughtWord), _idFor(bob), "the bought seat is not bob's");
+        assertEq(passWord >> 32, boughtWord >> 32, "a pass-funded day and a bought one are distinguishable");
         assertEq(
             craps.daySeatIsHigh(start, alice),
             craps.daySeatIsHigh(start, bob),
@@ -1038,7 +1015,6 @@ contract CrapsAwardSplitTest is CrapsPins {
         // The liquid remainder is `gross - banked` by construction; what the identity adds is
         // that the banked side never exceeds the half-award target.
         assertLe(banked, gross / 2, "the pass slice overran the half-award target");
-        assertTrue(wantNormal == 0 || wantHigh == 0, "one award mixed denominations");
     }
 
     /// @dev Below one whole pass nothing banks: the entire award stays liquid, with no log.

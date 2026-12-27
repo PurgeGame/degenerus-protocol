@@ -7,6 +7,7 @@ import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
+import { impersonate } from "../helpers/charityFixture.js";
 
 /** The production icon set. The fixture deploys Icons32Data empty, so the slots
  *  under test are loaded from the same JSON the deploy script uses — the pip
@@ -106,18 +107,6 @@ describe("Gold Dice 6 badge inversion", function () {
   after(function () {
     restoreAddresses();
   });
-
-  async function impersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_impersonateAccount",
-      params: [address],
-    });
-    await hre.network.provider.send("hardhat_setBalance", [
-      address,
-      "0x56BC75E2D63100000",
-    ]);
-    return hre.ethers.getSigner(address);
-  }
 
   // ==========================================================================
   // DegenerusDeityPass

@@ -7,36 +7,20 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title FoilAfkingFunding — the foil premium is funded by the same mix as every other purchase
-/// @notice The foil leg used to stop the spend waterfall after claimable and revert, so a player
-///         holding only prepaid afking could not buy a pack that the same bucket would have bought
-///         tickets, lootboxes, whale passes and degenerette bets with. It now runs the canonical
-///         `_settleShortfall` waterfall — fresh ETH, then claimable to the 1-wei sentinel (skipped
-///         on DirectEth), then prepaid afking — identical to the ticket leg's `_processMintPayment`.
-///         This file pins each tier, the reclassification that rides with it (afking is own
-///         principal, so it pays the FRESH affiliate rate and stays OUT of the recycle-bonus
-///         basis), the Degenesis credit the leg now accrues, and the solvency identity across
-///         an afking-funded buy.
+/// @notice The foil leg runs the canonical `_settleShortfall` waterfall — fresh ETH, then
+///         claimable to the 1-wei sentinel (skipped on DirectEth), then prepaid afking — the same
+///         order as the ticket leg's `_processMintPayment`. This file pins each tier, the basis
+///         classification that goes with it (afking is own principal, so it pays the FRESH
+///         affiliate rate and stays OUT of the recycle-bonus basis), the Degenesis credit the leg
+///         accrues, and the solvency identity across an afking-funded buy.
 /// @dev Every buy here happens in the opening purchase phase, so `_activeTicketLevel()` is
 ///      `level + 1` and the pack costs exactly `FOIL_PACK_TICKETS * priceForLevel(level + 1)`
 ///      (snapShift is 0 — the exponent case is pinned by FoilSnapPayout).
 contract FoilAfkingFunding is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     /// @dev FOIL_PACK_TICKETS — the pack is priced at ten ticket prices.
     uint256 private constant FOIL_PACK_TICKETS = 10;
 
-    /// @dev `balancesPacked` is a mapping at slot 7 (low 128 = claimable winnings, high 128 =
+    /// @dev `balancesPacked` is a mapping at slot 6 (low 128 = claimable winnings, high 128 =
     ///      prepaid afking) and `claimablePool` is the HIGH half of slot 1. Read from
     ///      scripts/layout/golden/DegenerusGame.json; the storage layout oracle fails the build
     ///      if either moves. The afking half is seeded through the production
@@ -243,9 +227,8 @@ contract FoilAfkingFunding is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
 
     /// @dev The spine invariant: `claimablePool` is the sum of every player's claimable winnings
-    ///      and prepaid afking. The foil leg no longer debits the pool itself — `_settleShortfall`
-    ///      pairs the two tiers' draws into one decrement — so a drift here would mean the pool
-    ///      and the per-player balances came apart on the new path.
+    ///      and prepaid afking. `_settleShortfall` pairs the two tiers' draws into one decrement,
+    ///      so a drift here means the pool and the per-player balances came apart.
     function test_solvencyIdentityHoldsAcrossAfkingFoil() public {
         address p = _newPlayer("foilSolvency");
         uint256 cost = _foilCost();

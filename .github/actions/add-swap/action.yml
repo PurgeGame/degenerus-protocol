@@ -1,0 +1,15 @@
+name: Add swap space
+description: Replace the runner's swap file with a 14 GB one, so via-IR builds are not OOM-killed (exit 143).
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # The hosted runner ships an active /swapfile (~4G).
+        sudo swapoff -a || true
+        sudo rm -f /swapfile
+        sudo fallocate -l 14G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=14336
+        sudo chmod 600 /swapfile
+        sudo mkswap /swapfile
+        sudo swapon /swapfile
+        free -h

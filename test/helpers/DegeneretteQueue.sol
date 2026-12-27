@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "./GameSlots.sol";
 
 /// @title DegeneretteQueue -- test-side readers for queued Degenerette bets.
@@ -14,10 +15,23 @@ import {GameSlots} from "./GameSlots.sol";
 ///         whole). DegeneretteResolved carries five bytes per spin: player traits (big-endian)
 ///         then score | house wilds << 4.
 library DegeneretteQueue {
-    uint256 internal constant QUEUE_SLOT = GameSlots.DEGENERETTE_QUEUE;
-    bytes32 internal constant PLACED_SIG = keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)");
     bytes32 internal constant RESOLVED_SIG =
         keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
+
+    /// @dev Makes every account a bet resolution touches cold.
+    function coolResolveAccounts(Vm vm) internal {
+        vm.cool(ContractAddresses.GAME);
+        vm.cool(ContractAddresses.COIN);
+        vm.cool(ContractAddresses.COINFLIP);
+        vm.cool(ContractAddresses.SDGNRS);
+        vm.cool(ContractAddresses.WWXRP);
+        vm.cool(ContractAddresses.GAME_MINER_MODULE);
+        vm.cool(ContractAddresses.GAME_AFKING_MODULE);
+        vm.cool(ContractAddresses.GAME_TICKET_MODULE);
+        vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE);
+        vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE);
+        vm.cool(ContractAddresses.GAME_BOON_MODULE);
+    }
 
     /// @dev The newest bet id at `index` (the buffer's bet count).
     function lastBetId(Vm vm, address game, uint48 index) internal view returns (uint64) {
@@ -31,17 +45,30 @@ library DegeneretteQueue {
         );
     }
 
-    /// @dev Bet word with id `betId` at `index`.
-    function betAt(Vm vm, address game, uint48 index, uint64 betId) internal view returns (uint256) {
-        bytes32 data = keccak256(abi.encode(uint256(bytes32(QUEUE_SLOT + uint256(index & 1)))));
-        if (betId == 0) return 0;
-        uint256 p = uint256(betId) - 1;
-        uint128 lane = uint128(uint256(vm.load(game, bytes32(uint256(data) + (p >> 1)))) >> ((p & 1) * 128));
-        return lane;
-    }
-
-    function owner(uint256 bet) internal pure returns (address) {
-        return address(uint160(uint32(bet)));
+    /// @dev The smallest mineRun allowance, sent by `caller`, that resolves a bet, by bisection over
+    ///      snapshots of the same state: the engine admits a bet only while the remaining allowance
+    ///      covers its declared bound.
+    function oneBetAllowance(Vm vm, address game, address caller) internal returns (uint256) {
+        uint256 lo = 300_000;
+        uint256 hi = 30_000_000;
+        while (hi - lo > 1_000) {
+            uint256 mid = (lo + hi) / 2;
+            uint256 snap = vm.snapshotState();
+            vm.recordLogs();
+            vm.prank(caller);
+            (bool ok,) = game.call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            bool resolved;
+            if (ok) {
+                Vm.Log[] memory logs = vm.getRecordedLogs();
+                for (uint256 i; i < logs.length; ++i) {
+                    if (logs[i].topics.length != 0 && logs[i].topics[0] == RESOLVED_SIG) resolved = true;
+                }
+            }
+            vm.revertToStateAndDelete(snap);
+            if (resolved) hi = mid;
+            else lo = mid;
+        }
+        return hi;
     }
 
     function spinCount(uint256 bet) internal pure returns (uint8) {

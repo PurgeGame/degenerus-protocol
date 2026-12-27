@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LazyPassFixture} from "./helpers/LazyPassFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGameWhaleModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -36,9 +35,8 @@ contract SaturationWhaleForwarder is DegenerusGameStorage {
 /// @notice A saturated mint-level count must not revert pass activation: the claim, the lazy pass
 ///         and the automatic sDGNRS whale purchase (a mining-stage call) all saturate the add at
 ///         the uint24 maximum.
-contract LevelCountSaturation is DeployProtocol {
+contract LevelCountSaturation is LazyPassFixture {
     uint24 private constant MAX = type(uint24).max;
-    uint256 private constant LEVEL_OFFBYTES = 12; // `level` uint24 @ slot 0, byte 12
 
     bytes private _facadeCode;
     address private alice = address(0xA11CE);
@@ -100,14 +98,6 @@ contract LevelCountSaturation is DeployProtocol {
         vm.etch(address(game), _facadeCode);
         assertEq(paid, 5, "five paid passes delivered");
         assertEq(_count(ContractAddresses.SDGNRS), MAX, "count stays saturated");
-    }
-
-    function _setLevel(uint24 lvl) private {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        if (lvl > uint24(s0 >> (LEVEL_OFFBYTES * 8))) TQ.retireCompleted(address(game), lvl + 1);
-        s0 &= ~(uint256(0xFFFFFF) << (LEVEL_OFFBYTES * 8));
-        s0 |= uint256(lvl) << (LEVEL_OFFBYTES * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
     }
 
     /// @dev Claimable (low 128 bits) set to `amount`, with claimablePool moved in tandem.

@@ -39,10 +39,6 @@ contract RngSweepTwinTerminal is RngSweepTwin {
         return game.gameOver() && game.nextMinerAction() == ACTION_IDLE;
     }
 
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
-    }
-
     function _kinds() internal pure override returns (string[][] memory k) {
         k = new string[][](2);
         k[0] = _kind("TraitsGenerated(uint32,uint256,uint32)");
@@ -56,8 +52,7 @@ contract RngSweepTwinTerminal is RngSweepTwin {
     ///      battle's periods are spent. Once the crank has applied the terminal word a boon cannot
     ///      be given (RngNotReady). Once the game is over the Admin and Game receive doors close,
     ///      DGNRS and sDGNRS burns open, and the redemption claim finds nothing to claim.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         bytes4 over = _err("GameOver()");
         bytes4 closed = _err("E()");
@@ -113,7 +108,7 @@ contract RngSweepTwinTerminal is RngSweepTwin {
             0x5c4b_3a29_1807_f6e5_d4c3_b2a1_9087_7654_3210_fedc_ba98_7654_3210_0fed
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

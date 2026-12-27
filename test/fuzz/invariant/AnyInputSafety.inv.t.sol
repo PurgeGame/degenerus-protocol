@@ -8,28 +8,13 @@ import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 import {ClaimablePoolIdentity} from "../helpers/ClaimablePoolIdentity.sol";
-import {TicketQueueStorage} from "../helpers/TicketQueueStorage.sol";
 import {AnyInputHandler, IAnyBalance} from "../handlers/AnyInputHandler.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
-import {DegenerusGameStorage} from "../../../contracts/storage/DegenerusGameStorage.sol";
+import {AnyInputSeizer} from "../../helpers/AnyInputSeizer.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
-
-/// @dev Runs the production seizure worker for loans due at `due` while leaving `level` in place.
-contract AnyInputSeizer is DegenerusGameStorage {
-    function seizeDueInPlace(uint24 due) external {
-        uint24 saved = level;
-        level = due;
-        _setLoansDuePending(true);
-        loanSeizeCursor = 0;
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        level = saved;
-    }
-}
+import {EnvCounters} from "../helpers/RunFloors.sol";
 
 /// @dev Oracle self-test stand-in: mineRun latches gameOver (slot 0 byte 21) and does nothing else;
 ///      every other call runs the production runtime parked at `production`.
@@ -91,7 +76,7 @@ contract AnyInputPrematureLatcher {
 ///             removed with no payment. No handler action sends the Game value outside its ledgers,
 ///             so the comparison is an equality. This fixture holds no surplus; AnyInputSurplus
 ///             seeds one so the sinks run.
-contract AnyInputSafety is DeployProtocol {
+contract AnyInputSafety is DeployProtocol, EnvCounters {
     AnyInputHandler public handler;
     address[] internal actors;
     address internal constant BYSTANDER = address(uint160(0xB157A7D3E));
@@ -112,7 +97,7 @@ contract AnyInputSafety is DeployProtocol {
 
     function setUp() public virtual {
         _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
+        _openGame();
         mockVRF.fundSubscription(1, 1_000_000 ether);
         dgvf = vm.computeCreateAddress(address(vault), 1);
         dgve = vm.computeCreateAddress(address(vault), 2);
@@ -210,7 +195,6 @@ contract AnyInputSafety is DeployProtocol {
         uint32 vaultId = game.walletIdOf_g3120(address(vault));
         vm.prank(actors[5]);
         game.depositAfkingFunding{value: 20 ether}(vaultId);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 0)), 0);
         _bystanderClaimable();
         _seedSdgnrsBacking();
@@ -239,6 +223,11 @@ contract AnyInputSafety is DeployProtocol {
         // The handler ignores msg.sender (actors are chosen by index), so fixed senders lose nothing.
         // Fuzzer-picked senders drawn from state could otherwise be actor or protocol addresses.
         for (uint160 i = 1; i <= 4; ++i) targetSender(address(0xCAFE00 + i));
+    }
+
+    /// @dev Takes a fresh deployment to the game the fixture is built on; a variant suite overrides it.
+    function _openGame() internal virtual {
+        vm.warp(block.timestamp + 1 days);
     }
 
     // =====================================================================================
@@ -346,7 +335,6 @@ contract AnyInputSafety is DeployProtocol {
             }
             revert(string.concat("(c) CONSERVATION: ETH+stETH over custody+participants changed; deltas since setUp:", d));
         }
-        assertEq(total, startTotal, "(c) CONSERVATION: ETH+stETH over custody+participants changed");
     }
 
     struct LiveResult {
@@ -585,14 +573,9 @@ contract AnyInputSafety is DeployProtocol {
                 " calls=", vm.toString(vm.envOr(string.concat(_counterKey("ANY_C_"), k), uint256(0))),
                 " ok=", vm.toString(vm.envOr(string.concat(_counterKey("ANY_OK_"), k), uint256(0))),
                 _guidedCols(k),
-                " reverts:", _revList(k)
+                " reverts:", _revList("ANY", k)
             ));
         }
-    }
-
-    /// @dev Process-environment key for a campaign counter; a variant sharing the process overrides it.
-    function _counterKey(string memory k) internal pure virtual returns (string memory) {
-        return k;
     }
 
     /// @dev Guided claim doors also report how often a valid claim existed and how often it was refused.
@@ -603,17 +586,6 @@ contract AnyInputSafety is DeployProtocol {
         return string.concat(" cand=", vm.toString(c), " refused=", vm.toString(f));
     }
 
-    function _revList(string memory k) internal view returns (string memory out) {
-        string memory list = vm.envOr(string.concat(_counterKey("ANY_RVL_"), k), string(""));
-        if (bytes(list).length == 0) return "";
-        string[] memory parts = vm.split(list, " ");
-        for (uint256 i; i < parts.length; ++i) {
-            if (bytes(parts[i]).length == 0) continue;
-            out = string.concat(out, " ", parts[i], "x",
-                vm.toString(vm.envOr(string.concat(_counterKey("ANY_RV_"), k, "_", parts[i]), uint256(0))));
-        }
-    }
-
     // =====================================================================================
     // Fixture helpers
     // =====================================================================================
@@ -621,18 +593,6 @@ contract AnyInputSafety is DeployProtocol {
     function _erc20Transfer(address token, address to, uint256 amount) internal {
         (bool ok,) = token.call(abi.encodeWithSignature("transfer(address,uint256)", to, amount));
         require(ok, "fixture: share transfer");
-    }
-
-    function test_dbgLive() public {
-        handler.prog_buy(3225, 0, type(uint256).max);
-        handler.prog_mineFlip(1139325335);
-        handler.prog_fulfillVrf(0);
-        vm.warp(block.timestamp + 1 days);
-        for (uint256 k; k < 4; ++k) {
-            _fulfillLast(k);
-            handler.oracleProbeMine();
-        }
-        _checkEndings();
     }
 
     function _driveDay(uint256 salt) internal {
@@ -878,8 +838,15 @@ contract AnyInputSafety is DeployProtocol {
     /// @notice A single wei missing from a participant turns the invariant red on conservation.
     function test_conservationDetectsMissingWei() public {
         _checkConservation();
-        vm.deal(address(game), address(game).balance - 1);
+        address short = actors[N_ACTORS - 1];
+        vm.deal(short, short.balance - 1);
         assertEq(_trackedTotal() + 1, startTotal, "oracle must see the wei");
+        vm.expectRevert(bytes(string.concat(
+            "(c) CONSERVATION: ETH+stETH over custody+participants changed; deltas since setUp: -",
+            vm.toString(short),
+            ":1"
+        )));
+        this.invariant_anyInputSafety();
     }
 
     /// @notice The surplus ledger sees one wei on either side: an obligation booked with no asset
@@ -1030,8 +997,8 @@ contract AnyInputSafety is DeployProtocol {
         handler.prog_driveDay(0, 5);
         uint256 ready;
         for (uint256 a; a < 6; ++a) {
-            (uint256 rec,, bool open) = handler.foilStatusOf(a, cur + 1);
-            if (rec == 0) (rec,, open) = handler.foilStatusOf(a, cur);
+            (uint256 rec, bool open) = handler.foilStatusOf(a, cur + 1);
+            if (rec == 0) (rec, open) = handler.foilStatusOf(a, cur);
             if (rec >> 255 == 1 && open) ++ready;
         }
         assertEq(ready, 6, "every pack materialized with its gold window open");
@@ -1044,10 +1011,16 @@ contract AnyInputSafety is DeployProtocol {
         }
         // The base fixture's words give one 4+ match on day 1; the Degenesis fixture's give none.
         console.log("located foil matches", handler.cands(115));
+        assertGe(handler.cands(115), _minLocatedFoilMatches(), "the probe located no foil match");
         assertEq(handler.oks(115), handler.cands(115), "every located match was accepted");
         _checkGuided();
         _checkConservation();
         _checkClaimablePoolIdentity();
+    }
+
+    /// @dev 4+ foil matches the fixture's words must yield to the probe above.
+    function _minLocatedFoilMatches() internal pure virtual returns (uint256) {
+        return 1;
     }
 
     /// @notice The liveness probe completes from the fixture state and reports its gas.

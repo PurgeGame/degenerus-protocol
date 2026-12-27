@@ -8,26 +8,76 @@ import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
+
+/// @dev Day driver and probes shared by the turbo-chained BAF rigs.
+abstract contract BafDriveBase is DeployProtocol {
+    /// @dev Calls per driven day. Each call takes the smallest admitting allowance and runs only the
+    ///      units its bounds admit (calibrated for Glamsterdam state gas), so a day needs many calls; a
+    ///      truncated day would spill its work into the next and move the latch.
+    uint256 internal constant MAX_MINE_CALLS = 10_000;
+
+    address internal buyer = address(0xB4A1);
+
+    /// @dev Answer the open VRF request, if there is one.
+    function _fulfillPending() internal virtual;
+
+    /// @dev Run the advance chain to exhaustion on the current (already-warped) day.
+    function _settleToday() internal {
+        for (uint256 i = 0; ; i++) {
+            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
+            _fulfillPending();
+            if (!_mine()) break;
+        }
+    }
+
+    /// @dev One driver step. The engine composes every admitted checkpoint into a call and the
+    ///      miner sends its own mid-day request whenever one is eligible (a shut Craps window
+    ///      on the write buffer). The driver models a keeper flow: each call gets the
+    ///      smallest admitting allowance from a realistic ladder, and an optional mid-day request
+    ///      is left to the test (treated as idle). Returns false when there is no work, the word is
+    ///      not ready, or no rung admits; any other revert fails the test.
+    function _mine() internal returns (bool) {
+        if (game.nextMinerAction() == uint8(DegenerusGameStorage.MinerAction.RequestMidday)) return false;
+        uint256[6] memory ladder = [uint256(1_500_000), 2_500_000, 3_500_000, 5_000_000, 9_000_000, 16_777_216];
+        for (uint256 r; r < ladder.length; ++r) {
+            (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (ok) return true;
+            bytes4 sel = bytes4(err);
+            if (sel == MineFlipGas.InsufficientExecutionGas.selector) continue;
+            if (sel == bytes4(keccak256("NoWork()")) || sel == bytes4(keccak256("RngNotReady()"))) return false;
+            revert(string.concat("harness: mineRun reverted with ", vm.toString(sel)));
+        }
+        return false;
+    }
+
+    function _tryCoinflipDeposit() internal {
+        vm.prank(buyer);
+        try coinflip.playCoinflip(0, 500) {} catch {}
+    }
+
+    /// @dev The packed jackpots.bafLevel[lvl] struct word; epoch is its low uint64.
+    function _bafWord(uint24 lvl) internal view returns (uint256) {
+        return uint256(vm.load(address(jackpots), keccak256(abi.encode(uint256(lvl), PeripheralSlots.JP_BAF_LEVEL))));
+    }
+
+    function _bafEpoch(uint24 lvl) internal view returns (uint64) {
+        return uint64(_bafWord(lvl));
+    }
+}
 
 /// @dev The turbo-chained advance rig of BafDrawArming, with the vault credited every day and
-///      probes for its coinflip position and bracket scores. Shared by the gas suite.
-abstract contract VaultBafRig is DeployProtocol {
+///      probes for its coinflip position and bracket scores. Shared by the gas suites and
+///      TurboBafTicketFloor.
+abstract contract VaultBafRig is BafDriveBase {
     address internal constant VAULT = ContractAddresses.VAULT;
     address internal constant REF = address(0x5EF0);
     address internal constant POKER = address(0x90CE);
-    address internal buyer = address(0xB4A1);
 
     /// @dev Daily protocol-style flip credit to the vault (whole FLIP), staked tomorrow.
     uint256 internal constant VAULT_CREDIT = 5_000;
-
-    /// @dev Calls per driven day. Each call takes the smallest admitting allowance and runs only the
-    ///      units its bounds admit, so a day needs many calls; a truncated day would spill its work
-    ///      into the next and move the latch.
-    uint256 internal constant MAX_MINE_CALLS = 10_000;
 
     bytes32 internal constant BAF_RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
     bytes32 internal constant DAY_RESOLVED = keccak256("CoinflipDayResolved(uint24,bool,uint16,uint128)");
@@ -93,8 +143,8 @@ abstract contract VaultBafRig is DeployProtocol {
                 uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
                 vm.store(address(game), bytes32(uint256(2)), bytes32(packed & ~((uint256(1) << 128) - 1)));
             } else {
-                _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
-                _buyTickets();
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
+                _buy4000Entries(buyer);
             }
         }
         // Tomorrow's lane is final once today's actions are in (purchases credit the vault too).
@@ -112,32 +162,13 @@ abstract contract VaultBafRig is DeployProtocol {
         require(armed == latchDay + 1, "harness: the latch arms the next day");
     }
 
-    function _settleToday() internal {
-        for (uint256 i = 0; ; i++) {
-            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            _fulfillPending();
-            if (!_mine()) break;
-        }
-    }
-
     function _runFullDay() internal {
         simTime += 1 days + 1;
         vm.warp(simTime);
         _settleToday();
     }
 
-    function _mine() internal returns (bool) {
-        if (game.nextMinerAction() == uint8(DegenerusGameStorage.MinerAction.RequestMidday)) return false;
-        uint256[6] memory ladder = [uint256(1_500_000), 2_500_000, 3_500_000, 5_000_000, 9_000_000, 16_777_216];
-        for (uint256 r; r < ladder.length; ++r) {
-            (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-            if (bytes4(err) != MineFlipGas.InsufficientExecutionGas.selector) return false;
-        }
-        return false;
-    }
-
-    function _fulfillPending() internal {
+    function _fulfillPending() internal virtual override {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
@@ -146,25 +177,6 @@ abstract contract VaultBafRig is DeployProtocol {
         if (forceBit == 1) word |= 1;
         else if (forceBit == 2) word &= ~uint256(1);
         try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
-    }
-
-    function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(0, 4000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(address(game), bytes32(uint256(2)), bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext));
-    }
-
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
     }
 
     // ---------------------------------------------------------------------
@@ -205,12 +217,6 @@ abstract contract VaultBafRig is DeployProtocol {
         return day >= 2 && day <= 21 ? 200_000 : 0;
     }
 
-    function _addSeed(uint24 day) internal {
-        uint32 id = game.walletIdOf_g3120(REF);
-        uint256 seed = _seedUnits(day);
-        if (seed != 0) CoinflipStorage.set(address(coinflip), id, day, CoinflipStorage.read(address(coinflip), id, day) + seed);
-    }
-
     function _mirrorScore(uint24 lvl) internal {
         vm.store(address(jackpots), _scoreSlot(REF, lvl), vm.load(address(jackpots), _scoreSlot(VAULT, lvl)));
     }
@@ -231,24 +237,8 @@ abstract contract VaultBafRig is DeployProtocol {
         return uint168(w);
     }
 
-    function _bafWord(uint24 lvl) internal view returns (uint256) {
-        return uint256(vm.load(address(jackpots), keccak256(abi.encode(uint256(lvl), PeripheralSlots.JP_BAF_LEVEL))));
-    }
-
-    function _bafEpoch(uint24 lvl) internal view returns (uint64) {
-        return uint64(_bafWord(lvl));
-    }
-
     function _bafSkipped(uint24 lvl) internal view returns (bool) {
         return uint8(_bafWord(lvl) >> 72) != 0;
-    }
-
-    function _level() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(uint256(0)))) >> 96);
-    }
-
-    function _jackpotFlags() internal view returns (uint8) {
-        return uint8(uint256(vm.load(address(game), bytes32(uint256(0)))) >> 184);
     }
 
     function _countRecorded(Vm.Log[] memory logs, address player, uint24 lvl) internal view returns (uint256 n) {
@@ -319,7 +309,7 @@ contract VaultBafSettlement is VaultBafRig {
 
         _runFullDay();
         _assertLatched(9, latchDay);
-        assertEq(_jackpotFlags(), 1, "harness: the latch collapses the level under turbo");
+        assertEq(GameSlotKeys.jackpotFlags(address(game)), 1, "harness: the latch collapses the level under turbo");
         assertEq(_lastClaim(VAULT), latchDay, "the x0 seal settles the vault through the latch day");
 
         // The last moment a claim still scores bracket 10: the latch day's close.
@@ -391,7 +381,7 @@ contract VaultBafSettlement is VaultBafRig {
 
         _runFullDay();
         _assertLatched(9, latchDay);
-        assertEq(_jackpotFlags(), 0, "harness: the latch must land past the turbo window");
+        assertEq(GameSlotKeys.jackpotFlags(address(game)), 0, "harness: the latch must land past the turbo window");
         assertEq(_lastClaim(VAULT), latchDay, "the x0 seal settles the vault through the latch day");
 
         vm.prank(REF);
@@ -508,7 +498,7 @@ contract BafBracketCloses is VaultBafRig {
         _mirrorLane(bafDay);
         simTime += 1 days + 1;
         vm.warp(simTime);
-        for (uint256 i; _level() == 9; ++i) require(i < MAX_MINE_CALLS && _mine(), "harness: the request enters level 10");
+        for (uint256 i; GameSlotKeys.level(address(game)) == 9; ++i) require(i < MAX_MINE_CALLS && _mine(), "harness: the request enters level 10");
         assertEq(game.currentDayView_g542950(), bafDay, "harness: the BAF day's request is out");
     }
 

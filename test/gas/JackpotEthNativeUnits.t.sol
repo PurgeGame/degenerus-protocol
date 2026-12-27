@@ -7,7 +7,6 @@ import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGas
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {IDegenerusGameJackpotModule, IDegenerusGameWhaleModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";

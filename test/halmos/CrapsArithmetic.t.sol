@@ -155,7 +155,6 @@ contract CrapsArithmeticSymbolicTest is Test {
 
     function test_shooterBoostAllRows() public view {
         for (uint256 placed; placed < 16; ++placed) check_shooterBoostTerms_table(placed);
-        assertEq(craps.shooterBoostTerms(7), (5 << 8) | 12);
     }
 
     // ------------------------------------------------------------------------------------

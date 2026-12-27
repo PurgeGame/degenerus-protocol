@@ -3,45 +3,15 @@ pragma solidity 0.8.38;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {DirectTicketFixture} from "./DirectJackpotTickets.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
-import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 /// @dev Jackpot-phase harness at level 41 with a live level-42 target buffer, so the coin+tickets
-///      stage latches the direct lane; the drift setters then break one of its preconditions.
-contract DegradeDirectFallbackHarness is DegenerusGameJackpotModule, BucketSeed {
-    function seed(uint256 word, uint256 tickets) external {
-        level = 41;
-        jackpotPhaseFlag = true;
-        rngLockedFlag = true;
-        _seedWallet(address(1));
-        uint8[4] memory traits = JackpotBucketLib.getRandomTraits(word);
-        traits[3] = GoldSixLib.daily(traits[3], word);
-        dailyIdx = 101;
-        rngRequestDay = 101;
-        dailyFoilDraw[rngRequestDay & 1] = _packFoilDraw(
-            JackpotBucketLib.packWinningTraits(traits), level, rngRequestDay, word);
-        for (uint8 q; q < 4; ++q) {
-            _seedBucketDistinct(41, traits[q], 64, uint160(0x10000 + uint256(q) * 0x10000));
-        }
-        _setTicketBufferLevel(42);
-        dailyJackpotCoinTicketsPending = true;
-        dailyTicketBudgetsPacked = 1 | ((tickets * 4) << 8);
-    }
-
-    /// @dev Thanos scaling declared for the target level after the latch.
-    function driftSnap() external { snapShift = 1; }
-
-    function state() external view returns (uint8 quadrant, uint16 winner, uint32 round, bool direct, uint8 counter, bool pending) {
-        return (jackpotWork.quadrant, jackpotWork.winner, jackpotWork.directTicketRound,
-            jackpotWork.directTickets, jackpotCounter, dailyJackpotCoinTicketsPending);
-    }
-
-    function queued() external view returns (uint256) { return _ticketQueueLength(_tqWriteKey(42)); }
+///      stage latches the direct lane; a snap shift then breaks one of its preconditions.
+contract DegradeDirectFallbackHarness is DegenerusGameJackpotModule, DirectTicketFixture {
+    function pending() external view returns (bool) { return dailyJackpotCoinTicketsPending; }
 }
 
 /// @notice Daily-spine degrade: when a direct-lane precondition fails after the lane was
@@ -110,7 +80,7 @@ contract DegradeDirectTicketFallbackTest is Test {
     /// @dev One direct group is materialized, then Thanos scaling for the target level appears:
     ///      the rest of the draw is delivered by the queued path from the same cursor.
     function test_SnapDriftFallsBackAfterDirectGroups() public {
-        h.seed(WORD, TICKETS);
+        h.seed(WORD, TICKETS, 64, false, true);
         // Admits one direct group (4.5M round bound + sampler groups + tail), not a second: the
         // first group's actual spend leaves less than another round bound.
         (MineFlipGas.Result memory first, uint256 direct, uint256 queued) = _step(ANY_ROUND_ALLOWANCE);
@@ -123,26 +93,26 @@ contract DegradeDirectTicketFallbackTest is Test {
         emit log_named_uint("cursor quadrant", quadrant);
         emit log_named_uint("cursor winner", winner);
         assertGt(direct, 0, "harness: the first call materialized a direct group");
-        assertTrue(direct != 0 || (quadrant == 0 && winner == 0), "cursor and batch events agree");
 
-        h.driftSnap();
+        // Thanos scaling declared for the target level after the latch.
+        h.setSnap(1, false);
         (uint256 directRest, uint256 queuedRest,) = _finish();
         assertEq(directRest, 0, "no further direct batches after the fallback");
         assertEq(direct + queuedRest, TICKETS, "every winner position paid exactly once");
-        assertGt(h.queued(), 0, "queued winners entered the target queue");
-        assertLe(h.queued(), queuedRest, "a queue member per distinct queued winner at most");
-        (,,, bool direct2, uint8 counter, bool pending) = h.state();
+        assertGt(h.queueLength(), 0, "queued winners entered the target queue");
+        assertLe(h.queueLength(), queuedRest, "a queue member per distinct queued winner at most");
+        (,,, bool direct2, uint8 counter,) = h.state();
         assertFalse(direct2, "direct flag cleared by the fallback");
         assertEq(counter, 1, "the day completes as a counted jackpot day");
-        assertFalse(pending, "coin+tickets latch cleared");
+        assertFalse(h.pending(), "coin+tickets latch cleared");
     }
 
     /// @dev Reachable shape: nothing drifts and the whole draw stays on the direct lane.
     function test_ReachableDirectDrawUnchanged() public {
-        h.seed(WORD, TICKETS);
+        h.seed(WORD, TICKETS, 64, false, true);
         (uint256 direct, uint256 queued,) = _finish();
         assertEq(queued, 0, "no queued winners on the direct lane");
         assertEq(direct, TICKETS, "direct lane pays every winner position");
-        assertEq(h.queued(), 0, "nothing enters the queue");
+        assertEq(h.queueLength(), 0, "nothing enters the queue");
     }
 }

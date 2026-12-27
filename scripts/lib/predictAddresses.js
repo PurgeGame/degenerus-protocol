@@ -20,7 +20,7 @@ export function predictAddresses(deployerAddress, startingNonce) {
   for (let i = 0; i < DEPLOY_ORDER.length; i++) {
     const addr = ethers.getCreateAddress({
       from: deployerAddress,
-      nonce: startingNonce + (DEPLOYMENTS[i].nonceOffset ?? i),
+      nonce: startingNonce + i,
     });
     addresses.set(DEPLOY_ORDER[i], addr);
   }
@@ -38,7 +38,7 @@ export function computeDeployDayBoundary(deployTimestamp) {
   return Number((ts - JACKPOT_RESET_TIME) / 86400n);
 }
 
-/** Check the next CREATE nonce; a fresh deployment has no retired nonce reservations. */
+/** Check the next CREATE nonce and throw if it is not the one predicted for `key`. */
 export async function reserveDeploymentNonces(signer, key, startingNonce) {
   const offset = DEPLOYMENTS.findIndex(row => row.key === key);
   if (offset < 0) throw new Error(`Unknown deployment ${key}`);

@@ -7,7 +7,6 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {EvTaperRef} from "../helpers/EvTaperRef.sol";
 
@@ -190,8 +189,8 @@ contract DegeneretteWinLootboxAllowance is DeployProtocol {
         for (uint256 k; ; ++k) {
             word = uint256(keccak256(abi.encode("win-cap", k)));
             (uint8 score,) = Ref.score(
-                Ref.player(word, uint32(INDEX), SYMBOL, 0, false),
-                Ref.house(word, uint32(INDEX), 0, false));
+                Ref.player(word, SYMBOL, 0),
+                Ref.house(word, 0));
             if (score < 6) continue;
             bool tickets = true;
             for (uint256 betId = 1; betId <= 2; ++betId) {
@@ -293,67 +292,5 @@ contract DegeneretteWinLootboxAllowance is DeployProtocol {
         assertApproxEqAbs(scaled, expected, 2);
         assertEq(probe.allowanceUsed(player, 1), expectedUsed);
         assertEq(probe.allowanceUsed(player, 2), 3 ether, "other packed window preserved");
-    }
-
-    function _gasSweep(string memory name, uint8 spins, uint16 score, uint256 used) private {
-        _gasSweepWithStake(name, spins, score, used, 10 ether);
-    }
-
-    function _gasSweepWithStake(string memory name, uint8 spins, uint16 score, uint256 used, uint128 stake) private {
-        vm.prank(player);
-        game.betDegenerette{value: uint256(spins) * stake}(0, 0, stake, spins, SYMBOL);
-        probe.seedBetScore(INDEX, 0, score);
-        probe.seedAllowance(player, 1, used);
-        _land();
-        vm.cool(address(game));
-        vm.cool(address(lootboxModule));
-        vm.cool(address(degeneretteModule));
-        vm.recordLogs();
-        uint256 beforeGas = gasleft();
-        game.mineRun(0);
-        emit log_named_uint(name, beforeGas - gasleft());
-        assertEq(_resolvedCount(vm.getRecordedLogs()), 1, "the measured call resolved the bet");
-    }
-
-    function testGas_Win1Spin() public { _gasSweep("cap_win_1spin", 1, MAX_SCORE, 0); }
-    function testGas_Win25Spins() public { _gasSweep("cap_win_25spins", 25, MAX_SCORE, 0); }
-    function testGas_Exhausted() public { _gasSweep("cap_exhausted", 1, MAX_SCORE, 40 ether); }
-    function testGas_MidTaper() public { _gasSweep("cap_mid_taper", 1, MAX_SCORE, 15 ether); }
-    function testGas_Neutral() public { _gasSweep("cap_neutral", 1, 60, 0); }
-    function testGas_Penalty() public { _gasSweep("cap_penalty", 1, 0, 0); }
-    function testGas_SmallWin() public { _gasSweepWithStake("cap_small_win", 1, MAX_SCORE, 0, 0.005 ether); }
-
-    function testGas_WarmBatch() public {
-        for (uint256 i; i < 11; ++i) _place(1, MAX_SCORE);
-        _land();
-        vm.cool(address(game));
-        vm.cool(address(lootboxModule));
-        vm.cool(address(degeneretteModule));
-        vm.recordLogs();
-        uint256 beforeGas = gasleft();
-        game.mineRun(0);
-        uint256 used = beforeGas - gasleft();
-        assertEq(_resolvedCount(vm.getRecordedLogs()), 11);
-        emit log_named_uint("cap_batch_11", used);
-    }
-
-    function testGas_Placement() public {
-        vm.prank(player);
-        uint256 beforeGas = gasleft();
-        game.betDegenerette{value: 10 ether}(0, 0, 10 ether, 1, SYMBOL);
-        emit log_named_uint("cap_placement", beforeGas - gasleft());
-    }
-
-    function testGas_NormalRecirculation() public {
-        vm.cool(address(game));
-        vm.cool(address(lootboxModule));
-        uint256 beforeGas = gasleft();
-        probe.dispatch(address(lootboxModule), abi.encodeWithSelector(DIRECT, playerId, 60 ether, uint256(12345), MAX_SCORE));
-        emit log_named_uint("cap_normal_recirc", beforeGas - gasleft());
-    }
-
-    function _resolvedCount(Vm.Log[] memory logs) private pure returns (uint256 n) {
-        bytes32 resolved = keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)");
-        for (uint256 i; i < logs.length; ++i) if (logs[i].topics[0] == resolved) ++n;
     }
 }

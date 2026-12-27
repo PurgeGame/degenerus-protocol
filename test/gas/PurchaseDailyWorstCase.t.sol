@@ -8,17 +8,16 @@ import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IJackpotBattle} from "../../contracts/interfaces/IJackpotBattle.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {DailyPhaseProbe, NewSlotCensusLogger, SeatDrawSeeder} from "../helpers/DailyPhaseProbe.sol";
 import {AdvanceStageStream} from "../helpers/AdvanceStageStream.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {IDegenerusGameAdvanceModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 
 /// @title PurchaseDailyWorstCase — the purchase-phase daily stages at their winner caps.
 /// @notice Stage 6 pays 105 ETH winners (or level one's 50 trait shares) and prices tickets.
@@ -33,15 +32,13 @@ import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
 ///      smallest admitting rung of a realistic allowance ladder. No whole-call gas ceiling is
 ///      asserted (one admitted chunk is the unit; jackpot groups are bounded by
 ///      JackpotTicketAwardChunks / JackpotCheckpoints); the largest call per stage is logged.
-contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
+contract PurchaseDailySeeder is DegenerusGame, BucketSeed, DailyPhaseProbe, SeatDrawSeeder {
     struct Shape {
         uint24 lvl; // storage `level`; the daily pays purchaseLevel = lvl + 1
         uint256 word; // the day's recorded VRF word
         uint160 base; // disjoint address-space base for synthetic holders
         uint256 mainHolders; // distinct holders per main-board bucket at purchaseLevel (ETH + ticket legs)
-        uint256 bonusHolders; // distinct holders per DECOY bucket at purchaseLevel+1..+4, keyed on a
-            // second, unrelated trait roll unused by any real draw; kept populated to prove the
-            // purchase coin draws ignore minted-ahead boards
+        bool keepProtocolDeities; // leave the genesis VAULT / sDGNRS deity passes seated
         uint256 ffHolders; // distinct holders per far-future queue at purchaseLevel+1..+99 (the
             // jackpot battle's award draw)
         uint128 nextPool; // nextPrizePool (> prevPool latches last-purchase; + BAF arm at x0)
@@ -50,9 +47,7 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
         uint256 traitHolders; // distinct holders per board bucket at purchaseLevel (level-1 trait draw)
     }
 
-    function seedPurchaseDaily(Shape calldata s, uint8[4] calldata mainTraits, uint8[4] calldata decoyTraits)
-        external
-    {
+    function seedPurchaseDaily(Shape calldata s, uint8[4] calldata mainTraits) external {
         uint24 day = _wallDay();
         uint24 pl = s.lvl + 1;
         // The synthetic jump models every level below this one as drained: free their recycled
@@ -84,11 +79,10 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
         _afkingResetDay = day;
         rngWordCurrent = s.word < 2 ? RNG_WORD_WAITING : s.word;
         _recordDailyRng(day, s.word);
-        vrfRequestId = 1;
         // The daily phase of a delivered, published request: the engine selects DailyPhase only
         // for an active, published, not-yet-complete session.
         rngRequestDay = day;
-        _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
+        _setRngRequest(1);
         _setRngSessionPublished(true);
         _setRngComplete(false);
         dailyJackpotCoinTicketsPending = false;
@@ -100,7 +94,7 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
         // The empty-board split excludes protocol participation too: genesis deity passes supply
         // virtual bucket entries. A level-1 trait draw excludes them as well — a deity lands on
         // VAULT / sDGNRS, whose seat is refused (cheaper than a fresh seat).
-        if (s.bonusHolders == 0 || s.traitHolders != 0) {
+        if (!s.keepProtocolDeities || s.traitHolders != 0) {
             deityBySymbol[VAULT_DEITY_SYMBOL] = 0;
             deityBySymbol[SDGNRS_DEITY_SYMBOL] = 0;
         }
@@ -121,27 +115,12 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
             assembly ("memory-safe") { sstore(emptyQueue.slot, 0) }
         }
 
-        // Keep registry position 0 out of every seeded level (a zero lane index understates gas).
-        for (uint24 L = pl; L <= pl + 4; ++L) {
-        }
-
         for (uint8 q; q < 4; ++q) {
             if (s.mainHolders != 0) {
                 _seedBucketDistinct(pl, mainTraits[q], s.mainHolders, s.base + uint160(q) * 0x100000);
             }
             if (s.traitHolders != 0) {
                 _seedBucketDistinct(pl, mainTraits[q], s.traitHolders, s.base + 0x4000000 + uint160(q) * 0x100000);
-            }
-            if (s.bonusHolders != 0) {
-                // Only current/next minted buckets coexist; farther queues stay ungenerated.
-                for (uint24 k; k < 1; ++k) {
-                    _seedBucketDistinct(
-                        pl + 1 + k,
-                        decoyTraits[q],
-                        s.bonusHolders,
-                        s.base + 0x800000 + uint160(k) * 0x400000 + uint160(q) * 0x100000
-                    );
-                }
             }
         }
 
@@ -155,32 +134,6 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
         }
     }
 
-    /// @dev Gross gas of one production daily-phase checkpoint in isolation.
-    function measuredDailyPhase(uint256 allowance) external returns (bool done, uint256 grossGas) {
-        bytes memory data = abi.encodeWithSelector(IDegenerusGameAdvanceModule.runDailyPhase_g2582.selector, allowance);
-        uint256 beforeGas = gasleft();
-        (bool ok, bytes memory returned) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(data);
-        grossGas = beforeGas - gasleft();
-        if (!ok) assembly ("memory-safe") { revert(add(returned, 32), mload(returned)) }
-        (, done,) = abi.decode(returned, (bool, bool, uint256));
-    }
-
-    /// @dev The day's subscriber seat draw pays a wallet with no coinflip stake: its credit
-    ///      creates a slot.
-    function forceSeatDraw() external {
-        while (_subscribers.length < 2) {
-            _seedSubscriber(_seedWallet(address(uint160(0x5EA70000 + _subscribers.length))), false);
-        }
-        uint256 len = _subscribers.length;
-        uint256 boxes = _subBoxCount;
-        uint256 idx = 1 + EntropyLib.hash2(RngTags.SUBSCRIBER_DRAW, _recordedDailyWord(rngRequestDay)) % (len - 1);
-        uint256 position = idx < boxes ? idx : SUBSCRIBER_CAP - (idx - boxes);
-        uint32 winner = _seedWallet(address(uint160(0x5EA7F000)));
-        _setSubLaneAt(position, uint256(winner));
-        _setSubMetaLane(winner, (position + 1) | (uint256(1) << SUB_META_RUN_START_SHIFT));
-        if (_afkingEndpointDay < 2) _afkingEndpointDay = 200;
-    }
-
     /// @dev Un-record the day's word: the day is fresh and unlocked, so the next advance fires the
     ///      real VRF request, which also locks the day's jackpot battle.
     function unrecordWord() external {
@@ -191,10 +144,8 @@ contract PurchaseDailySeeder is DegenerusGame, BucketSeed {
         lastDailyRequestWallDay = day - 1;
         rngRequestDay = 0;
         rngLockedFlag = false;
-        rngRequestTime = 0;
         rngWordCurrent = RNG_WORD_WAITING;
         _recordDailyRng(day, 0);
-        vrfRequestId = 1;
         rngRequestTime = 1;
         _clearRngRequest();
         _setRngSessionPublished(false);
@@ -263,34 +214,10 @@ abstract contract FreshWordLeg is AdvanceStageStream {
         }
     }
 
-    /// @dev Logs in `logs` whose first topic is `sig`.
-    function _countTopic(Vm.Log[] memory logs, bytes32 sig) internal pure returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == sig) ++n;
-        }
-    }
-
     /// @dev ETH and ticket winner logs: the daily legs a word-apply or battle tx never carries.
     function _dailyLegLogs(Vm.Log[] memory logs) internal pure returns (uint256) {
-        return _countTopic(logs, keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)"))
-            + _countTopic(logs, keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)"));
-    }
-
-    /// @dev One mineFlip call at a realistic 10M allowance: its last stage marker, its gas
-    ///      (intrinsic included) and its logs.
-    function _advanceTx(bool) internal returns (uint8 stage, uint256 used, Vm.Log[] memory logs) {
-        vm.recordLogs();
-        game.mineRun{gas: 10_000_000}(0);
-        // With isolation, Foundry includes calldata intrinsic in the top-level CALL cost.
-        used = vm.lastCallGas().gasTotalUsed;
-        if (!vm.envOr("FOUNDRY_ISOLATE", false)) used += 21_192;
-        logs = vm.getRecordedLogs();
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == keccak256("Advance(uint8,uint24)")) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
-            }
-        }
+        return _countSig(logs, keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)"))
+            + _countSig(logs, keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)"));
     }
 
     /// @dev The logs [from, to] of the stream as a memory array.
@@ -302,7 +229,7 @@ abstract contract FreshWordLeg is AdvanceStageStream {
     /// @dev The fresh word's application: the next stage run must be stage 18 alone, carrying the
     ///      coinflip settlement and the craps day it opens, no daily leg and no battle entry.
     ///      Returns the largest call's gas (intrinsic included) and the run's logs.
-    function _applyWord(bool, uint256) internal returns (uint256 used, Vm.Log[] memory logs) {
+    function _applyWord() internal returns (uint256 used, Vm.Log[] memory logs) {
         (uint256 from, uint256 to, uint256 maxGas) = _runThroughMarker(STAGE_RNG_APPLIED_, 50);
         uint8 stage = _markerStage(to);
         used = maxGas;
@@ -318,7 +245,7 @@ abstract contract FreshWordLeg is AdvanceStageStream {
         for (uint256 i = from; i < to; ++i) assertFalse(_isMarker(i), "no stage precedes the application");
         assertEq(_dailyLegLogs(logs), 0, "the word-apply tx pays no daily leg");
         assertEq(
-            _countTopic(logs, keccak256("JackpotBattleEntry(uint64,uint256,uint32,uint256,uint32)")),
+            _countSig(logs, keccak256("JackpotBattleEntry(uint64,uint256,uint32,uint256,uint32)")),
             0,
             "the word-apply tx draws no battle entry"
         );
@@ -346,12 +273,8 @@ abstract contract FreshWordLeg is AdvanceStageStream {
 
 /// @dev Shared measurement seam: warp, etch-seed-restore, drive the live mineFlip, classify winners.
 abstract contract PurchaseDailyFixture is AdvanceStageStream {
-    /// @dev EIP-7825 per-transaction gas cap. A single mineFlip tx above this is a permanent DoS.
-    uint256 internal constant EIP7825_TX_GAS_CAP = 16_777_216;
-    /// @dev The 10M soft design target the drains are sized to (USER dual bound).
+    /// @dev The 10M soft design target the drains are sized to.
     uint256 internal constant GAS_TARGET = 10_000_000;
-    /// @dev Intrinsic cost of mineFlip(0): 21,000 base + 4 nonzero selector bytes + 32 zero argument bytes.
-    uint256 internal constant INTRINSIC = 21_192;
 
     bytes32 internal constant ETH_WIN_SIG = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
     bytes32 internal constant TICKET_WIN_SIG =
@@ -359,7 +282,6 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
     bytes32 internal constant FLIP_WIN_SIG = keccak256("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)");
     bytes32 internal constant BATTLE_ENTRY_SIG = keccak256("JackpotBattleEntry(uint64,uint256,uint32,uint256,uint32)");
     bytes32 internal constant BAF_ARMED_SIG = keccak256("BafDrawArmed(uint24)");
-    bytes32 internal constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
 
     uint8 internal constant STAGE_PURCHASE_DAILY = 6;
     uint8 internal constant STAGE_PURCHASE_DAILY_TICKETS = 15;
@@ -376,7 +298,7 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
     uint24 internal constant LVL = 109;
     uint160 internal constant BASE = uint160(0x1000000000);
     uint256 internal constant MAIN_HOLDERS = 5000; // per main bucket: ~60 draws each, ~0.4 expected repeats
-    uint256 internal constant BONUS_HOLDERS = 200; // minted-ahead boards the purchase draws must ignore
+    uint256 internal constant KEEP_DEITIES = 1; // nonzero leaves the genesis deity passes seated
     uint256 internal constant FF_HOLDERS = 8; // per unminted level: the award draw's field on a fresh request
     uint256 internal constant L1_TRAIT_HOLDERS = 5000; // per level-1 board bucket: ~12 pulls each
 
@@ -391,7 +313,6 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
     uint128 internal constant FUTURE_POOL = 5000 ether;
     uint256 internal constant PREV_POOL_OPEN25 = 2080 ether;
     uint256 internal constant PREV_POOL_FLOOR = 340 ether;
-    uint128 internal constant NEXT_POOL_LATCH = 1001 ether;
     uint128 internal constant NEXT_POOL_QUIET = 50 ether;
     /// @dev Level 1 (storage level 0, 0.01 ETH): the trait draw's budget is B = prev * 250 FLIP and its
     ///      FLIP-only share cap (units = B / 100 FLIP, capped at COIN_DRAW_SHARES = 50) saturates at
@@ -423,24 +344,16 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
     }
 
     /// @dev Day 400 puts every seeded slot far past the deploy program — the cold, worst-case shape.
-    function _warpToDay(uint24 targetDay, uint256 intoDay) internal {
-        vm.warp((uint256(targetDay - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + intoDay);
-    }
-
     function _purchaseFixtureDay() internal pure virtual returns (uint24) { return 400; }
 
     function _seed(PurchaseDailySeeder.Shape memory s) internal {
         _deployProtocol();
         uint8[4] memory mainT = JackpotBucketLib.getRandomTraits(s.word);
-        // A second, unrelated trait roll used only to seed decoy buckets at minted-ahead levels
-        // (see Shape.bonusHolders) — no real draw reads it.
-        uint8[4] memory decoyT =
-            JackpotBucketLib.getRandomTraits(EntropyLib.hash2(s.word, uint256(keccak256("decoy-ahead-board"))));
 
         bytes memory realCode = address(game).code;
-        _warpToDay(_purchaseFixtureDay(), 3 hours);
+        _warpPastReset(_purchaseFixtureDay(), 3 hours);
         vm.etch(address(game), type(PurchaseDailySeeder).runtimeCode);
-        PurchaseDailySeeder(payable(address(game))).seedPurchaseDaily(s, mainT, decoyT);
+        PurchaseDailySeeder(payable(address(game))).seedPurchaseDaily(s, mainT);
         vm.etch(address(game), realCode);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         vm.deal(address(game), 10_000 ether);
@@ -457,7 +370,7 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
 
     Vm.Log[] internal lastLogs;
 
-    function _shape(uint256 mainHolders, uint256 bonusHolders, uint256 ffHolders, uint128 nextPool, uint256 prevPool)
+    function _shape(uint256 mainHolders, uint256 keepDeities, uint256 ffHolders, uint128 nextPool, uint256 prevPool)
         internal
         pure
         returns (PurchaseDailySeeder.Shape memory s)
@@ -468,7 +381,7 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
         s.word = _word(keccak256(abi.encode("purchase-daily-eight-groups", uint256(0))));
         s.base = BASE;
         s.mainHolders = mainHolders;
-        s.bonusHolders = bonusHolders;
+        s.keepProtocolDeities = keepDeities != 0;
         s.ffHolders = ffHolders;
         s.nextPool = nextPool;
         s.futurePool = FUTURE_POOL;
@@ -522,25 +435,6 @@ abstract contract PurchaseDailyFixture is AdvanceStageStream {
         emit log_named_uint("distance_to_10M_target", used < GAS_TARGET ? GAS_TARGET - used : 0);
     }
 
-    /// @dev With isolation, Foundry includes calldata intrinsic in the top-level CALL cost.
-    ///      Otherwise add it once. Read the call cost before any further contract calls.
-    function _transactionGas() internal view returns (uint256 used) {
-        used = vm.lastCallGas().gasTotalUsed;
-        if (!vm.envOr("FOUNDRY_ISOLATE", false)) used += INTRINSIC;
-    }
-
-    /// @dev Appends `w` at `n` and reports whether it was unseen among the first `n` (O(n^2), n <= 192).
-    function _pushDistinct(address[] memory arr, uint256 n, address w) private pure returns (bool fresh) {
-        fresh = true;
-        for (uint256 j; j < n && j < arr.length; ++j) {
-            if (arr[j] == w) {
-                fresh = false;
-                break;
-            }
-        }
-        if (n < arr.length) arr[n] = w;
-    }
-
     function _emitTally(string memory label, uint256 used, Tally memory t) internal {
         emit log_string(label);
         emit log_named_uint("  advance_gas", used);
@@ -575,7 +469,7 @@ abstract contract PurchaseDailyStage is PurchaseDailyFixture {
     function _label() internal pure virtual returns (string memory);
 
     function setUp() public virtual {
-        _seed(_shape(MAIN_HOLDERS, BONUS_HOLDERS, FF_HOLDERS, uint128(_prev() + 1 ether), _prev()));
+        _seed(_shape(MAIN_HOLDERS, KEEP_DEITIES, FF_HOLDERS, uint128(_prev() + 1 ether), _prev()));
     }
 
     function test_PurchaseDaily_49Eth_TicketPricing_Measured() public virtual {
@@ -645,13 +539,13 @@ contract PurchaseDailyEthTicketsOnly is PurchaseDailyFixture {
 abstract contract PurchaseDailyWithRngApplyStage is PurchaseDailyStage, FreshWordLeg {
     function setUp() public override {
         PurchaseDailySeeder.Shape memory s =
-            _shape(MAIN_HOLDERS, BONUS_HOLDERS, FF_HOLDERS, uint128(_prev() + 1 ether), _prev());
+            _shape(MAIN_HOLDERS, KEEP_DEITIES, FF_HOLDERS, uint128(_prev() + 1 ether), _prev());
         _seedFresh(s);
         _armFreshWord(s.word, 400);
     }
 
     function test_PurchaseDaily_49Eth_TicketPricing_Measured() public override {
-        (uint256 applyUsed,) = _applyWord(false, EIP7825_TX_GAS_CAP);
+        (uint256 applyUsed,) = _applyWord();
         emit log_named_uint(string.concat("PURCHASE_DAILY_WORD_APPLY_GAS_", _label()), applyUsed);
         _driveBattle(STAGE_PURCHASE_BATTLE);
 
@@ -707,7 +601,7 @@ abstract contract PurchaseDailyLevelOneStage is PurchaseDailyFixture {
 }
 
 /// @notice Level 1 at the maximum budget: the trait draw's 50 shares saturate.
-contract PurchaseDailyLevelOneSaturated is PurchaseDailyLevelOneStage {
+contract PurchaseDailyLevelOneSaturated is PurchaseDailyLevelOneStage, NewSlotCensusLogger {
     function _prev() internal pure override returns (uint256) { return PREV_POOL_L1_MAX; }
     function _label() internal pure override returns (string memory) { return "S50_LATCH"; }
 
@@ -807,16 +701,6 @@ contract PurchaseDailyLevelOneSaturated is PurchaseDailyLevelOneStage {
         PessimalRaise.declared(m.r, m.osaka, acc, address(game));
         m.census = NewSlotCensus.created(acc);
     }
-
-    function _logCensus(NewSlotCensus.Census memory c) private {
-        for (uint256 k; k < c.n; ++k) {
-            bool seen;
-            for (uint256 j; j < k; ++j) if (c.account[j] == c.account[k]) seen = true;
-            if (seen) continue;
-            emit log_named_address("  new slots in", c.account[k]);
-            emit log_named_uint("    count", NewSlotCensus.countOf(c, c.account[k]));
-        }
-    }
 }
 
 /// @notice Level one with a fresh word: stage 18 applies it, the 250-award battle its request locked
@@ -829,7 +713,7 @@ abstract contract PurchaseDailyLevelOneWithRngApplyStage is PurchaseDailyLevelOn
     }
 
     function test_LevelOne_TraitDraw50Shares_Latch_Measured() public override {
-        (uint256 applyUsed,) = _applyWord(false, EIP7825_TX_GAS_CAP);
+        (uint256 applyUsed,) = _applyWord();
         emit log_named_uint(string.concat("LEVEL1_WORD_APPLY_GAS_", _label()), applyUsed);
         _driveBattle(STAGE_PURCHASE_BATTLE);
 

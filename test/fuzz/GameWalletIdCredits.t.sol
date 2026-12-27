@@ -3,8 +3,7 @@ pragma solidity 0.8.38;
 
 import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
+import {WalletIdGameExt, WalletIdTest} from "./helpers/WalletIdHarness.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
 import {DegenerusGameLootboxModule} from "../../contracts/modules/DegenerusGameLootboxModule.sol";
@@ -12,36 +11,15 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {IDegenerusAffiliate} from "../../contracts/interfaces/IDegenerusAffiliate.sol";
 import {IDegenerusQuests} from "../../contracts/interfaces/IDegenerusQuests.sol";
+import {ICoinflip} from "../../contracts/interfaces/ICoinflip.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
-import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 
-/// @dev The production Game plus test doors: a delegatecall into any module in the Game's
-///      context, and storage seeders. Every production function is unchanged.
-contract CreditsGameExt is DegenerusGame {
-    function x_delegate(address module, bytes calldata data) external payable returns (bytes memory r) {
-        bool ok;
-        (ok, r) = module.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(r, 32), mload(r)) }
-    }
-
-    function x_seedWallet(address a) external returns (uint32 id) {
-        (id, ) = _registerWallet(a, type(uint256).max);
-    }
-
-    function x_bucketAppend(uint24 lvl, uint8 trait, uint32 id, uint256 n) external {
-        _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, id, n, lvl);
-    }
-
-    function x_bucketLength(uint24 lvl, uint8 trait) external view returns (uint256) {
-        return _bucketLength(lvl, trait);
-    }
-
-    function x_ffKey(uint24 lvl) external pure returns (uint24) { return _tqFarFutureKey(lvl); }
+/// @dev The wallet-ID doors plus the foil, pool, level and deity seeders.
+contract CreditsGameExt is WalletIdGameExt {
     function x_setLevel(uint24 lvl) external { level = lvl; }
     function x_setPools(uint128 next, uint128 fut) external { _setPrizePools(next, fut); }
     function x_setLevelDgnrs(uint24 lvl, uint256 allocation) external { _setLevelDgnrsAllocation(allocation); }
@@ -57,11 +35,11 @@ contract CreditsGameExt is DegenerusGame {
 /// @title GameWalletIdCredits -- every Game FLIP payer credits the Coinflip stake lane by wallet ID
 /// @notice For each payer the stake lane of the credited ID moves by the amount the payer reports
 ///         (its own event, or a mocked collaborator's figure), and only that ID's lane moves.
-///         Where the payer holds the ID already, `vm.record` shows the Game never reads the
-///         wallet-table element of the credited ID (no address decode).
+///         For the daily FLIP draw's winners and the purchase pair's affiliate winner, `vm.record`
+///         shows the Game never reads the wallet-table element of the credited ID (no address decode).
 /// @dev The Miner keeper bounty is covered by MinerKeeperRegistration; the Degenerette referrer
-///      leg by GameWalletIdViews (item 13).
-contract GameWalletIdCredits is DeployProtocol {
+///      leg by GameWalletIdViews.
+contract GameWalletIdCredits is WalletIdTest {
     bytes32 private constant STAKE_UPDATED = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
     bytes32 private constant GOLDEN_TICKET_FOIL = keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)");
     bytes32 private constant GOLDEN_TICKET_WIN =
@@ -69,7 +47,6 @@ contract GameWalletIdCredits is DeployProtocol {
     bytes32 private constant JACKPOT_FLIP_WIN = keccak256("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)");
     bytes32 private constant AFKING_FLIP_CLAIMED = keccak256("AfkingFlipClaimed(uint32,uint256)");
     bytes32 private constant SUB_DRAW_WON = keccak256("SubDrawWon(uint32,uint24,uint24,uint256)");
-    bytes32 private constant FOIL_CCY_TAG = keccak256("foil-currency");
 
     uint256 private constant FOIL_READY = uint256(1) << 255;
     uint256 private constant FOIL_GENERATED_DAY_SHIFT = 184;
@@ -117,11 +94,6 @@ contract GameWalletIdCredits is DeployProtocol {
         }
     }
 
-    function _wallet(string memory name) private returns (address a, uint32 id) {
-        a = makeAddr(name);
-        id = ext.x_seedWallet(a);
-    }
-
     function _price() private view returns (uint256) {
         return PriceLookupLib.priceForLevel(game.currentLvl() + 1);
     }
@@ -145,7 +117,6 @@ contract GameWalletIdCredits is DeployProtocol {
         for (uint256 c; c < 8; ++c) ext.x_bucketAppend(lvl, uint8(c << 3), id, 1);
         uint256 before = _lane(id);
 
-        vm.record();
         vm.recordLogs();
         game.claimBingo(game.walletIdOf_g3120(player), lvl, 0, slots);
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -170,7 +141,6 @@ contract GameWalletIdCredits is DeployProtocol {
         uint256 expected = (score * 2_000) / 10_000;
         uint256 before = _lane(id);
 
-        vm.record();
         vm.recordLogs();
         game.claimAffiliateDgnrs(game.walletIdOf_g3120(player));
         (uint256 credited, uint256 others) = _credits(vm.getRecordedLogs(), id);
@@ -227,7 +197,7 @@ contract GameWalletIdCredits is DeployProtocol {
         );
         bool paid;
         for (uint256 entropy = 1; entropy < 400 && !paid; ++entropy) {
-            uint256 c = uint256(keccak256(abi.encode(entropy, uint256(day), uint256(0), FOIL_CCY_TAG))) % 100;
+            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, 0) % 100;
             if (c < 40 || c >= 80) continue; // the FLIP currency band only
             ext.x_setFoilDraw(
                 day,
@@ -236,7 +206,6 @@ contract GameWalletIdCredits is DeployProtocol {
             );
             uint256 snap = vm.snapshotState();
             uint256 before = _lane(id);
-            vm.record();
             vm.recordLogs();
             game.claimFoilMatch(game.walletIdOf_g3120(player), day, 0);
             (uint256 credited, uint256 others) = _credits(vm.getRecordedLogs(), id);
@@ -265,7 +234,6 @@ contract GameWalletIdCredits is DeployProtocol {
         );
         uint256 before = _lane(id);
 
-        vm.record();
         vm.recordLogs();
         game.claimGoldenTicket(game.walletIdOf_g3120(player), L);
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -462,6 +430,8 @@ contract GameWalletIdCredits is DeployProtocol {
         );
         uint256 buyerBefore = _lane(buyerId);
         uint256 winnerBefore = _lane(winnerId);
+        // The pair call carries the buyer ID first.
+        vm.expectCall(address(coinflip), abi.encodeWithSelector(ICoinflip.creditFlipPair_g578.selector, buyerId));
         vm.record();
         vm.recordLogs();
         vm.prank(buyer);
@@ -532,7 +502,6 @@ contract GameWalletIdCredits is DeployProtocol {
         subs[0] = id;
         uint256 before = _lane(id);
 
-        vm.record();
         vm.recordLogs();
         vm.prank(makeAddr("anyone"));
         game.claimAfkingFlip(subs);
@@ -607,15 +576,5 @@ contract GameWalletIdCredits is DeployProtocol {
             game.mineRun(0);
         }
         _finishReadConsumers();
-    }
-
-    function _seedClaimable(address who, uint256 amt) private {
-        bytes32 slot = GameSlotKeys.balances(game.walletIdOf_g3120(who));
-        uint256 word = uint256(vm.load(address(game), slot));
-        uint256 prev = uint128(word);
-        vm.store(address(game), slot, bytes32((word & ~uint256(type(uint128).max)) | amt));
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(1))));
-        uint256 pool = (packed >> 128) + amt - prev;
-        vm.store(address(game), bytes32(uint256(1)), bytes32((pool << 128) | uint128(packed)));
     }
 }

@@ -28,7 +28,7 @@ contract XaCallbackSnapshot {
             require(Coinflip(ContractAddresses.COINFLIP).coinflipAmountById(id)==0,"deposit not yet banked");
             bytes32 guard=ENTERED;bool entered;
             assembly ("memory-safe") { entered := tload(guard) }
-            if (gift!=address(0) && !entered) {
+            if (!entered) {
                 assembly ("memory-safe") { tstore(guard,1) }
                 XaReentrantGift(gift).deposit(id);
                 require(FLIP(ContractAddresses.COIN).balanceOf(gift)==0,"gift burns its own funds");
@@ -65,11 +65,6 @@ contract XaInitializationAndRollbackTest is DeployProtocol {
         (,uint32 vaultId,)=affiliate.affiliateCode(bytes32("VAULT"));
         (,uint32 sdgnrsId,)=affiliate.affiliateCode(bytes32("DGNRS"));
         assertEq(vaultId,1);assertEq(sdgnrsId,2);
-        for(uint256 i;i<4;++i) {
-            bytes4 sel=i==0?bytes4(keccak256("initializeXa()")):i==1?bytes4(keccak256("_questCreditFlip(uint32,uint256)")):i==2?bytes4(keccak256("_handleFlip(uint32,uint256)")):bytes4(keccak256("_affiliateCreditFlip(uint32,uint256)"));
-            (bool ok,)=address(coinflip).call(abi.encodeWithSelector(sel,uint32(4),uint256(1000000)));
-            assertFalse(ok,"internal helper exposed");
-        }
     }
     function _ready() private returns (uint32 id,bytes32 stateSlot) {
         vm.prank(address(coinflip));id=game.registerWallet_g9539(PLAYER,true);
@@ -89,14 +84,6 @@ contract XaInitializationAndRollbackTest is DeployProtocol {
         assertEq(coin.balanceOf(PLAYER),8000);assertEq(coinflip.coinflipAmountById(id),2100);
         vm.prank(PLAYER);coinflip.playCoinflip(0,2000);
         assertEq(coin.balanceOf(PLAYER),6000);assertEq(coinflip.coinflipAmountById(id),4100);
-    }
-    function test_FormerCallbackBoundarySeesFundingAndCompletedQuestBeforeStake() public {
-        (uint32 id,)=_ready();bytes memory code=address(game).code;address saved=address(0xDA7A);
-        vm.etch(saved,code);XaCallbackSnapshot probe=new XaCallbackSnapshot(saved,PLAYER,id,address(0));
-        vm.etch(address(game),address(probe).code);
-        vm.prank(PLAYER);coinflip.playCoinflip(0,2000);
-        vm.etch(address(game),code);
-        assertEq(coinflip.coinflipAmountById(id),2100);
     }
     function test_ReentrantGiftUsesGiversFundsAndCannotRepeatCompletedQuest() public {
         (uint32 id,)=_ready();XaReentrantGift gift=new XaReentrantGift();

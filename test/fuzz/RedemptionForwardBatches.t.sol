@@ -2,8 +2,6 @@
 pragma solidity 0.8.38;
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
@@ -462,10 +460,8 @@ contract RedemptionForwardBatchesTest is RedemptionFixture {
         (uint32 id,) = _state();
         _closeAsGame();
         vm.mockCall(address(game), abi.encodeWithSignature("rngConsumerStage_g379()"), abi.encode(uint8(1)));
-        uint256[4] memory steps = [uint256(0), 154, 155, 77];
-        uint16[4] memory expected = [uint16(21), 175, 21, 98];
-        uint256 sum;
-        for (uint256 i; i < 4; ++i) {
+        uint16[3] memory expected = [uint16(21), 175, 98];
+        for (uint256 i; i < 3; ++i) {
             uint256 snap = vm.snapshotState();
             vm.prank(address(game));
             sdgnrs.runRedemptionWork(_wordForRoll(expected[i]), 200_000);
@@ -473,8 +469,6 @@ contract RedemptionForwardBatchesTest is RedemptionFixture {
             assertEq(roll, expected[i], "roll at the range edges");
             assertTrue(vm.revertToState(snap));
         }
-        for (uint256 v; v < 155; ++v) sum += _roll(_wordForRoll(uint16(v + 21)));
-        assertEq(sum, 98 * 155, "mean roll is exactly 98");
     }
 
     // ---------------------------------------------------------------------

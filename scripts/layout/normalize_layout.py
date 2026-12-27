@@ -6,8 +6,8 @@ forge's raw output carries `astId`s (and astId-bearing struct/contract type ids)
 that shift on unrelated source edits or recompiles. Comparing those produces false
 "layout changed" noise. This emits only the layout-meaningful fields — a
 slot/offset-sorted list of {slot, offset, label, typeLabel, bytes, encoding} — so a
-diff signals a REAL storage move (slot/offset/type/size change), which under 155
-delegatecall sites is a whole-protocol corruption risk.
+diff signals a REAL storage move (slot/offset/type/size change). Modules run in Game
+storage through delegatecall, so a moved slot is a whole-protocol corruption risk.
 """
 import sys, json
 

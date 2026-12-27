@@ -8,15 +8,15 @@ import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {DegeneretteHandler} from "../handlers/DegeneretteHandler.sol";
 import {GameHandler} from "../handlers/GameHandler.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
-/// @title DegeneretteBetInvariant -- Proves Degenerette ETH bet accounting invariant
-/// @notice NEVER PREVIOUSLY FUZZED. Targets the Degenerette slot machine (betDegenerette /
-///         resolveBets) to verify:
-///         1. ETH wager in = ETH in futurePool increase (no ETH created during betting)
-///         2. ETH payouts from resolve <= pool at time of resolution
-///         3. Solvency invariant holds after bet placement AND after resolution
-///         4. Claimable pool tracks correctly through bet lifecycle
-contract DegeneretteBetInvariant is DeployProtocol {
+/// @title DegeneretteBetInvariant -- ETH accounting under Degenerette bet sequences
+/// @notice Fuzzes betDegenerette and bet resolution alongside ticket purchases and claims, and checks:
+///         1. the game's balance covers its pool obligations
+///         2. ETH put in by purchases and wagers is at least the ETH claimed plus the claimable
+///            credited by resolutions
+///         Per-bet pool movements are not checked here (see DegeneretteFreezeResolution.t.sol).
+contract DegeneretteBetInvariant is DeployProtocol, RunTally {
     DegeneretteHandler public degHandler;
     GameHandler public gameHandler;
     VRFHandler public vrfHandler;
@@ -113,14 +113,10 @@ contract DegeneretteBetInvariant is DeployProtocol {
     ///      about 3% of the time; 128 runs miss it with probability below 1e-12.
     uint256 private constant MIN_RUNS = 128;
 
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("DegeneretteBet", degHandler);
         ChainStallProbe.check("DegeneretteBet", address(game), mockVRF);
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         ChainCallTally.tally("DegeneretteBet", gameHandler);
         uint256 runs = _acc("DB_RUNS", 1);
         uint256 placed = _acc("DB_placed", degHandler.ghost_betsPlaced() - fixtureBets);

@@ -4,42 +4,14 @@ pragma solidity 0.8.38;
 import {console2} from "forge-std/console2.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GasRouteSweep, GasBurnProxy, GasBurnProxyMulti} from "./helpers/GasRouteSweep.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
+import {DeadVrfFixture} from "./helpers/DeadVrfFixture.sol";
+import {DeadlineSeeder} from "./DeadVrfEnding.t.sol";
 import {IStETH} from "../../contracts/interfaces/IStETH.sol";
 import {IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {IDegenerusGameTicketModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-
-contract GasRouteTerminalSeeder is DegenerusGame {
-    function credit(uint32 id, uint256 amount) external {
-        balancesPacked[id] += amount;
-        claimablePool += uint128(amount);
-    }
-}
-
-/// @dev Level-1 purchase-phase state `age` days into its purchase window, sealed yesterday.
-contract GasRouteDeadlineSeeder is DegenerusGame {
-    function seed(uint24 age) external {
-        TQ.retireCompleted(address(this), 2);
-        uint24 day = _wallDay();
-        level = 1;
-        purchaseStartDay = day - age;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        _setRngComplete(true);
-        _setLevelPrizePool(1, 10 ether);
-        _setPrizePools(9 ether, 0);
-        currentPrizePool = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-    }
-}
+import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
 
 interface IGnrus {
     function totalSupply() external view returns (uint256);
@@ -52,9 +24,9 @@ interface IGnrus {
 ///         swallowed failure that changed the ending cannot hide in an earlier return. (B) GNRUS._redeemTo:
 ///         the stETH balance read before the claim (:390) and after it (:400), which fall back to zero.
 ///         bounded:DegenerusGameGameOverModule._requestTerminalRng:441, _terminalDrainBatch:507,
-///         _handleGameOverAdvance:377/413, DegenerusGameAdvanceModule._handleGameOverPath:568,
-///         GNRUS._redeemTo:390/400. The sDGNRS payout (_payGameOverValue:1141/1145) is not swept here.
-contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
+///         _handleGameOverAdvance:377/413, DegenerusGameAdvanceModule._handleGameOverPath:581,
+///         GNRUS._redeemTo:390/400. The sDGNRS payout (_payGameOverValue:1137/1141) is not swept here.
+contract GasRouteSweepTerminalTest is DeadVrfFixture, GasRouteSweep {
     address internal constant IMPL_ST = address(0xF004);
     address internal constant IMPL_VRF = address(0xF005);
     address internal constant ALICE = address(0xA11CE);
@@ -71,26 +43,14 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
     bytes internal burnData;
     address internal burner;
     uint256 internal mode; // 0 terminal stage, 1 burn
-    bytes internal realCode;
 
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 200 days);
-        vm.deal(address(game), 100 ether);
+    function setUp() public override {
+        super.setUp();
         vm.deal(KEEPER, 100 ether);
         vm.deal(ALICE, 100 ether);
         vm.deal(BOB, 100 ether);
-        realCode = address(game).code;
         vm.etch(IMPL_ST, address(mockStETH).code);
         vm.etch(IMPL_VRF, address(mockVRF).code);
-    }
-
-    function _restore() private {
-        vm.etch(address(game), realCode);
-        uint256 packed = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(address(coinflip), bytes32(uint256(4)),
-            bytes32((packed & ~(uint256(0xffffff) << 176)) | (uint256(game.currentDayView_g542950()) << 176)));
     }
 
     function _configure(uint256 pct) internal {
@@ -107,18 +67,18 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
 
     /// @dev The oracle answers a request with a word that depends only on its id, so the same request gets the
     ///      same word whichever call (or follow-up crank) issued it.
-    function _fulfil(uint256) internal {
+    function _answer() internal {
         uint256 id = mockVRF.lastRequestId();
         if (id == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (!fulfilled) { try mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(WORD, id)))) {} catch {} }
+        (,, bool done) = mockVRF.pendingRequests(id);
+        if (!done) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(WORD, id))));
     }
 
     function _complete() internal {
         uint256 idle;
         for (uint256 i; i < 24 && idle < 2; ++i) {
             if (_crank(30_000_000, 10_000)) idle = 0; else ++idle;
-            _fulfil(i);
+            _answer();
         }
     }
 
@@ -168,7 +128,7 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         if (mode == 0) {
             vm.prank(KEEPER);
             (ok, out) = address(game).call{gas: gasAmount}(abi.encodeWithSignature("mineRun(uint32)", mult));
-            _fulfil(0);
+            _answer();
             _complete();
             r.digest = _world();
             r.canonical = game.gameOver();
@@ -178,35 +138,18 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
             r.digest = _burnDigest();
             r.canonical = burner.balance + mockStETH.sharesOf(burner) > 0;
         }
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok && out.length >= 4) {
-            bytes32 w;
-            assembly ("memory-safe") { w := mload(add(out, 32)) }
-            r.selector = bytes4(w);
-        }
+        _setOutcome(r, ok, out);
         vm.revertToStateAndDelete(snap);
-    }
-
-    function _multipliers() internal pure returns (uint32[8] memory) {
-        return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
     }
 
     // ------------------------------------------------------------------------------------------------
     // (A) the ending
 
-    function _answer() private {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return;
-        (,, bool done) = mockVRF.pendingRequests(id);
-        if (!done) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "word"))));
-    }
-
     /// @dev Level 1, 30 days into its purchase window with the target unmet, the deadline day sealed with a
     ///      live coordinator, two ticket holders; then one more day, so the ending is due and unprocessed.
     function _endingDue() internal {
-        vm.etch(address(game), type(GasRouteDeadlineSeeder).runtimeCode);
-        GasRouteDeadlineSeeder(payable(address(game))).seed(30);
+        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
+        DeadlineSeeder(payable(address(game))).seed(30);
         _restore();
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
         require(game.rngLocked(), "fixture: the deadline day requests its word");
@@ -263,7 +206,7 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
                 }
             }
             _crank(30_000_000, 10_000);
-            _fulfil(k);
+            _answer();
         }
         return (accFailures, accBad, accStages);
     }
@@ -280,19 +223,17 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
     // Stages 0-2 and 3-5 of the ending, for each cost model. The second range runs past the last stage, so a
     // seventh stage with work would be swept and fail the stage count.
     function test_Sweep_terminal_stages_free_a() public { _cleanTerminal(0, "terminal free", 0, 3); }
-    function test_Sweep_terminal_stages_free_b() public { _cleanTerminal(0, "terminal free", 3, 6); }
-    function test_Sweep_terminal_stages_free_c() public { _cleanTerminal(0, "terminal free", 6, 10); }
+    function test_Sweep_terminal_stages_free_b() public { _cleanTerminal(0, "terminal free", 3, 10); }
     function test_Sweep_terminal_stages_need_min_over_1p2_a() public { _cleanTerminal(83, "terminal need=min/1.2", 0, 3); }
-    function test_Sweep_terminal_stages_need_min_over_1p2_b() public { _cleanTerminal(83, "terminal need=min/1.2", 3, 6); }
-    function test_Sweep_terminal_stages_need_min_over_1p2_c() public { _cleanTerminal(83, "terminal need=min/1.2", 6, 10); }
+    function test_Sweep_terminal_stages_need_min_over_1p2_b() public { _cleanTerminal(83, "terminal need=min/1.2", 3, 10); }
     function test_Sweep_terminal_stages_need_min_a() public { _cleanTerminal(100, "terminal need=min", 0, 3); }
-    function test_Sweep_terminal_stages_need_min_b() public { _cleanTerminal(100, "terminal need=min", 3, 6); }
-    function test_Sweep_terminal_stages_need_min_c() public { _cleanTerminal(100, "terminal need=min", 6, 10); }
+    function test_Sweep_terminal_stages_need_min_b() public { _cleanTerminal(100, "terminal need=min", 3, 10); }
 
     /// @notice Control: a coordinator costing ten times its request minimum. A refused request is retried by the
     ///         follow-up, so the end state stays the same: the sweep must still find no failure.
     function test_Control_terminal_stages_cost_above_minimum() public {
-        (uint256 failures,,) = _terminalStages(1000, "terminal CONTROL need=10*min", 2, 0, 3);
+        (uint256 failures,, uint256 stages) = _terminalStages(1000, "terminal CONTROL need=10*min", 2, 0, 3);
+        assertEq(stages, 3, "every stage in the range was swept");
         assertEq(failures, 0, "a refused request only defers the ending");
     }
 
@@ -304,7 +245,7 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         vm.startStateDiffRecording();
         for (uint256 i; i < 20 && !game.gameOver(); ++i) {
             _crank(30_000_000, 10_000);
-            _fulfil(i);
+            _answer();
         }
         VmSafe.AccountAccess[] memory a = vm.stopAndReturnStateDiff();
         assertTrue(game.gameOver(), "the ending completed");
@@ -361,9 +302,10 @@ contract GasRouteSweepTerminalTest is DeployProtocol, GasRouteSweep {
         vm.deal(burnTarget, s == 0 ? 3 ether : (s == 1 ? 1 ether : 0));
         if (s != 2) mockStETH.mint(burnTarget, s == 0 ? 3 ether : 1 ether);
         if (s != 0) {
+            uint32 targetId = game.walletIdOf_g3120(burnTarget);
             bytes memory real = address(game).code;
-            vm.etch(address(game), type(GasRouteTerminalSeeder).runtimeCode);
-            GasRouteTerminalSeeder(payable(address(game))).credit(game.walletIdOf_g3120(burnTarget), 10 ether);
+            vm.etch(address(game), type(ClaimableCreditSeeder).runtimeCode);
+            ClaimableCreditSeeder(address(game)).credit(targetId, 10 ether);
             vm.etch(address(game), real);
             vm.deal(address(game), s == 1 ? 12 ether : 0);
             mockStETH.mint(address(game), s == 1 ? 10 ether : 12 ether);

@@ -293,10 +293,6 @@ contract FlipCarryHandler is CommonBase, StdUtils {
         hits[H_LOSS_WIPED_CARRY] += s.wipes;
     }
 
-    function _result(uint24 d) internal view returns (uint8 b) {
-        b = dayByte[d];
-    }
-
     /// @dev Settle `s` through day `to` (inclusive) and return the walk's mintable. Spec:
     ///      a disabled position folds any leftover carry into mintable; days older than the
     ///      90-day window forfeit (with any carry); each day's stake is its lane plus, while
@@ -322,7 +318,7 @@ contract FlipCarryHandler is CommonBase, StdUtils {
         }
         uint256 tp = s.p.rebuy ? s.p.tp : 0;
         for (uint256 d = start + 1; d <= to; ++d) {
-            uint8 b = _result(uint24(d));
+            uint8 b = dayByte[uint24(d)];
             uint256 l = lane[id][uint24(d)];
             uint256 stake = l;
             uint256 bonus;
@@ -415,7 +411,7 @@ contract FlipCarryHandler is CommonBase, StdUtils {
                         pos[ti].wallet += amt;
                         gExtMint += amt;
                     } else if (fi != type(uint256).max || ti != type(uint256).max) {
-                        _fail(vModel, "mining chain moved a tracked wallet other than by a mint", from, to, amt);
+                        _fail(vModel, "mining chain moved a tracked wallet other than by a mint", uint160(from), uint160(to), amt);
                         ++vModel;
                     }
                 }
@@ -492,10 +488,6 @@ contract FlipCarryHandler is CommonBase, StdUtils {
                 what, " [action ", vm.toString(actions), "] ", vm.toString(a), " ", vm.toString(b), " ", vm.toString(c)
             );
         }
-    }
-
-    function _fail(uint256 counter, string memory what, address a, address b, uint256 c) internal {
-        _fail(counter, what, uint256(uint160(a)), uint256(uint160(b)), c);
     }
 
     // ================================================================== action frame

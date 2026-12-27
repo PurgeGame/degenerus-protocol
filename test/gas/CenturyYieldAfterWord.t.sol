@@ -8,16 +8,13 @@ import {FreshWordLeg} from "./PurchaseDailyWorstCase.t.sol";
 import {ProtocolBoonDrawSeeder} from "./helpers/ProtocolBoonDrawSeeder.sol";
 import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
+import {_concat} from "../helpers/LogHelpers.sol";
 import {BafSchedule, CenturyBafScores} from "./AdvanceCenturyConsolidationGas.t.sol";
 
 /// @dev Read-only probe of the Game's storage, etched over the Game only for the duration of one read.
 contract CenturyYieldProbe is DegenerusGame {
     function yieldAcc() external view returns (uint256) {
         return yieldAccumulator;
-    }
-
-    function claimable() external view returns (uint256) {
-        return claimablePool;
     }
 
     function pools() external view returns (uint256 next, uint256 future) {
@@ -74,7 +71,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         uint256 calls;
         bool shapeOk;
         uint32[] winners; // winner wallet ID of each award position
-        uint256[] amounts; // schedule amount of each position
+        bytes32[] paid; // digest of the award events paid at each position
     }
 
     bytes32 internal constant ADVANCE = keccak256("Advance(uint8,uint24)");
@@ -154,16 +151,6 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         vm.etch(address(game), gameCode);
     }
 
-    function _futurePool() internal returns (uint256 f) {
-        vm.etch(address(game), type(CenturyYieldProbe).runtimeCode);
-        (, f) = CenturyYieldProbe(payable(address(game))).pools();
-        vm.etch(address(game), gameCode);
-    }
-
-    function _surplus() internal view returns (uint256) {
-        return address(game).balance + mockStETH.balanceOf(address(game));
-    }
-
     // ------------------------------------------------------------------ the world
 
     /// @dev Real mineRun calls from the current state until the BAF award stage has paid every award
@@ -216,12 +203,6 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         _positions(all, w);
     }
 
-    function _concat(Vm.Log[] memory a, Vm.Log[] memory b) internal pure returns (Vm.Log[] memory out) {
-        out = new Vm.Log[](a.length + b.length);
-        for (uint256 i; i < a.length; ++i) out[i] = a[i];
-        for (uint256 i; i < b.length; ++i) out[a.length + i] = b[i];
-    }
-
     /// @dev Walks the award events from the first BafCandidates log and recovers each position's winner.
     function _positions(Vm.Log[] memory all, World memory w) internal pure {
         uint256 first = all.length;
@@ -242,7 +223,7 @@ contract CenturyYieldAfterWord is FreshWordLeg {
         require(got.length != 0 && got[0].sig == BafSchedule.ETH_SIG, "position 0 pays ETH");
         w.pool = got[0].value * 2 * w.rounds;
         w.winners = new uint32[](n);
-        w.amounts = new uint256[](n);
+        w.paid = new bytes32[](n);
         w.shapeOk = true;
         BafSchedule.Award[] memory want = new BafSchedule.Award[](3);
         uint256 ptr;
@@ -254,7 +235,6 @@ contract CenturyYieldAfterWord is FreshWordLeg {
             if (i == 2 * w.rounds) w.pool = got[ptr].value * 20;
             uint32 winner = got[ptr].winner;
             w.winners[i] = winner;
-            w.amounts[i] = BafSchedule.amountR(w.pool, i, w.rounds);
             (uint256 k,,) = BafSchedule.expectR(want, 0, w.pool, i, winner, w.rounds);
             if (ptr + k > got.length) {
                 w.shapeOk = false;
@@ -263,8 +243,14 @@ contract CenturyYieldAfterWord is FreshWordLeg {
             for (uint256 j; j < k; ++j) {
                 if (got[ptr + j].sig != want[j].sig || got[ptr + j].winner != winner) w.shapeOk = false;
             }
+            w.paid[i] = _legsDigest(got, ptr, k);
             ptr += k;
         }
+    }
+
+    /// @dev Digest of the `k` award events from `from`: signature, winner, amount, level and entries.
+    function _legsDigest(BafSchedule.Award[] memory got, uint256 from, uint256 k) internal pure returns (bytes32 d) {
+        for (uint256 j; j < k; ++j) d = keccak256(abi.encode(d, got[from + j]));
     }
 
     // ------------------------------------------------------------------ donations
@@ -308,14 +294,13 @@ contract CenturyYieldAfterWord is FreshWordLeg {
     // ------------------------------------------------------------------ the test
 
     function _equalAmounts(World memory a, World memory b) internal pure returns (bool) {
-        if (a.amounts.length != b.amounts.length) return false;
-        for (uint256 i; i < a.amounts.length; ++i) if (a.amounts[i] != b.amounts[i]) return false;
+        if (a.paid.length != b.paid.length) return false;
+        for (uint256 i; i < a.paid.length; ++i) if (a.paid[i] != b.paid[i]) return false;
         return true;
     }
 
     function _sameDraw(World memory a, World memory w, string memory tag) internal {
         assertEq(w.rounds, a.rounds, string.concat(tag, ": round count"));
-        assertEq(w.candidateEvents, a.candidateEvents, string.concat(tag, ": candidate events"));
         assertEq(w.pool, a.pool, string.concat(tag, ": BAF pool"));
         assertEq(w.futureAfter, a.futureAfter, string.concat(tag, ": future pool after the consolidation"));
         assertTrue(_equalWinners(a, w), string.concat(tag, ": winners, position by position"));

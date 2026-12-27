@@ -10,18 +10,6 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract ColdSubscriberSeeder is DegenerusGame, WalletSeed {
-    /// @dev Run the engine's live human-box worker without consuming independent stamped AFKING boxes.
-    function finishIndexedRead() external {
-        require(!rngLockedFlag, "setup daily still locked");
-        for (uint256 i; i < 100 && !humanReadComplete; ++i) {
-            (bool ok, bytes memory ret) = ContractAddresses.GAME_AFKING_MODULE.delegatecall(
-                abi.encodeWithSelector(IGameAfkingModule.runHumanBoxWork_g315.selector, gasleft())
-            );
-            if (!ok) assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
-        }
-        require(humanReadComplete, "indexed read did not complete");
-    }
-
     /// @dev Run the engine's box stages (AFKing, then human boxes) through their live workers while
     ///      either is the due read consumer, without the engine's later stages (a mid-day request
     ///      would reshape the measured fixture).
@@ -60,17 +48,6 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
     uint256 internal constant CHUNK_GAS_TARGET = 10_000_000;
     bytes32 internal constant ADVANCE_EVENT = keccak256("Advance(uint8,uint24)");
     bytes32 internal constant DELIVERED_EVENT = keccak256("AfkingDelivered(uint32,uint256)");
-    bytes32 internal constant EXPIRED_EVENT = keccak256("SubscriptionExpired(uint32,uint8)");
-
-    function _mode() internal pure virtual returns (uint8);
-
-    function _claimableLeg() internal pure virtual returns (bool) {
-        return false;
-    }
-
-    function _complete() internal pure virtual returns (bool) {
-        return false;
-    }
 
     function setUp() public {
         _deployProtocol();
@@ -80,60 +57,24 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
         _settle();
         _finishReadConsumers();
 
-        uint8 mode = _mode();
-        // At mature levels subscriptions create stamped daily boxes, separate from
-        // read-cohort indexed covers; their pending-box skip can span a daily request.
-        if (mode == 3) {
-            bytes memory original = address(game).code;
-            vm.etch(address(game), type(ColdSubscriberSeeder).runtimeCode);
-            ColdSubscriberSeeder(payable(address(game))).useMatureLevel();
-            vm.etch(address(game), original);
-        }
-        uint256 n = mode == 0 ? 320 : mode == 1 ? 125 : mode == 2 ? 260 : 1300;
         // The per-level sDGNRS whale purchase takes 700 of the 2,500-unit budget on this day.
-        if (_complete()) n = mode == 1 ? 85 : 180;
+        uint256 n = 180;
         address[] memory players = new address[](n);
         for (uint256 i; i < n; ++i) {
             address player = address(uint160(0xA5700000 + i));
             players[i] = player;
             _giveWalletId(player);
-            uint256 seat;
-            if (i < 1000) {
-                seat = _grantSeat(player);
-            } else {
-                _markSeatEligible(player);
-                vm.prank(ContractAddresses.VAULT);
-                afkingSubToken.vaultMintSeats(player, 1);
-                seat = _seatOf(player);
-            }
+            uint256 seat = _grantSeat(player);
             game.depositAfkingFunding{value: 50 ether}(game.walletIdOf_g3120(player));
             vm.prank(player);
-            game.subscribe(0, mode == 1, 1, seat);
+            game.subscribe(0, false, 1, seat);
         }
-        if (mode != 3) {
-            bytes memory live = address(game).code;
-            vm.etch(address(game), type(ColdSubscriberSeeder).runtimeCode);
-            ColdSubscriberSeeder(payable(address(game))).runDueBoxStages();
-            vm.etch(address(game), live);
-        } else {
-            vm.warp(vm.getBlockTimestamp() + 1 days);
-            _settle();
-        }
-        if (mode == 0) {
-            for (uint256 i; i < n; ++i) {
-                uint256 amount = game.afkingFundingOf(players[i]);
-                vm.prank(players[i]);
-                game.withdrawAfkingFunding(0, amount);
-            }
-        }
-        bytes memory original = address(game).code;
+        bytes memory live = address(game).code;
         vm.etch(address(game), type(ColdSubscriberSeeder).runtimeCode);
+        ColdSubscriberSeeder(payable(address(game))).runDueBoxStages();
         ColdSubscriberSeeder(payable(address(game))).useMatureLevel();
-        if (mode == 3) {
-            ColdSubscriberSeeder(payable(address(game))).finishIndexedRead();
-        }
-        if (_claimableLeg()) ColdSubscriberSeeder(payable(address(game))).seedSplitBalances(players);
-        vm.etch(address(game), original);
+        ColdSubscriberSeeder(payable(address(game))).seedSplitBalances(players);
+        vm.etch(address(game), live);
         vm.warp(vm.getBlockTimestamp() + 1 days);
     }
 
@@ -165,7 +106,7 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
         (uint256 work, uint8 stage, uint256 calls, uint256 maxChunk) = _drive(workEvent, true);
         emit log_named_uint("admitted_chunks", calls);
         emit log_named_uint("max_chunk_gas_including_intrinsic", maxChunk);
-        assertEq(stage, _complete() ? 1 : 11, "chunked subscriber work reaches the same continuation");
+        assertEq(stage, 1, "chunked subscriber work reaches the same continuation");
         assertGe(work, minimum, "chunked drive did not complete the subscriber set");
         assertLe(work, maximum, "chunked subscriber work exceeded its item count");
         assertTrue(vm.revertToState(snap));
@@ -173,7 +114,7 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
         (work, stage, calls,) = _drive(workEvent, false);
         emit log_named_uint("realistic_10m_calls", calls);
         emit log_named_uint("completed_items", work);
-        assertEq(stage, _complete() ? 1 : 11, "full subscriber work and expected continuation must run");
+        assertEq(stage, 1, "full subscriber work and expected continuation must run");
         assertGe(work, minimum, "fixture did not exercise the full subscriber set");
         assertLe(work, maximum, "subscriber work exceeded its item count");
     }
@@ -186,7 +127,7 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
     function _drive(bytes32 workEvent, bool tight)
         private returns (uint256 work, uint8 stage, uint256 calls, uint256 maxChunk)
     {
-        uint8 target = _complete() ? 1 : 11;
+        uint8 target = 1;
         stage = 255;
         uint256[] memory pre = new uint256[](2000);
         uint256[] memory allowances = new uint256[](2000);
@@ -262,18 +203,6 @@ abstract contract ColdSubscriberFixture is DeployProtocol {
 }
 
 contract AdvanceColdClaimableLootboxSubscriptions is ColdSubscriberFixture {
-    function _mode() internal pure override returns (uint8) {
-        return 2;
-    }
-
-    function _claimableLeg() internal pure override returns (bool) {
-        return true;
-    }
-
-    function _complete() internal pure override returns (bool) {
-        return true;
-    }
-
     function test_ColdClaimableLootboxesAndRngRequest() public {
         _check(DELIVERED_EVENT, 181, 181);
     }

@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
-import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -52,11 +51,7 @@ contract FoilCohortHarness is DegenerusGameFoilPackModule, WalletSeed {
         require(_foilRecordWord(_seedWallet(player), lvl) == 0);
         foilRecord[lvl & 3][_seedWallet(player)] = (uint256(20_000) << _FOIL_MULT_SHIFT) | (uint256(lvl) << _FOIL_LEVEL_SHIFT);
         uint256 id = uint256(_seedWallet(player));
-        uint32 position = foilWriteCount;
-        uint256 slot = _foilSlot(_foilWriteKey(), position);
-        uint256 pack = (id << 192) | (uint256(lvl) << 160);
-        assembly ("memory-safe") { sstore(slot, pack) }
-        foilWriteCount = position + 1;
+        _foilAppend(_foilWriteKey(), (id << 192) | (uint256(lvl) << 160));
     }
     function commit(uint256 word) external {
         require(!_foilDrainPending());

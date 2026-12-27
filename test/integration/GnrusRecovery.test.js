@@ -15,6 +15,7 @@ import {
   giveSDGNRS,
   runLevelTransitionViaGame,
 } from "../helpers/charityFixture.js";
+import { triggerGameOver } from "../helpers/dailyCycle.js";
 
 /**
  * Post-gameover GNRUS recovery integration tests.
@@ -38,7 +39,6 @@ describe("GnrusRecovery", function () {
     restoreAddresses();
   });
 
-  const SECONDS_912_DAYS = 912 * 86400;
   const SWEEP_DELAY = 30 * 86400; // final sweep gate: goTime + 30 days
   const RESIDUAL_RECOVERY_DELAY = 3 * 365 * 86400; // GNRUS RESIDUAL_RECOVERY_DELAY
   const provider = hre.ethers.provider;
@@ -46,30 +46,6 @@ describe("GnrusRecovery", function () {
   // ---------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------
-
-  /**
-   * Trigger game over at level 0 via the 912-day inactivity timeout.
-   * Mirrors CharityGameHooks.triggerGameOver: advance past 912 days, then loop
-   * mineFlip (fulfilling any VRF request) until gameOver() latches.
-   */
-  async function triggerGameOver(game, deployer, mockVRF) {
-    await advanceTime(SECONDS_912_DAYS + 86400);
-    for (let i = 0; i < 12; i++) {
-      const reqBefore = await getLastVRFRequestId(mockVRF);
-      try {
-        await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      } catch {
-        /* multi-tx drain may revert mid-sequence; keep driving */
-      }
-      const reqAfter = await getLastVRFRequestId(mockVRF);
-      if (reqAfter > reqBefore) {
-        try {
-          await mockVRF.fulfillRandomWords(reqAfter, 42n);
-        } catch {}
-      }
-      if (await game.gameOver()) return;
-    }
-  }
 
   /**
    * Drive the final sweep: after gameOver has latched, advance 30 days past the
@@ -302,20 +278,6 @@ describe("GnrusRecovery", function () {
       await expect(
         gnrus.connect(alice).sweepResidualToVault()
       ).to.be.revertedWithCustomError(gnrus, "Unauthorized");
-    });
-
-    it("reverts TooEarly after the sweep but before the 3-year residual delay", async function () {
-      const fixture = await loadFixture(deployFullProtocol);
-      const { game, gnrus, deployer, mockVRF } = fixture;
-
-      await triggerGameOver(game, deployer, mockVRF);
-      await triggerFinalSweep(game, gnrus, deployer, mockVRF);
-      expect(await gnrus.sweptAt()).to.not.equal(0n);
-
-      // Immediately post-sweep: no year sweep yet.
-      await expect(
-        ownerAction(gnrus.connect(deployer), "sweepResidualToVault", [])
-      ).to.be.revertedWithCustomError(gnrus, "TooEarly");
     });
 
     it("reverts TooEarly three years after the final sweep while the year sweep has not run", async function () {

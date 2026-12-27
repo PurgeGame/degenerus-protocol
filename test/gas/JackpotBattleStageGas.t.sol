@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {IDegenerusGameJackpotModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
@@ -29,18 +30,18 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         allowance; the largest call is logged, never bounded (one ticket group is bounded per
 ///         chunk by JackpotTicketAwardChunks / DirectJackpotAdvanceGas). The battle's own
 ///         transactions are pinned by JackpotMergeAdvance.
-/// @dev TEST-INFRA ONLY. No contracts/*.sol is mutated. Seeding in setUp() — a separate tx — so
-///      the measured call starts cold. The seeded day records its word directly, so no battle is
-///      locked ahead of the measured stage.
+/// @dev Seeding runs in setUp(), a separate tx, so the measured call starts cold. The seeded day
+///      records its word directly, so no battle is locked ahead of the measured stage.
 contract JackpotBattleStageSeeder is DegenerusGame, BucketSeed {
+    uint256 private constant TICKET_HOLDERS = 20_000; // distinct holders per main-trait bucket at lvl (ticket leg)
+    uint256 private constant FF_HOLDERS = 8; // distinct holders per far-future queue at lvl+2..lvl+100
+    uint160 private constant BASE = 0x1000000000;
+
     struct Shape {
         uint24 lvl;
         uint256 word;
         uint8 counter; // jackpotCounter on entry: JACKPOT_DAYS - 1 is the final (phase-ending) day
         uint256 prevPool; // _levelPrizePool(lvl - 1)
-        uint256 ticketHolders; // distinct holders per main-trait bucket at lvl (ticket leg)
-        uint256 ffHolders; // distinct holders per far-future queue at lvl+2..lvl+100
-        uint160 base;
     }
 
     function seed(Shape calldata s, uint8[4] calldata mainTraits) external {
@@ -92,18 +93,15 @@ contract JackpotBattleStageSeeder is DegenerusGame, BucketSeed {
 
         for (uint8 q; q < 4; ++q) {
             _seedBucketClear(s.lvl, mainTraits[q]);
-            if (s.ticketHolders != 0) {
-                _seedBucketDistinct(s.lvl, mainTraits[q], s.ticketHolders, s.base + uint160(q) * 0x100000);
-            }
+            _seedBucketDistinct(s.lvl, mainTraits[q], TICKET_HOLDERS, BASE + uint160(q) * 0x100000);
         }
 
-        // Populated far-future queues, levels lvl+2..lvl+100, distinct fresh wallets only.
-        if (s.ffHolders != 0) {
-            for (uint24 c = s.lvl + 2; c <= s.lvl + 100; ++c) {
-                uint160 b = s.base + 0x2000000 + uint160(c - s.lvl - 2) * 0x1000;
-                for (uint256 i; i < s.ffHolders; ++i) {
-                    _tqAppend(_tqFarFutureKey(c), _seedWallet(address(b + uint160(i + 1))));
-                }
+        // Populated far-future queues, levels lvl+2..lvl+100, distinct fresh wallets only. The
+        // ticket stage runs no battle work while unminted queues are populated.
+        for (uint24 c = s.lvl + 2; c <= s.lvl + 100; ++c) {
+            uint160 b = BASE + 0x2000000 + uint160(c - s.lvl - 2) * 0x1000;
+            for (uint256 i; i < FF_HOLDERS; ++i) {
+                _tqAppend(_tqFarFutureKey(c), _seedWallet(address(b + uint160(i + 1))));
             }
         }
     }
@@ -132,24 +130,20 @@ abstract contract JackpotBattleStageFixture is AdvanceStageStream {
 
     function _shape() internal pure virtual returns (JackpotBattleStageSeeder.Shape memory s);
 
-    function _warpToDay(uint24 targetDay, uint256 intoDay) internal {
-        vm.warp((uint256(targetDay - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + intoDay);
-    }
-
     function _setUpSeeded() internal {
         _deployProtocol();
         JackpotBattleStageSeeder.Shape memory s = _shape();
         uint8[4] memory mainT = JackpotBucketLib.getRandomTraits(s.word);
         mainT[3] = GoldSixLib.daily(mainT[3], s.word);
         bytes memory realCode = address(game).code;
-        _warpToDay(400, 3 hours);
+        _warpPastReset(400, 3 hours);
         vm.etch(address(game), type(JackpotBattleStageSeeder).runtimeCode);
         JackpotBattleStageSeeder(payable(address(game))).seed(s, mainT);
         vm.etch(address(game), realCode);
         vm.deal(address(game), 10_000 ether);
     }
 
-    /// @dev Registry owner of zero-based index `idx` (ticketOwners, slot 67).
+    /// @dev Registry address at wallet ID `idx` (`wallets`, slot 10).
     function _ownerAt(uint256 idx) internal view returns (address) {
         return address(uint160(uint256(vm.load(address(game), bytes32(uint256(keccak256(abi.encode(GameSlots.WALLETS))) + idx)))));
     }
@@ -193,17 +187,6 @@ abstract contract JackpotBattleStageFixture is AdvanceStageStream {
         emit log_named_uint("  jackpot_battle_entries", t.battleEntries);
         emit log_named_uint("  over_10M_target_by", used > GAS_TARGET ? used - GAS_TARGET : 0);
     }
-
-    function _pushDistinct(address[] memory arr, uint256 n, address w) private pure returns (bool fresh) {
-        fresh = true;
-        for (uint256 j; j < n && j < arr.length; ++j) {
-            if (arr[j] == w) {
-                fresh = false;
-                break;
-            }
-        }
-        if (n < arr.length) arr[n] = w;
-    }
 }
 
 /// @notice Non-final jackpot day at L=110 (0.04 ETH): the coin+tickets stage alone pays 192 cold
@@ -214,18 +197,13 @@ contract JackpotTicketOnlyOrdinaryDay is JackpotBattleStageFixture {
         s.word = uint256(keccak256("jackpot-battle-stage-day")) | 1;
         s.counter = 1;
         s.prevPool = 20_000 ether;
-        s.ticketHolders = 20_000;
-        // Seeded even though unused: the ticket stage runs no battle work while unminted queues
-        // are populated.
-        s.ffHolders = 8;
-        s.base = uint160(0x1000000000);
     }
 
     function setUp() public {
         _setUpSeeded();
     }
 
-    function test_JackpotTicketOnlyStage_96Tickets_NoBattle_Measured() public {
+    function test_JackpotTicketOnlyStage_192Tickets_NoBattle_Measured() public {
         (uint256 used, Tally memory t) = _measure();
         emit log_named_uint("JACKPOT_COIN_TICKETS_ORDINARY_DAY_GAS", used);
         assertEq(t.stage, STAGE_JACKPOT_COIN_TICKETS, "the coin+tickets stage ran");
@@ -242,16 +220,13 @@ contract JackpotTicketOnlyPhaseEndX0 is JackpotBattleStageFixture {
         s.word = uint256(keccak256("jackpot-battle-stage-phase-end-x0")) | 1;
         s.counter = 2;
         s.prevPool = 20_000 ether;
-        s.ticketHolders = 20_000;
-        s.ffHolders = 8;
-        s.base = uint160(0x1000000000);
     }
 
     function setUp() public {
         _setUpSeeded();
     }
 
-    function test_JackpotTicketOnlyStage_96Tickets_NoBattle_EndPhase_Measured() public {
+    function test_JackpotTicketOnlyStage_192Tickets_NoBattle_EndPhase_Measured() public {
         (uint256 used, Tally memory t) = _measure();
         emit log_named_uint("JACKPOT_COIN_TICKETS_PHASE_END_X0_GAS", used);
         assertEq(t.stage, STAGE_JACKPOT_PHASE_ENDED, "the phase-end stage ran");
@@ -269,16 +244,13 @@ contract JackpotTicketOnlyPhaseEndX00 is JackpotBattleStageFixture {
         s.word = uint256(keccak256("jackpot-battle-stage-phase-end-x00")) | 1;
         s.counter = 2;
         s.prevPool = 150_000 ether;
-        s.ticketHolders = 20_000;
-        s.ffHolders = 8;
-        s.base = uint160(0x1000000000);
     }
 
     function setUp() public {
         _setUpSeeded();
     }
 
-    function test_JackpotTicketOnlyStage_96Tickets_NoBattle_EndPhaseX00_Measured() public {
+    function test_JackpotTicketOnlyStage_192Tickets_NoBattle_EndPhaseX00_Measured() public {
         (uint256 used, Tally memory t) = _measure();
         emit log_named_uint("JACKPOT_COIN_TICKETS_PHASE_END_X00_GAS", used);
         assertEq(t.stage, STAGE_JACKPOT_PHASE_ENDED, "the phase-end stage ran");
@@ -303,20 +275,15 @@ contract JackpotPhaseStageSequence is DeployProtocol {
     uint8 internal constant STAGE_JACKPOT_COIN_TICKETS = 8;
     uint8 internal constant STAGE_JACKPOT_PHASE_ENDED = 9;
     uint8 internal constant STAGE_JACKPOT_DAILY_STARTED = 10;
-    uint8 internal constant STAGE_JACKPOT_CARRYOVER_RETIRED = 13;
     uint8 internal constant STAGE_JACKPOT_EARLY_BIRD_TICKETS = 14;
     uint8 internal constant STAGE_JACKPOT_BATTLE = 16;
     uint8 internal constant STAGE_RNG_APPLIED = 18;
-
-    function _warpToDay(uint24 targetDay, uint256 intoDay) internal {
-        vm.warp((uint256(targetDay - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + intoDay);
-    }
 
     /// @dev Fresh jackpot-phase entry at day 400, counter 0, no request outstanding yet: the
     ///      loop below fires the day's own real VRF request on its first mineFlip() call.
     function _seedFreshPhase(uint24 lvl, uint8 flags) internal {
         _deployProtocol();
-        _warpToDay(400, 3 hours);
+        _warpPastReset(400, 3 hours);
         bytes memory realCode = address(game).code;
         vm.etch(address(game), type(JackpotPhaseSeeder).runtimeCode);
         JackpotPhaseSeeder(payable(address(game))).seedFreshPhase(lvl, flags);
@@ -332,6 +299,9 @@ contract JackpotPhaseStageSequence is DeployProtocol {
     ///      checkpoint per call, no marker). Partial checkpoints repeat their stage's marker; the
     ///      filter below collapses a stage's repeats.
     function _driveJackpotPhase(uint256 daysToRun) internal returns (uint8[] memory stages) {
+        // No jackpot day runs level 1's trait-matched FLIP draw.
+        vm.expectCall(ContractAddresses.GAME_JACKPOT_MODULE,
+            abi.encodeWithSelector(IDegenerusGameJackpotModule.payDailyFlipJackpot.selector), 0);
         uint8[] memory buf = new uint8[](256);
         uint256 n;
         uint256 daysSealed;
@@ -354,7 +324,6 @@ contract JackpotPhaseStageSequence is DeployProtocol {
                 (uint8 st,) = abi.decode(logs[j].data, (uint8, uint24));
                 require(n < buf.length, "sequence: guard buffer too small");
                 buf[n++] = st;
-                assertTrue(st != STAGE_JACKPOT_CARRYOVER_RETIRED, "stage 13 (the retired carryover leg) must never run");
                 if (st == STAGE_JACKPOT_COIN_TICKETS || st == STAGE_JACKPOT_PHASE_ENDED) sealedNow = true;
             }
             if (sealedNow) {

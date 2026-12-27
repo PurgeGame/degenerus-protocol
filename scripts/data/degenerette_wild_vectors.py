@@ -1,8 +1,9 @@
 """Generate test/fixtures/degenerette-wild-vectors.json: canonical Degenerette reels.
 
 An independent scalar reference of the wild-color rules (it reads no contract source).
-`test/stat/DegeneretteWildVectors.test.js` checks every vector against the compiled
-production harness; the database, website and simulator replay the same file.
+`test/stat/DegeneretteWildVectors.test.js` checks the lanes, reels, scores and payouts against
+the compiled production harness; the survival flips, award seeds, tail bytes and packed spins
+are pinned only by --check. The website and simulator replay the same file.
 
 Run: python3 -B scripts/data/degenerette_wild_vectors.py [--check]
 """
@@ -19,11 +20,9 @@ OUT = Path(__file__).resolve().parents[2] / "test/fixtures/degenerette-wild-vect
 PLAYER_TICKET_TAG = 91  # RngTags.SPIN_PLAYER
 RESULT_TICKET_TAG = 90  # RngTags.SPIN_HOUSE
 HERO_PICK_TAG = 89  # RngTags.SPIN_HERO
-WWXRP_DRAW_TAG = 0x575758525044726177  # WWXRPDraw
 WWXRP_RIG_SALT = 93  # RngTags.SPIN_RIG
 BET_SURVIVAL_TAG = 12  # RngTags.BET_SURVIVAL
 BOX_SURVIVAL_TAG = 96  # RngTags.SPIN_SURVIVAL
-QUICK_PLAY_SALT = 0x51
 RANDOM_HERO = 32
 
 BASE_CENTIX = [0, 0, 0, 50, 300, 1000, 10000, 62500, 1817328, 23000000]
@@ -138,7 +137,7 @@ def payout(s, w, currency, stake, activity):
     return stake * rate * (4 + w) // 4_000_000
 
 
-def bet_house_seed(word, index, spin):
+def bet_house_seed(word, spin):
     return hash3(8, word, spin)  # RngTags.BET_HOUSE
 
 
@@ -150,7 +149,7 @@ def roll(seed, house_seed, symbol, currency):
     if currency == CURRENCY_WWXRP:
         r, helped = rig(p, natural, sym >> 3, hash2(WWXRP_RIG_SALT, seed))
     s, w = score(p, r)
-    return {"hero": sym, "player": p, "natural_house": natural, "house": r, "help_applied": helped,
+    return {"hero": sym, "player": h(p), "natural_house": h(natural), "house": h(r), "help_applied": helped,
             "score": s, "wilds": w}
 
 
@@ -160,10 +159,10 @@ def h(x, n=8):
 
 def bet_vector(word, index, symbol, spin, stake_eth, stake_flip, activity):
     seed = hash4(9, word, symbol, spin)
-    v = roll(seed, bet_house_seed(word, index, spin), symbol, CURRENCY_ETH)
+    v = roll(seed, bet_house_seed(word, spin), symbol, CURRENCY_ETH)
     return {
         "word": h(word, 64), "index": index, "symbol": symbol, "spin": spin,
-        "player": h(v["player"]), "house": h(v["house"]), "score": v["score"], "wilds": v["wilds"],
+        "player": v["player"], "house": v["house"], "score": v["score"], "wilds": v["wilds"],
         "tail_byte": v["score"] | (v["wilds"] << 4),
         "activity": activity,
         "eth_stake_wei": str(stake_eth), "eth_payout_wei": str(payout(v["score"], v["wilds"], 0, stake_eth, activity)),
@@ -171,11 +170,11 @@ def bet_vector(word, index, symbol, spin, stake_eth, stake_flip, activity):
     }
 
 
-def find_bet(index, symbol, spin, want):
+def find_bet(symbol, spin, want):
     for word in range(1, 10**8):
         seed = hash4(9, word, symbol, spin)
         p = player_ticket(seed, symbol)
-        s, w = score(p, house_lanes(bet_house_seed(word, index, spin)))
+        s, w = score(p, house_lanes(bet_house_seed(word, spin)))
         if want(s, w):
             return word
     raise RuntimeError("no word")
@@ -190,10 +189,10 @@ def main():
         (12, 7, lambda s, w: s == 6), (20, 24, lambda s, w: s == 7), (2, 0, lambda s, w: s >= 3 and w == 2),
     ]
     for symbol, spin, want in cases:
-        word = find_bet(1, symbol, spin, want)
+        word = find_bet(symbol, spin, want)
         bets.append(bet_vector(word, 1, symbol, spin, 10**16, 1000, [0, 305, 500, 30000][len(bets) % 4]))
     # A paid S8, then FLIP survival in both outcomes for one wallet ID/bet.
-    word = find_bet(1, 11, 0, lambda s, w: s == 8)
+    word = find_bet(11, 0, lambda s, w: s == 8)
     bets.append(bet_vector(word, 1, 11, 0, 10**16, 1000, 30000))
     player_id = 0xAA  # wallet ID: the bet word's low 32 bits
     survival = []
@@ -211,11 +210,10 @@ def main():
             break
     else:
         raise RuntimeError("no natural S9 witness")
-    draw = jackpot_seed
-    for currency, seed in ((CURRENCY_WWXRP, draw), (CURRENCY_ETH, draw)):
+    for currency, seed in ((CURRENCY_WWXRP, jackpot_seed), (CURRENCY_ETH, jackpot_seed)):
         v = roll(seed, hash2(RESULT_TICKET_TAG, seed), 15, currency)
         boxes.append({"currency": currency, "award_seed": h(jackpot_seed, 64) if currency == CURRENCY_WWXRP else None,
-                      "spin_seed": h(seed, 64), "symbol": 15, **{k: h(v[k]) if k in ("player", "natural_house", "house") else v[k] for k in v},
+                      "spin_seed": h(seed, 64), "symbol": 15, **v,
                       "activity": 0 if currency == CURRENCY_WWXRP else 30000,
                       "stake": str(10**18 if currency == CURRENCY_WWXRP else 10**16),
                       "raw_payout": str(payout(v["score"], v["wilds"], currency, 10**18 if currency == CURRENCY_WWXRP else 10**16,
@@ -223,26 +221,25 @@ def main():
     # WWXRP help applied and not applied, including a random hero.
     found = {True: 0, False: 0}
     for k in range(1, 100000):
-        draw = k
         symbol = RANDOM_HERO if k % 2 else k % 24
-        v = roll(draw, hash2(RESULT_TICKET_TAG, draw), symbol, CURRENCY_WWXRP)
+        v = roll(k, hash2(RESULT_TICKET_TAG, k), symbol, CURRENCY_WWXRP)
         if v["score"] < 3 or found[v["help_applied"]] >= 2:
             continue
         found[v["help_applied"]] += 1
-        boxes.append({"currency": CURRENCY_WWXRP, "award_seed": h(k, 64), "spin_seed": h(draw, 64), "symbol": symbol,
-                      **{kk: h(v[kk]) if kk in ("player", "natural_house", "house") else v[kk] for kk in v},
+        boxes.append({"currency": CURRENCY_WWXRP, "award_seed": h(k, 64), "spin_seed": h(k, 64), "symbol": symbol,
+                      **v,
                       "activity": 305, "stake": str(10**18),
                       "raw_payout": str(payout(v["score"], v["wilds"], CURRENCY_WWXRP, 10**18, 305))})
         if all(n >= 2 for n in found.values()):
             break
-    # Three-spin FLIP box chain: spin i reel seed = hash2(seed, i); one survival flip for the chain.
+    # Three-spin FLIP box chain: spin i reel seed = hash3(88, seed, i); one survival flip for the chain.
     for k in range(1000):
         chain_seed = hash2(0xF11F, k)
         chain = []
         for i in range(3):
             ss = hash3(88, chain_seed, i)
             v = roll(ss, hash2(RESULT_TICKET_TAG, ss), RANDOM_HERO, CURRENCY_FLIP)
-            chain.append({"spin_seed": h(ss, 64), **{k: h(v[k]) if k in ("player", "natural_house", "house") else v[k] for k in v}})
+            chain.append({"spin_seed": h(ss, 64), **v})
         if any(c["score"] >= 3 for c in chain):
             break
     packed = 0

@@ -4,12 +4,11 @@ pragma solidity 0.8.38;
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {TicketLevelPrep} from "../helpers/TicketLevelPrep.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-contract TicketRecyclingHarness is TicketLevelPrep, WalletSeed {
+contract TicketRecyclingHarness is DegenerusGameStorage, WalletSeed {
     function completed(uint24 lvl) external { level = lvl; jackpotPhaseFlag = false; }
-    function prepare(uint24 lvl) external returns (bool) { return _prepareTicketLevel(lvl); }
+    function prepare(uint24 lvl) external returns (bool) { return _prepareTicketLevelAfterFoil(lvl); }
     function append(uint24 lvl, uint8 trait, address owner, uint256 n) external {
         require(_ticketBufferLevel(lvl) == lvl, "unprepared");
         uint256 idx = uint256(_seedWallet(owner));
@@ -31,10 +30,6 @@ contract TicketRecyclingHarness is TicketLevelPrep, WalletSeed {
     }
     function seated(uint24 lvl, uint32 n) external { ticketLevel=lvl; ticketSeats=n; }
     function livePhase(uint24 lvl) external { level=lvl; jackpotPhaseFlag=true; }
-    function foilPending(uint24, uint256 n) external {
-        foilReadCount = uint32(n);
-        foilCursor = 0;
-    }
     function latchTerminal(uint24 payoutLevel) external {
         level = payoutLevel - 1;
         _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, 2);
@@ -67,7 +62,7 @@ contract TicketStorageRecyclingTest is Test {
         assertFalse(h.prepare(1));
     }
 
-    function test_BothQueueHalvesAndFoilBlockRetirementWithoutLosingWork() public {
+    function test_BothQueueHalvesBlockRetirementWithoutLosingWork() public {
         assertTrue(h.prepare(1));
         h.append(1, 7, address(10), 1);
         h.completed(2);
@@ -78,9 +73,6 @@ contract TicketStorageRecyclingTest is Test {
         h.pending(1, false, 1);
         assertFalse(h.prepare(3));
         h.pending(1, false, 0);
-        h.foilPending(1, 1);
-        assertFalse(h.prepare(3));
-        h.foilPending(1, 0);
         assertTrue(h.prepare(3));
     }
 

@@ -5,7 +5,6 @@ import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {AccountFixture} from "./AccountFixture.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {QaSlots} from "../helpers/QaSlots.sol";
 
 /// @title AccountReferral -- an account's default code credits its ID and pays its payee
@@ -15,7 +14,6 @@ import {QaSlots} from "../helpers/QaSlots.sol";
 ///         collected through the sweep (the seller cannot claim).
 contract AccountReferralTest is AccountFixture {
     bytes32 internal constant ROLL_TAG = keccak256("affiliate-payout-roll-v1");
-    bytes32 internal constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes4 internal constant CREDIT_PAIR = bytes4(keccak256("creditFlipPair_g578(uint32,uint256,uint32,uint256)"));
 
     address internal owner;
@@ -33,10 +31,6 @@ contract AccountReferralTest is AccountFixture {
 
     function _refWord(uint32 player) internal view returns (uint256) {
         return uint256(vm.load(address(affiliate), keccak256(abi.encode(player, QaSlots.REFERRAL))));
-    }
-
-    function _nextId() internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS))));
     }
 
     function _buy(address buyer, bytes32 code) internal {
@@ -61,7 +55,7 @@ contract AccountReferralTest is AccountFixture {
 
     /// @dev Registers throwaway wallets until the next allocated ID rolls `cls` for `code`.
     function _bumpIdsUntil(bytes32 code, uint8 cls) internal {
-        while (_class(_nextId(), code) != cls) {
+        while (_class(_nextWalletId(), code) != cls) {
             _giveWalletId(address(uint160(0xD0000000 + ++_dummies)));
         }
     }
@@ -93,20 +87,14 @@ contract AccountReferralTest is AccountFixture {
         uint32 tId = _giveWalletId(third);
         assertEq(_class(tId, code), 0, "fixture: owner leg");
 
-        uint32 next = _nextId();
+        uint32 next = _nextWalletId();
         uint256 stakeBefore = coinflip.coinflipAmountById(id);
         vm.expectCall(address(game), abi.encodeWithSelector(game.registerWallet_g9539.selector), 0);
-        vm.recordLogs();
         vm.startStateDiffRecording();
         _buy(third, code);
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
-        Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        assertEq(_nextId(), next, "an ID referral allocates no wallet");
-        for (uint256 i; i < logs.length; ++i) {
-            assertFalse(logs[i].emitter == address(game) && logs[i].topics.length > 0
-                && logs[i].topics[0] == WALLET_REGISTERED, "no wallet registered");
-        }
+        assertEq(_nextWalletId(), next, "an ID referral allocates no wallet");
         assertEq(_refWord(tId), (uint256(1) << 32) | id, "the stored word names the account");
         assertEq(affiliate.getReferrerIdById(tId), id);
         assertGt(affiliate.affiliateScore(game.currentLvl() + 1, id) + affiliate.affiliateScore(game.currentLvl(), id), 0,
@@ -155,7 +143,7 @@ contract AccountReferralTest is AccountFixture {
         _winNextFlip();
 
         vm.prank(owner);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("NotApproved()")));
         coinflip.claimCoinflips(ownerId, type(uint256).max);
 
         uint32[] memory ids = new uint32[](1);

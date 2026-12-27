@@ -9,7 +9,6 @@ import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
-import {QaSlots} from "../helpers/QaSlots.sol";
 
 /// @title A paid future-day purchase finishes today's Craps join bonus
 /// @notice Against the deployed table, FLIP and Quests: `buyFutureCrapsDays` reports a day pass and
@@ -18,7 +17,6 @@ import {QaSlots} from "../helpers/QaSlots.sol";
 ///         day it may. The join counts once per purchase and only for today's quest; comps and
 ///         banked passes still report nothing; a rejected range reports nothing.
 contract CrapsFutureDayJoinQuestTest is DeployProtocol {
-    uint8 private constant QT_MINT_ETH = 1;
     uint8 private constant QT_DEG_ETH = 7;
     uint8 private constant QT_CRAPS_JOIN = 10;
     uint8 private constant QT_CRAPS_DAY_PASS = 11;
@@ -57,27 +55,11 @@ contract CrapsFutureDayJoinQuestTest is DeployProtocol {
 
     // ── fixture ──────────────────────────────────────────────────────────────
 
-    function _active() private view returns (uint256) {
-        return uint256(vm.load(address(quests), bytes32(QaSlots.ACTIVE)));
-    }
-
     /// @dev Publish `day`'s quests (slot 0 MINT_ETH, slot 1 `bonusType`) and move the Game day,
     ///      which is both the table's today and the quest day, onto it.
-    function _setDaily(uint24 day, uint8 bonusType) private {
-        uint256 w = _active();
-        uint256 rec0 = uint256(day) | (uint256(QT_MINT_ETH) << 24);
-        uint256 rec1 = uint256(day) | (uint256(bonusType) << 24);
-        vm.store(address(quests), bytes32(QaSlots.ACTIVE), bytes32((w & ~uint256(type(uint128).max)) | rec0 | (rec1 << 64)));
-        _setRequestedFixtureDay(day);
+    function _setDaily(uint24 day, uint8 bonusType) internal override {
+        super._setDaily(day, bonusType);
         assertEq(crapsBattle.currentDayIndex(), day, "fixture: the table's today moved");
-    }
-
-    /// @dev Switch the level quest type and bump its version, as a roll does.
-    function _setLevelQuest(uint8 qt) private {
-        uint256 w = _active();
-        uint256 version = uint24(w >> 136) + 1;
-        w = (w & ~(uint256(0xffffffff) << 128)) | (uint256(qt) << 128) | ((version & 0xffffff) << 136);
-        vm.store(address(quests), bytes32(QaSlots.ACTIVE), bytes32(w));
     }
 
     /// @dev A mint word passing the level-quest gates at the current level.

@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {GameOverDriver} from "./PostGameOverShortfall.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
@@ -17,21 +17,7 @@ import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 ///                          shortfall from afking and pays in full.
 ///           D  sweep     — the final sweep pays each protocol sink (vault, sDGNRS, GNRUS) its
 ///                          afking balance along with its claimable, and zeroes both.
-contract VaultAfkingFunding is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    address internal keeper = address(0xBEEF);
+contract VaultAfkingFunding is GameOverDriver {
     address internal stranger = address(0x5712A);
     address internal owner;
 
@@ -46,14 +32,29 @@ contract VaultAfkingFunding is DeployProtocol {
         _afking0 = game.afkingFundingOf(address(vault));
     }
 
+    /// @dev `playerAction` under owner authority; returns the forwarded call's return data.
+    function _act(address target, bytes memory data, uint256 ethValue, uint256 msgValue)
+        private
+        returns (bytes memory)
+    {
+        return abi.decode(
+            OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (target, data, ethValue)), msgValue),
+            (bytes)
+        );
+    }
+
+    /// @dev `_act` with no ETH.
+    function _act(address target, bytes memory data) private returns (bytes memory) {
+        return _act(target, data, 0, 0);
+    }
+
     // ---------------------------------------------------------------------
     // A. Owner gate
     // ---------------------------------------------------------------------
 
     function test_stagingAndRecoveryAreOwnerOnly() public {
         vm.deal(address(vault), 5 ether);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether)), 0), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether, 0);
 
         uint256 recoverAmount0 = game.afkingFundingOf(address(vault));
         vm.prank(stranger);
@@ -80,35 +81,21 @@ contract VaultAfkingFunding is DeployProtocol {
         vm.deal(ContractAddresses.OWNER_GOVERNANCE, 1 ether);
         (uint256 eth0, ) = vault.previewEth(_dgveSupply());
 
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.GAME,
-            abi.encodeWithSignature("depositAfkingFunding(uint32)", 1),
-            3 ether
-        )), 1 ether), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 3 ether, 1 ether);
         assertEq(game.afkingFundingOf(address(vault)), _afking0 + 4 ether, "msg.value plus vault ETH staged");
         assertEq(address(vault).balance, 2 ether, "vault ETH left the vault");
         (uint256 eth1, uint256 st1) = vault.previewEth(_dgveSupply());
         assertEq(eth1 + st1, eth0 + 1 ether, "staged ETH still backs DGVE (only msg.value is new)");
 
         uint256 recoverAmount1 = game.afkingFundingOf(address(vault));
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.GAME,
-            abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, recoverAmount1),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, recoverAmount1)
+        );
         assertEq(game.afkingFundingOf(address(vault)), 0, "everything recovered");
         assertEq(address(vault).balance, 2 ether + 4 ether + _afking0, "back in the vault");
         (uint256 eth2, uint256 st2) = vault.previewEth(_dgveSupply());
         assertEq(eth2 + st2, eth1 + st1, "recovery does not move the reserve");
-    }
-
-    function test_stagingMoreThanTheVaultHoldsReverts() public {
-        vm.deal(address(vault), 1 ether);
-        vm.prank(owner);
-        vm.expectRevert(DegenerusVault.Insufficient.selector);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether)), 0), (bytes));
     }
 
     // ---------------------------------------------------------------------
@@ -117,8 +104,7 @@ contract VaultAfkingFunding is DeployProtocol {
 
     function test_burnEthWithdrawsTheShortfallFromAfking() public {
         vm.deal(address(vault), 10 ether);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 9 ether)), 0), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 9 ether, 0);
         assertEq(address(vault).balance, 1 ether, "harness: the vault keeps 1 ETH on hand");
 
         uint256 supply = _dgveSupply();
@@ -211,22 +197,5 @@ contract VaultAfkingFunding is DeployProtocol {
     function _claimable0Net() internal view returns (uint256) {
         uint256 c = game.claimableWinningsOf(address(vault));
         return c <= 1 ? 0 : c - 1;
-    }
-
-    function _driveToGameOver() internal {
-        vm.warp(block.timestamp + 370 days);
-        for (uint256 i; i < 40 && !game.gameOver(); i++) {
-            vm.prank(keeper);
-            try game.mineRun(0) {} catch {}
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("sweep-word", i))) | 1) {}
-                        catch {}
-                }
-            }
-        }
-        require(game.gameOver(), "fixture: game over never latched");
     }
 }

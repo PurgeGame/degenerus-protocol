@@ -16,7 +16,6 @@ interface IGameBoonView {
 ///         that slot against the Game's own getter and prove the skipped dispatch is a no-op.
 contract WwxrpBoonLaneSkipTest is DeployProtocol {
     uint256 private constant BOON_PACKED_SLOT = GameSlots.BOON_PACKED;
-    uint256 private constant WWXRP_LANE_SHIFT = 232;
     uint256 private constant LANE_DAY_SHIFT = 3;
     uint256 private constant LANE_DEITY_BIT = 0x4;
     bytes32 private constant BOON_CONSUMED_SIG = keccak256("BoonConsumed(uint32,uint8,uint16)");

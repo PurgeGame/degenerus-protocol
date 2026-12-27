@@ -42,7 +42,7 @@ contract VaultShareEntriesTest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 1_000 ether);
-        _complete();
+        _mineToIdle();
         (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
         for (uint256 i; i < 3; ++i) {
             address p = makeAddr(string(abi.encodePacked("player", i)));
@@ -126,7 +126,7 @@ contract VaultShareEntriesTest is DeployProtocol {
     function _request() private returns (uint256 req) {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
-            _answer(777);
+            _answerUnlockedRequest(777);
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
             if (!ok) break;
         }
@@ -156,7 +156,7 @@ contract VaultShareEntriesTest is DeployProtocol {
                 s.finished = true;
                 break;
             }
-            _answer(uint256(keccak256(abi.encode(mockVRF.lastRequestId(), "later"))) | 2);
+            _answerUnlockedRequest(uint256(keccak256(abi.encode(mockVRF.lastRequestId(), "later"))) | 2);
             (bool ok, bytes32 digest, uint256 n) = _mineOnce(s.digest);
             s.digest = digest;
             s.logs += n;
@@ -173,7 +173,7 @@ contract VaultShareEntriesTest is DeployProtocol {
     /// @dev One mining call; its logs (this contract's own excluded) are folded into `digest`.
     function _mineOnce(bytes32 digest) private returns (bool ok, bytes32 out, uint256 n) {
         vm.recordLogs();
-        ok = _step();
+        ok = _mineLadder();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         out = digest;
         for (uint256 j; j < logs.length; ++j) {
@@ -193,33 +193,5 @@ contract VaultShareEntriesTest is DeployProtocol {
             }
         }
         return keccak256(abi.encode(l.emitter, l.topics, shown));
-    }
-
-    function _step() private returns (bool ok) {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            (ok,) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-        }
-    }
-
-    function _answer(uint256 word) private {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, word);
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

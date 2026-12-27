@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {StageDayFixture} from "./helpers/CompleteDayFixtures.sol";
 
 /// @notice A position already on auto-rebuy is frozen from the daily request until that day's flip
 ///         is applied: it holds a carry the pending word prices, so toggling off would extract it
 ///         before a known loss. Arming stays open: it first settles every published outcome and
 ///         can only affect the following unknown round. Wall time creates no extra unresolved day.
-contract AutoRebuyArmFrozen is DeployProtocol {
+contract AutoRebuyArmFrozen is StageDayFixture {
     uint256 private constant WORD_NORMAL = 0xA11CE;
     uint256 private constant WORD_LATE = 0xBEEF_0001;
     uint256 private constant WORD_FRESH = 0xC0FFEE_0002;
@@ -17,8 +17,6 @@ contract AutoRebuyArmFrozen is DeployProtocol {
     address private player = makeAddr("rebuy_player");
     address private armed = makeAddr("rebuy_armed");
     address private late = makeAddr("rebuy_late");
-    uint256 private _t;
-    uint256 private _lastFulfilledReqId;
 
     function setUp() public {
         _deployProtocol();
@@ -80,21 +78,14 @@ contract AutoRebuyArmFrozen is DeployProtocol {
         vm.prank(late);
         coinflip.setCoinflipAutoRebuy(0, false, 0);
 
-        _advanceUntilUnlocked();
-        assertEq(_dailyIdx(), R + 1, "sealed the requested day");
-    }
-
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleClean(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleClean(vrfWord);
+        _mineUntilLockReleased();
+        assertEq(_fixtureGameDay(), R + 1, "sealed the requested day");
     }
 
     /// @dev Settle the current day: deliver every outstanding request (the daily one and any
     ///      mid-day request the crank issues for pending value or a shut Craps window) and
     ///      drain its consumers, returning once today is sealed, unlocked and idle.
-    function _settleClean(uint256 vrfWord) internal {
+    function _settleGame(uint256 vrfWord) internal override {
         for (uint256 d; d < 240; d++) {
             _fulfillPending(vrfWord);
             if (_daySealed()) return;
@@ -106,27 +97,12 @@ contract AutoRebuyArmFrozen is DeployProtocol {
     /// @dev A false advance hint can mean the read cohort must drain first, or that a
     ///      delivered mid-day request still waits for its word.
     function _daySealed() internal view returns (bool) {
-        uint24 sealedDay = uint24(uint256(vm.load(address(game), bytes32(uint256(0)))) >> 24);
-        return game.currentDayView_g542950() == sealedDay && !game.advanceDue() && !game.rngLocked()
-            && !_requestOutstanding();
-    }
-
-    function _requestOutstanding() internal view returns (bool) {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return false;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        return !fulfilled;
+        return game.currentDayView_g542950() == _fixtureGameDay() && !game.advanceDue() && !game.rngLocked()
+            && !_vrfRequestOpen();
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+        if (_vrfRequestOpen()) mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), vrfWord);
     }
 
     /// @dev Finish the previous cohort at a fixed clock before expecting a new request.
@@ -141,17 +117,5 @@ contract AutoRebuyArmFrozen is DeployProtocol {
             }
         }
         revert("harness: no fresh daily request");
-    }
-
-    function _advanceUntilUnlocked() internal {
-        for (uint256 i; i < 64; i++) {
-            if (!game.rngLocked()) return;
-            game.mineRun(0);
-        }
-        revert("harness: lock never released");
-    }
-
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(uint256(0)))) >> 24);
     }
 }

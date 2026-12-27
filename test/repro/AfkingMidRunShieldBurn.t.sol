@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {QaSlots} from "../helpers/QaSlots.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {QuestStateSeed} from "../helpers/QuestStateSeed.sol";
 
 /// @notice Regression: days covered by an open AFKing run are never billed as missed. During a run
 ///         the Game makes no Quests call between beginAfking and finalizeAfking, so a manual action
 ///         that reaches a Quests handler on a later run day (here a self coinflip deposit ->
-///         handleFlip -> _questSyncState) used to bill the run's days: it burned held shields, or
-///         zeroed the dormant streak and reset shieldCenturyHighWater, after which finalizeAfking
-///         re-granted centuries already credited. Each case compares against the identical run with
-///         no manual action (control); the manual run must now match it exactly. Full protocol;
-///         quest state is seeded once with vm.store to a reachable shape (streak 250, primary
-///         completed on the subscribe day, century high-water 2).
-contract AfkingMidRunShieldBurn is DeployProtocol {
-    uint256 private constant QSTATE = QaSlots.STATE;
-    uint256 private _lastFulfilledReqId;
+///         handleFlip -> _questSyncState) must not bill the run's days: held shields, the dormant
+///         streak and shieldCenturyHighWater stay put, and finalizeAfking grants no century already
+///         credited. Each case compares against the identical run with no manual action (control); the
+///         manual run must match it exactly. Full protocol; quest state is seeded once with
+///         vm.store to a reachable shape (streak 250, primary completed on the subscribe day,
+///         century high-water 2).
+contract AfkingMidRunShieldBurn is QuestStateSeed {
     uint256 private _t;
     uint256 private _nonce;
 
@@ -28,49 +24,11 @@ contract AfkingMidRunShieldBurn is DeployProtocol {
         _finishSubscriptionWindow();
     }
 
-    // ---- quest-state packing (PlayerQuestState single slot) ----
-    function _qslot(uint32 id) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(id), QSTATE));
-    }
-
-    function _q(uint32 id) internal view returns (uint256) {
-        return uint256(vm.load(ContractAddresses.QUESTS, _qslot(id)));
-    }
-
-    function _shields(uint32 id) internal view returns (uint256) { return (_q(id) >> 200) & 0xff; }
-    function _highWater(uint32 id) internal view returns (uint256) { return (_q(id) >> 104) & 0xff; }
-    function _streak(uint32 id) internal view returns (uint256) { return (_q(id) >> 72) & 0xffff; }
-    function _afkingSince(uint32 id) internal view returns (uint256) { return (_q(id) >> 208) & 0xffffff; }
-
-    /// @dev A player who completed the daily primary on day `s` with streak `streak`, century
-    ///      high-water streak/100 and `shields` held shields (e.g. from lootbox boons).
-    function _seedQuestState(uint32 id, uint24 s, uint16 streak, uint8 shields) internal {
-        uint256 w = uint256(s) | (uint256(s) << 24) | (uint256(s) << 48)
-            | (uint256(streak) << 72) | (uint256(streak) << 88)
-            | (uint256(streak / 100) << 104) | (uint256(shields) << 200);
-        vm.store(ContractAddresses.QUESTS, _qslot(id), bytes32(w));
-    }
+    function _afkingSince(uint32 id) internal view returns (uint256) { return _field(id, 26, 24); }
 
     // ---- drive helpers (same production path as QuestBoonAfkingStreakLoss) ----
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
     function _settle(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
+        _drainDelivering(vrfWord, 240);
     }
 
     function _deliverDay() internal {
@@ -85,13 +43,6 @@ contract AfkingMidRunShieldBurn is DeployProtocol {
         vm.stopPrank();
     }
 
-    function _selfFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
-    }
-
     /// @dev Subscribe on day S, deliver 3 run days, then (optionally) one manual coinflip deposit,
     ///      then cancel. Returns the post-finalize shields / high-water / streak.
     function _scenario(address p, uint8 shieldsHeld, bool manual)
@@ -99,7 +50,8 @@ contract AfkingMidRunShieldBurn is DeployProtocol {
     {
         uint32 id = _giveWalletId(p);
         uint24 s = uint24(game.currentDayView_g542950());
-        _seedQuestState(id, s, 250, shieldsHeld);
+        // Primary completed on day `s`; century high-water = streak / 100.
+        _seedQuestState(id, s, 250, 2, shieldsHeld);
 
         vm.deal(address(this), 50 ether);
         game.depositAfkingFunding{value: 50 ether}(id);
@@ -115,7 +67,7 @@ contract AfkingMidRunShieldBurn is DeployProtocol {
         assertGt(uint256(game.currentDayView_g542950()), uint256(s) + 2, "run covers >= 2 later days");
         assertEq(_shields(id), shieldsHeld, "the run itself never touches Quests");
 
-        if (manual) _selfFlip(p, 1_000);
+        if (manual) _selfDeposit(p, 1_000);
         midShields = _shields(id);
         midHw = _highWater(id);
 

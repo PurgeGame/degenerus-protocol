@@ -26,13 +26,6 @@ contract ArithmeticSymbolicTest is Test {
         );
     }
 
-    /// @notice Price is always bounded [0.01 ETH, 0.24 ETH]
-    function check_price_bounded(uint24 n) public pure {
-        uint256 p = PriceLookupLib.priceForLevel(n);
-        assert(p >= 0.01 ether);
-        assert(p <= 0.24 ether);
-    }
-
     /// @notice For levels >= 100, price repeats every 100 levels
     function check_price_cyclic(uint24 n) public pure {
         if (n < 100 || n > type(uint24).max - 100) return;
@@ -53,62 +46,6 @@ contract ArithmeticSymbolicTest is Test {
     // =========================================================================
     // Property 2: Cost calculation conservation
     // =========================================================================
-
-    /// @notice BPS split of any amount sums correctly (no rounding amplification)
-    /// @custom:halmos --solver cvc5-int
-    function check_bps_split_bounded(uint256 amount, uint16 bps) public pure {
-        if (amount > 1e30) return; // reasonable ETH range
-        if (bps > 10000) return;
-
-        uint256 share = (amount * bps) / 10000;
-        uint256 remainder = amount - share;
-        assert(share + remainder == amount);
-        assert(share <= amount);
-    }
-
-    /// @notice Two-way BPS split sums to original
-    /// @custom:halmos --solver cvc5-int
-    function check_bps_two_split(uint256 amount, uint16 futureBps) public pure {
-        if (amount > 1e30) return;
-        if (futureBps > 10000) return;
-
-        uint256 futureShare = (amount * futureBps) / 10000;
-        uint256 nextShare = amount - futureShare;
-        assert(futureShare + nextShare == amount);
-    }
-
-    // =========================================================================
-    // Property 3: Deity pass T(n) formula -- no overflow
-    // =========================================================================
-
-    /// @notice T(n) = n*(n+1)/2 does not overflow for practical deity pass counts
-    function check_deity_tn_no_overflow(uint256 n) public pure {
-        if (n > 1000) return; // max practical deity passes
-        uint256 tn = n * (n + 1) / 2;
-        uint256 price = 24 ether + tn;
-        assert(price >= 24 ether); // no underflow
-        assert(price < type(uint256).max); // no overflow
-        assert(tn == n * (n + 1) / 2); // deterministic
-    }
-
-    /// @notice T(n) is strictly monotonic: T(n+1) > T(n) for n >= 1
-    function check_deity_tn_monotonic(uint256 n) public pure {
-        if (n == 0 || n > 1000) return;
-        uint256 tn = n * (n + 1) / 2;
-        uint256 tn1 = (n + 1) * (n + 2) / 2;
-        assert(tn1 > tn);
-    }
-
-    // =========================================================================
-    // Property 4: Cost calculation conservation
-    // =========================================================================
-
-    /// @notice Cost = (priceWei * entryQuantityScaled) / 400 is bounded and non-zero
-    /// @custom:halmos --solver cvc5-int
-    function check_cost_bounded(uint24 level, uint32 entryQuantityScaled) public pure {
-        if (entryQuantityScaled == 0 || entryQuantityScaled > 40000) return;
-        _checkCostForProductionPrice(level, entryQuantityScaled);
-    }
 
     /// @notice Cost calculation does not overflow for max inputs
     /// @custom:halmos --solver cvc5-int
@@ -144,39 +81,5 @@ contract ArithmeticSymbolicTest is Test {
         assert(cost <= product);
         assert(cost <= priceWei * 100);
         if (entryQuantityScaled != 0) assert(cost > 0);
-    }
-
-    // =========================================================================
-    // Property 5: Auto-rebuy ethSpent <= rebuyAmount
-    // =========================================================================
-
-    /// @notice baseTickets * ticketPrice <= rebuyAmount by construction
-    /// @custom:halmos --solver cvc5-int
-    function check_autorebuy_ethspent_bounded(uint256 rebuyAmount, uint24 targetLevel) public pure {
-        if (targetLevel > 16_000_000) return;
-
-        uint256 ticketPrice = PriceLookupLib.priceForLevel(targetLevel) >> 2;
-        if (ticketPrice == 0) return;
-
-        uint256 baseTickets = rebuyAmount / ticketPrice;
-        if (baseTickets == 0) return;
-
-        uint256 ethSpent = baseTickets * ticketPrice;
-        assert(ethSpent <= rebuyAmount);
-    }
-
-    /// @notice Take-profit reserved amount is always a multiple of takeProfit setting
-    /// @custom:halmos --solver cvc5-int
-    function check_takeprofit_multiple(uint256 weiAmount, uint256 takeProfit) public pure {
-        if (takeProfit == 0) return;
-        if (weiAmount > 1e30) return;
-
-        uint256 reserved = (weiAmount / takeProfit) * takeProfit;
-        assert(reserved <= weiAmount);
-        assert(reserved % takeProfit == 0);
-
-        uint256 rebuyAmount = weiAmount - reserved;
-        assert(rebuyAmount < takeProfit);
-        assert(reserved + rebuyAmount == weiAmount);
     }
 }

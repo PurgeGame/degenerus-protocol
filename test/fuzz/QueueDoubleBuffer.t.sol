@@ -51,37 +51,22 @@ contract QueueHarness is DegenerusGameAdvanceModule, WalletSeed {
         return _walletKey(_tqPositionAt(ticketQueue[_ticketQueueStorageKey(key)], idx));
     }
 
-    function getTicketsOwedPacked(uint24 key, address buyer) external view returns (uint80) {
-        return _owedOf(key, buyer);
-    }
-
     function getTicketsOwed(uint24 key, address buyer) external view returns (uint32) {
         return uint32(_owedOf(key, buyer) >> 8);
     }
 
     function setLock(bool locked) external { rngLockedFlag = locked; }
-    // _mintCeiling() = level + 1 (lastPurchaseDay false by default) now gates the
-    // far-future/double-buffer boundary (was `targetLevel > level + 5`); pin `level`
-    // so these unit tests' target LEVEL stays inside the minted window, matching the
-    // old default (level == 0, LEVEL == 5 comfortably < level + 5).
+    // Pins `level` so the tests' LEVEL lies inside the minted window [level, _mintCeiling()].
     function setLevel(uint24 lvl) external { level = lvl; }
     function positionAt(uint24 key, uint256 i) external view returns (uint32) {
         return _tqPositionAt(ticketQueue[_ticketQueueStorageKey(key)], i);
     }
     function recordAt(uint24 lvl, uint32 pos) external view returns (uint256) { return _entryRecordOf(lvl, pos); }
     function retire(uint24 key) external {
-        uint24 lvl = key & ~(TICKET_SLOT_BIT | TICKET_FAR_FUTURE_BIT);
-        for (uint256 i; i < _ticketQueueLength(key); ++i) _setEntryOwed(key, _tqPositionAt(ticketQueue[_ticketQueueStorageKey(key)], i), 0);
-        _releaseTicketQueue(key);
+        _consumeQueue(key);
     }
     // --- State helpers ---
-    function getTicketWriteSlot() external view returns (bool) {
-        return ticketWriteSlot;
-    }
-
-    function setTicketWriteSlot(bool val) external {
-        ticketWriteSlot = val;
-    }
+    function getFrozen() external view returns (bool) { return prizePoolFrozen; }
 
     function getTicketsFullyProcessed() external view returns (bool) {
         return ticketsFullyProcessed;
@@ -90,19 +75,6 @@ contract QueueHarness is DegenerusGameAdvanceModule, WalletSeed {
     function setTicketsFullyProcessed(bool val) external {
         ticketsFullyProcessed = val;
     }
-
-    function getJackpotPhaseFlag() external view returns (bool) {
-        return jackpotPhaseFlag;
-    }
-
-    function setJackpotPhaseFlag(bool val) external {
-        jackpotPhaseFlag = val;
-    }
-
-    // Disabled: MID_DAY_SWAP_THRESHOLD constant removed from production code
-    // function getMidDaySwapThreshold() external pure returns (uint32) {
-    //     return MID_DAY_SWAP_THRESHOLD;
-    // }
 }
 
 /// @title QueueDoubleBufferTest -- Proves write-key and read-key buffer isolation.
@@ -114,10 +86,6 @@ contract QueueDoubleBufferTest is Test {
     uint24 constant TICKET_SLOT_BIT = 1 << 23;
 
     function setUp() public {
-        // Warp past JACKPOT_RESET_TIME (82620s) so GameTimeLib.currentDayIndexAt(block.timestamp)
-        // does not underflow when a queue write reaches _livenessTriggered -> _wallDay.
-        // Foundry's default block.timestamp is 1; ts - JACKPOT_RESET_TIME would revert Panic(0x11).
-        vm.warp(block.timestamp + 1 days);
         harness = new QueueHarness();
         harness.setLevel(LEVEL);
     }
@@ -248,6 +216,7 @@ contract QueueDoubleBufferTest is Test {
         // After swap, write key flips
         uint24 wkAfter = harness.exposed_tqWriteKey(LEVEL);
         assertEq(wkAfter, LEVEL | TICKET_SLOT_BIT, "after swap: write key = level | BIT");
+        assertEq(harness.getQueueLength(wkAfter), 0, "after swap: new write buffer starts empty");
 
         // Phase B: Queue in slot 1 (writeKey = level | BIT)
         harness.exposed_queueEntries(BOB, LEVEL, 20);
@@ -277,46 +246,8 @@ contract QueueDoubleBufferTest is Test {
         harness.exposed_swapTicketSlot(LEVEL);
 
         assertFalse(harness.getTicketsFullyProcessed(), "swap should reset ticketsFullyProcessed to false");
-    }
-
-    // =========================================================================
-    // Test 6: Queue after swap uses new write key
-    // =========================================================================
-    function testQueueAfterSwapUsesNewWriteKey() public {
-        // Start with slot 0
-        assertFalse(harness.getTicketWriteSlot(), "initial slot is false");
-
-        // Swap to slot 1
-        harness.setTicketsFullyProcessed(true);
-        harness.exposed_swapTicketSlot(LEVEL);
-        assertTrue(harness.getTicketWriteSlot(), "slot should be true after swap");
-
-        // Write key should now include TICKET_SLOT_BIT
-        uint24 newWk = harness.exposed_tqWriteKey(LEVEL);
-        assertEq(newWk, LEVEL | TICKET_SLOT_BIT, "write key should include bit after swap");
-
-        // Queue tickets -- they should land in the new buffer
-        harness.exposed_queueEntries(ALICE, LEVEL, 5);
-        assertEq(harness.getQueueLength(LEVEL | TICKET_SLOT_BIT), 1, "new write buffer should have entry");
-        assertEq(harness.getQueueLength(LEVEL), 0, "old buffer should remain empty");
-        assertEq(harness.getTicketsOwed(LEVEL | TICKET_SLOT_BIT, ALICE), 5, "new buffer has 5 tickets");
-    }
-}
-
-/// @title MidDaySwapTest -- Proves mid-day swap threshold and jackpot conditions.
-contract MidDaySwapTest is Test {
-    QueueHarness harness;
-    address constant ALICE = address(0xA11CE);
-    uint24 constant LEVEL = 5;
-    uint24 constant TICKET_SLOT_BIT = 1 << 23;
-
-    function setUp() public {
-        // Warp past JACKPOT_RESET_TIME (82620s) so GameTimeLib.currentDayIndexAt(block.timestamp)
-        // does not underflow when a queue write reaches _livenessTriggered -> _wallDay.
-        // Foundry's default block.timestamp is 1; ts - JACKPOT_RESET_TIME would revert Panic(0x11).
-        vm.warp(block.timestamp + 1 days);
-        harness = new QueueHarness();
-        harness.setLevel(LEVEL);
+        // Only the daily request also freezes the pool; the swap alone must not.
+        assertFalse(harness.getFrozen(), "swap must not freeze the prize pool");
     }
 
     /// @dev Helper: queue `count` individual ticket entries into the write buffer at LEVEL.
@@ -329,91 +260,7 @@ contract MidDaySwapTest is Test {
     }
 
     // =========================================================================
-    // Test 7: MID_DAY_SWAP_THRESHOLD constant equals 440
-    // Disabled: MID_DAY_SWAP_THRESHOLD constant removed from production code
-    // =========================================================================
-    // function testMidDaySwapThresholdValue() public view {
-    //     assertEq(harness.getMidDaySwapThreshold(), 440, "MID_DAY_SWAP_THRESHOLD should be 440");
-    // }
-
-    // =========================================================================
-    // Test 8: Write queue at threshold triggers swap successfully
-    // =========================================================================
-    function testMidDaySwapAtThreshold() public {
-        // Fill write queue to exactly 440 entries
-        _fillWriteQueue(440);
-
-        uint24 wk = harness.exposed_tqWriteKey(LEVEL);
-        assertEq(harness.getQueueLength(wk), 440, "write queue should have 440 entries");
-
-        // Read queue must be empty for swap to succeed
-        uint24 rk = harness.exposed_tqReadKey(LEVEL);
-        assertEq(harness.getQueueLength(rk), 0, "read queue should be empty before swap");
-
-        // Swap should succeed -- _swapTicketSlot toggles the write slot
-        bool slotBefore = harness.getTicketWriteSlot();
-        harness.exposed_swapTicketSlot(LEVEL);
-        bool slotAfter = harness.getTicketWriteSlot();
-
-        assertTrue(slotBefore != slotAfter, "swap should toggle write slot");
-        assertFalse(harness.getTicketsFullyProcessed(), "swap resets ticketsFullyProcessed");
-
-        // Old write buffer (now read) still has 440 entries
-        // After swap, the old write key becomes the new read key
-        uint24 newRk = harness.exposed_tqReadKey(LEVEL);
-        assertEq(harness.getQueueLength(newRk), 440, "old write buffer now readable with 440 entries");
-
-        // New write buffer is empty
-        uint24 newWk = harness.exposed_tqWriteKey(LEVEL);
-        assertEq(harness.getQueueLength(newWk), 0, "new write buffer should be empty");
-    }
-
-    // =========================================================================
-    // Test 9: Jackpot phase swap with non-empty write queue (below threshold)
-    // =========================================================================
-    function testMidDaySwapJackpotPhase() public {
-        // Fill write queue with only 10 entries (well below 440)
-        _fillWriteQueue(10);
-
-        uint24 wk = harness.exposed_tqWriteKey(LEVEL);
-        assertEq(harness.getQueueLength(wk), 10, "write queue should have 10 entries");
-
-        // Set jackpot phase active
-        harness.setJackpotPhaseFlag(true);
-        assertTrue(harness.getJackpotPhaseFlag(), "jackpot phase should be active");
-
-        // Swap should succeed even though < 440, because jackpot + non-empty
-        harness.exposed_swapTicketSlot(LEVEL);
-
-        // After swap, old write buffer is now readable
-        uint24 newRk = harness.exposed_tqReadKey(LEVEL);
-        assertEq(harness.getQueueLength(newRk), 10, "old write buffer now readable with 10 entries");
-    }
-
-    // =========================================================================
-    // Test 10: Below-threshold non-jackpot -- swap would fail (no revert test,
-    //          but proves the condition: write queue < 440 and not jackpot)
-    // =========================================================================
-    function testMidDayRevertsNotTimeYet() public {
-        // Fill write queue with only 100 entries (below 440)
-        _fillWriteQueue(100);
-
-        uint24 wk = harness.exposed_tqWriteKey(LEVEL);
-        uint256 writeLen = harness.getQueueLength(wk);
-        assertEq(writeLen, 100, "write queue should have 100 entries");
-
-        // Not in jackpot phase
-        assertFalse(harness.getJackpotPhaseFlag(), "jackpot phase should be inactive");
-
-        // Verify the condition: writeLen < 440 (MID_DAY_SWAP_THRESHOLD) && !jackpotPhaseFlag
-        // In the actual mineFlip, this would revert NotTimeYet()
-        // Note: MID_DAY_SWAP_THRESHOLD removed from production code; using literal 440
-        assertTrue(writeLen < 440, "write queue below threshold");
-        assertFalse(harness.getJackpotPhaseFlag(), "not in jackpot -- would revert NotTimeYet");
-    }
-
-    // =========================================================================
-    // Test 11: Swap is fail-open on a non-empty read slot
+    // Test 6: Swap is fail-open on a non-empty read slot
     //          (the swap runs in the advance heartbeat, where a revert would brick
     //          the game; the read slot is drained before every real swap by
     //          construction, so a non-empty read slot is unreachable -- but if it
@@ -439,6 +286,7 @@ contract MidDaySwapTest is Test {
         // Swapping with a non-empty read slot must NOT revert (fail-open). It simply
         // toggles the buffer: the formerly-read 10 entries become the write slot and the
         // formerly-write 440 become the read slot -- nothing is lost, the game never bricks.
+        harness.setTicketsFullyProcessed(true);
         harness.exposed_swapTicketSlot(LEVEL);
         assertEq(
             harness.getQueueLength(harness.exposed_tqReadKey(LEVEL)),

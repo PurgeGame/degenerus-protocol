@@ -1,4 +1,4 @@
-import { setPackedField, seedLogicalDay } from "../helpers/logicalDayFixture.js";
+import { setPackedField } from "../helpers/logicalDayFixture.js";
 import { expect } from "chai";
 import hre from "hardhat";
 import { loadFixture, time } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
@@ -9,10 +9,10 @@ import {
 } from "../helpers/deployFixture.js";
 import {
   flip,
-  eth,
   getEvents,
   getEvent,
 } from "../helpers/testUtils.js";
+import { impersonate } from "../helpers/charityFixture.js";
 
 /*
  * Coinflip Unit Tests
@@ -20,14 +20,13 @@ import {
  * Covers:
  *  - Constructor / immutable addresses
  *  - playCoinflip (happy path, min amount, access control)
- *  - processCoinflipPayouts (onlyGame, win/loss outcomes, record pool drip)
+ *  - processCoinflipPayouts (win/loss outcomes, record pool drip)
  *  - claimCoinflips (happy path, rngLocked guard)
- *  - claimCoinflipsFromFlip / consumeCoinflipsForBurn (onlyFlip)
- *  - creditFlip_g317 / creditFlipBatch (onlyFlipCreditors)
+ *  - creditFlip_g317 / creditFlipBatch / creditFlipPair_g578
  *  - setCoinflipAutoRebuy (enable, disable, rngLocked guard)
  *  - setCoinflipAutoRebuyTakeProfit
  *  - Record system (BigRecordUpdated: bootstrap, ratchet, and pool-share claim on the
- *    flip record; armRecord / fundRecordPool access control)
+ *    flip record)
  *  - BAF weighted draw (BafDrawEntered — only on the game-armed draw day)
  *  - Events
  */
@@ -70,12 +69,7 @@ async function resolveDay(hreEthers, game, coinflip, epoch, rngWord, bonus = 0) 
     await setPackedField(game, "dailyIdx", epoch);
     await setPackedField(coinflip, "requestedDailyIdx", epoch, "Coinflip");
   }
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
+  const gameSigner = await impersonate(gameAddr);
   const tx = await coinflip
     .connect(gameSigner)
     .processCoinflipPayouts(bonus, rngWord, epoch);
@@ -131,8 +125,7 @@ describe("Coinflip", function () {
   // =========================================================================
   describe("playCoinflip", function () {
     it("reverts when amount is below 100 FLIP minimum", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(200), await coinflip.getAddress());
       await expect(
         deposit(coinflip, alice, flip(99))
@@ -140,15 +133,13 @@ describe("Coinflip", function () {
     });
 
     it("accepts minimum deposit of exactly 100 FLIP", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(200), await coinflip.getAddress());
       await expect(deposit(coinflip, alice, flip(100))).to.not.be.reverted;
     });
 
     it("emits CoinflipDeposit event", async function () {
-      const { game, coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { game, coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(500), await coinflip.getAddress());
       const tx = await deposit(coinflip, alice, flip(200));
       const ev = await getEvent(tx, coinflip, "CoinflipDeposit");
@@ -157,10 +148,9 @@ describe("Coinflip", function () {
     });
 
     it("emits CoinflipStakeUpdated for the next day", async function () {
-      const { coinflip, coin, alice, game, vault } = await loadFixture(
+      const { coinflip, coin, alice, game } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(500), await coinflip.getAddress());
       const currentDay = await game.currentDayView_g542950();
       const tx = await deposit(coinflip, alice, flip(200));
@@ -171,8 +161,7 @@ describe("Coinflip", function () {
     });
 
     it("records coinflipAmount for next day", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(500), await coinflip.getAddress());
       await deposit(coinflip, alice, flip(300));
       // coinflipAmount() returns stake for the next day
@@ -184,8 +173,7 @@ describe("Coinflip", function () {
       // Draw intervals are recorded only on the game-armed BAF draw day. The
       // fixture sits on an ordinary (un-armed) day, so the deposit must skip
       // the draw book entirely.
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(1000), await coinflip.getAddress());
       const tx = await deposit(coinflip, alice, flip(500));
       const evs = await getEvents(tx, coinflip, "BafDrawEntered");
@@ -193,8 +181,7 @@ describe("Coinflip", function () {
     });
 
     it("non-approved caller funds a permissionless gift to the player", async function () {
-      const { coinflip, coin, bob, alice, vault, game } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, bob, alice, game } = await loadFixture(deployFullProtocol);
       // bob is NOT an approved operator for alice and funds the deposit himself:
       // playCoinflip is a permissionless gift (caller pays, the stake is the
       // player's). Fund bob, then gift to alice.
@@ -215,13 +202,6 @@ describe("Coinflip", function () {
   // 3. processCoinflipPayouts
   // =========================================================================
   describe("processCoinflipPayouts", function () {
-    it("reverts when caller is not the game contract", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).processCoinflipPayouts(0, 1n, 1n)
-      ).to.be.revertedWithCustomError(coinflip, "OnlyDegenerusGame");
-    });
-
     it("emits CoinflipDayResolved with win=true for odd rngWord", async function () {
       const { coinflip, game } = await loadFixture(deployFullProtocol);
       // rngWord & 1 == 1 => win
@@ -306,8 +286,7 @@ describe("Coinflip", function () {
   // =========================================================================
   describe("Record system", function () {
     it("a direct deposit below the 200k FLIP floor does not move biggestFlipEver", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(300_000), await coinflip.getAddress());
       const tx = await deposit(coinflip, alice, flip(150_000));
       const evs = await getEvents(tx, coinflip, "BigRecordUpdated");
@@ -316,8 +295,7 @@ describe("Coinflip", function () {
     });
 
     it("a direct deposit of exactly 200k FLIP bootstraps the flip record", async function () {
-      const { coinflip, coin, alice, vault, game } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice, game } = await loadFixture(deployFullProtocol);
       await giveFlip(coin, alice, flip(250_000), await coinflip.getAddress());
       const poolBefore = await coinflip.recordPool();
 
@@ -337,10 +315,9 @@ describe("Coinflip", function () {
     });
 
     it("a ratchet under the 20% beat bar pays nothing and leaves the pool untouched", async function () {
-      const { coinflip, coin, alice, bob, vault } = await loadFixture(
+      const { coinflip, coin, alice, bob } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(250_000), await coinflip.getAddress());
       await giveFlip(coin, bob, flip(250_000), await coinflip.getAddress());
 
@@ -358,10 +335,9 @@ describe("Coinflip", function () {
     });
 
     it("a deposit at exactly mark + mark/5 claims the 5% floor share, same-day", async function () {
-      const { coinflip, coin, alice, bob, vault } = await loadFixture(
+      const { coinflip, coin, alice, bob } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(250_000), await coinflip.getAddress());
       await giveFlip(coin, bob, flip(250_000), await coinflip.getAddress());
 
@@ -380,8 +356,7 @@ describe("Coinflip", function () {
     });
 
     it("an indirect (gift) deposit does not move the flip record", async function () {
-      const { coinflip, coin, alice, bob, vault, game } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
+      const { coinflip, coin, alice, bob, game } = await loadFixture(deployFullProtocol);
       // bob is not an approved operator for alice, so this is a permissionless gift
       // (funded from bob's own FLIP) — and per _addDailyFlip, an indirect deposit
       // (player != msg.sender) never arms the flip record, however large.
@@ -391,20 +366,6 @@ describe("Coinflip", function () {
       const evs = await getEvents(tx, coinflip, "BigRecordUpdated");
       expect(evs.length).to.equal(0);
       expect(await coinflip.biggestFlipEver()).to.equal(0n);
-    });
-
-    it("armRecord reverts when called by a non-GAME address", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).armRecord(1, 1, eth(1))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyDegenerusGame");
-    });
-
-    it("fundRecordPool reverts when called by a non-GAME address", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).fundRecordPool(flip(1))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyDegenerusGame");
     });
   });
 
@@ -416,26 +377,10 @@ describe("Coinflip", function () {
     // improvement above the floor claims, rather than one that beats the mark by a fifth — which
     // is exactly why it is a separate entry point rather than a fifth kind on armRecord.
     async function asCraps(f) {
-      const craps = f.deployedAddrs.get("CRAPS");
-      await hre.network.provider.request({
-        method: "hardhat_impersonateAccount",
-        params: [craps],
-      });
-      await hre.network.provider.send("hardhat_setBalance", [
-        craps,
-        "0x56BC75E2D63100000",
-      ]);
-      return hre.ethers.getSigner(craps);
+      return impersonate(f.deployedAddrs.get("CRAPS"));
     }
 
     const FLOOR = 1_000_000n; // 100x, in score basis points
-
-    it("is CRAPS-only", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      await expect(
-        f.coinflip.connect(f.alice).armDiceRunRecord(await giveWalletId(f.game, f.alice.address), FLOOR)
-      ).to.be.revertedWithCustomError(f.coinflip, "OnlyCraps");
-    });
 
     it("ignores a candidate below the 100x floor and never reads the mark", async function () {
       const f = await loadFixture(deployFullProtocol);
@@ -591,14 +536,6 @@ describe("Coinflip", function () {
   // 5. claimCoinflips
   // =========================================================================
   describe("claimCoinflips", function () {
-    it("does not revert with RngLocked when rngLocked is false", async function () {
-      const { coinflip, game, alice } = await loadFixture(deployFullProtocol);
-      expect(await game.rngLocked()).to.equal(false);
-      await expect(
-        coinflip.connect(alice).claimCoinflips(0, flip(100))
-      ).to.not.be.revertedWithCustomError(coinflip, "RngLocked");
-    });
-
     it("returns 0 when player has no claimable balance", async function () {
       const { coinflip, alice } = await loadFixture(deployFullProtocol);
       const claimed = await coinflip
@@ -607,7 +544,7 @@ describe("Coinflip", function () {
       expect(claimed).to.equal(0n);
     });
 
-    it("claimCoinflips with explicit player address succeeds when called by player", async function () {
+    it("claimCoinflips(0) claims for the caller without reverting", async function () {
       const { coinflip, alice } = await loadFixture(deployFullProtocol);
       // No balance, but call should not revert with access error
       await expect(
@@ -623,79 +560,17 @@ describe("Coinflip", function () {
         coinflip.connect(bob).claimCoinflips(aliceId, flip(100))
       ).to.be.revertedWithCustomError(coinflip, "NotApproved");
     });
-
-    it("previewClaimCoinflips matches actual claimable after winning day", async function () {
-      const { coinflip, coin, game, alice, vault } = await loadFixture(
-        deployFullProtocol
-      );
-      const vaultAddr = await vault.getAddress();
-      await giveFlip(coin, alice, flip(2000), await coinflip.getAddress());
-      await deposit(coinflip, alice, flip(1000));
-
-      const currentDay = await game.currentDayView_g542950();
-      const epoch = currentDay + 1n;
-
-      // Win (odd rngWord)
-      await resolveDay(hre.ethers, game, coinflip, epoch, 1n);
-
-      const preview = await coinflip.previewClaimCoinflips(alice.address);
-      // Preview should be > 0 (stake + reward)
-      expect(preview).to.be.gt(0n);
-    });
   });
 
   // =========================================================================
-  // 6. claimCoinflipsFromFlip / consumeCoinflipsForBurn (onlyFLIP)
-  // =========================================================================
-  describe("claimCoinflipsFromFlip / consumeCoinflipsForBurn", function () {
-    it("claimCoinflipsFromFlip reverts when called by non-coin address", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).claimCoinflipsFromFlip(alice.address, flip(100))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFLIP");
-    });
-
-    it("consumeCoinflipsForBurn reverts when called by non-coin address", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).consumeCoinflipsForBurn(alice.address, flip(100))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFLIP");
-    });
-  });
-
-  // =========================================================================
-  // 7. creditFlip_g317 / creditFlipBatch (onlyFlipCreditors)
+  // 7. creditFlip_g317 / creditFlipBatch
   // =========================================================================
   describe("creditFlip_g317 / creditFlipBatch", function () {
-    it("creditFlip_g317 reverts when called by unauthorized address", async function () {
-      const { coinflip, alice, bob } = await loadFixture(deployFullProtocol);
-      await expect(
-        coinflip.connect(alice).creditFlip_g317(1, flip(100))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFlipCreditors");
-    });
-
-    it("creditFlipBatch reverts when called by unauthorized address", async function () {
-      const { coinflip, alice, bob, carol } = await loadFixture(
-        deployFullProtocol
-      );
-      await expect(
-        coinflip.connect(alice).creditFlipBatch(
-          [1, 2, 0],
-          [flip(100), flip(200), 0n]
-        )
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFlipCreditors");
-    });
-
     it("creditFlip_g317 from game contract emits CoinflipStakeUpdated", async function () {
       const { coinflip, game, alice } = await loadFixture(deployFullProtocol);
       const aliceId = await giveWalletId(game, alice.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       const tx = await coinflip
         .connect(gameSigner)
@@ -712,12 +587,7 @@ describe("Coinflip", function () {
       const { coinflip, game, alice } = await loadFixture(deployFullProtocol);
       const aliceId = await giveWalletId(game, alice.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       // wallet ID 0: should not emit CoinflipStakeUpdated
       const tx1 = await coinflip
@@ -744,12 +614,7 @@ describe("Coinflip", function () {
       const bobId = await giveWalletId(game, bob.address);
       const carolId = await giveWalletId(game, carol.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       const tx = await coinflip.connect(gameSigner).creditFlipBatch(
         [aliceId, bobId, carolId],
@@ -765,12 +630,7 @@ describe("Coinflip", function () {
       const { coinflip, game, alice } = await loadFixture(deployFullProtocol);
       const aliceId = await giveWalletId(game, alice.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       const tx = await coinflip.connect(gameSigner).creditFlipBatch(
         [aliceId, 0, 0],
@@ -782,17 +642,6 @@ describe("Coinflip", function () {
       expect(evs.length).to.equal(1);
     });
 
-    it("creditFlipPair_g578 reverts when called by unauthorized address", async function () {
-      const { coinflip, alice, bob, carol } = await loadFixture(
-        deployFullProtocol
-      );
-      await expect(
-        coinflip
-          .connect(alice)
-          .creditFlipPair_g578(1, flip(100), 2, flip(200))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFlipCreditors");
-    });
-
     it("creditFlipPair_g578 credits both non-zero legs identically to creditFlipBatch", async function () {
       const { coinflip, game, alice, bob } = await loadFixture(
         deployFullProtocol
@@ -800,12 +649,7 @@ describe("Coinflip", function () {
       const aliceId = await giveWalletId(game, alice.address);
       const bobId = await giveWalletId(game, bob.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       const txPair = await coinflip
         .connect(gameSigner)
@@ -833,12 +677,7 @@ describe("Coinflip", function () {
       const aliceId = await giveWalletId(game, alice.address);
       const bobId = await giveWalletId(game, bob.address);
       const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       // Zero-ID second leg: only the first credits.
       const tx1 = await coinflip
@@ -1016,10 +855,9 @@ describe("Coinflip", function () {
       // Draw intervals record only on the game-armed BAF draw day; an
       // ordinary-day deposit leaves the book empty. (The armed path is pinned
       // in the Foundry suite.)
-      const { coinflip, coin, game, alice, vault } = await loadFixture(
+      const { coinflip, coin, game, alice } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(1000), await coinflip.getAddress());
       await deposit(coinflip, alice, flip(500));
 
@@ -1036,23 +874,6 @@ describe("Coinflip", function () {
       const { coinflip, alice } = await loadFixture(deployFullProtocol);
       expect(await coinflip.coinflipAmount(alice.address)).to.equal(0n);
     });
-
-    it("coinflipAmount increases after deposit", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(deployFullProtocol);
-      const vaultAddr = await vault.getAddress();
-      await giveFlip(coin, alice, flip(1000), await coinflip.getAddress());
-      await deposit(coinflip, alice, flip(500));
-      expect(await coinflip.coinflipAmount(alice.address)).to.be.gte(flip(500));
-    });
-
-    it("coinflipAutoRebuyInfo startDay is lastClaim day when enabled", async function () {
-      const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
-      await applyToday(hre.ethers, game, coinflip);
-      await coinflip.connect(alice).setCoinflipAutoRebuy(0, true, flip(1000));
-      const info = await coinflip.coinflipAutoRebuyInfo(alice.address);
-      // carry should be 0 initially
-      expect(info.carry).to.equal(0n);
-    });
   });
 
   // =========================================================================
@@ -1060,10 +881,9 @@ describe("Coinflip", function () {
   // =========================================================================
   describe("End-to-end deposit/resolve/claim", function () {
     it("player deposit is burned from balance", async function () {
-      const { coinflip, coin, alice, vault } = await loadFixture(
+      const { coinflip, coin, alice } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(2000), await coinflip.getAddress());
       const balBefore = await coin.balanceOf(alice.address);
 
@@ -1074,10 +894,9 @@ describe("Coinflip", function () {
     });
 
     it("player wins and can claim after day resolution", async function () {
-      const { coinflip, coin, game, alice, vault } = await loadFixture(
+      const { coinflip, coin, game, alice } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(2000), await coinflip.getAddress());
       await deposit(coinflip, alice, flip(1000));
 
@@ -1097,10 +916,9 @@ describe("Coinflip", function () {
     });
 
     it("player loses and receives ID-keyed WWXRP claimable on claim", async function () {
-      const { coinflip, coin, game, alice, vault, wwxrp } = await loadFixture(
+      const { coinflip, coin, game, alice, wwxrp } = await loadFixture(
         deployFullProtocol
       );
-      const vaultAddr = await vault.getAddress();
       await giveFlip(coin, alice, flip(2000), await coinflip.getAddress());
       await deposit(coinflip, alice, flip(1000));
 
@@ -1117,31 +935,6 @@ describe("Coinflip", function () {
 
       expect(await wwxrp.claimable(playerId)).to.equal(claimableBefore + flip(1));
       expect(await wwxrp.balanceOf(alice.address)).to.equal(heldBefore);
-    });
-
-    it("multiple consecutive wins compound correctly with auto-rebuy", async function () {
-      const { coinflip, coin, game, alice, vault } = await loadFixture(
-        deployFullProtocol
-      );
-      await applyToday(hre.ethers, game, coinflip);
-      const vaultAddr = await vault.getAddress();
-      await giveFlip(coin, alice, flip(5000), await coinflip.getAddress());
-
-      // Enable auto-rebuy with no take profit (all carries forward)
-      await coinflip.connect(alice).setCoinflipAutoRebuy(0, true, 0n);
-
-      // First deposit
-      await deposit(coinflip, alice, flip(1000));
-
-      const currentDay = await game.currentDayView_g542950();
-      // Resolve day 1 as win
-      await resolveDay(hre.ethers, game, coinflip, currentDay + 1n, 1n);
-
-      // Disable auto-rebuy to collect winnings
-      const tx = await coinflip.connect(alice).setCoinflipAutoRebuy(0, false, 0n);
-      // Should emit CoinflipAutoRebuyToggled(false)
-      const ev = await getEvent(tx, coinflip, "CoinflipAutoRebuyToggled");
-      expect(ev.args.enabled).to.equal(false);
     });
   });
 

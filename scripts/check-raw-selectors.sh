@@ -53,12 +53,9 @@ done
 # Entries are "<file_basename>:<call_receiver_or_method>" pairs — if Pattern E
 # matches a site whose opener line contains the listed receiver/method AND
 # the file basename matches, the site is treated as JUSTIFIED instead of FAIL.
-# Every entry MUST have a corresponding row in 221-01-AUDIT.md with the
-# JUSTIFIED verdict and the rationale. Adding an entry without updating the
-# audit is a visible diff in PR review.
-JUSTIFIED_FEEDERS=(
-  "DegenerusAdmin.sol:transferAndCall"
-)
+# Add an entry only with its rationale written beside it; the addition is a
+# visible diff in PR review.
+JUSTIFIED_FEEDERS=()
 
 # Returns 0 (true) if the source line OR either of the two preceding lines
 # carries the `raw-selectors: justified` marker. Keep the window small (2
@@ -88,8 +85,8 @@ is_justified_feeder() {
 fail_total=0
 justified_total=0
 
-# Run a single-line grep-based scan over CONTRACTS_DIR for $2 (regex), printing
-# FAIL/JUST lines labelled $3 (description) and tagged $4 (CSI-NN). Updates
+# Run a single-line grep-based scan over CONTRACTS_DIR for $1 (regex), printing
+# FAIL/JUST lines labelled $2 (description) and tagged $3 (CSI-NN). Updates
 # the outer fail_total / justified_total counters.
 scan_simple() {
   local regex="$1" label="$2" csi="$3"
@@ -123,9 +120,9 @@ scan_simple 'bytes4\s*\(\s*keccak256' 'bytes4(keccak256(...)) selector' 'CSI-05'
 # Pattern C — abi.encodeWithSignature anywhere in production (CSI-06).
 scan_simple 'abi\.encodeWithSignature' 'abi.encodeWithSignature' 'CSI-06'
 
-# Pattern D — abi.encodeCall anywhere in production (CSI-06). Phase 220's
+# Pattern D — abi.encodeCall anywhere in production (CSI-06).
 # abi.encodeWithSelector covers the interface-bound case; keeping this gate
-# strict nudges future authors toward the audited form.
+# strict nudges authors toward that form.
 scan_simple 'abi\.encodeCall' 'abi.encodeCall' 'CSI-06'
 
 # Pattern E — abi.encode(...) / abi.encodePacked(...) feeding a low-level call

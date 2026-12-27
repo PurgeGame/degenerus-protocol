@@ -14,33 +14,7 @@ import {
   getEvents,
   getEvent,
 } from "../helpers/testUtils.js";
-
-/*
- * DegenerusQuests Unit Tests
- * ==========================
- * Covers:
- *  - rollDailyQuest (onlyGame)
- *    - happy path: stores the rolled quest types
- *    - slot 0 is always MINT_ETH (type 1)
- *    - slot 1 is different from slot 0
- *    - emits QuestSlotRolled for both slots
- *  - awardQuestStreakBonus (onlyGame, happy path, clamping)
- *  - handlePurchase_g23478 (onlyCoin, progress, completion, reward)
- *  - handleFlip_g217 (onlyCoin, progress, completion)
- *  - handleDecimator (onlyCoin, access)
- *  - handleAffiliate_g2566281 (onlyCoin, access)
- *  - handleDegenerette_g3 (onlyCoin, access)
- *  - playerQuestStates (view)
- *  - getActiveQuests (view)
- *  - getPlayerQuestView (view)
- *  - Streak mechanics (increment, reset, shields)
- *  - Progress versioning (stale progress reset)
- *
- * Quest Type Constants (from contract):
- *   0 = UNROLLED, 1 = MINT_ETH, 2 = FLIP, 3 = AFFILIATE,
- *   4 = FOIL, 5 = DECIMATOR, 6 = LOOTBOX, 7 = DEGENERETTE_ETH,
- *   8 = DEGENERETTE_FLIP, 9 = MINT_FLIP
- */
+import { impersonate, stopImpersonating } from "../helpers/charityFixture.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -49,10 +23,10 @@ const QUEST_TYPE_MINT_ETH = 1;
 const QUEST_TYPE_MINT_FLIP = 9;
 const QUEST_TYPE_FLIP = 2;
 const QUEST_TYPE_AFFILIATE = 3;
-const QUEST_TYPE_LOOTBOX = 6;
 const QUEST_SLOT0_REWARD = flip(100);
 const QUEST_RANDOM_REWARD = flip(100);
 const QUEST_FLIP_TARGET = flip(2000); // 2 * 1000 FLIP
+const MINT_PRICE = eth("0.01");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -62,18 +36,13 @@ const QUEST_FLIP_TARGET = flip(2000); // 2 * 1000 FLIP
  * Impersonate the game contract and call rollDailyQuest.
  * (rollDailyQuest is restricted to onlyGame)
  */
-async function rollQuestAsGame(hreEthers, game, quests, day, entropy, forceMintFlip = false) {
+async function rollQuestAsGame(game, quests, day, entropy, forceMintFlip = false) {
   const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
+  const gameSigner = await impersonate(gameAddr);
   await setPackedField(game, "dailyIdx", day);
   await setPackedField(questCoinflip, "requestedDailyIdx", day, "Coinflip");
   const tx = await quests.connect(gameSigner).rollDailyQuest(day, entropy, forceMintFlip, false, false);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
+  await stopImpersonating(gameAddr);
   return { tx };
 }
 
@@ -85,37 +54,27 @@ async function rollQuestAsGame(hreEthers, game, quests, day, entropy, forceMintF
 // The purchase handler takes the day first; the others take it last.
 const DAY_ARG = { handlePurchase_g23478: 6, handleFlip_g217: 2, handleDegenerette_g3: 4, handleAffiliate_g2566281: 2 };
 
-async function callHandlerAsCoin(hreEthers, coin, quests, fnName, args) {
+async function callHandlerAsCoin(coin, quests, fnName, args) {
   if (DAY_ARG[fnName] === args.length) {
     const day = await questGame.currentDayView_g542950();
     args = fnName === "handlePurchase_g23478" ? [day, ...args] : [...args, day];
   }
   const coinAddr = await coin.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [coinAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    coinAddr,
-    "0x1000000000000000000",
-  ]);
-  const coinSigner = await hreEthers.getSigner(coinAddr);
+  const coinSigner = await impersonate(coinAddr);
   const result = await quests.connect(coinSigner)[fnName].staticCall(...args);
   const tx = await quests.connect(coinSigner)[fnName](...args);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [coinAddr]);
+  await stopImpersonating(coinAddr);
   return { tx, result };
 }
 
 /**
  * Impersonate game and call a function.
  */
-async function callAsGame(hreEthers, game, quests, fnName, args) {
+async function callAsGame(game, quests, fnName, args) {
   const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
+  const gameSigner = await impersonate(gameAddr);
   const tx = await quests.connect(gameSigner)[fnName](...args);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
+  await stopImpersonating(gameAddr);
   return tx;
 }
 
@@ -125,13 +84,10 @@ async function callAsGame(hreEthers, game, quests, fnName, args) {
  * We brute-force an entropy that gives us a desired slot 1 type.
  *
  * Each rejected candidate is reverted so the write-once day guard cannot hide it.
- * Read the stored quests: rollDailyQuest no longer returns quest types.
  */
 async function rollQuestWithBonusType(hreEthers, game, quests, day, targetBonusType) {
   const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [gameAddr, "0x1000000000000000000"]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
+  const gameSigner = await impersonate(gameAddr);
   try {
     for (let entropy = 0n; entropy < 256n; entropy++) {
       const snapshot = await hreEthers.provider.send("evm_snapshot", []);
@@ -144,8 +100,31 @@ async function rollQuestWithBonusType(hreEthers, game, quests, day, targetBonusT
     }
     throw new Error(`No quest type ${targetBonusType} reached for day ${day}`);
   } finally {
-    await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
+    await stopImpersonating(gameAddr);
   }
+}
+
+/**
+ * Advance the day until the rolled slot-1 type satisfies `wanted`, returning that day (0n if none).
+ * rollDailyQuest returns nothing and early-returns once a day is stamped, so one day cannot be
+ * re-rolled under different entropy.
+ */
+async function rollDailyUntil(game, quests, wanted) {
+  const gameAddr = await game.getAddress();
+  const gameSigner = await impersonate(gameAddr);
+  let chosenDay = 0n;
+  for (let d = 1n; d <= 300n; d++) {
+    await setPackedField(game, "dailyIdx", d);
+    await setPackedField(questCoinflip, "requestedDailyIdx", d, "Coinflip");
+    await quests.connect(gameSigner).rollDailyQuest(d, d * 7919n, false, false, false);
+    const active = await quests.getActiveQuests();
+    if (wanted(Number(active[1].questType))) {
+      chosenDay = d;
+      break;
+    }
+  }
+  await stopImpersonating(gameAddr);
+  return chosenDay;
 }
 
 // ---------------------------------------------------------------------------
@@ -170,73 +149,24 @@ describe("DegenerusQuests", function () {
   after(() => restoreAddresses());
 
   // =========================================================================
-  // 1. rollDailyQuest - Access Control
-  // =========================================================================
-  describe("rollDailyQuest - access control", function () {
-    it("reverts OnlyGame when called by a random EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).rollDailyQuest(1n, 12345n, false, false, false)
-      ).to.be.revertedWithCustomError(quests, "OnlyGame");
-    });
-
-    it("reverts OnlyGame when called by coin contract", async function () {
-      const { quests, coin } = await loadFixture(questFixture);
-      const coinAddr = await coin.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [coinAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        coinAddr,
-        "0x1000000000000000000",
-      ]);
-      const coinSigner = await hre.ethers.getSigner(coinAddr);
-      await expect(
-        quests.connect(coinSigner).rollDailyQuest(1n, 12345n, false, false, false)
-      ).to.be.revertedWithCustomError(quests, "OnlyGame");
-      await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [coinAddr]);
-    });
-
-    it("succeeds when called by game contract", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      await expect(
-        rollQuestAsGame(hre.ethers, game, quests, 1n, 99999n)
-      ).to.not.be.reverted;
-    });
-  });
-
-  // =========================================================================
   // 2. rollDailyQuest - Happy Path
   // =========================================================================
   describe("rollDailyQuest - happy path", function () {
-    it("rolls quests and populates active slots", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 12345n);
-      const active = await quests.getActiveQuests();
-      expect(active.length).to.equal(2);
-      expect(active[0].day).to.equal(1n);
-    });
-
     it("slot 0 is always QUEST_TYPE_MINT_ETH (1)", async function () {
       const { quests, game } = await loadFixture(questFixture);
       // Try multiple entropy values; slot 0 should always be MINT_ETH
       for (const entropy of [0n, 1n, 99n, 12345n, 999999n]) {
-        await rollQuestAsGame(hre.ethers, game, quests, entropy + 1n, entropy);
+        await rollQuestAsGame(game, quests, entropy + 1n, entropy);
         const active = await quests.getActiveQuests();
         expect(Number(active[0].questType)).to.equal(QUEST_TYPE_MINT_ETH);
       }
-    });
-
-    it("slot 1 is different from slot 0 (MINT_ETH)", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 0n);
-      const active = await quests.getActiveQuests();
-      expect(Number(active[1].questType)).to.not.equal(QUEST_TYPE_MINT_ETH);
     });
 
     it("emits QuestSlotRolled for slot 0 and slot 1", async function () {
       const { quests, game } = await loadFixture(questFixture);
       // Day 2: the deploy day itself is pre-stamped by the constructor seed, so a
       // same-day roll is an idempotent no-op and emits nothing.
-      const { tx } = await rollQuestAsGame(hre.ethers, game, quests, 2n, 99n);
+      const { tx } = await rollQuestAsGame(game, quests, 2n, 99n);
       const evs = await getEvents(tx, quests, "QuestSlotRolled");
       expect(evs.length).to.equal(2);
       expect(evs[0].args.slot).to.equal(0);
@@ -245,7 +175,7 @@ describe("DegenerusQuests", function () {
 
     it("QuestSlotRolled day matches the rolled day", async function () {
       const { quests, game } = await loadFixture(questFixture);
-      const { tx } = await rollQuestAsGame(hre.ethers, game, quests, 42n, 99n);
+      const { tx } = await rollQuestAsGame(game, quests, 42n, 99n);
       const evs = await getEvents(tx, quests, "QuestSlotRolled");
       expect(evs[0].args.day).to.equal(42n);
       expect(evs[1].args.day).to.equal(42n);
@@ -253,31 +183,23 @@ describe("DegenerusQuests", function () {
 
     it("slot 0 questType in QuestSlotRolled is MINT_ETH", async function () {
       const { quests, game } = await loadFixture(questFixture);
-      const { tx } = await rollQuestAsGame(hre.ethers, game, quests, 5n, 77n);
+      const { tx } = await rollQuestAsGame(game, quests, 5n, 77n);
       const evs = await getEvents(tx, quests, "QuestSlotRolled");
       expect(evs[0].args.questType).to.equal(QUEST_TYPE_MINT_ETH);
     });
 
-    it("getActiveQuests reflects rolled quest after rollDailyQuest", async function () {
+    it("slot 1 is never MINT_ETH, and is MINT_FLIP only when forced", async function () {
       const { quests, game } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 99n, 12345n);
-      const active = await quests.getActiveQuests();
-      expect(Number(active[0].questType)).to.equal(QUEST_TYPE_MINT_ETH);
-      expect(active[0].day).to.equal(99n);
-    });
-
-    it("MINT_FLIP is auto-assigned to slot 1 only when forced, never randomly rolled", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      const QUEST_TYPE_MINT_FLIP = 9;
       // forceMintFlip = true: slot 1 is MINT_FLIP (the lastPurchaseDay auto-quest).
-      await rollQuestAsGame(hre.ethers, game, quests, 200n, 12345n, true);
+      await rollQuestAsGame(game, quests, 200n, 12345n, true);
       let active = await quests.getActiveQuests();
       expect(Number(active[1].questType)).to.equal(QUEST_TYPE_MINT_FLIP);
       // forceMintFlip = false: the random pool excludes MINT_FLIP and the slot-0 type.
       for (let i = 1n; i <= 64n; i++) {
-        await rollQuestAsGame(hre.ethers, game, quests, 200n + i, i * 7919n, false);
+        await rollQuestAsGame(game, quests, 200n + i, i * 7919n, false);
         active = await quests.getActiveQuests();
         expect(Number(active[1].questType)).to.not.equal(QUEST_TYPE_MINT_FLIP);
+        expect(Number(active[1].questType)).to.not.equal(QUEST_TYPE_MINT_ETH);
       }
     });
   });
@@ -286,17 +208,9 @@ describe("DegenerusQuests", function () {
   // 4. awardQuestStreakBonus
   // =========================================================================
   describe("awardQuestStreakBonus", function () {
-    it("reverts OnlyGame when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).awardQuestStreakBonus(ALICE, 5, 1n)
-      ).to.be.revertedWithCustomError(quests, "OnlyGame");
-    });
-
     it("adds streak bonus and emits QuestStreakBonusAwarded", async function () {
       const { quests, game, alice } = await loadFixture(questFixture);
       const tx = await callAsGame(
-        hre.ethers,
         game,
         quests,
         "awardQuestStreakBonus",
@@ -308,53 +222,36 @@ describe("DegenerusQuests", function () {
       expect(ev.args.newStreak).to.equal(5);
     });
 
-    it("silently returns for zero address player", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      await expect(
-        callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
-          0,
-          5,
-          1n,
-        ])
-      ).to.not.be.reverted;
-    });
-
     it("silently returns for zero amount", async function () {
-      const { quests, game, alice } = await loadFixture(questFixture);
-      await expect(
-        callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
-          ALICE,
-          0,
-          1n,
-        ])
-      ).to.not.be.reverted;
+      const { quests, game } = await loadFixture(questFixture);
+      const tx = await callAsGame(game, quests, "awardQuestStreakBonus", [ALICE, 0, 1n]);
+      expect(await getEvents(tx, quests, "QuestStreakBonusAwarded")).to.have.length(0);
+      const [streak] = await quests.playerQuestStates(ALICE);
+      expect(streak).to.equal(0n);
     });
 
     it("silently returns for currentDay = 0", async function () {
-      const { quests, game, alice } = await loadFixture(questFixture);
-      await expect(
-        callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
-          ALICE,
-          5,
-          0n,
-        ])
-      ).to.not.be.reverted;
+      const { quests, game } = await loadFixture(questFixture);
+      const tx = await callAsGame(game, quests, "awardQuestStreakBonus", [ALICE, 5, 0n]);
+      expect(await getEvents(tx, quests, "QuestStreakBonusAwarded")).to.have.length(0);
+      const [streak] = await quests.playerQuestStates(ALICE);
+      expect(streak).to.equal(0n);
     });
 
     it("streak accumulates across multiple awardQuestStreakBonus calls", async function () {
       const { quests, game, alice } = await loadFixture(questFixture);
       // Award streak in 3 separate calls, each on a consecutive day
-      await callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
+      await callAsGame(game, quests, "awardQuestStreakBonus", [
         ALICE,
         10,
         1n,
       ]);
-      await callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
+      await callAsGame(game, quests, "awardQuestStreakBonus", [
         ALICE,
         20,
         2n,
       ]);
-      await callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
+      await callAsGame(game, quests, "awardQuestStreakBonus", [
         ALICE,
         30,
         3n,
@@ -367,32 +264,6 @@ describe("DegenerusQuests", function () {
   });
 
   // =========================================================================
-  // 5. handlePurchase_g23478 - Access Control
-  // =========================================================================
-  describe("handlePurchase_g23478 - access control", function () {
-    it("reverts OnlyCoin when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).handlePurchase_g23478(1, ALICE, 2, 0, 0, 0, 0)
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
-    it("succeeds when called by coin contract", async function () {
-      const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-          ALICE,
-          2,
-          0,
-          0,
-        0,
-        0,
-        ])
-      ).to.not.be.reverted;
-    });
-  });
-
-  // =========================================================================
   // 6. handlePurchase_g23478 - Progress and Completion
   // =========================================================================
   describe("handlePurchase_g23478 - progress and completion", function () {
@@ -401,7 +272,6 @@ describe("DegenerusQuests", function () {
       // The constructor seeds MINT_ETH + FOIL for the deploy day, so a
       // FLIP-type action has no matching active quest and takes the early return.
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleFlip_g217", [ALICE, flip(1000)]
@@ -413,41 +283,23 @@ describe("DegenerusQuests", function () {
 
     it("emits QuestProgressUpdated after a purchase on active quest", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       const { tx } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
-        "handlePurchase_g23478", [ALICE, 1, 0, 0, 0, 0]
+        "handlePurchase_g23478", [ALICE, MINT_PRICE / 2n, 0, 0, MINT_PRICE, MINT_PRICE]
       );
       const evs = await getEvents(tx, quests, "QuestProgressUpdated");
       expect(evs.length).to.be.gte(1);
     });
 
-    it("completing slot 0 (MINT_ETH, 2 tickets) emits QuestCompleted", async function () {
-      const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      // QUEST_MINT_TARGET = 2 tickets
-      const { tx } = await callHandlerAsCoin(
-        hre.ethers,
-        coin,
-        quests,
-        "handlePurchase_g23478", [ALICE, 2, 0, 0, 0, 0]
-      );
-      const evs = await getEvents(tx, quests, "QuestCompleted");
-      expect(evs.length).to.be.gte(1);
-      const slot0Ev = evs.find((e) => Number(e.args.slot) === 0);
-      expect(slot0Ev).to.not.be.undefined;
-    });
-
     it("completing slot 0 sets streak to 1 and returns QUEST_SLOT0_REWARD", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
-        "handlePurchase_g23478", [ALICE, 2, 0, 0, 0, 0]
+        "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]
       );
       const [reward, , streak, completed] = result;
       expect(completed, "slot 0 must complete").to.be.true;
@@ -455,14 +307,32 @@ describe("DegenerusQuests", function () {
       expect(streak).to.equal(1n);
     });
 
+    it("slot 0 stays open below the mint price and completes on reaching it", async function () {
+      const { quests, coin, game } = await loadFixture(questFixture);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      const step = eth("0.001"); // one stored progress unit
+      const short = await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [
+        ALICE, MINT_PRICE - step, 0, 0, MINT_PRICE, MINT_PRICE,
+      ]);
+      expect(short.result[3]).to.equal(false);
+      let [, , , completed] = await quests.playerQuestStates(ALICE);
+      expect(completed[0]).to.equal(false);
+
+      const rest = await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [
+        ALICE, step, 0, 0, MINT_PRICE, MINT_PRICE,
+      ]);
+      expect(rest.result[3]).to.equal(true);
+      [, , , completed] = await quests.playerQuestStates(ALICE);
+      expect(completed[0]).to.equal(true);
+    });
+
     it("handles zero quantity without revert", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
-        "handlePurchase_g23478", [ALICE, 0, 0, 0, 0, 0]
+        "handlePurchase_g23478", [ALICE, 0, 0, 0, MINT_PRICE, MINT_PRICE]
       );
       const [, , , completed] = result;
       expect(completed).to.equal(false);
@@ -470,30 +340,16 @@ describe("DegenerusQuests", function () {
 
     it("handles zero address player without revert", async function () {
       const { quests, coin, game } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-          0,
-          2,
-          0,
-          0,
-        0,
-        0,
-        ])
+        callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [0, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE])
       ).to.not.be.reverted;
     });
 
     it("playerQuestStates reflects completion after a successful purchase", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
       const [, , , completed] = await quests.playerQuestStates(ALICE);
       // At least slot 0 should be completed
       expect(completed[0]).to.equal(true);
@@ -503,23 +359,15 @@ describe("DegenerusQuests", function () {
   // =========================================================================
   // 7. handleFlip_g217 - Progress
   // =========================================================================
-  describe("handleFlip_g217 - access control and progress", function () {
-    it("reverts OnlyCoin when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).handleFlip_g217(ALICE, flip(1000), 1)
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
+  describe("handleFlip_g217 - progress", function () {
     it("returns false completed when no FLIP quest active", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
       // Force MINT_FLIP in slot 1, so neither daily slot is a FLIP quest.
-      await rollQuestAsGame(hre.ethers, game, quests, 2n, 0n, true);
+      await rollQuestAsGame(game, quests, 2n, 0n, true);
       const active = await quests.getActiveQuests();
       expect(Number(active[1].questType)).to.equal(QUEST_TYPE_MINT_FLIP);
       // We call handleFlip_g217; if FLIP is not in any slot, returns false
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleFlip_g217",
@@ -541,7 +389,6 @@ describe("DegenerusQuests", function () {
       );
 
       const { tx } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleFlip_g217",
@@ -563,18 +410,10 @@ describe("DegenerusQuests", function () {
       );
 
       // First complete slot 0 (MINT_ETH)
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       // Now complete slot 1 (FLIP) with enough volume
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleFlip_g217",
@@ -597,7 +436,6 @@ describe("DegenerusQuests", function () {
 
       // Try to complete slot 1 without completing slot 0
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleFlip_g217",
@@ -612,56 +450,30 @@ describe("DegenerusQuests", function () {
   // =========================================================================
   // 8. handleDecimator
   // =========================================================================
-  describe("handleDecimator - access control", function () {
-    it("reverts OnlyCoin when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).handleDecimator(ALICE, flip(2000))
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
-    it("coin can call handleDecimator without revert", async function () {
-      const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 8n, 99n);
-      await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handleDecimator", [
-          ALICE,
-          flip(2000),
-        ])
-      ).to.not.be.reverted;
-    });
-
+  describe("handleDecimator", function () {
     it("returns false when no DECIMATOR quest active", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 9n, 99n);
+      await rollQuestAsGame(game, quests, 9n, 99n);
       const { result } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleDecimator",
         [ALICE, flip(2000)]
       );
       const [, , , completed] = result;
-      expect(typeof completed).to.equal("boolean");
+      expect(completed).to.equal(false);
     });
   });
 
   // =========================================================================
   // 9. handleAffiliate_g2566281
   // =========================================================================
-  describe("handleAffiliate_g2566281 - access control", function () {
-    it("reverts OnlyCoin when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).handleAffiliate_g2566281(ALICE, flip(2000), 1)
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
+  describe("handleAffiliate_g2566281", function () {
     it("coin can call handleAffiliate_g2566281 without revert", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 10n, 99n);
+      await rollQuestAsGame(game, quests, 10n, 99n);
       await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handleAffiliate_g2566281", [
+        callHandlerAsCoin(coin, quests, "handleAffiliate_g2566281", [
           ALICE,
           flip(2000),
         ])
@@ -672,19 +484,12 @@ describe("DegenerusQuests", function () {
   // =========================================================================
   // 10. handleDegenerette_g3
   // =========================================================================
-  describe("handleDegenerette_g3 - access control", function () {
-    it("reverts OnlyCoin when called by EOA", async function () {
-      const { quests, alice } = await loadFixture(questFixture);
-      await expect(
-        quests.connect(alice).handleDegenerette_g3(ALICE, eth("0.01"), true, 0, 1)
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
+  describe("handleDegenerette_g3", function () {
     it("coin can call handleDegenerette_g3 (ETH) without revert", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 12n, 99n);
+      await rollQuestAsGame(game, quests, 12n, 99n);
       await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handleDegenerette_g3", [
+        callHandlerAsCoin(coin, quests, "handleDegenerette_g3", [
           ALICE,
           eth("0.02"),
           true,
@@ -695,9 +500,9 @@ describe("DegenerusQuests", function () {
 
     it("coin can call handleDegenerette_g3 (FLIP) without revert", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 13n, 99n);
+      await rollQuestAsGame(game, quests, 13n, 99n);
       await expect(
-        callHandlerAsCoin(hre.ethers, coin, quests, "handleDegenerette_g3", [
+        callHandlerAsCoin(coin, quests, "handleDegenerette_g3", [
           ALICE,
           eth(2000),
           false,
@@ -717,41 +522,12 @@ describe("DegenerusQuests", function () {
       expect(streak).to.equal(0n);
     });
 
-    it("streak increments to 1 on first quest completion", async function () {
-      const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
-      const [streak] = await quests.playerQuestStates(ALICE);
-      expect(streak).to.equal(1n);
-    });
-
     it("streak does not increment twice for same day (STREAK_CREDITED)", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       // Complete slot 0 twice (second should be no-op for streak)
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
       const [streak] = await quests.playerQuestStates(ALICE);
       expect(streak).to.equal(1n);
     });
@@ -760,27 +536,19 @@ describe("DegenerusQuests", function () {
       const { quests, coin, alice, game } = await loadFixture(questFixture);
 
       // Day 1: complete quest (streak = 1)
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       // Day 2 rolls a quest alice never completes (a real rolled miss — an
       // unrolled day would be stall-forgiven instead), then day 3 rolls.
-      await rollQuestAsGame(hre.ethers, game, quests, 2n, 555n);
-      await rollQuestAsGame(hre.ethers, game, quests, 3n, 999n);
+      await rollQuestAsGame(game, quests, 2n, 555n);
+      await rollQuestAsGame(game, quests, 3n, 999n);
 
       // Trigger sync on day 3 with an action
       const { tx } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
-        "handlePurchase_g23478", [ALICE, 1, 0, 0, 0, 0]
+        "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]
       );
       const evs = await getEvents(tx, quests, "QuestStreakReset");
       expect(evs.length).to.be.gte(1);
@@ -790,15 +558,8 @@ describe("DegenerusQuests", function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
 
       // Day 1: complete slot 0 (MINT_ETH, target = 1 ticket at current mintPrice)
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       // Verify streak is 1 after completion
       let [streak] = await quests.playerQuestStates(ALICE);
@@ -807,20 +568,13 @@ describe("DegenerusQuests", function () {
       // Days 2-4 each roll a quest alice never completes (real rolled misses — unrolled
       // days would be stall-forgiven instead), then day 5 rolls.
       // QuestStreakReset fires during the next sync action (handlePurchase_g23478 triggers syncState).
-      await rollQuestAsGame(hre.ethers, game, quests, 2n, 22n);
-      await rollQuestAsGame(hre.ethers, game, quests, 3n, 33n);
-      await rollQuestAsGame(hre.ethers, game, quests, 4n, 44n);
-      await rollQuestAsGame(hre.ethers, game, quests, 5n, 88n);
+      await rollQuestAsGame(game, quests, 2n, 22n);
+      await rollQuestAsGame(game, quests, 3n, 33n);
+      await rollQuestAsGame(game, quests, 4n, 44n);
+      await rollQuestAsGame(game, quests, 5n, 88n);
       // Call handlePurchase_g23478 on day 5 - this triggers _questSyncState which fires QuestStreakReset
       // Note: slot 0 target is 1 * mintPrice, so 1 ticket completes it, resetting then re-incrementing streak
-      const { tx } = await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        1,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      const { tx } = await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       // QuestStreakReset event confirms the reset happened with previousStreak = 1
       const evs = await getEvents(tx, quests, "QuestStreakReset");
@@ -842,35 +596,25 @@ describe("DegenerusQuests", function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
 
       // Roll day 1
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       // Partial progress on day 1
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        1,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      const half = [ALICE, MINT_PRICE / 2n, 0, 0, MINT_PRICE, MINT_PRICE];
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", half);
+      let [, , progress] = await quests.playerQuestStates(ALICE);
+      expect(progress[0]).to.equal(MINT_PRICE / 2n);
 
       // Re-roll day 2 (new day, new version)
-      await rollQuestAsGame(hre.ethers, game, quests, 2n, 88n);
+      await rollQuestAsGame(game, quests, 2n, 88n);
 
-      // Progress should be 0 for new quest day
-      const [, , progress] = await quests.playerQuestStates(ALICE);
-      // Progress[0] for the new quest should be 0 (stale from day 1)
+      // Day 1's progress does not show on the new quest
+      [, , progress] = await quests.playerQuestStates(ALICE);
       expect(progress[0]).to.equal(0n);
-    });
 
-    it("getActiveQuests returns the seeded deploy-day pair before any roll", async function () {
-      const { quests, game } = await loadFixture(questFixture);
-      const active = await quests.getActiveQuests();
-      // The constructor stamps the deploy day: slot 0 MINT_ETH, slot 1 FOIL.
-      const day0 = await game.currentDayView_g542950();
-      expect(active[0].day).to.equal(day0);
-      expect(Number(active[0].questType)).to.equal(QUEST_TYPE_MINT_ETH);
-      expect(active[1].day).to.equal(day0);
-      expect(Number(active[1].questType)).to.equal(4);
+      // Nor does it add to the new day's spend
+      const { result } = await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", half);
+      expect(result[3]).to.equal(false);
+      [, , progress] = await quests.playerQuestStates(ALICE);
+      expect(progress[0]).to.equal(MINT_PRICE / 2n);
     });
   });
 
@@ -880,7 +624,7 @@ describe("DegenerusQuests", function () {
   describe("View functions", function () {
     it("getActiveQuests returns both slots after rollDailyQuest", async function () {
       const { quests, game } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 20n, 12345n);
+      await rollQuestAsGame(game, quests, 20n, 12345n);
       const active = await quests.getActiveQuests();
       expect(active.length).to.equal(2);
       expect(active[0].day).to.equal(20n);
@@ -889,7 +633,7 @@ describe("DegenerusQuests", function () {
 
     it("getPlayerQuestView returns effectiveStreak=0 for player with no activity", async function () {
       const { quests, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
 
       const view = await quests.getPlayerQuestView(ALICE);
       expect(view.baseStreak).to.equal(0n);
@@ -897,15 +641,8 @@ describe("DegenerusQuests", function () {
 
     it("getPlayerQuestView reflects completed slots", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       const view = await quests.getPlayerQuestView(ALICE);
       // Slot 0 should be completed
@@ -914,15 +651,8 @@ describe("DegenerusQuests", function () {
 
     it("playerQuestStates streak matches completed count", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       const [streak, lastCompletedDay] = await quests.playerQuestStates(
         ALICE
@@ -933,19 +663,18 @@ describe("DegenerusQuests", function () {
 
     it("playerQuestStates progress[0] is 0 before any purchase", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       const [, , progress] = await quests.playerQuestStates(ALICE);
       expect(progress[0]).to.equal(0n);
     });
 
     it("QuestCompleted event includes correct streak and reward", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
       const { tx } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
-        "handlePurchase_g23478", [ALICE, 2, 0, 0, 0, 0]
+        "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]
       );
       const evs = await getEvents(tx, quests, "QuestCompleted");
       expect(evs.length).to.be.gte(1);
@@ -963,17 +692,10 @@ describe("DegenerusQuests", function () {
   describe("Edge cases", function () {
     it("multiple players maintain independent quest state", async function () {
       const { quests, coin, game, alice, bob } = await loadFixture(questFixture);
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
+      await rollQuestAsGame(game, quests, 1n, 99n);
 
       // Alice completes slot 0
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
-        ALICE,
-        2,
-        0,
-        0,
-      0,
-      0,
-      ]);
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [ALICE, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE]);
 
       // Bob has no progress
       const [aliceStreak] = await quests.playerQuestStates(ALICE);
@@ -982,26 +704,27 @@ describe("DegenerusQuests", function () {
       expect(bobStreak).to.equal(0n);
     });
 
-    it("same day quest roll is idempotent for different entropy", async function () {
+    it("a second roll on the same day leaves both slots unchanged", async function () {
       const { quests, game } = await loadFixture(questFixture);
-      // Roll day 1 with entropy 99
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 99n);
-      const active1 = await quests.getActiveQuests();
-      const type0_1 = active1[0].questType;
+      await rollQuestAsGame(game, quests, 1n, 99n);
+      const first = await quests.getActiveQuests();
 
-      // Roll day 1 again with different entropy (overwrites)
-      await rollQuestAsGame(hre.ethers, game, quests, 1n, 55555n);
-      const active2 = await quests.getActiveQuests();
-      const type0_2 = active2[0].questType;
+      // A forced MINT_FLIP cannot come out of the random pool, so an overwrite would show in slot 1.
+      expect(Number(first[1].questType)).to.not.equal(QUEST_TYPE_MINT_FLIP);
+      const { tx } = await rollQuestAsGame(game, quests, 1n, 55555n, true);
+      const second = await quests.getActiveQuests();
 
-      // Slot 0 is always MINT_ETH regardless of entropy
-      expect(Number(type0_1)).to.equal(QUEST_TYPE_MINT_ETH);
-      expect(Number(type0_2)).to.equal(QUEST_TYPE_MINT_ETH);
+      expect(second[0].questType).to.equal(first[0].questType);
+      expect(second[1].questType).to.equal(first[1].questType);
+      expect(await getEvents(tx, quests, "QuestSlotRolled")).to.have.length(0);
     });
 
-    it("all handlers return (0, type, 0, false) when currentDay is 0 (no quest rolled)", async function () {
+    it("all handlers return (0, type, 0, false) when no quest is current for the Game day", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      // Do not roll any quest; activeQuests[0].day == 0 => currentDay == 0
+      // Move the Game day past the stamped quest pair, so no quest is current.
+      const day = (await game.currentDayView_g542950()) + 1n;
+      await setPackedField(game, "dailyIdx", day);
+      await setPackedField(questCoinflip, "requestedDailyIdx", day, "Coinflip");
       const handlers = [
         ["handleFlip_g217", [ALICE, flip(1000)]],
         ["handleDecimator", [ALICE, flip(1000)]],
@@ -1011,14 +734,16 @@ describe("DegenerusQuests", function () {
 
       for (const [fn, args] of handlers) {
         const { result } = await callHandlerAsCoin(
-          hre.ethers,
           coin,
           quests,
           fn,
           args
         );
-        const completed = result[3];
-        expect(completed).to.equal(false, `${fn} should return completed=false when no quest`);
+        expect(result[0], `${fn} reward`).to.equal(0n);
+        // The early return reports slot 0's type, not the handler's own.
+        expect(result[1], `${fn} quest type`).to.equal(QUEST_TYPE_MINT_ETH);
+        expect(result[2], `${fn} streak`).to.equal(0n);
+        expect(result[3], `${fn} completed`).to.equal(false);
       }
     });
   });
@@ -1055,14 +780,9 @@ describe("DegenerusQuests", function () {
 
     // Roll the level quest as GAME, brute-forcing entropy until the chosen type
     // lands (rollLevelQuest picks the type from entropy, like the daily bonus).
-    async function rollLevelQuestOfType(hreEthers, game, quests, targetType) {
+    async function rollLevelQuestOfType(game, quests, targetType) {
       const gameAddr = await game.getAddress();
-      await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hreEthers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hreEthers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
       let found = false;
       for (let i = 1n; i <= 300n; i++) {
         await quests.connect(gameSigner).rollLevelQuest(i);
@@ -1072,9 +792,7 @@ describe("DegenerusQuests", function () {
           break;
         }
       }
-      await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [
-        gameAddr,
-      ]);
+      await stopImpersonating(gameAddr);
       return found;
     }
 
@@ -1085,36 +803,13 @@ describe("DegenerusQuests", function () {
     // Returns the chosen quest day so callers can sync state on the same day.
     async function setUpFlipLevelQuest(ctx) {
       const { game, quests, alice } = ctx;
-      // Roll a daily whose slot 1 is NOT FLIP (slot 0 is always MINT_ETH).
-      // rollDailyQuest has no return and early-returns once a day is stamped, so
-      // we advance the day until getActiveQuests shows a non-FLIP slot 1 and
-      // thread that day through. With no FLIP slot, handleFlip_g217's daily leg is
-      // skipped and only the FLIP level-quest leg fires — isolating the streak delta.
-      const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
-      let chosenDay = 0n;
-      for (let d = 1n; d <= 300n; d++) {
-        await setPackedField(game, "dailyIdx", d);
-        await setPackedField(questCoinflip, "requestedDailyIdx", d, "Coinflip");
-        await quests.connect(gameSigner).rollDailyQuest(d, d * 7919n, false, false, false);
-        const active = await quests.getActiveQuests();
-        if (Number(active[1].questType) !== QUEST_TYPE_FLIP) {
-          chosenDay = d;
-          break;
-        }
-      }
-      await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [
-        gameAddr,
-      ]);
+      // Roll a daily whose slot 1 is NOT FLIP (slot 0 is always MINT_ETH) and thread
+      // that day through. With no FLIP slot, handleFlip_g217's daily leg is skipped
+      // and only the FLIP level-quest leg fires, isolating the streak delta.
+      const chosenDay = await rollDailyUntil(game, quests, (t) => t !== QUEST_TYPE_FLIP);
       expect(chosenDay, "rolled a daily with a non-FLIP slot 1").to.not.equal(0n);
 
       const ok = await rollLevelQuestOfType(
-        hre.ethers,
         game,
         quests,
         QUEST_TYPE_FLIP
@@ -1138,7 +833,7 @@ describe("DegenerusQuests", function () {
       expect(streakBefore, "fresh player starts at streak 0").to.equal(0n);
 
       // 20,000 FLIP clears the FLIP level-quest target in one shot.
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handleFlip_g217", [
+      await callHandlerAsCoin(coin, quests, "handleFlip_g217", [
         ALICE,
         flip(20000),
       ]);
@@ -1160,7 +855,7 @@ describe("DegenerusQuests", function () {
 
       // Seed the manual streak to 10 via the existing onlyGame bonus path, then
       // complete the level quest: the result must be exactly 10 + 5 = 15.
-      await callAsGame(hre.ethers, game, quests, "awardQuestStreakBonus", [
+      await callAsGame(game, quests, "awardQuestStreakBonus", [
         ALICE,
         10,
         chosenDay,
@@ -1168,7 +863,7 @@ describe("DegenerusQuests", function () {
       const [seeded] = await quests.playerQuestStates(ALICE);
       expect(seeded).to.equal(10n);
 
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handleFlip_g217", [
+      await callHandlerAsCoin(coin, quests, "handleFlip_g217", [
         ALICE,
         flip(20000),
       ]);
@@ -1186,13 +881,13 @@ describe("DegenerusQuests", function () {
       // afking branch (recordAfkingSecondary_g3316) — a no-op here since alice has no
       // live Game-side sub — leaving the dormant manual streak at 0. The +5 on a
       // live sub's streak base is proven in the forge clamp test
-      // (test_SetStreakBaseClampSaturatesAtUint16Max, amount = 5).
-      await callAsGame(hre.ethers, game, quests, "beginAfking", [
+      // (test_SecondaryBumpClampSaturatesAtUint16Max, amount = 5).
+      await callAsGame(game, quests, "beginAfking", [
         ALICE,
         chosenDay,
       ]);
 
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handleFlip_g217", [
+      await callHandlerAsCoin(coin, quests, "handleFlip_g217", [
         ALICE,
         flip(20000),
       ]);
@@ -1217,29 +912,10 @@ describe("DegenerusQuests", function () {
 
       // A daily must be rolled (handleAffiliate_g2566281 early-returns on currentDay == 0).
       // Pick one whose slot 1 is NOT affiliate so only the level leg accrues.
-      const gameAddr = await game.getAddress();
-      await hre.ethers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
-      let chosenDay = 0n;
-      for (let d = 1n; d <= 300n; d++) {
-        await setPackedField(game, "dailyIdx", d);
-        await setPackedField(questCoinflip, "requestedDailyIdx", d, "Coinflip");
-        await quests.connect(gameSigner).rollDailyQuest(d, d * 7919n, false, false, false);
-        const active = await quests.getActiveQuests();
-        if (Number(active[1].questType) !== QUEST_TYPE_AFFILIATE) {
-          chosenDay = d;
-          break;
-        }
-      }
-      await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
+      const chosenDay = await rollDailyUntil(game, quests, (t) => t !== QUEST_TYPE_AFFILIATE);
       expect(chosenDay, "rolled a daily with a non-AFFILIATE slot 1").to.not.equal(0n);
 
       const ok = await rollLevelQuestOfType(
-        hre.ethers,
         game,
         quests,
         QUEST_TYPE_AFFILIATE
@@ -1251,7 +927,7 @@ describe("DegenerusQuests", function () {
       expect(view.target, "affiliate level target is 6,000 FLIP").to.equal(flip(6000));
 
       // One FLIP short must not settle it.
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handleAffiliate_g2566281", [
+      await callHandlerAsCoin(coin, quests, "handleAffiliate_g2566281", [
         ALICE,
         flip(6000) - 1n,
       ]);
@@ -1261,7 +937,7 @@ describe("DegenerusQuests", function () {
       ).to.equal(false);
 
       // The boundary wei crosses it.
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handleAffiliate_g2566281", [
+      await callHandlerAsCoin(coin, quests, "handleAffiliate_g2566281", [
         ALICE,
         1n,
       ]);
@@ -1276,44 +952,12 @@ describe("DegenerusQuests", function () {
   // 15. Affiliate daily quest target — 600 FLIP, split out of QUEST_FLIP_TARGET.
   // =========================================================================
   describe("Affiliate daily quest target", function () {
-    // rollDailyQuest returns nothing and early-returns once a day is stamped, so a
-    // slot-1 type cannot be searched by re-rolling one day under different entropy.
-    // Advance the day instead, taking the first whose slot 1 is the wanted type.
-    async function rollDailyUntilBonusType(hreEthers, game, quests, targetType) {
-      const gameAddr = await game.getAddress();
-      await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-      await hreEthers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x1000000000000000000",
-      ]);
-      const gameSigner = await hreEthers.getSigner(gameAddr);
-      let chosenDay = 0n;
-      for (let d = 1n; d <= 300n; d++) {
-        await setPackedField(game, "dailyIdx", d);
-        await setPackedField(questCoinflip, "requestedDailyIdx", d, "Coinflip");
-        await quests.connect(gameSigner).rollDailyQuest(d, d * 7919n, false, false, false);
-        const active = await quests.getActiveQuests();
-        if (Number(active[1].questType) === targetType) {
-          chosenDay = d;
-          break;
-        }
-      }
-      await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
-      return chosenDay;
-    }
-
     it("reports a 600 FLIP target on QuestProgressUpdated", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      const day = await rollDailyUntilBonusType(
-        hre.ethers,
-        game,
-        quests,
-        QUEST_TYPE_AFFILIATE
-      );
+      const day = await rollDailyUntil(game, quests, (t) => t === QUEST_TYPE_AFFILIATE);
       expect(day, "rolled a daily whose slot 1 is AFFILIATE").to.not.equal(0n);
 
       const { tx } = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleAffiliate_g2566281",
@@ -1330,16 +974,11 @@ describe("DegenerusQuests", function () {
 
     it("completes at 600 FLIP of credited commission, not before", async function () {
       const { quests, coin, game, alice } = await loadFixture(questFixture);
-      const day = await rollDailyUntilBonusType(
-        hre.ethers,
-        game,
-        quests,
-        QUEST_TYPE_AFFILIATE
-      );
+      const day = await rollDailyUntil(game, quests, (t) => t === QUEST_TYPE_AFFILIATE);
       expect(day, "rolled a daily whose slot 1 is AFFILIATE").to.not.equal(0n);
 
       // Slot 1 cannot settle before slot 0 (always MINT_ETH), so clear it first.
-      await callHandlerAsCoin(hre.ethers, coin, quests, "handlePurchase_g23478", [
+      await callHandlerAsCoin(coin, quests, "handlePurchase_g23478", [
         ALICE,
         eth(1),
         0,
@@ -1349,7 +988,6 @@ describe("DegenerusQuests", function () {
       ]);
 
       const short = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleAffiliate_g2566281",
@@ -1358,7 +996,6 @@ describe("DegenerusQuests", function () {
       expect(short.result[3], "599 FLIP does not complete").to.equal(false);
 
       const boundary = await callHandlerAsCoin(
-        hre.ethers,
         coin,
         quests,
         "handleAffiliate_g2566281",

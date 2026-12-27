@@ -1,34 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// Integration tests for the time-based future-take / skim block inside
-// DegenerusGameAdvanceModule._consolidatePoolsAndRewardJackpots.
-//
-// Design:
-//  - The skim is not an independently addressable function; it is inlined
-//    into consolidation.
-//  - Tests exercise the full pipeline in a single test file (no splitting).
-//    Full-pipeline tests drive game.mineRun(0) through DeployProtocol so the
-//    consolidation flow runs end-to-end.
-//  - SkimHarness serves the pure-math fuzz tests that exercise the
-//    _nextToFutureBps pure function and the packed-slot pool helpers. These
-//    are NOT full-pipeline tests; they sit in-file alongside the
-//    full-pipeline test so everything relevant to the skim is in one file.
-//
-// NOTE on coverage reachability: _consolidatePoolsAndRewardJackpots is
-// declared `private` on DegenerusGameAdvanceModule; a SkimHarness cannot
-// invoke it directly. The only production entry is game.mineRun(0)
-// which has deep state preconditions (ticket processing, VRF, level
-// counters, purchaseStartDay offsets). This file drives mineFlip()
-// through DeployProtocol to exercise the consolidation flow from the
-// outside; direct consolidation invocation is not possible without a
-// contract visibility change.
+// The time-based future skim in DegenerusGameAdvanceModule._consolidatePoolsAndRewardJackpots.
+// Consolidation is private and reached only through game.mineRun(0), so the pipeline tests drive
+// it through DeployProtocol; SkimHarness exposes the pure _nextToFutureBps curve.
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -54,14 +33,6 @@ contract SkimTransitionSeeder is DegenerusGame {
 
 /// @title SkimHarness -- Exposes the _nextToFutureBps pure helper.
 contract SkimHarness is DegenerusGameAdvanceModule {
-    function exposed_setPrizePools(uint128 next, uint128 future) external {
-        _setPrizePools(next, future);
-    }
-
-    function exposed_getPrizePools() external view returns (uint128 next, uint128 future) {
-        return _getPrizePools();
-    }
-
     function exposed_nextToFutureBps(
         uint32 purchaseAge,
         uint24 lvl
@@ -78,14 +49,10 @@ contract SkimHarness is DegenerusGameAdvanceModule {
 ///        this one file.
 contract FuturepoolSkimTest is DeployProtocol {
     SkimHarness internal harness;
-    address internal buyer;
 
     function setUp() public {
         _deployProtocol();
         harness = new SkimHarness();
-        buyer = makeAddr("futurepool_skim_buyer");
-        vm.deal(buyer, 10_000 ether);
-        vm.deal(address(game), 2_000 ether);
         vm.warp(block.timestamp + 1 days);
     }
 
@@ -227,19 +194,4 @@ contract FuturepoolSkimTest is DeployProtocol {
         uint256 bonus = (uint256(lvl % 100) / 10) * 100;
         assertEq(beforeBps - afterBps, 300 + bonus / 5, "falls evenly to the fixed trough");
     }
-
-    // =========================================================================
-    //  Harness state-seed and packed-slot helpers: verify the retained
-    //  SkimHarness accessors still read/write the pool slot correctly after
-    //  removal of the removed future-take wrapper.
-    // =========================================================================
-
-    function test_skimHarness_prizePoolSlot_roundTrip() public {
-        // Deploy a fresh harness and round-trip pool values through the slot.
-        harness.exposed_setPrizePools(100 ether, 200 ether);
-        (uint128 nextOut, uint128 futureOut) = harness.exposed_getPrizePools();
-        assertEq(nextOut, 100 ether, "next round-trip");
-        assertEq(futureOut, 200 ether, "future round-trip");
-    }
-
 }

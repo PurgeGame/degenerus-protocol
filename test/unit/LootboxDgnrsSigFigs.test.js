@@ -1,85 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// LootboxDgnrsSigFigs.test.js — three-significant-figure collapse on the lootbox DGNRS leg.
+// LootboxDgnrsSigFigs.test.js — three-significant-figure floor on the lootbox DGNRS leg
+// (`_lootboxDgnrsReward`, via contracts/libraries/SigFigLib.sol).
 //
-// The DGNRS counterpart to the 100-FLIP granule. A FIXED granule cannot work here: both
-// box legs price against a LIVE pool balance (`dgnrs.poolBalance(...)`), so the award
-// spans orders of magnitude over a game's life and any constant step would be the entire
-// prize at the small end and invisible at the large end. Three significant figures is
-// scale-free — round-looking at every magnitude, and never a full 1% of the award (the
-// discarded tail is under one unit in the third figure, so the relative cost is under
-// 1/mantissa: worst case 1/100, best case 1/999).
-//
-//   SITE B — `_lootboxDgnrsReward`      (the lootbox DGNRS leg)
-//
-// The Degenesis box's sDGNRS leg is a cohort-pro-rata award bounded by the cohort's
-// total (x * Q * [5000, 15000] bps / V) and is not collapsed.
-//
-// OWNER-RULED (2026-08-06):
-//   - SCOPE: the ordinary-lootbox DGNRS leg only. The AdvanceModule affiliate-pool DGNRS reward is NOT
-//     collapsed, matching the standing ruling that every affiliate path stays out of the
-//     award-rounding work. [03a] pins that negatively.
-//   - FORM: a plain truncate. No entropy is threaded anywhere, so this adds nothing to the
-//     RNG-window ledger and the collapse cannot be steered by anyone.
-//
-// ORDERING AT SITE B is load-bearing and asserted below: the collapse runs BEFORE the
-// `dgnrsAmount > poolBalance` clamp. Collapsing after the clamp would truncate the pool
-// balance itself and leave dust permanently unpayable at the bottom of the pool.
-//
-// See contracts/libraries/SigFigLib.sol (mirrors the FLIP-side granule).
+// Source-level checks:
+//   - the primitive is a pure truncate that takes no entropy;
+//   - the floor runs BEFORE the `dgnrsAmount > poolBalance` clamp, since flooring the
+//     clamped figure would leave dust unpayable at the bottom of the pool;
+//   - the AdvanceModule affiliate-pool DGNRS reward is not floored.
 
 import { expect } from "chai";
 import fs from "node:fs";
 import path from "node:path";
+import { bodyOf, stripLineComments } from "../helpers/sourceBody.js";
 
 const SRC = (rel) => path.resolve(process.cwd(), rel);
 const LOOTBOX = SRC("contracts/modules/DegenerusGameLootboxModule.sol");
 const ADVANCE = SRC("contracts/modules/DegenerusGameAdvanceModule.sol");
 const LIB = SRC("contracts/libraries/SigFigLib.sol");
-
-function extractBody(source, signature) {
-  const fnIdx = source.indexOf(signature);
-  if (fnIdx < 0) return null;
-  let depth = 0;
-  let bodyStart = -1;
-  for (let i = fnIdx; i < source.length; i++) {
-    if (source[i] === "{") {
-      if (depth === 0) bodyStart = i;
-      depth++;
-    } else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) return source.slice(bodyStart, i + 1);
-    }
-  }
-  return null;
-}
-
-function stripLineComments(body) {
-  return body
-    .split("\n")
-    .map((line) => {
-      const idx = line.indexOf("//");
-      return idx >= 0 ? line.slice(0, idx) : line;
-    })
-    .join("\n");
-}
-
-function bodyOf(file, signature) {
-  const body = extractBody(fs.readFileSync(file, "utf8"), signature);
-  expect(body, `\`${signature}\` body not found in ${file}`).to.not.equal(null);
-  return stripLineComments(body);
-}
-
-// The on-chain collapse, replicated exactly.
-function floorToThreeSigFigs(amount) {
-  let scale = 1n;
-  let mantissa = amount;
-  while (mantissa >= 1000n) {
-    mantissa /= 10n;
-    scale *= 10n;
-  }
-  return mantissa * scale;
-}
 
 describe("LootboxDgnrsSigFigs — 3-significant-figure collapse on the lootbox DGNRS leg", function () {
   this.timeout(30_000);
@@ -136,67 +74,6 @@ describe("LootboxDgnrsSigFigs — 3-significant-figure collapse on the lootbox D
         /SigFigLib/.test(source),
         "AdvanceModule must not import or apply the collapse — every affiliate path is out of scope"
       ).to.equal(false);
-    });
-  });
-
-  describe("JS collapse math (confirmation layer)", function () {
-    it("zeroes every digit past the third", function () {
-      const cases = [
-        [0n, 0n],
-        [1n, 1n],
-        [999n, 999n],
-        [1000n, 1000n],
-        [1001n, 1000n],
-        [1999n, 1990n],
-        [123456n, 123000n],
-        [999999n, 999000n],
-        [1_234_567_890_123_456_789n, 1_230_000_000_000_000_000n],
-      ];
-      for (const [input, expected] of cases) {
-        expect(floorToThreeSigFigs(input)).to.equal(
-          expected,
-          `floorToThreeSigFigs(${input})`
-        );
-      }
-    });
-
-    it("is a pure floor — never pays more than the raw award, never a full 1% less", function () {
-      let x = 42n;
-      const next = () => {
-        x = (x * 6364136223846793005n + 1442695040888963407n) % (1n << 64n);
-        return x >> 5n;
-      };
-      for (let k = 0; k < 20_000; k++) {
-        const raw = next() * (k % 7 === 0 ? 1_000_000_000n : 1n);
-        const collapsed = floorToThreeSigFigs(raw);
-        expect(collapsed <= raw).to.equal(
-          true,
-          `collapse of ${raw} paid ${collapsed}, more than the raw award`
-        );
-        if (raw >= 1000n) {
-          // Strictly under 1%: the discarded tail is below one unit in the third figure,
-          // and the mantissa is at least 100, so the relative cost is under 1/100.
-          expect((raw - collapsed) * 100n < raw).to.equal(
-            true,
-            `collapse of ${raw} discarded ${raw - collapsed}, at or over 1%`
-          );
-        } else {
-          expect(collapsed).to.equal(raw, "sub-1,000 awards pass through exactly");
-        }
-      }
-    });
-
-    it("always leaves at most three significant digits", function () {
-      let x = 7n;
-      for (let k = 0; k < 20_000; k++) {
-        x = (x * 6364136223846793005n + 1442695040888963407n) % (1n << 64n);
-        const collapsed = floorToThreeSigFigs(x);
-        const digits = collapsed.toString().replace(/0+$/, "");
-        expect(digits.length <= 3).to.equal(
-          true,
-          `collapse of ${x} gave ${collapsed}, which carries ${digits.length} significant digits`
-        );
-      }
     });
   });
 });

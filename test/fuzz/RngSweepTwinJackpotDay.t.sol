@@ -21,22 +21,7 @@ contract RngSweepTwinJackpotDay is RngSweepTwin {
     function _driveToJackpotPhase() internal {
         for (uint256 d; d < 40; ++d) {
             if (game.jackpotPhase() && game.currentLvl() >= 1 && !game.rngLocked()) return;
-            if (!game.jackpotPhase()) {
-                (,,, bool locked, uint256 priceWei) = game.purchaseInfo_g1027();
-                if (!locked) {
-                    uint256 spend = game.prizePoolTargetView() * 2;
-                    if (spend > 20_000 ether) spend = 20_000 ether;
-                    uint256 qty = spend * 400 / priceWei;
-                    vm.prank(TWIN_BUYER);
-                    (bool ok,) = address(game).call{value: priceWei * qty / 400}(
-                        abi.encodeWithSignature(
-                            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-                            uint32(0), qty, uint256(0), bytes32(0), uint8(0), false
-                        )
-                    );
-                    ok;
-                }
-            }
+            _twinBuyPastTarget();
             _twinDriveDay(1000 + d);
         }
         revert("fixture: no live jackpot phase");
@@ -54,10 +39,6 @@ contract RngSweepTwinJackpotDay is RngSweepTwin {
         emit log_named_uint("level at the request", game.currentLvl());
     }
 
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
-    }
-
     function _kinds() internal pure override returns (string[][] memory k) {
         k = new string[][](8);
         k[0] = _kind("TraitsGenerated(uint32,uint256,uint32)");
@@ -73,8 +54,7 @@ contract RngSweepTwinJackpotDay is RngSweepTwin {
     /// @dev The standing guards and the daily window's guards for the state at the sweep. At
     ///      level 1 the vested DGNRS, a probed bingo row, the FLIP window and the growth market are
     ///      open, so those doors land; the affiliate DGNRS claim has nothing for this account.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
         _levelGuards(e);
@@ -93,7 +73,7 @@ contract RngSweepTwinJackpotDay is RngSweepTwin {
             0x6a5b_4c3d_2e1f_0a9b_8c7d_6e5f_4a3b_2c1d_0e9f_8a7b_6c5d_4e3f_2a1b_0c9d
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

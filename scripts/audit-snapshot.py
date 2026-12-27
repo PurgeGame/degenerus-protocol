@@ -11,10 +11,10 @@ from audit_scope import inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs/audit"
-BUILD_INPUTS = ("package.json", "package-lock.json", "foundry.toml", "foundry.lock",
+BUILD_INPUTS = ("package.json", "package-lock.json", "foundry.toml", "remappings.txt", "foundry.lock",
                 "hardhat.config.js", "halmos.toml", ".gitmodules", "Makefile",
                 "deployments/eip170.json", "deployments/glamsterdam.json", ".github/workflows/ci.yml",
-                ".github/actions/install-foundry/action.yml")
+                ".github/actions/add-swap/action.yml", ".github/actions/install-foundry/action.yml")
 
 
 def scope_files():

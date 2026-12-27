@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {BoundedDeployProtocol} from "../helpers/BoundedDeployProtocol.sol";
+import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {BoundedPublicSeeder} from "./BoundedPublicPathGas.t.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
@@ -21,11 +20,11 @@ contract BoundedRngQueueSeeder is CrapsBattleStorage {
     function entrants(uint64 slot) external view returns (uint32) { return uint32(_loadBattle(bytes32(uint256(slot)))); }
 }
 
-contract BoundedSupplementGasTest is BoundedDeployProtocol, BoundedGasProbe {
+contract BoundedSupplementGasTest is DeployProtocol, BoundedGasProbe {
     address private constant PLAYER = address(0xA11CE);
     uint32 private constant BOARD = 3 | (uint32(3) << 9) | (uint32(1) << 12);
     function setUp() public {
-        _deployBounded(true);
+        _deployProtocol(true);
         vm.etch(address(crapsBattle), vm.getDeployedCode("CrapsBattle.sol:CrapsBattle"));
         vm.warp(block.timestamp + 20 days);
         bytes memory original = address(game).code;

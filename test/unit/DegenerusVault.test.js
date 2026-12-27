@@ -12,13 +12,9 @@ import {
   wwxrp,
   advanceToNextDay,
   getEvent,
-  getEvents,
-  ZERO_ADDRESS,
   errorAbi,
 } from "../helpers/testUtils.js";
 
-// MintPaymentKind enum values
-const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 const INITIAL_SUPPLY = 1_000_000_000_000n * 10n ** 18n;
 
 // The vault creates DGVF first and DGVE second in its constructor.
@@ -63,12 +59,6 @@ describe("DegenerusVault", function () {
       expect(await dgve.totalSupply()).to.equal(INITIAL_SUPPLY);
       expect(await dgve.balanceOf(deployer.address)).to.equal(INITIAL_SUPPLY);
     });
-
-    it("isVaultOwner returns false for zero-balance address", async function () {
-      const { vault, alice } = await loadFixture(deployFullProtocol);
-      // alice has no DGVE shares
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
-    });
   });
 
   // ---------------------------------------------------------------------------
@@ -86,34 +76,6 @@ describe("DegenerusVault", function () {
           value: eth("1"),
         })
       ).to.be.reverted;
-    });
-
-    it("plain ETH send emits Deposit via receive()", async function () {
-      const { vault, game } = await loadFixture(deployFullProtocol);
-      const gameAddr = await game.getAddress();
-
-      await hre.network.provider.request({
-        method: "hardhat_impersonateAccount",
-        params: [gameAddr],
-      });
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddr,
-        "0x56BC75E2D63100000", // 100 ETH
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
-
-      const tx = await gameSigner.sendTransaction({
-        to: await vault.getAddress(),
-        value: eth("1"),
-      });
-      const ev = await getEvent(tx, vault, "Deposit");
-      expect(ev.args.ethAmount).to.equal(eth("1"));
-      expect(ev.args.from).to.equal(gameAddr);
-
-      await hre.network.provider.request({
-        method: "hardhat_stopImpersonatingAccount",
-        params: [gameAddr],
-      });
     });
 
     it("ETH donation via receive() emits Deposit event", async function () {
@@ -138,13 +100,6 @@ describe("DegenerusVault", function () {
       expect(await vault.isVaultOwner(await ownerGovernance.getAddress())).to.be.true;
       // A majority wallet supplies approval through governance
       expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-    });
-
-    it("returns false for account holding 30% of DGVE supply", async function () {
-      const { vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      const dgve = await shareToken(vault, 2);
-      await dgve.connect(deployer).transfer(alice.address, INITIAL_SUPPLY * 30n / 100n);
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
     });
 
     it("does not recognize direct callers even above 50.1% ownership", async function () {
@@ -190,7 +145,6 @@ describe("DegenerusVault", function () {
 
     it("refill mechanism: burning all shares mints 1T new shares to player", async function () {
       const { vault, deployer } = await loadFixture(deployFullProtocol);
-      const INITIAL_SUPPLY = 1_000_000_000_000n * eth("1");
       // burn the entire initial supply
       const tx = await vault
         .connect(deployer)
@@ -250,7 +204,6 @@ describe("DegenerusVault", function () {
 
     it("refill mechanism: burning all DGVE shares mints 1T new shares", async function () {
       const { vault, deployer } = await loadFixture(deployFullProtocol);
-      const INITIAL_SUPPLY = 1_000_000_000_000n * eth("1");
       const tx = await vault
         .connect(deployer)
         .burnEth(INITIAL_SUPPLY);
@@ -383,9 +336,10 @@ describe("DegenerusVault", function () {
       const [burnAmount, ethOut, stEthOut] = await vault.previewBurnForEthOut(
         eth("1")
       );
-      expect(burnAmount).to.be.gt(0n);
-      // ETH out should be approximately 1 ETH
-      expect(ethOut).to.be.lte(eth("1"));
+      // 1 of the 100 ETH reserve is 1% of supply, paid wholly from the ETH balance
+      expect(burnAmount).to.equal(INITIAL_SUPPLY / 100n);
+      expect(ethOut).to.equal(eth("1"));
+      expect(stEthOut).to.equal(0n);
     });
   });
 
@@ -397,38 +351,6 @@ describe("DegenerusVault", function () {
       const { vault, alice, game } = await loadFixture(deployFullProtocol);
       await expect(
         vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("mineRun", [0]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("purchase through playerAction reverts when caller is not vault owner", async function () {
-      const { vault, alice, game } = await loadFixture(deployFullProtocol);
-      const ZERO_BYTES32 =
-        "0x0000000000000000000000000000000000000000000000000000000000000000";
-      await expect(
-        vault
-          .connect(alice)
-          .playerAction(await game.getAddress(), game.interface.encodeFunctionData("purchaseOrderFor", [0, 0n, 0n, ZERO_BYTES32, MintPaymentKind.DirectEth, false]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("claiming through playerAction reverts when caller is not vault owner", async function () {
-      const { vault, alice, game } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("claimWinningsStethFirst", []), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("operator approval through playerAction reverts when caller is not vault owner", async function () {
-      const { vault, alice, bob, game } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("setOperatorApproval", [0, bob.address, true]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("coinflip deposit through playerAction reverts when caller is not vault owner", async function () {
-      const { vault, alice, coinflip } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).playerAction(await coinflip.getAddress(), coinflip.interface.encodeFunctionData("playCoinflip", [0, flip("1")]), 0)
       ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
     });
 
@@ -461,13 +383,6 @@ describe("DegenerusVault", function () {
       await expect(
         ownerAction(vault.connect(deployer), "wwxrpMint", [deployer.address, 0n])
       ).to.not.be.reverted;
-    });
-
-    it("FLIP redemption through playerAction reverts when caller is not vault owner", async function () {
-      const { vault, alice, game } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("redeemFlip", [0, 400n]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
     });
 
     it("playerAction preserves the Game zero-ticket no-op", async function () {
@@ -512,13 +427,17 @@ describe("DegenerusVault", function () {
       // ERC20 transfer — the vault reads its own balance, no announce call exists).
       await mockStETH.connect(deployer).mint(vaultAddr, eth("3"));
 
-      // previewEth should show ETH preferred, stETH for remainder
-      const INITIAL_SUPPLY = 1_000_000_000_000n * eth("1");
-      // Burn 10% of supply to get 10% of reserves
-      const burnAmount = INITIAL_SUPPLY / 10n;
+      // 75% of the 8 ETH reserve is 6: all 5 ETH, then 1 stETH
+      const burnAmount = INITIAL_SUPPLY * 3n / 4n;
       const [ethOut, stEthOut] = await vault.previewEth(burnAmount);
-      // Total reserve ≈ 8 ETH; 10% = 0.8 ETH, all from ETH balance
-      expect(ethOut).to.be.gt(0n);
+      expect(ethOut).to.equal(eth("5"));
+      expect(stEthOut).to.equal(eth("1"));
+
+      const stEthBefore = await mockStETH.balanceOf(deployer.address);
+      await expect(vault.connect(deployer).burnEth(burnAmount))
+        .to.changeEtherBalances([vault, deployer], [-eth("5"), eth("5")]);
+      expect(await mockStETH.balanceOf(deployer.address) - stEthBefore).to.equal(eth("1"));
+      expect(await mockStETH.balanceOf(vaultAddr)).to.equal(eth("2"));
     });
   });
 });

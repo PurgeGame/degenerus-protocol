@@ -422,6 +422,19 @@ contract ChainCallJudgeTest is DeployProtocol {
         h.check(address(game), mockVRF);
     }
 
+    /// @dev The wired coordinator's callback must not revert; a replaced coordinator is refused by design.
+    function test_stallProbeFlagsARevertingCallbackOfTheWiredCoordinatorOnly() public {
+        ChainStallProbeHarness h = new ChainStallProbeHarness();
+        _openDailyWindow();
+        vm.mockCallRevert(address(game), abi.encodeWithSelector(game.rawFulfillRandomWords.selector), "");
+        vm.expectRevert(bytes("selftest: stalled: the VRF callback reverted"));
+        h.check(address(game), mockVRF);
+
+        vm.clearMockedCalls();
+        _rotateCoordinator(100e18);
+        h.check(address(game), mockVRF);
+    }
+
     function _openDailyWindow() internal {
         for (uint256 i; i < 40 && !game.rngLocked(); ++i) {
             vm.warp(block.timestamp + 1 days);

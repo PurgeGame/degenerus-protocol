@@ -4,9 +4,9 @@ pragma solidity 0.8.38;
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {CrapsProgressiveTest, ProgHarness} from "../craps/CrapsProgressive.t.sol";
+import {CrapsProgressiveTest} from "../craps/CrapsProgressive.t.sol";
+import {txIntrinsicGas} from "../helpers/TxIntrinsicGas.sol";
 
 Vm constant G7VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -19,25 +19,7 @@ function g7Gross() view returns (uint256) {
     return uint256(g.gasTotalUsed) + (g.gasRefunded > 0 ? uint256(int256(g.gasRefunded)) : 0);
 }
 
-function g7Refund() view returns (int256) {
-    return int256(G7VM.lastCallGas().gasRefunded);
-}
-
-
-/// @dev ProgHarness plus raw writers for the forced final-seat state.
-contract G7ProgHarness is ProgHarness {
-    /// @dev Replace the scoreboard's best composite and the seat holding it, as `_scoreBattle` does.
-    function g7SeedBest(bytes32 key, uint256 best, uint64 seat) external {
-        uint256 g = _loadBattle(key);
-        g = (g & ~((_SC_BEST_MASK << _BG_BEST_SHIFT) | (uint256(_MASK32) << _BG_WINNER_SHIFT)))
-            | (best << _BG_BEST_SHIFT) | (uint256(seat) << _BG_WINNER_SHIFT);
-        _storeBattle(key, g);
-    }
-    function g7Battle(bytes32 key) external view returns (uint256) { return _loadBattle(key); }
-    function g7HighField(bytes32 key) external view returns (uint256) { return _loadHighField(key); }
-}
-
-/// @notice G7: the craps finalizing seat paying every award at once (original bound 1.65M).
+/// @notice G7: the craps finalizing seat paying every award at once.
 ///         A routine scheduled window with a contested high lane: the LAST seat (a high seat) runs
 ///         its engine, folds the lane, closes the scoreboard and finalizes in the same seat: comp
 ///         credit, hottest-shooter tenth (+pass split), main pot (+pass split), contested lane
@@ -62,11 +44,6 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
         vm.etch(ContractAddresses.COIN, type(CrapsNativeCreditStub).runtimeCode);
     }
 
-    function g7Intrinsic(bytes memory data) private pure returns (uint256 g) {
-        g = 21_000;
-        for (uint256 i; i < data.length; ++i) g += data[i] == 0 ? 4 : 16;
-    }
-
     function g7FundedDay() private {
         vm.warp(_dayStart() + 10 days + _closeOf(PER - 1));
         uint24 today = craps.currentDayIndex();
@@ -79,28 +56,25 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
     }
 
     function test_G7_CrapsFinalSeatEveryAward() public {
-        vm.etch(address(craps), address(new G7ProgHarness()).code);
-        G7ProgHarness h = G7ProgHarness(address(craps));
         g7FundedDay();
-        uint16 floor_ = uint16(craps.SYBIL_SCORE_FLOOR());
         // Eight seats, the first and last (and two between) high: a contested lane whose last
         // high seat is the field's final seat.
         uint256 lastBet;
         for (uint160 i; i < 8; ++i) {
             address who = address(0x7700 + i);
             game.registerWallet_g9539(who, true);
-            lastBet = (i % 3 == 0 || i == 7) ? _seatHigh(who, PER, floor_) : _seat(who, PER, floor_);
+            lastBet = (i % 3 == 0 || i == 7) ? _seatHigh(who, PER) : _seat(who, PER);
         }
         _warpPastClose(PER);
         uint48 index = _armAt(PER);
         _setWord(index, uint256(keccak256("G7 final seat")));
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         bytes32 key = _keyOf(PER);
         craps.resolveSeats(slot, 7);
         assertEq(craps.bonusCursorOf(slot), 7, "all but the final seat settled");
         craps.seedProgressive(50_000_000);
         // Goal composite: high point 10^9 FLIP (score >> rare cutoff and >> record floor).
-        h.g7SeedBest(key, craps.goalScore(1_000_000_000, 1_000_000_000, 0), 1);
+        craps.writeBoardLeader(key, craps.goalScore(1_000_000_000, 1_000_000_000), 1);
 
         uint256 snap = vm.snapshotState();
         vm.recordLogs();
@@ -128,7 +102,7 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
         emit log_named_uint("G7 CRAPS final seat: progressive payments", prog);
         emit log_named_uint("G7 CRAPS final seat: protocol pass splits", splits);
         emit log_named_uint("G7 CRAPS final seat call gas (tx total; mocked callees)", used);
-        emit log_named_uint("G7 CRAPS final seat call gas minus intrinsic", used - g7Intrinsic(data));
+        emit log_named_uint("G7 CRAPS final seat call gas minus intrinsic", used - txIntrinsicGas(data));
         assertEq(hot, 1, "hottest shooter paid");
         assertEq(pot, 1, "main pot paid");
         assertGe(lane, 1, "contested lane paid");
@@ -140,7 +114,7 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
         _stubCallees();
         (ok,) = address(craps).call{gas: 40_000_000}(data);
         assertTrue(ok, "stubbed final seat settles");
-        emit log_named_uint("G7 CRAPS final seat, callees stubbed, minus intrinsic", g7Gross() - g7Intrinsic(data));
+        emit log_named_uint("G7 CRAPS final seat, callees stubbed, minus intrinsic", g7Gross() - txIntrinsicGas(data));
         assertTrue(craps.battleOf(key).finalized, "stubbed field finalized");
         assertTrue(vm.revertToState(snap));
 
@@ -148,7 +122,7 @@ contract CrapsFinalSeatNativeGasTest is CrapsProgressiveTest {
         bytes memory view_ = abi.encodeWithSignature("settlementOf(uint256)", lastBet);
         (ok,) = address(craps).call{gas: 40_000_000}(view_);
         assertTrue(ok);
-        emit log_named_uint("G7 CRAPS final seat engine-only view gas minus intrinsic", g7Gross() - g7Intrinsic(view_));
+        emit log_named_uint("G7 CRAPS final seat engine-only view gas minus intrinsic", g7Gross() - txIntrinsicGas(view_));
         emit log_named_uint("G7 CRAPS seat admission CRAPS_SEAT_GAS_MAX", GasBounds.CRAPS_SEAT_GAS_MAX);
         vm.deleteStateSnapshot(snap);
     }
@@ -184,15 +158,11 @@ contract CrapsCalleeNativeGasTest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
     }
 
-    function g7Intrinsic(bytes memory data) private pure returns (uint256 gas_) {
-        gas_ = 21_000;
-        for (uint256 i; i < data.length; ++i) gas_ += data[i] == 0 ? 4 : 16;
-    }
     function g7AsCraps(address target, bytes memory data) private returns (uint256) {
         vm.prank(address(crapsBattle));
         (bool ok,) = target.call{gas: 30_000_000}(data);
         assertTrue(ok, "callee call succeeds");
-        uint256 used = g7Gross() - g7Intrinsic(data) + 2_600;
+        uint256 used = g7Gross() - txIntrinsicGas(data) + 2_600;
         return used;
     }
 

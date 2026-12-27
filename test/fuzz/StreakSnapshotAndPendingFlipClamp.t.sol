@@ -2,10 +2,9 @@
 pragma solidity 0.8.38;
 import {QaSlots} from "../helpers/QaSlots.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OneSettleDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title StreakSnapshotAndPendingFlipClampTest -- proves the single-integer streak path and the
@@ -21,27 +20,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///
 /// @dev The manual quest streak is driven by writing `questPlayerState[player].streak` (uint16, slot 1
 ///   off9) directly, the same dormant value `beginAfking` snapshots; day anchors are left so the decay
-///   branch stays inert. Test-only: ZERO contracts/*.sol mutation.
-contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    /// @dev Wallet IDs of `a`, registering any that hold none.
-    function _aids(address[] memory a) internal returns (uint32[] memory ids) {
-        ids = new uint32[](a.length);
-        for (uint256 i; i < a.length; ++i) ids[i] = _aid(a[i]);
-    }
-
+///   branch stays inert.
+contract StreakSnapshotAndPendingFlipClampTest is OneSettleDayFixture {
     // -------------------------------------------------------------------------
     // questPlayerState (DegenerusQuests slot 1) field offsets within the packed slot
     // -------------------------------------------------------------------------
@@ -60,10 +40,6 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     /// @dev QUEST_SLOT0_REWARD = 100 whole FLIP per credited day.
     uint256 private constant SLOT0_FLIP_PER_BUY = 100;
 
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
-    uint256 private _deliverNonce;
     DegenerusGameLens private lens;
 
     function setUp() public {
@@ -88,22 +64,14 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
         _assertSnapshotExact(makeAddr("snap_60000"), 60_000);
     }
 
-    /// @notice For a carried-in streak <= 255 the snapshot/restore is exact too, including the old
-    ///         8-bit boundary 255.
-    function test_PreStreakSnapshotExact_AtOrBelow255() public {
-        _assertSnapshotExact(makeAddr("snap_200"), 200);
-        _assertSnapshotExact(makeAddr("snap_255"), 255);
-        _assertSnapshotExact(makeAddr("snap_1"), 1);
-    }
-
     /// @notice The checkpoint streak saturates at `type(uint16).max`. Driving it to the ceiling and then
     ///         exercising the live `recordAfkingSecondary_g3316` bump reads 65535 (saturated), never 0 (wrapped).
     function test_SecondaryBumpClampSaturatesAtUint16Max() public {
         address p = makeAddr("clamp_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         uint32 pId = game.walletIdOf_g3120(p);
-        assertGt(_positionOf(p), 0, "non-vacuity: a live run grounds the bump path");
+        assertGt(_subscriberIndexOf(p), 0, "non-vacuity: a live run grounds the bump path");
 
         _setCheckpointStreak(p, STREAK_LATCH_CEILING);
         assertEq(_checkpointStreakOf(p), STREAK_LATCH_CEILING, "streak pinned at the uint16 ceiling");
@@ -119,7 +87,7 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
         _setCheckpointStreak(p, 255);
         vm.prank(QUESTS_CALLER);
         game.recordAfkingSecondary_g3316(pId, 1);
-        assertEq(_checkpointStreakOf(p), 256, "a +1 from 255 reads 256 (past the old 8-bit ceiling)");
+        assertEq(_checkpointStreakOf(p), 256, "a +1 from 255 reads 256");
 
         // amount > 1 (the level-quest path): the full amount is added, then the clamp binds at the ceiling.
         _setCheckpointStreak(p, 250);
@@ -136,9 +104,9 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     /// @notice The bump moves only the streak: the checkpoint day, and so the owed rewards, stay put.
     function test_SecondaryBumpAndFoilFloorKeepTheCheckpoint() public {
         address p = makeAddr("floor_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xF100);
+        _deliverDay(0xF100);
         uint32 pId = game.walletIdOf_g3120(p);
         DegenerusGameLens.SubFull memory before = lens.subInfoFullById(address(game), pId);
         assertEq(before.effectiveStreak, 1, "one credited day on a zero base");
@@ -165,7 +133,7 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     ///      derived live streak EXACTLY, never a floor-hacked or truncated value.
     function _assertSnapshotExact(address who, uint16 streakValue) internal {
         _setManualQuestStreak(who, streakValue);
-        _fundPool(who, 50 ether);
+        _fundAfkingFor(who, 50 ether);
 
         _subscribeLootbox(who, 1);
         assertEq(
@@ -175,7 +143,7 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
         );
 
         // Deliver a day; the snapshot stays, and the live streak adds the credited day.
-        _deliverDay(_singleton(who), uint256(keccak256(abi.encode("snap_dd", who))) | 1);
+        _deliverDay(uint256(keccak256(abi.encode("snap_dd", who))) | 1);
         assertEq(_checkpointStreakOf(who), streakValue, "mid-run: the checkpoint streak is unchanged until settlement");
         uint256 earned = lens.subInfoFullById(address(game), game.walletIdOf_g3120(who)).effectiveStreak;
         assertEq(earned, uint256(streakValue) + 1, "the live streak is the snapshot plus the credited day");
@@ -197,10 +165,10 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     /// @notice Settlement pays exactly the elapsed days' reward once and a repeat claim finds nothing.
     function test_SettlementPaysElapsedDaysOnce() public {
         address p = makeAddr("settle_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xC1AAA1);
-        _deliverDay(_singleton(p), 0xC1AAA2);
+        _deliverDay(0xC1AAA1);
+        _deliverDay(0xC1AAA2);
         DegenerusGameLens.SubFull memory owed = lens.subInfoFullById(address(game), game.walletIdOf_g3120(p));
         assertEq(owed.owedFlip, 2 * SLOT0_FLIP_PER_BUY, "two elapsed days are owed");
 
@@ -217,12 +185,12 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     ///         live streak read afterwards does not wrap.
     function test_SettlementSaturatesCheckpointStreak() public {
         address p = makeAddr("sat_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         _setCheckpointStreak(p, STREAK_LATCH_CEILING - 1);
-        _deliverDay(_singleton(p), 0xC1AAA3);
-        _deliverDay(_singleton(p), 0xC1AAA4);
-        _deliverDay(_singleton(p), 0xC1AAA5);
+        _deliverDay(0xC1AAA3);
+        _deliverDay(0xC1AAA4);
+        _deliverDay(0xC1AAA5);
         game.claimAfkingFlip(_aids(_singleton(p)));
         assertEq(_checkpointStreakOf(p), STREAK_LATCH_CEILING, "three folded days saturate at 65535, never wrap");
         assertGe(lens.subInfoFullById(address(game), game.walletIdOf_g3120(p)).effectiveStreak, STREAK_LATCH_CEILING);
@@ -231,10 +199,6 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
     // =========================================================================
     // Lane writers/readers + manual-streak drive
     // =========================================================================
-
-    function _positionOf(address who) internal view returns (uint256 position1) {
-        (, position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-    }
 
     function _checkpointStreakOf(address who) internal view returns (uint256) {
         (uint256 lane,) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
@@ -253,18 +217,6 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
         vm.store(address(game), slot, bytes32(word));
     }
 
-    /// @dev Whole FLIP the AfkingFlipClaimed events recorded since the last vm.recordLogs() paid `who`.
-    function _flipClaimed(address who) internal returns (uint256 total) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 sig = keccak256("AfkingFlipClaimed(uint32,uint256)");
-        uint32 id = game.walletIdOf_g3120(who);
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || logs[i].topics[0] != sig) continue;
-            if (uint32(uint256(logs[i].topics[1])) != id) continue;
-            total += abi.decode(logs[i].data, (uint256));
-        }
-    }
-
     /// @dev The manual quest streak handed back to `who` after finalize.
     function _manualStreakOf(address who) internal view returns (uint256 streak) {
         (streak, ) = quests.effectiveBaseStreakAndAfking_g1521(game.walletIdOf_g3120(who), _fixtureGameDay());
@@ -279,76 +231,5 @@ contract StreakSnapshotAndPendingFlipClampTest is DeployProtocol {
         bytes32 slot = keccak256(abi.encode(uint256(id), QUESTSTATE_SLOT));
         uint256 word = (uint256(q) << (OFF_QS_STREAK * 8)) | (uint256(1) << (OFF_QS_SYNCDAY * 8));
         vm.store(address(quests), slot, bytes32(word));
-    }
-
-    // =========================================================================
-    // Afking-run drive helpers (ported from V56SecUnmanipulable, re-pointed to the post-PACK Sub offsets)
-    // =========================================================================
-
-    /// @dev Deliver ONE funded day to `who`: a new-day pass buy (stamps the box and
-    ///      moves the endpoint), settle clean, then open the pending box so the no-orphan guard
-    ///      does not skip the next day's buy. Each delivered day moves the endpoint one day.
-    function _deliverDay(address[] memory who, uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-        who;
-    }
-
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who); // the AFKing Subscription Token is the subscribe credential (a new run burns one seat)
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
-    function _singleton(address a) internal pure returns (address[] memory arr) {
-        arr = new address[](1);
-        arr[0] = a;
     }
 }

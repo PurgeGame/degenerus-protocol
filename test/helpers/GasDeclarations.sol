@@ -32,7 +32,6 @@ abstract contract GasDeclarations is Test {
     address[] private _declAccount;
     bytes32[] private _declSlot;
     uint8[] private _declKind;
-    address[] private _existAccount;
     /// @dev When set, the repricing also computes the funded figures: a slot of this account written
     ///      inside the first value call to it is priced as found, since the call is admitted at its
     ///      forwarded gas.
@@ -59,17 +58,6 @@ abstract contract GasDeclarations is Test {
         delete _declSlot;
         delete _declKind;
         _fundingCallee = address(0);
-    }
-
-    /// @dev Names a codeless account that exists whenever the probed units run, so a value call to
-    ///      it is not priced as a new account in the pessimal figures.
-    function _alwaysExists(address account) internal {
-        _existAccount.push(account);
-    }
-
-    /// @dev Ends the existing-account declarations.
-    function _clearExisting() internal {
-        delete _existAccount;
     }
 
     function _mapSlot(uint256 key, uint256 slot) internal pure returns (bytes32) {
@@ -268,15 +256,24 @@ abstract contract GasDeclarations is Test {
         returns (GlamsterdamReprice.Result memory r)
     {
         (address[] memory la, bytes32[] memory ls, address[] memory sa, bytes32[] memory ss) = _declaredLists(acc);
-        r = GlamsterdamReprice.repriceFull(used, acc, target, la, ls, _existAccount);
+        r = GlamsterdamReprice.repriceFull(used, acc, target, la, ls, new address[](0));
         if (sa.length != la.length) {
-            GlamsterdamReprice.Result memory steady = GlamsterdamReprice.repriceFull(used, acc, target, sa, ss, _existAccount);
+            GlamsterdamReprice.Result memory steady = GlamsterdamReprice.repriceFull(used, acc, target, sa, ss, new address[](0));
             r.steadyOsakaPessimal = steady.osakaPessimal;
             r.steadyGlamsterdamPessimal = steady.glamsterdamPessimal;
         }
         r.fundedGlamsterdamPessimal = r.glamsterdamPessimal;
         r.fundedSteadyGlamsterdamPessimal = r.steadyGlamsterdamPessimal;
         if (_fundingCallee != address(0)) _fundedFigures(r, used, acc, target, la, ls, sa, ss);
+    }
+
+    /// @dev The F slots found nonzero, and how many declared slots were found empty. In memory: as
+    ///      locals of `_declaredLists` they are one slot too deep for the stack.
+    struct SteadyOnlySlots {
+        address[] accounts;
+        bytes32[] slots;
+        uint256 n;
+        uint256 foundEmpty;
     }
 
     /// @dev The declared slots the recorded run meets nonzero: `la`/`ls` the strict, A and B
@@ -289,11 +286,8 @@ abstract contract GasDeclarations is Test {
         uint256 total = _strictAccount.length + ga.length + _declAccount.length;
         la = new address[](total);
         ls = new bytes32[](total);
-        address[] memory fa = new address[](total);
-        bytes32[] memory fs = new bytes32[](total);
+        SteadyOnlySlots memory f = SteadyOnlySlots(new address[](total), new bytes32[](total), 0, 0);
         uint256 n;
-        uint256 nf;
-        uint256 foundEmpty;
         for (uint256 i; i < _strictAccount.length; ++i) (la[n], ls[n++]) = (_strictAccount[i], _strictSlot[i]);
         for (uint256 i; i < ga.length + _declAccount.length; ++i) {
             address a;
@@ -308,13 +302,14 @@ abstract contract GasDeclarations is Test {
             (bool seen, bool nonzero) = _foundNonzero(acc, a, s);
             if (!seen) continue;
             if (!nonzero) {
-                ++foundEmpty;
+                ++f.foundEmpty;
                 continue;
             }
-            if (k == DECL_F) (fa[nf], fs[nf++]) = (a, s);
+            if (k == DECL_F) (f.accounts[f.n], f.slots[f.n++]) = (a, s);
             else (la[n], ls[n++]) = (a, s);
         }
-        if (foundEmpty != 0) emit log_named_uint("declared_found_empty", foundEmpty);
+        if (f.foundEmpty != 0) emit log_named_uint("declared_found_empty", f.foundEmpty);
+        (address[] memory fa, bytes32[] memory fs, uint256 nf) = (f.accounts, f.slots, f.n);
         assembly ("memory-safe") { mstore(la, n) mstore(ls, n) mstore(fa, nf) mstore(fs, nf) }
         (sa, ss) = _joined(la, ls, fa, fs);
     }
@@ -334,10 +329,10 @@ abstract contract GasDeclarations is Test {
         (address[] memory wa, bytes32[] memory ws) = _fundingWritten(acc);
         _logFundingWritten(acc, wa, ws);
         (address[] memory ja, bytes32[] memory js) = _joined(la, ls, wa, ws);
-        r.fundedGlamsterdamPessimal = GlamsterdamReprice.repriceFull(used, acc, target, ja, js, _existAccount)
+        r.fundedGlamsterdamPessimal = GlamsterdamReprice.repriceFull(used, acc, target, ja, js, new address[](0))
             .glamsterdamPessimal;
         (ja, js) = _joined(sa, ss, wa, ws);
-        r.fundedSteadyGlamsterdamPessimal = GlamsterdamReprice.repriceFull(used, acc, target, ja, js, _existAccount)
+        r.fundedSteadyGlamsterdamPessimal = GlamsterdamReprice.repriceFull(used, acc, target, ja, js, new address[](0))
             .glamsterdamPessimal;
         emit log_named_uint("funded_glamsterdam_pessimal_steady", r.fundedSteadyGlamsterdamPessimal);
         emit log_named_uint("funded_glamsterdam_pessimal_first_write", r.fundedGlamsterdamPessimal);

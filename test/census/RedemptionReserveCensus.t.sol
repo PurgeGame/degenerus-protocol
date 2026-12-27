@@ -15,7 +15,6 @@ contract RedemptionReserveCensus is StorageCensus, RedemptionFixture {
         GameFunding.credit(2, 1_000 ether);
         vm.deal(address(game), 0);
         mockStETH.mint(address(game), 1_000 ether);
-        _censusRegisterProtocol();
     }
     function _must(string memory label, address from, address to, bytes memory data) private {
         (bool ok,) = _ctx(label, true, from, to, 0, data);
@@ -28,7 +27,7 @@ contract RedemptionReserveCensus is StorageCensus, RedemptionFixture {
         vm.etch(address(game), code);
     }
     function testCensusProtectedReserveGenerations() public {
-        _censusBegin("lane-p-reserve-generations");
+        _censusBegin("reserve-generations");
         vm.mockCall(address(game), abi.encodeWithSelector(game.rngConsumerStage_g379.selector), abi.encode(uint8(1)));
         for (uint32 batch = 1; batch <= 6; ++batch) {
             uint256 amount = sdgnrs.totalSupply() / 1000;

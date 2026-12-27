@@ -20,11 +20,10 @@ import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 ///         contract the purchase touches right before the measured call.
 ///
 ///         The bound this pins: the purchase is its own checkpoint, admitted only when the
-///         allowance covers its declared bound `MineFlipGasBounds.SUBSCRIBER_WHALE_GAS` (the
-///         engine's gas bounds replaced the subscriber stage's weight units), so its incremental
-///         gas through the real keeper call must stay inside that bound, itself inside the 10M
-///         realistic chunk limit. Whole keeper calls are budgeted by their allowance and only
-///         reported. Test-only: ZERO contracts/*.sol mutation.
+///         allowance covers its declared bound `MineFlipGasBounds.SUBSCRIBER_WHALE_GAS`, so its
+///         incremental gas through the real keeper call must stay inside that bound, itself inside
+///         the 10M realistic chunk limit. Whole keeper calls are budgeted by their allowance and
+///         only reported.
 contract SdgnrsWhaleBuyStageGas is DeployProtocol {
     uint256 private constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED;
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL;
@@ -50,7 +49,7 @@ contract SdgnrsWhaleBuyStageGas is DeployProtocol {
         vm.deal(address(game), 5_000_000 ether);
     }
 
-    function test_WhalePurchaseIncrement_FitsChargedWeight() public {
+    function test_WhalePurchaseIncrement_FitsDeclaredBound() public {
         // Every cold measurement runs before the first recorded replay of the test: a recording
         // leaves the accounts and slots it touched warm for the rest of the test.
         uint256 snap = vm.snapshotState();

@@ -4,10 +4,10 @@ pragma solidity 0.8.38;
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {RedemptionCloseTools} from "./helpers/RedemptionCloseTools.sol";
 
 contract WriteTrimSeeder is DegenerusGameStorage {
     function seed(uint32 id, uint32 entries) external {
@@ -39,9 +39,8 @@ contract WriteTrimSeeder is DegenerusGameStorage {
 
 /// @notice A loan seizure stops the seized account's AFKing run: the stopped run keeps its lane,
 ///         marked for removal, until the next preparation pass removes it. Other runs are
-///         untouched, and the seller cannot restart the acquired account. The daily stage no
-///         longer polls acquisition.
-contract AfkingLiquidationTest is RedemptionCloseTools {
+///         untouched, and the seller cannot restart the acquired account.
+contract AfkingLiquidationTest is DeployProtocol {
     address private seller;
     uint32 private root;
     bytes private gameRuntime;
@@ -161,7 +160,6 @@ contract AfkingLiquidationTest is RedemptionCloseTools {
 /// @notice The AFKing open pass reads subscriber lanes but never writes them, and the stage's batched
 ///         claimablePool release equals the per-account debits exactly.
 contract AfkingWriteTrimTest is DeployProtocol {
-    uint256 private _lastFulfilledReqId;
     bytes private gameRuntime;
     address private seeder;
 
@@ -179,7 +177,7 @@ contract AfkingWriteTrimTest is DeployProtocol {
         address[] memory tickets = _subs(3, "wt_tkt_", true);
         _toRequest(uint256(keccak256("wt_w1")) | 1);
 
-        assertGe(_pendingCount(), boxes.length, "every box sub stamped");
+        assertGe(GameSlotKeys.pendingBoxCount(address(game)), boxes.length, "every box sub stamped");
         bytes32[] memory before = new bytes32[](boxes.length + tickets.length);
         for (uint256 i; i < boxes.length; ++i) before[i] = _subWord(boxes[i]);
         for (uint256 i; i < tickets.length; ++i) before[boxes.length + i] = _subWord(tickets[i]);
@@ -196,9 +194,8 @@ contract AfkingWriteTrimTest is DeployProtocol {
         uint256 calls;
         while (game.rngConsumerStage_g379() == 2) {
             require(++calls < 200, "harness: open walk never finished");
-            uint256 gasCap = _singleUnitGas();
             vm.recordLogs();
-            game.mineRun{gas: gasCap}(type(uint32).max);
+            _stepMinimal();
             _tallySettlements(vm.getRecordedLogs());
         }
         assertGt(calls, 1, "open walk split across calls");
@@ -210,7 +207,7 @@ contract AfkingWriteTrimTest is DeployProtocol {
         }
 
         _drainDay(uint256(keccak256("wt_c2")) | 1);
-        assertEq(_pendingCount(), 0, "every stamp opened");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 0, "every stamp opened");
         for (uint256 i; i < boxes.length; ++i) assertEq(_subWord(boxes[i]), before[i], "box lane untouched by open");
         for (uint256 i; i < tickets.length; ++i) {
             assertEq(_subWord(tickets[i]), before[boxes.length + i], "ticket lane untouched by open");
@@ -286,18 +283,6 @@ contract AfkingWriteTrimTest is DeployProtocol {
         return bytes32(lane);
     }
 
-    function _cursorWord() private view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.SUB_CURSOR)));
-    }
-
-    function _pendingCount() private view returns (uint256) {
-        return uint16(_cursorWord() >> (GameSlots.PENDING_BOX_COUNT_OFFSET * 8));
-    }
-
-    function _resetDay() private view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_RESET_DAY))) >> (GameSlots.AFKING_RESET_DAY_OFFSET * 8));
-    }
-
     mapping(uint32 => uint256) private _settledCalls;
 
     bytes32 private constant LOOTBOX_OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
@@ -324,21 +309,12 @@ contract AfkingWriteTrimTest is DeployProtocol {
 
     /// @dev Maximum multiplier exposes exactly one mandatory unit per call. A successful
     ///      low-gas coordinator refusal is not evidence that a request was made.
-    function _singleUnitGas() private pure returns (uint256) { return 30_000_000; }
-
     function _stepMinimal() private {
-        game.mineRun{gas: _singleUnitGas()}(type(uint32).max);
+        game.mineRun{gas: 30_000_000}(type(uint32).max);
     }
 
     function _fulfill(uint256 vrfWord) private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 
     /// @dev Settle the current day, then step the next day in minimal calls until its
@@ -350,13 +326,9 @@ contract AfkingWriteTrimTest is DeployProtocol {
             if (game.nextMinerAction() == 16) return; // RequestDaily
             uint256 req = mockVRF.lastRequestId();
             _stepMinimal();
-            if (mockVRF.lastRequestId() != req && _resetDay() == _today()) return;
+            if (mockVRF.lastRequestId() != req && GameSlotKeys.afkingResetDay(address(game)) == game.currentDayView_g542950()) return;
         }
         revert("harness: the daily request never became the next work");
-    }
-
-    function _today() private view returns (uint24) {
-        return uint24(game.currentDayView_g542950());
     }
 
     function _drainDay(uint256 vrfWord) private {

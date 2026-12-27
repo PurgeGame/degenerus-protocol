@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {TicketQueueStorage as RingStorage} from "./helpers/TicketQueueStorage.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
@@ -9,25 +8,33 @@ import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {IDegenerusGameFoilWorkerModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-contract PerpetualFixture is DegenerusGameStorage, WalletSeed {
+/// @dev One call to the Game with a storage fixture's code etched over it; the Game's own code
+///      goes back before any revert is bubbled.
+abstract contract EtchedGameTest is DeployProtocol {
+    function _etchedCall(address fixtureCode, bytes memory data) internal {
+        bytes memory original = address(game).code;
+        vm.etch(address(game), fixtureCode.code);
+        (bool ok, bytes memory result) = address(game).call(data);
+        vm.etch(address(game), original);
+        if (!ok) assembly { revert(add(result, 32), mload(result)) }
+    }
+}
+
+/// @dev The level jump shared by the etched storage fixtures.
+abstract contract LevelJumpFixture is DegenerusGameStorage, WalletSeed {
     function setLevel(uint24 lvl) external {
         // This fixture jumps over completed levels. Consume their pending queues
         // before reusing those roots for the new future-ticket horizon.
         for (uint24 past = 1; past <= lvl; ++past) {
-            _consume(past);
-            _consume(past | TICKET_SLOT_BIT);
-            _consume(_tqFarFutureKey(past));
+            _consumeQueue(past);
+            _consumeQueue(past | TICKET_SLOT_BIT);
+            _consumeQueue(_tqFarFutureKey(past));
         }
         level = lvl;
     }
-    function _consume(uint24 key) private {
-        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
-        uint256 n = _ticketQueueLength(key);
-        for (uint256 i; i < n; ++i) {
-            _setEntryOwed(key, _tqPositionAt(q, i), 0);
-        }
-        _releaseTicketQueue(key);
-    }
+}
+
+contract PerpetualFixture is LevelJumpFixture {
     function setJackpotPhase(bool on) external { jackpotPhaseFlag = on; }
     function renew(address module, uint24 target) external {
         (bool ok, bytes memory data) = module.delegatecall(
@@ -43,7 +50,7 @@ contract PerpetualFixture is DegenerusGameStorage, WalletSeed {
     }
 }
 
-contract DeityPerpetualTicketsTest is DeployProtocol {
+contract DeityPerpetualTicketsTest is EtchedGameTest {
     DegenerusGameLens private lens;
     PerpetualFixture private fixture;
 
@@ -63,7 +70,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
     }
     function _assertOnce(uint24 lvl, address who, uint24 atLevel) private view {
         uint24 key = _key(lvl, atLevel);
-        uint256 n = RingStorage.length(address(game), key);
+        uint256 n = TQ.length(address(game), key);
         uint256 seen;
         for (uint256 i; i < n; ++i) if (TQ.ownerAt(address(game), key, lvl, i) == who) ++seen;
         assertEq(seen, 1, "one queue lane despite additive awards");
@@ -74,13 +81,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
         vm.prank(who);
         game.purchaseDeityPass{value: price}(0, symbol, code);
     }
-    function _fixtureCall(bytes memory data) private {
-        bytes memory original = address(game).code;
-        vm.etch(address(game), address(fixture).code);
-        (bool ok, bytes memory result) = address(game).call(data);
-        vm.etch(address(game), original);
-        if (!ok) assembly { revert(add(result, 32), mload(result)) }
-    }
+    function _fixtureCall(bytes memory data) private { _etchedCall(address(fixture), data); }
     function testGenesisOwnsRealPassesAndExactlyOneTicketForFirstHundredLevels() public view {
         assertEq(deityPass.ownerOf(0), address(vault));
         assertEq(deityPass.ownerOf(6), address(sdgnrs));
@@ -117,7 +118,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
         assertEq(lens.deityOwnerAt(address(game), 3), buyer);
     }
     function testPaidRangeAtLaterLevelStartsAfterCurrentAndEndsAtPlusHundred() public {
-        _fixtureCall(abi.encodeCall(PerpetualFixture.setLevel, (uint24(15))));
+        _fixtureCall(abi.encodeCall(LevelJumpFixture.setLevel, (uint24(15))));
         address buyer = makeAddr("late deity");
         _buy(buyer, 1, 24 ether, bytes32(0));
         assertEq(_owed(15, buyer, 15), 0);
@@ -131,7 +132,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
     /// @dev In the jackpot phase the level is already promoted and the next transition
     ///      targets level + 100, so the initial grant stops one level short of it.
     function testPaidRangeInJackpotPhaseStopsShortOfTheNextTransitionTarget() public {
-        _fixtureCall(abi.encodeCall(PerpetualFixture.setLevel, (uint24(15))));
+        _fixtureCall(abi.encodeCall(LevelJumpFixture.setLevel, (uint24(15))));
         _fixtureCall(abi.encodeCall(PerpetualFixture.setJackpotPhase, (true)));
         address buyer = makeAddr("jackpot-phase deity");
         _buy(buyer, 1, 24 ether, bytes32(0));
@@ -148,7 +149,7 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
     }
     function testRenewThirtyTwoOwnersPreservesPartialPackedTail() public {
         _fixtureCall(abi.encodeCall(PerpetualFixture.fillOwners, ()));
-        _fixtureCall(abi.encodeCall(PerpetualFixture.setLevel, (uint24(1))));
+        _fixtureCall(abi.encodeCall(LevelJumpFixture.setLevel, (uint24(1))));
         uint24 target = 101;
         for (uint160 i; i < 5; ++i) {
             _fixtureCall(abi.encodeCall(PerpetualFixture.queue, (address(2000 + i), target, 12)));
@@ -167,15 +168,6 @@ contract DeityPerpetualTicketsTest is DeployProtocol {
             _assertOnce(target, address(2000 + i), 1);
         }
     }
-    /// @dev Cold worst case for the transition step: 32 fresh owners, none queued at the target.
-    function testRenewThirtyTwoFreshOwnersColdGas() public {
-        _fixtureCall(abi.encodeCall(PerpetualFixture.fillOwners, ()));
-        _fixtureCall(abi.encodeCall(PerpetualFixture.setLevel, (uint24(1))));
-        uint256 before = gasleft();
-        _fixtureCall(abi.encodeCall(PerpetualFixture.renew, (address(ticketModule), 101)));
-        emit log_named_uint("renew_32_fresh_owners_cold_gas", before - gasleft());
-    }
-
     function testReservedSymbolsAndRepeatedGenesisRevertWithoutAdvancingPrice() public {
         address buyer = makeAddr("buyer");
         vm.deal(buyer, 24 ether);

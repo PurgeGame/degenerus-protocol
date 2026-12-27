@@ -79,7 +79,7 @@ class Types:
             return self.leaves(self.t[tid]["base"], label + "[]", depth + 1)
         return [label]
 
-    def cover_rel(self, tid, label, lo, hi, depth=0):
+    def cover_rel(self, tid, label, lo, hi):
         """Labels of the parts of an object of type tid (based at relative slot 0) that occupy any
         relative slot in [lo, hi]; None when the range leaves the object."""
         n = self.nslots(tid)
@@ -97,21 +97,15 @@ class Types:
                 mn = self.nslots(m["type"]) if self.enc(m["type"]) == "inplace" else 1
                 if ms + mn - 1 < lo or ms > hi:
                     continue
-                sub = self.cover_rel(m["type"], f"{label}.{m['label']}", max(lo - ms, 0), min(hi - ms, mn - 1),
-                                     depth + 1)
-                out += sub if sub is not None else self.leaves(m["type"], f"{label}.{m['label']}")
+                out += self.cover_rel(m["type"], f"{label}.{m['label']}", max(lo - ms, 0), min(hi - ms, mn - 1))
             return out
         if self.is_static_array(tid):
             base = self.t[tid]["base"]
-            bsz = int(self.t[base]["numberOfBytes"])
-            if bsz >= 32:
-                bn = self.nslots(base)
-                if bn == 1 or not self.is_struct(base):
-                    return self.leaves(base, label + "[]")
+            bn = self.nslots(base)
+            if bn > 1 and self.is_struct(base):
                 out = []
                 for r in range(lo, hi + 1):
-                    sub = self.cover_rel(base, label + "[]", r % bn, r % bn, depth + 1)
-                    out += sub or []
+                    out += self.cover_rel(base, label + "[]", r % bn, r % bn)
                 return sorted(set(out))
             return self.leaves(base, label + "[]")
         return [label]
@@ -153,8 +147,7 @@ def _objects_rel(types, tid, label, lo, hi, depth=0):
 class Layout:
     """One contract's storage: {astId: (slot, offset, type, label)} and the static-area extent."""
 
-    def __init__(self, sl: dict, types: Types, name: str):
-        self.name = name
+    def __init__(self, sl: dict, types: Types):
         self.types = types
         types.add(sl.get("types"))
         self.vars = {}
@@ -179,16 +172,6 @@ class Layout:
                     self._dyn[k] = (self.types[t]["base"], label + "[]")
         return self._dyn
 
-    def var_at(self, slot):
-        """Variables whose slots include `slot` (static area)."""
-        out = []
-        for row in self.order:
-            s, _, t, _ = row
-            n = self.types.nslots(t) if self.types.enc(t) == "inplace" else 1
-            if s <= slot < s + n:
-                out.append(row)
-        return out
-
     def objects(self, lo, hi):
         """[(type, label)] of the innermost declared objects at absolute static slots [lo, hi]."""
         out = []
@@ -208,8 +191,6 @@ class Layout:
     def cover_static(self, lo, hi, keccak=None):
         """Labels covering absolute static slots [lo, hi]; None when the range is not inside the
         static area, a namespace or a dynamic array's data (elements below 2**64)."""
-        if hi is None:
-            return None
         if keccak is not None:
             for start, (bt, label) in self.dyn_starts(keccak).items():
                 if start <= lo and hi < start + (1 << 64):
@@ -220,11 +201,10 @@ class Layout:
                 n = self.types.nslots(t) if self.types.enc(t) == "inplace" else 1
                 if s + n - 1 < lo or s > hi:
                     continue
-                sub = self.types.cover_rel(t, label, max(lo - s, 0), min(hi - s, n - 1))
-                out += sub if sub is not None else self.types.leaves(t, label)
+                out += self.types.cover_rel(t, label, max(lo - s, 0), min(hi - s, n - 1))
             return sorted(set(out))
         for root, (tid, label) in self.namespaces.items():
             n = self.types.nslots(tid)
             if root <= lo and hi < root + n:
-                return sorted(set(self.types.cover_rel(tid, label, lo - root, hi - root) or []))
+                return sorted(set(self.types.cover_rel(tid, label, lo - root, hi - root)))
         return None

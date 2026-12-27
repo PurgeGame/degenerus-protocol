@@ -3,9 +3,8 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
-import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {TerminalLoanBase, TerminalLoanSeeder} from "./TerminalLoanSettlement.t.sol";
+import {TerminalLoanBase} from "./TerminalLoanSettlement.t.sol";
 import {MineFlipAdmission} from "./helpers/MineFlipAdmission.sol";
 
 /// @title TerminalLoanAdmissionWalk -- a crowded loan book settled at game over, at minimum gas
@@ -27,21 +26,7 @@ contract TerminalLoanAdmissionWalk is TerminalLoanBase {
     mapping(uint32 => uint256) internal settlements;
 
     function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 500 days);
-        vm.deal(address(game), 200_000 ether);
-        gameRuntime = address(game).code;
-        lens = new DegenerusGameLens();
-        _seeder().livePurchase(5);
-        _restore();
-        _fund(SDGNRS_ID, 50_000 ether);
-    }
-
-    function _account(address who) internal returns (uint32 id) {
-        vm.deal(who, 1_000 ether);
-        id = _giveWalletId(who);
-        _seedLevel(id, 60, 4_000);
-        _seedLevel(id, 102, 4_000);
+        _setUpPurchasePhase(200_000 ether, 50_000 ether);
     }
 
     function _book(uint256 seed) internal returns (uint256 n) {
@@ -60,16 +45,9 @@ contract TerminalLoanAdmissionWalk is TerminalLoanBase {
         }
     }
 
-    function _decideEnding() internal {
-        _seeder().pastDeadline();
-        _restore();
-        assertTrue(game.livenessTriggered(), "the deadline ending fires");
-        requestAtDecision = mockVRF.lastRequestId();
-    }
-
     /// @dev One judged engine call. The loan checkpoint's admission while settlement is owed,
     ///      the terminal minimum otherwise.
-    function _call(uint256 i) internal returns (bool) {
+    function _call(uint256 i) internal {
         uint8 a = game.nextMinerAction();
         bool owed = _loanStep() != 0;
         uint256 floor_ = owed ? MineFlipAdmission.gross(MineFlipAdmission.terminalLoanFirstUnit())
@@ -102,7 +80,7 @@ contract TerminalLoanAdmissionWalk is TerminalLoanBase {
         }
         if (!ok) {
             if (a == MineFlipAdmission.WAIT && ret.length == 4 && bytes4(ret) == bytes4(keccak256("RngNotReady()"))) {
-                return false;
+                return;
             }
             console2.log("action", uint256(a));
             console2.log("loan settlement owed", owed);
@@ -115,7 +93,6 @@ contract TerminalLoanAdmissionWalk is TerminalLoanBase {
             ++loanCalls;
             if (used > peakLoanCall) peakLoanCall = used;
         }
-        return true;
     }
 
     function _walk(uint256 seed) internal {

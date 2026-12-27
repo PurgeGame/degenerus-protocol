@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LazyPassFixture} from "./helpers/LazyPassFixture.sol";
 import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -12,8 +11,7 @@ import {GameSlotKeys} from "../helpers/GameSlots.sol";
 /// @notice The freeze carries one pass type. A lazy pass may not extend an active whale pass (its
 ///         levels would take the whale bonus), and a lazy pass over a lapsed whale record is plain
 ///         lazy coverage.
-contract LazyPassOverWhale is DeployProtocol {
-    uint256 private constant LEVEL_OFFBYTES = 12; // `level` uint24 @ slot 0, byte 12
+contract LazyPassOverWhale is LazyPassFixture {
     address private alice = address(0xA11CE);
 
     function setUp() public {
@@ -33,20 +31,6 @@ contract LazyPassOverWhale is DeployProtocol {
         vm.store(address(game), slot, bytes32(word));
     }
 
-    function _pass() private view returns (uint8 passType, uint24 frozenUntil) {
-        uint256 word = game.mintPackedFor(alice);
-        passType = uint8((word >> BitPackingLib.WHALE_PASS_TYPE_SHIFT) & 3);
-        frozenUntil = uint24((word >> BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT) & BitPackingLib.MASK_24);
-    }
-
-    function _setLevel(uint24 lvl) private {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        if (lvl > uint24(s0 >> (LEVEL_OFFBYTES * 8))) TQ.retireCompleted(address(game), lvl + 1);
-        s0 &= ~(uint256(0xFFFFFF) << (LEVEL_OFFBYTES * 8));
-        s0 |= uint256(lvl) << (LEVEL_OFFBYTES * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
-    }
-
     function _buyLazy() private {
         vm.prank(alice);
         game.purchaseLazyPass{value: 1 ether}(0, bytes32(0));
@@ -58,7 +42,7 @@ contract LazyPassOverWhale is DeployProtocol {
         vm.prank(alice);
         vm.expectRevert(DegenerusGameWhaleModule.PassNotExpired.selector);
         game.purchaseLazyPass{value: 1 ether}(0, bytes32(0));
-        (uint8 passType, uint24 frozenUntil) = _pass();
+        (uint8 passType, uint24 frozenUntil) = _pass(alice);
         assertEq(passType, 3, "whale pass untouched");
         assertEq(frozenUntil, 5, "freeze not extended");
     }
@@ -77,7 +61,7 @@ contract LazyPassOverWhale is DeployProtocol {
         _setLevel(2);
         _setPass(3, 1);
         _buyLazy();
-        (uint8 passType, uint24 frozenUntil) = _pass();
+        (uint8 passType, uint24 frozenUntil) = _pass(alice);
         assertEq(passType, 1, "lazy coverage carries the lazy type");
         assertEq(frozenUntil, 12, "ten levels from level 3");
     }
@@ -86,7 +70,7 @@ contract LazyPassOverWhale is DeployProtocol {
     function test_lazyRenewalOverActiveLazyPass() public {
         _setPass(1, 5);
         _buyLazy();
-        (uint8 passType, uint24 frozenUntil) = _pass();
+        (uint8 passType, uint24 frozenUntil) = _pass(alice);
         assertEq(passType, 1);
         assertEq(frozenUntil, 10, "ten levels from level 1");
     }
@@ -105,7 +89,7 @@ contract LazyPassOverWhale is DeployProtocol {
         _setPass(passType, 2);
         (uint256 before,) = game.playerActivityScore(alice);
         _buyTicket();
-        (uint8 keptType, uint24 keptUntil) = _pass();
+        (uint8 keptType, uint24 keptUntil) = _pass(alice);
         assertEq(keptType, passType, "pass type kept through its last level");
         assertEq(keptUntil, 2, "freeze kept through its last level");
         (uint256 afterBuy,) = game.playerActivityScore(alice);
@@ -117,7 +101,7 @@ contract LazyPassOverWhale is DeployProtocol {
         }
         _setLevel(3);
         _buyTicket();
-        (uint8 clearedType, uint24 clearedUntil) = _pass();
+        (uint8 clearedType, uint24 clearedUntil) = _pass(alice);
         assertEq(clearedType, 0, "pass type cleared once the level has passed it");
         assertEq(clearedUntil, 0, "freeze cleared once the level has passed it");
     }

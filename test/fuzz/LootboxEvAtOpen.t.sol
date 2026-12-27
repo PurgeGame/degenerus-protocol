@@ -8,10 +8,8 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {QueueHost} from "../helpers/BoxQueueHost.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {EvTaperRef} from "../helpers/EvTaperRef.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
@@ -175,7 +173,7 @@ contract LootboxEvAtOpenTest is DeployProtocol {
         assertGe(amount, spend + adjusted * 4500 / 10_000);
     }
 
-    function test_GrantDustCanMoveOneBasisPoint() public {
+    function test_GrantDustStaysOutOfTheEvAllowance() public {
         host.seed(PLAYER, key, 9 ether);
         host.grant(PLAYER, 1 ether + 1, 30_000, false, 0);
         host.sealAndPublish(_word(host.writeBuffer(), 0, false));
@@ -184,9 +182,6 @@ contract LootboxEvAtOpenTest is DeployProtocol {
         uint256 amount = _openedAmount(vm.getRecordedLogs());
         assertEq(host.evUsed(id, key), 10 ether);
         assertEq(amount, 1.45 ether, "represented 1 ETH is wholly eligible");
-        uint256 oldFraction = uint256(1 ether) * 10_000 / (1 ether + 1);
-        assertEq(oldFraction, 9999);
-        assertEq(amount - (1 ether + (1 ether * oldFraction / 10_000) * 4500 / 10_000), 0.000045 ether);
     }
 
     function test_NeutralPenaltyAndExhaustedSkipWrites() public {

@@ -9,6 +9,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 contract PurchaseHotPathSeeder is DegenerusGameStorage, WalletSeed {
@@ -112,8 +113,8 @@ contract PurchaseHotPathGasTest is DeployProtocol {
             coinflip.coinflipAmount(BUYER), coinflip.coinflipAmount(REFERRER),
             coinflip.coinflipAmount(address(vault)), coinflip.coinflipAmount(address(sdgnrs)),
             vm.load(address(game), bytes32(uint256(2))), vm.load(address(game), bytes32(GameSlots.PRIZE_POOL_PENDING_PACKED)),
-            vm.load(address(quests), keccak256(abi.encode(uint256(game.walletIdOf_g3120(BUYER)), uint256(1)))),
-            vm.load(address(quests), keccak256(abi.encode(uint256(game.walletIdOf_g3120(BUYER)), uint256(2))))
+            vm.load(address(quests), _questSlot(game.walletIdOf_g3120(BUYER), 1)),
+            vm.load(address(quests), _questSlot(game.walletIdOf_g3120(BUYER), 2))
         ));
         digest = keccak256(abi.encode(digest,
             vm.load(address(game), keccak256(abi.encode(uint256(game.walletIdOf_g3120(BUYER)), GameSlots.BALANCES_PACKED))),
@@ -169,16 +170,11 @@ contract PurchaseHotPathGasTest is DeployProtocol {
     function test_Gas_Donation() public {
         uint256 cost = _price();
         vm.prank(BUYER);
-        (bool ok,) = address(game).call{value: cost}(abi.encodeCall(game.purchaseOrderFor,
-            (uint32(3), uint256(400), uint256(0), CODE, MintPaymentKind.DirectEth, false)));
-        uint256 used = vm.snapshotGasLastCall("donation");
-        emit log_named_uint("donation_first", used);
-        emit log_named_uint("donation_success", ok ? 1 : 0);
-        if (ok) {
-            vm.prank(BUYER);
-            game.purchaseOrderFor{value: cost}(3, 400, 0, CODE, MintPaymentKind.DirectEth, false);
-            emit log_named_uint("donation_repeat", vm.snapshotGasLastCall("donation-repeat"));
-        }
+        game.purchaseOrderFor{value: cost}(3, 400, 0, CODE, MintPaymentKind.DirectEth, false);
+        emit log_named_uint("donation_first", vm.snapshotGasLastCall("donation"));
+        vm.prank(BUYER);
+        game.purchaseOrderFor{value: cost}(3, 400, 0, CODE, MintPaymentKind.DirectEth, false);
+        emit log_named_uint("donation_repeat", vm.snapshotGasLastCall("donation-repeat"));
     }
     function test_Gas_Claimable() public {
         _prime(0);
@@ -252,7 +248,23 @@ contract PurchaseHotPathGasTest is DeployProtocol {
         assertFalse(_contains(reads, bytes32(GameSlots.EARLY_TICKET_LEVEL)), "purchase does not need earlyTicketLevel");
         assertFalse(_contains(reads, _subSlot()), "ticket-only buy needs no subscriber record");
         (reads,) = vm.accesses(address(quests));
-        assertFalse(_contains(reads, bytes32(uint256(2))), "level quest shares the active daily word");
+        uint32 buyerId = game.walletIdOf_g3120(BUYER);
+        assertTrue(_contains(reads, _questSlot(buyerId, 2)), "buy advances the level quest");
+        // The level quest type and version ride in the daily word at the namespace root; the
+        // members past it are mapping bases, so a buy loads nothing else there.
+        assertTrue(_contains(reads, PeripheralSlots.QUESTS_ROOT), "active daily word read");
+        for (uint256 member = 1; member <= 16; ++member) {
+            assertFalse(
+                _contains(reads, bytes32(uint256(PeripheralSlots.QUESTS_ROOT) + member)),
+                "level quest shares the active daily word"
+            );
+        }
+    }
+
+    /// @dev Wallet `id`'s entry in the quest mapping `member` words past the namespace root
+    ///      (1 = daily quest state, 2 = level quest state).
+    function _questSlot(uint32 id, uint256 member) private pure returns (bytes32) {
+        return keccak256(abi.encode(uint256(id), uint256(PeripheralSlots.QUESTS_ROOT) + member));
     }
 
     function test_Storage_NonAfkingBoxSkipsSub() public {
@@ -314,29 +326,5 @@ contract PurchaseHotPathGasTest is DeployProtocol {
             assertEq(afterBalance >> 128, afking - afkingUsed, "only residual consumes afking");
             assertEq(game.claimablePoolView(), pool - drawn, "one combined liability debit");
         }
-    }
-
-    function test_Profile_RepeatStorage() public {
-        _prime(0);
-        uint256 price = _price();
-        vm.startStateDiffRecording();
-        _buy(400, 0, 0, MintPaymentKind.DirectEth, price);
-        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
-        uint256 reads;
-        uint256 writes;
-        uint256 unchanged;
-        for (uint256 i; i < accesses.length; ++i) {
-            for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
-                Vm.StorageAccess memory access = accesses[i].storageAccesses[j];
-                if (access.isWrite) {
-                    ++writes;
-                    if (access.previousValue == access.newValue) ++unchanged;
-                    emit log_named_bytes32(string.concat("write ", vm.toString(access.account)), access.slot);
-                } else ++reads;
-            }
-        }
-        emit log_named_uint("sloads", reads);
-        emit log_named_uint("sstores", writes);
-        emit log_named_uint("unchanged_sstores", unchanged);
     }
 }

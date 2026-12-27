@@ -4,44 +4,18 @@
 import { expect } from "chai";
 import fs from "node:fs";
 import path from "node:path";
+import { extractBody } from "../helpers/sourceBody.js";
 
-const MODULE_SOURCE_PATH = path.resolve(
-  process.cwd(),
-  "contracts/modules/DegenerusGameLootboxModule.sol"
-);
 const STORAGE_PATH = path.resolve(
   process.cwd(),
   "contracts/storage/DegenerusGameStorage.sol"
 );
 
-// Brace-match function-body extractor.
-function extractBody(source, signature) {
-  const fnIdx = source.indexOf(signature);
-  if (fnIdx < 0) return null;
-  let depth = 0;
-  let bodyStart = -1;
-  let bodyEnd = -1;
-  for (let i = fnIdx; i < source.length; i++) {
-    if (source[i] === "{") {
-      if (depth === 0) bodyStart = i;
-      depth++;
-    } else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) {
-        bodyEnd = i;
-        break;
-      }
-    }
-  }
-  if (bodyStart < 0 || bodyEnd < 0) return null;
-  return source.slice(bodyStart, bodyEnd + 1);
-}
-
 describe("Whole and scaled entry remainder storage", function () {
   this.timeout(30_000);
 
   describe("`_queueEntries` body proof: writes ONLY whole tickets — rem byte carried unchanged from existing slot value", function () {
-    it("[01a] `_queueEntries` body in `entry-owed codec` write packs `(packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem)` where `rem = uint8(packed)` from the PRE-existing slot value (no fractional accumulation)", function () {
+    it("[01a] `_queueEntries` body `_setEntryOwed` write packs `(packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem)` where `rem = uint8(packed)` from the PRE-existing slot value (no fractional accumulation)", function () {
       const storage = fs.readFileSync(STORAGE_PATH, "utf8");
       const body = extractBody(storage, "function _queueEntries(");
       expect(body, "`_queueEntries` body not found").to.not.equal(null);
@@ -74,7 +48,7 @@ describe("Whole and scaled entry remainder storage", function () {
       expect(body, "`_queueEntriesScaled` body not found").to.not.equal(null);
 
       // The scaled helper computes `uint8 frac = uint8(uint256(quantityScaled) % QTY_SCALE)`
-      // and folds it into `newRem` before packing into `entry-owed codec`.
+      // and folds it into `newRem` before packing the entry-owed word.
       expect(body.includes("% QTY_SCALE"), "_queueEntriesScaled must compute frac via % QTY_SCALE").to.equal(true);
       expect(/\bfrac\b/.test(body), "_queueEntriesScaled must have a `frac` local").to.equal(true);
       expect(/\bnewRem\b/.test(body), "_queueEntriesScaled must have a `newRem` local").to.equal(true);

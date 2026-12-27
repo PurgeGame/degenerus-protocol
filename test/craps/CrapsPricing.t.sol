@@ -56,7 +56,6 @@ contract CrapsPricingTest is CrapsPins {
         assertEq(sum, 90 * 21);
         assertEq(CrapsPriceLib.HIGH_EV, 21);
         assertEq(CrapsPriceLib.DAY_EV, 24_825);
-        assertEq(CrapsPriceLib.DAY_EV * CrapsPriceLib.HIGH_EV, 521_325);
         uint256 normalPrice = table.NORMAL_FUTURE_DAY_PRICE();
         uint256 highPrice = table.HIGH_FUTURE_DAY_PRICE();
         assertEq(normalPrice, 25_000);

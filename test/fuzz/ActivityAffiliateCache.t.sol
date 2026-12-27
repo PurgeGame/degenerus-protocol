@@ -3,16 +3,10 @@ pragma solidity 0.8.38;
 
 import {ActivityAffiliateCacheFixture, ActivityAffiliateCacheHost, ActivityAffiliateRealQA, ActivityAffiliateStubQA} from "./helpers/ActivityAffiliateCacheFixture.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {GameAfkingModule} from "../../contracts/modules/GameAfkingModule.sol";
 import {DegenerusQuests} from "../../contracts/DegenerusQuests.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-
-contract ActivityCacheQuestStub {
-    function effectiveBaseStreakAndAfking_g1521(uint32, uint24) external pure returns (uint32, bool) { return (17, false); }
-}
 
 contract ActivityAffiliateCacheTest is ActivityAffiliateCacheFixture {
     // Last level, level count and last-purchase day: the history the cache persists beside.

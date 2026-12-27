@@ -7,7 +7,7 @@ import {VRFRandomWordsRequest} from "../../contracts/interfaces/IVRFCoordinator.
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusAdmin} from "../../contracts/DegenerusAdmin.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 
 contract VrfNativeDonationTest is DeployProtocol {
     address donor;
@@ -83,7 +83,7 @@ contract VrfNativeDonationTest is DeployProtocol {
         assertEq(address(vault).balance, beforeBalance + 1 ether);
     }
     function testAdminCannotMintCoinflipCredit() public {
-        vm.prank(address(admin)); vm.expectRevert(); coinflip.creditFlip_g317(1, 1000);
+        vm.prank(address(admin)); vm.expectRevert(CoinflipCore.OnlyFlipCreditors.selector); coinflip.creditFlip_g317(1, 1000);
     }
 }
 

@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {DegenesisWeekOpening} from "../helpers/DegenesisWeekOpening.sol";
-import {FSMHandler} from "../handlers/FSMHandler.sol";
 import {GameFSMInvariant} from "./GameFSM.inv.t.sol";
 
 /// @title GameFSMDegenesisTurbo -- the game FSM invariants after a real Degenesis week (turbo launch)
@@ -23,38 +22,13 @@ contract GameFSMDegenesisTurbo is GameFSMInvariant, DegenesisWeekOpening {
         return super._acc(string.concat(_turbo() ? "DGT_" : "DGN_", k), v);
     }
 
-    function setUp() public override {
-        _deployProtocol();
+    function _openGame() internal override {
         _degenesisWeek(_turbo());
-
-        fsmHandler = new FSMHandler(game, mockVRF, 10);
-        fsmHandler.scriptedOpening(OPENING_LEVEL);
-        assertGe(game.currentLvl(), OPENING_LEVEL, "GameFSM: the scripted opening must reach its level");
-        openingPurchases = fsmHandler.ghost_purchases();
-        openingAdvances = fsmHandler.ghost_advances();
-        openingVrf = fsmHandler.ghost_vrfFulfillments();
-
-        bytes4[] memory sels = new bytes4[](7);
-        sels[0] = FSMHandler.purchase.selector;
-        sels[1] = FSMHandler.mineFlip.selector;
-        sels[2] = FSMHandler.fulfillVrf.selector;
-        sels[3] = FSMHandler.recoverAndDrain.selector;
-        sels[4] = FSMHandler.warpPastVrfTimeout.selector;
-        sels[5] = FSMHandler.warpTime.selector;
-        sels[6] = FSMHandler.driveLevelUp.selector;
-        targetContract(address(fsmHandler));
-        targetSelector(FuzzSelector({addr: address(fsmHandler), selectors: sels}));
     }
 
     /// @notice After the period nothing reopens or appends to the sale, whatever the FSM does.
     function invariant_degenesisSaleStaysClosed() public view {
         _assertSaleStaysClosed();
-    }
-
-    /// @notice The opening is the real sale: every cohort sold, sealed, split, priced, settled and
-    ///         closed, inventory burned once, and the launch matches the variant.
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 }
 

@@ -6,6 +6,7 @@ import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -15,41 +16,13 @@ import {PendingPools} from "../helpers/PendingPools.sol";
 
 /// @dev Initial conditions only: a funded first jackpot day with already-materialized
 /// ticket owners. No settlement or request is performed under this runtime.
-contract DailyJackpotCommitmentSeeder is DegenerusGame, BucketSeed {
+contract DailyJackpotCommitmentSeeder is DegenerusGame, BucketSeed, GameStateSeeds {
     function seed(address attacker) external {
-        uint24 day = _wallDay();
-        level = 4;
-        purchaseStartDay = day - 3;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        jackpotPhaseFlag = true;
-        jackpotCounter = 0;
-        jackpotFlags = 0;
-        lastPurchaseDay = false;
-        phaseTransitionActive = false;
-        gameOver = false;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-        rngLockedFlag = false;
-        rngRequestTime = 0;
-        rngWordCurrent = RNG_WORD_WAITING;
-        vrfRequestId = 0;
-        dailyTicketBudgetsPacked = 0;
-        dailyJackpotCoinTicketsPending = false;
-        goldenTicket = 0;
-        _setPrizePools(30 ether, 100 ether);
-        currentPrizePool = 80 ether;
-        claimablePool = 0;
-        yieldAccumulator = 0;
-        _recordDailyRng(day - 1, 123_456);
+        _seedFirstJackpotDay();
         // One settled hero: quadrant 1, symbol 5. A wager placed during the request
         // window belongs to `day`, never to this sealed ledger.
         lootboxRngPacked = _recordHeroWager(1, 5, 1000, lootboxRngPacked);
         _seedHalfPasses(attacker, 2);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
 
         // Word 2600 has raw board [42,99,182,201]; the committed hero changes 99 to 101.
         // Distinct source-level owners make an early-bird/main source swap observable.
@@ -390,11 +363,29 @@ contract DailyJackpotCommitmentFreezeTest is DeployProtocol {
     /// It cannot pass merely because two copies of the same wrong implementation agree.
     /// The committed word settles the same way and passes, so only the word can cause the refusal.
     function testIndependentOutcomeOracleRejectsWrongWord() public {
+        uint256 snapshot = vm.snapshotState();
+        _settleDay(WORD);
+        this.assertCommittedRecipients();
+        assertTrue(vm.revertToState(snapshot));
+        _settleDay(WORD ^ 1);
         vm.expectRevert();
-        this.runWrongWord();
+        this.assertCommittedRecipients();
     }
 
-    function runWrongWord() external {
-        _run(false, WORD ^ 1);
+    function assertCommittedRecipients() external view {
+        _assertRecipients(2, 2, 2);
+    }
+
+    /// @dev Requests, delivers `word` and runs the day to its seal without reading any outcome.
+    function _settleDay(uint256 word) private {
+        uint8[] memory first;
+        for (uint256 i; i < 1000 && first.length == 0; ++i) {
+            first = _advance();
+        }
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
+        for (uint256 i; i < 200 && game.rngLocked(); ++i) {
+            _advance();
+        }
+        assertFalse(game.rngLocked(), "bounded daily chain must seal");
     }
 }

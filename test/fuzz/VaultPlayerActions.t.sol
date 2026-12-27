@@ -16,7 +16,6 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 /// @notice Real protocol calls prove identity, payment and eligibility survive the forwarding
 ///         boundary. Only the growth market's phase is mocked; its authorization and burn are real.
 contract VaultPlayerActionsTest is SeatFixture {
-    event Smited(uint256 indexed deityId, uint32 indexed smitee);
     address private owner;
     address private stranger;
     uint8 private constant VAULT_OWNER_PAUSED = 4;
@@ -123,7 +122,6 @@ contract VaultPlayerActionsTest is SeatFixture {
     function test_insufficientVaultFundsRevertAtomically() public {
         uint256 funding = game.afkingFundingOf(address(vault));
         uint256 balance = address(vault).balance;
-        vm.prank(owner);
         vm.expectRevert(DegenerusVault.Insufficient.selector);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.depositAfkingFunding, (VAULT_ID)), balance + 1)), 0), (bytes));
         assertEq(address(vault).balance, balance);
@@ -146,7 +144,6 @@ contract VaultPlayerActionsTest is SeatFixture {
     }
 
     function test_foilPurchaseUsesVaultEthAndCreditsVault() public {
-        vm.prank(owner);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             address(game),
             abi.encodeCall(IDegenerusGame.purchaseOrderFor, (0, 0, 0, bytes32(0), MintPaymentKind.DirectEth, true)),
@@ -154,29 +151,26 @@ contract VaultPlayerActionsTest is SeatFixture {
         )), 0), (bytes));
         assertEq(address(vault).balance, 50 ether);
         DegenerusGameLens lens = new DegenerusGameLens();
-        DegenerusGameLens.FoilRecordEntry memory foil = lens.foilRecordOf(address(game), game.currentLvl(), address(vault));
-        if (!foil.present) foil = lens.foilRecordOf(address(game), game.currentLvl() + 1, address(vault));
-        assertTrue(foil.present, "pack belongs to Vault");
-        assertFalse(lens.foilRecordOf(address(game), game.currentLvl(), owner).present, "controller did not buy it");
+        uint24 lvl = game.currentLvl() + 1;
+        assertTrue(lens.foilRecordOf(address(game), lvl, address(vault)).present, "pack belongs to Vault");
+        assertFalse(lens.foilRecordOf(address(game), lvl, owner).present, "controller did not buy it");
     }
 
     function test_afkingPauseResumeAndQuantity() public {
         uint256 seats = afkingSubToken.totalSupply();
         _act(address(game), abi.encodeCall(IDegenerusGame.subscribe, (0, false, 0, 0)));
-        assertTrue(_flags() & VAULT_OWNER_PAUSED != 0, "Vault owner pause");
+        assertTrue(_protocolFlags() & VAULT_OWNER_PAUSED != 0, "Vault owner pause");
         assertTrue(_inSet(VAULT_ID), "protocol seat retained");
         _act(address(game), abi.encodeCall(IDegenerusGame.subscribe, (0, false, 3, 0)));
-        assertEq(_flags() & VAULT_OWNER_PAUSED, 0);
+        assertEq(_protocolFlags() & VAULT_OWNER_PAUSED, 0);
         assertEq(_qty(VAULT_ID), 3);
         assertEq(afkingSubToken.totalSupply(), seats, "protocol changes burn no seat");
     }
 
     function test_protocolAfkingModeRestrictionAndDayLockStillApply() public {
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("E()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.subscribe, (0, true, 1, 0)), 0)), 0), (bytes));
         vm.warp(block.timestamp + 1 days);
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("RngLocked()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.subscribe, (0, false, 2, 0)), 0)), 0), (bytes));
         assertEq(_qty(VAULT_ID), 1);
@@ -228,7 +222,6 @@ contract VaultPlayerActionsTest is SeatFixture {
         uint256 allowance = coin.vaultMintAllowance();
         _act(address(parimutuel), abi.encodeCall(parimutuel.placeBet, (0, true)));
         assertEq(coin.vaultMintAllowance(), allowance - parimutuel.STAKE());
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("AlreadyBet()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(parimutuel), abi.encodeCall(parimutuel.placeBet, (0, false)), 0)), 0), (bytes));
     }
@@ -272,7 +265,6 @@ contract VaultPlayerActionsTest is SeatFixture {
 
     function test_charityVoteUsesVaultHoldings() public {
         _sdgnrsFromPool(address(vault), 1e12);
-        vm.prank(owner);
         OwnerTargetCall.call(address(gnrus), abi.encodeCall(gnrus.setCharity, (3, stranger)), 0);
         _act(address(gnrus), abi.encodeCall(gnrus.castBallot, (3)));
         assertTrue(gnrus.hasVoted(gnrus.currentLevel(), address(vault), 3));
@@ -292,14 +284,12 @@ contract VaultPlayerActionsTest is SeatFixture {
         uint32 id = _giveWalletId(stranger);
         vm.prank(stranger);
         game.depositAfkingFunding{value: 1 ether}(id);
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("NotApproved()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.withdrawAfkingFunding, (id, 1 ether)), 0)), 0), (bytes));
         assertEq(game.afkingFundingOf(stranger), 1 ether);
     }
 
     function test_unresolvedRedemptionRevertBubblesUnchanged() public {
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("NotResolved()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(sdgnrs), abi.encodeCall(sdgnrs.claimRedemption, (0, 100)), 0)), 0), (bytes));
     }
@@ -315,7 +305,6 @@ contract VaultPlayerActionsTest is SeatFixture {
     }
 
     function _reject(address target, bytes memory data) private {
-        vm.prank(owner);
         vm.expectRevert(DegenerusVault.UnsupportedPlayerAction.selector);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (target, data, 0)), 0), (bytes));
     }
@@ -349,7 +338,6 @@ contract VaultPlayerActionsTest is SeatFixture {
         bytes4 sweep = sdgnrs.yearSweep.selector;
         assertTrue(VaultPlayerActions.isAllowed(ContractAddresses.SDGNRS, sweep), "allowed on sDGNRS");
         assertFalse(VaultPlayerActions.isAllowed(ContractAddresses.DGNRS, sweep), "not allowed on DGNRS");
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("SweepNotReady()")));
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (address(sdgnrs), abi.encodeCall(sdgnrs.yearSweep, ()), 0)), 0), (bytes));
         _reject(ContractAddresses.DGNRS, abi.encodeCall(sdgnrs.yearSweep, ()));

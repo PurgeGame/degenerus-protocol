@@ -396,11 +396,9 @@ game phase by itself.
 
 ## Request state, queue tags and VRF funding
 
-`rngComplete` is cached in slot 0 bit 248. A fresh normal request clears it; consumer completion and
-the daily seal set it only after committed tickets, the midday latch, sDGNRS redemption settlement,
-AFKing boxes, the human box cursor, the Degenerette bet cursor, Decimator rounds and read-bound
-Craps all finish. Requests read this flag; unanswered retries preserve the same session and buffer
-tags.
+Requests read the `rngComplete` flag, whose clearing and setting rules are under
+[settlement boundaries](ARCHITECTURE.md#settlement-boundaries). Unanswered retries preserve the
+same session and buffer tags.
 
 There is one reusable `rngWordCurrent` and two physical queue tags, 0 and 1. Slot 0 bit 252 selects
 write; read is its opposite. A normal fresh request swaps only after read completion and resets the
@@ -412,12 +410,9 @@ uses the daily word that seals its round at the level transition. Pre-request AF
 open until their daily seal; every sealed pending stamp blocks later requests. Timed player claims
 keep their own required results independently.
 
-VRF is paid in native ETH: every request passes `VRF_NATIVE_EXTRA_ARGS` (`nativePayment: true`).
-Normal and terminal requests use `_boundedVrfRequest`; coordinator-swap re-issues call
-`requestRandomWords` directly. Daily and terminal
-requests use 6 confirmations, mid-day requests 4, and `retryRng` and the coordinator-swap re-issue
-use 6 under the daily lock and 4 otherwise. The callback gas limit is `VRF_CALLBACK_GAS_LIMIT`
-(150,000) unless a governed coordinator swap sets another. The subscription is funded three ways:
+VRF is paid in native ETH; the payment arguments, confirmation counts and callback gas limit are
+under [request, callback and publication](ARCHITECTURE.md#request-callback-and-publication). The
+subscription is funded three ways:
 `DegenerusAdmin.donateVrf` (Admin row in [contract
 boundaries](ARCHITECTURE.md#contract-boundaries)); `_refillVrfNative` at each fresh daily request
 and coordinator swap, which tops the subscription up to its target only when it is below the
@@ -438,10 +433,8 @@ outside a craps window, below 1.5 times the subscription's minimum fulfillment b
 craps window waives the pending-work, threshold and balance gates. Raw values 0 and 1 are refused
 and answer nothing; 1 is the nonzero waiting sentinel. Mandatory miner publication emits the
 applied word and performs request cleanup outside the callback. The request timestamp keeps a
-nonzero idle value. A consumed session keeps its answered nonzero request ID; the ID is 0 before
-the first request, and terminal paths that close or abandon a request reset it to 0, which accepts
-no answer. Callback authority is the coordinator plus the retained nonzero low-64-bit request ID,
-with no active-flag check (see [the callback](ARCHITECTURE.md#request-callback-and-publication)).
+nonzero idle value. The request ID is 0 before the first request; how it is retained, reset and
+checked is under [the callback](ARCHITECTURE.md#request-callback-and-publication).
 Terminal advancement bypasses normal read completion and ends unfinished boxes, bets and Craps
 rather than keeping earlier session words. Paid ending tickets and already-earned claims follow the
 terminal distribution.
@@ -685,13 +678,6 @@ can latch at the daily request for purchase day 0 or 1 of a level (or the first 
 request) when the next pool strictly exceeds its target. An x0 purchase level (a BAF bracket close)
 instead latches turbo at its last-purchase seal when its purchase age is at most one day. Ordinary
 x5 levels, except x95, use turbo whenever they close.
-
-## WWXRP minting
-
-WWXRP has no vault mint allowance, escrow reserve or automatic century top-ups. The vault or the
-DGVE governance executor can mint for free through `vaultMintTo`, capped at the remaining uint256
-supply room; the owner can also use `DegenerusVault.wwxrpMint`. Vault-held WWXRP uses ordinary
-balances and burns. Standard ERC20 approvals and the trusted minter registry are available.
 
 ## Jackpot legs
 

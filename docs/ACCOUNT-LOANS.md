@@ -230,9 +230,11 @@ it is repaid or collected: a batch that closes while sDGNRS loans are open is pr
   repayments; a hard stall at the decision leaving loans as they stand; an older request dying, or
   its word landing, mid-settlement; an empty book; a deadman landing on a part-settled pending
   batch; and a fuzzed book checked against an independent ledger.
-- `test/gas/LoanSeizureGas.t.sol` measures the cold per-loan seizure and automatic-repayment costs
-  against their fixed admission bound (`LOAN_SEIZE + LOAN_SEIZE_TAIL`), the heaviest seizure (an
-  active AFKing run, a deity pass on symbol 31 and a native sDGNRS burn) with at least 15% headroom,
-  and the cold game-over checkpoint (that account plus the full 99-level scan) through the full
-  `mineRun` stack. `test/gas/LoanSeizureGlamsterdamGas.t.sol` prices the same units under
-  Glamsterdam (`GlamsterdamReprice`) for both lenders and asserts the same bound covers them.
+- `test/gas/LoanSeizureGas.t.sol` measures the heaviest cold seizure (an active AFKing run, a
+  deity pass on symbol 31 and a native sDGNRS burn) against the fixed admission bound
+  (`LOAN_SEIZE + LOAN_SEIZE_TAIL`) with at least 15% headroom, and the cold game-over checkpoint
+  (that account plus the full 99-level scan, and the empty scan alone) through the full `mineRun`
+  stack. `test/gas/LoanSeizureGlamsterdamGas.t.sol` measures that seizure, a run with an sDGNRS
+  burn, a lone account and an automatic repayment under Osaka and Glamsterdam
+  (`GlamsterdamReprice`), for both lenders except the lone account, and asserts the same bound
+  covers each.

@@ -7,26 +7,11 @@ import {DegenerusGameRngUtils} from "../../contracts/modules/DegenerusGameRngUti
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
 import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
-import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 
 contract GameRetentionHarness is DegenerusGameRngUtils {
-    function stamp(uint24 lvl) external { _setTicketBufferLevel(lvl); }
-    function append(uint24 lvl, uint8 trait, uint32 id, uint256 count, bool lanes) external {
-        if (lanes) _bucketAppendLanes(_traitBufferBase(lvl), trait, id, 1, lvl);
-        else _bucketAppendRun(_traitBufferBase(lvl), trait, id, count, lvl);
-    }
-    function bitmap(uint24 lvl) external view returns (uint256 logical, uint256 physical, uint8 stale) {
-        return (_traitBitmap(lvl), traitBucketLive[lvl & 1], traitBucketStale);
-    }
-    function length(uint24 lvl, uint8 trait) external view returns (uint256) {
-        return _bucketLengthUnchecked(lvl, trait);
-    }
-    function idAt(uint24 lvl, uint8 trait, uint256 index) external view returns (uint32) {
-        return _bucketIdAtUnchecked(lvl, trait, index);
-    }
     function extsload_g2807007(bytes32 slot) external view returns (bytes32 value) {
         assembly ("memory-safe") { value := sload(slot) }
     }
@@ -71,13 +56,6 @@ contract RetainedTicketBudgetHarness is DegenerusGameJackpotModule {
 
 contract GameRetentionTest is Test {
     uint256 private constant RETAINED = uint256(1) << 255;
-    GameRetentionHarness private h;
-    DegenerusGameLens private lens;
-
-    function setUp() public {
-        h = new GameRetentionHarness();
-        lens = new DegenerusGameLens();
-    }
 
     function test_BoonConsumeAndExpiryRetainSlotZero() public {
         vm.etch(ContractAddresses.GAME, address(new RetainedBoonHarness()).code);

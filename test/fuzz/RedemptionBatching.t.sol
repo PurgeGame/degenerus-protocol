@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {AutomaticRedemptionSettlementTest} from "./AutomaticRedemptionSettlement.t.sol";
+import {RedemptionSettlementBase} from "./AutomaticRedemptionSettlement.t.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -31,7 +31,7 @@ contract RedemptionBatchGameSeeder is DegenerusGame {
     }
 }
 
-contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
+contract RedemptionBatchingTest is RedemptionSettlementBase {
     address private keeper = address(0xC4A123);
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant STAKE_UPDATED = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
@@ -39,16 +39,6 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     function setUp() public override {
         super.setUp();
         _giveWalletId(keeper);
-    }
-
-    /// @dev The miner's one reward clock: the later of the latest VRF request (slot-0
-    ///      rngRequestTime) and the day reset.
-    function _rewardElapsed() private view returns (uint256) {
-        uint256 ts = vm.getBlockTimestamp();
-        uint256 due = uint48(uint256(vm.load(address(game), bytes32(0))) >> 48);
-        uint256 reset = ts - (ts - 82_620) % 1 days;
-        if (reset > due) due = reset;
-        return ts > due ? ts - due : 0;
     }
 
     /// @dev The smallest allowance (100k steps, up to `ceiling`) with which the next keeper call
@@ -66,6 +56,19 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
             }
         }
         revert("harness: no allowance up to the ceiling progresses");
+    }
+
+    /// @dev The first allowance (25k steps from `start`) with which a keeper call settles the whole
+    ///      redemption cohort, probed on snapshots; past `limit` when none up to it does.
+    function _settlingAllowance(uint256 start, uint256 limit) private returns (uint256 allowance) {
+        for (allowance = start; allowance <= limit; allowance += 25_000) {
+            uint256 snap = vm.snapshotState();
+            vm.prank(keeper);
+            try game.mineRun{gas: allowance}(0) {} catch {}
+            bool settled = !sdgnrs.redemptionSettlementPending_g153837();
+            assertTrue(vm.revertToState(snap));
+            if (settled) break;
+        }
     }
 
     /// @dev One keeper call through the router: the keeper's only credit is the Game's measured-gas
@@ -148,7 +151,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
 
     function test_ExtremeCalibrationSettlesEveryBeneficiaryWithoutParking() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, sdgnrs.totalSupply() / 1000);
         _resolve(day, 100, 99);
@@ -165,7 +168,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
 
     function test_MoreThanOneBeneficiarySettlesWithExactExistingBounty() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, sdgnrs.totalSupply() / 1000);
         _resolve(day, 100, 99);
@@ -179,12 +182,12 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
         assertTrue(done); assertLt(charged, 100_000); assertEq(quote, 0);
     }
     function test_MaximumNextBeneficiaryWaitsWholeAndThenCompletes() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         address[] memory players = _newBurners(3, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99);
         (uint128 thirdExpected,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(players[2]), day);
-        // Two maximum beneficiaries fit 4M; the third's whole admission then does not.
-        uint256 allowance = _oneClaimAllowance();
+        // A one-claim allowance settles only the first beneficiary; the other two wait whole.
+        uint256 allowance = _oneClaimBudget();
         (bool done, uint256 charged, uint256 quote) = _drain(allowance);
         assertFalse(done); assertLe(charged, 4_000_000);
         (uint128 first,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(players[0]), day);
@@ -199,7 +202,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
     }
     function test_ZeroValueClaimsStillNeedWholeClaimAdmission() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         address[] memory players = _newBurners(3, 1e18);
         // Accepted at the value minimum; a later backing loss must not strand the claim.
         GameFunding.setClaimable(2, 1);
@@ -213,7 +216,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
 
     function test_EscrowUsesBatchSyntheticResultWithoutDailyResultRead() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _seedFlipBacking(1_000_000);
         address[] memory players = _newBurners(3, sdgnrs.totalSupply() / 1000);
         GameFunding.setClaimable(2, 1);
@@ -239,7 +242,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     ///      keeper's mineFlip and leaves every claim live and unpaid; once the cause clears the
     ///      same cohort settles in full.
     function test_MineFlipRevertsWhenTheHeadClaimReverts() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, sdgnrs.totalSupply() / 1000);
         _resolve(day, 100, 99); _commitWord(99);
@@ -301,7 +304,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
 
     /// @dev Whatever gas the keeper supplies, a claim is either paid and retired or untouched.
     function testFuzz_MinerGasNeverRetiresAClaimUnpaid(uint256 seed) public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         address[] memory players = _newBurners(3, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99); _commitWord(99);
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -320,15 +323,15 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
 
     function test_PerClaimStepsAndOneCallPlayerEventsAndBalancesAreIdentical() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, 1e18); // Dust-forfeit branch alongside a real chunk.
         _resolve(day, 175, 99);
         uint256 snap = vm.snapshotState();
         // Probe both step allowances first, so the recording holds only the applied steps.
-        uint256 first = _oneClaimAllowance();
+        uint256 first = _oneClaimBudget();
         _settleClaimAt(first);
-        uint256 second = _oneClaimAllowance();
+        uint256 second = _oneClaimBudget();
         assertTrue(vm.revertToState(snap));
         snap = vm.snapshotState();
         vm.recordLogs();
@@ -350,7 +353,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     // fixture settles real lootbox claims (above that threshold) at a nonzero base fee.
     function test_MineFlipPaysExternalKeeperOnceAndNoBoxesStillCommits() public {
         vm.fee(1 gwei);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _newBurners(2, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99);
 
@@ -365,7 +368,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     // (each at the smallest allowance that admits its next chunk) and the keeper is credited nothing.
     function test_LowGasMineClearsRedemptionsWithoutMinerCredit() public {
         vm.fee(1 gwei);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, 1e18); _burn(bob, 1e18);
         _resolve(day, 100, 99); _commitWord(99);
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -400,7 +403,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
     function test_RedemptionThenAffordableHumanBoxSharesOneCall() public {
         uint256 pos = _buyHuman(address(0xB0C1), 40);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() * 16 / 1000); _resolve(day, 175, 99); _commitWord(99);
         // The keeper is paid only the engine's measured-gas reward for the shared call; the claim
         // and this affordable 40-box order clear the unpaid first 1M with the
@@ -415,7 +418,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
     function test_OversizedFirstHumanBoxWaitsAndRedemptionsCommit() public {
         uint256 pos = _buyHuman(address(0xB0C2), 100);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _newBurners(2, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99); _commitWord(99);
         // At the measured boundary allowance (<= 10M) the call admits one maximum claim; the engine
@@ -435,7 +438,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
         assertEq(count, 0); // Completing this cohort may request its generated next cohort.
     }
     function test_ColdMaximumRedemptionDefersWholeHumanOrderAtMeasuredBoundary() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() * 16 / 1000);
         uint256 first = _buyHuman(address(0xB0C4), 100);
         uint256 second = _buyHuman(address(0xB0C5), 64);
@@ -468,7 +471,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
 
     function test_NearBudgetCompletionDefersHumanBoxUntilFreshAllowance() public {
         uint256 pos = _buyHuman(address(0xB0C3), 1);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         address[] memory players = _newBurners(67, 1 ether);
         _resolve(day, 100, 99);
         for (uint256 j; j < 22; ++j) _settleOneClaim();
@@ -479,14 +482,7 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
         // A caller may fund a safe checkpoint. The remaining physical gas admits
         // the dust claims but cannot admit the next whole human order.
         _commitWord(99);
-        uint256 allowance;
-        for (allowance = 1_000_000; allowance <= 8_000_000; allowance += 25_000) {
-            uint256 snap = vm.snapshotState();
-            vm.prank(keeper); try game.mineRun{gas: allowance}(0) {} catch {}
-            bool done = !sdgnrs.redemptionSettlementPending_g153837();
-            assertTrue(vm.revertToState(snap));
-            if (done) break;
-        }
+        uint256 allowance = _settlingAllowance(1_000_000, 8_000_000);
         vm.prank(keeper); game.mineRun{gas: allowance}(0);
         assertFalse(sdgnrs.redemptionSettlementPending_g153837());
         (uint256 count, uint256 cursor, bool complete) = _boxState(pos);
@@ -497,22 +493,14 @@ contract RedemptionBatchingTest is AutomaticRedemptionSettlementTest {
     }
 
     function test_OversizedFirstBetWaitsAndNextFreshCallSettlesIt() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _newBurners(45, 1 ether);
         game.betDegenerette{value: 0.125 ether}(game.walletIdOf_g3120(bob), 0, 0.005 ether, 25, 0);
         _resolve(day, 100, 99); _commitWord(99);
         uint48 index = RecyclingState.readBuffer(address(game));
         // The smallest allowance that completes the redemption cohort leaves less than the last
         // claim's admission, which is below the whole 25-spin bet's.
-        uint256 allowance = 2_000_000;
-        for (; allowance < 10_000_000; allowance += 25_000) {
-            uint256 snap = vm.snapshotState();
-            vm.prank(keeper);
-            try game.mineRun{gas: allowance}(0) {} catch {}
-            bool settled = !sdgnrs.redemptionSettlementPending_g153837();
-            assertTrue(vm.revertToState(snap));
-            if (settled) break;
-        }
+        uint256 allowance = _settlingAllowance(2_000_000, 9_975_000);
         vm.prank(keeper); game.mineRun{gas: allowance}(0);
         assertFalse(sdgnrs.redemptionSettlementPending_g153837());
         assertGt(game.degeneretteBetInfo(index, 1), 0, "remainder cannot fund first whole bet");

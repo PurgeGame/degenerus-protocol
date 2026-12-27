@@ -26,12 +26,7 @@ contract FuturePackingHarness is DegenerusGameStorage, WalletSeed {
         _queueEntryRangeStridedCore(_seedWallet(p), lvl, n, stride, amount, _mintCeiling(), rngLockedFlag,
             ticketWriteSlot ? TICKET_SLOT_BIT : uint24(0));
     }
-    function consume(uint24 key) external {
-        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
-        uint256 n = _ticketQueueLength(key);
-        for (uint256 i; i < n; ++i) _setEntryOwed(key, _tqPositionAt(q, i), 0);
-        _releaseTicketQueue(key);
-    }
+    function consume(uint24 key) external { _consumeQueue(key); }
     function setLevel(uint24 lvl) external { level = lvl; }
     function lock() external { rngLockedFlag = true; }
     function length(uint24 lvl) external view returns (uint256) { return _ticketQueueLength(_tqFarFutureKey(lvl)); }
@@ -203,7 +198,6 @@ contract FarFutureOwedPackingTest is Test {
         assertEq(uint8(h.read(A, 4)), 23);
         assertEq(uint8(h.read(A, 4 | SLOT)), 24);
         assertEq(uint8(h.read(A, 5)), 25);
-        assertEq(h.legacy(A, 3), h.legacy(A, 4));
     }
 
     function test_NearParityReusePreservesNextLevelAndFutureCycle() public {

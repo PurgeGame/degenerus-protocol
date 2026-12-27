@@ -29,34 +29,14 @@ contract AdminHostileTarget {
                 mstore(0, 2)
                 return(0, 32)
             }
-            case 6 {
-                mstore(0, shl(80, 1))
-                return(0, 160)
-            }
             case 8 {
                 let start := gas()
                 for {} lt(sub(start, gas()), 1200000) {} {}
                 mstore(0, 1)
                 return(0, 32)
             }
-            case 11 {
-                let start := gas()
-                for {} lt(sub(start, gas()), 1200000) {} {}
-                let ptr := mload(64)
-                mstore(ptr, 1)
-                mstore(add(ptr, 32), 4000000000000000)
-                mstore(add(ptr, 64), timestamp())
-                mstore(add(ptr, 96), timestamp())
-                mstore(add(ptr, 128), 1)
-                return(ptr, 160)
-            }
             case 9 { revert(0, 32) }
             case 10 { for {} 1 {} {} }
-            case 7 {
-                for {} gt(gas(), 1000) {} {}
-                mstore(0, 1)
-                return(0, 32)
-            }
             default {
                 let ptr := mload(64)
                 mstore(ptr, 1)
@@ -78,34 +58,13 @@ contract AdminIsolationTest is DeployProtocol {
         vm.etch(target, address(new AdminHostileTarget(selector, mode)).code);
     }
 
-
-
-
-
-    function testShutdownCoordinatorFailuresDoNotBlockRetirement() public {
-        uint256 snapshot = vm.snapshotState();
-        for (uint256 mode; mode < 6; ++mode) {
-            _etch(address(mockVRF), IVRFCoordinatorV2_5Owner.cancelSubscription.selector, mode);
-            vm.prank(address(game));
-            admin.shutdownVrf();
-            assertEq(admin.subscriptionId(), 0);
-            assertTrue(vm.revertToState(snapshot));
-        }
-    }
-
-
-
-
-
-
     function test_NativeTrustedShutdownBoundaries() public {
         vm.etch(address(game), type(GasLimitedCaller).runtimeCode);
         GasLimitedCaller probe = GasLimitedCaller(address(game));
-        bytes4[1] memory selectors = [IVRFCoordinatorV2_5Owner.cancelSubscription.selector];
-        uint256[6] memory modes = [uint256(0), 1, 4, 8, 9, 10];
-        for (uint256 site; site < 1; ++site) for (uint256 i; i < modes.length; ++i) {
+        uint256[9] memory modes = [uint256(0), 1, 2, 3, 4, 5, 8, 9, 10];
+        for (uint256 i; i < modes.length; ++i) {
             uint256 snap = vm.snapshotState();
-            _etch(address(mockVRF), selectors[site], modes[i]);
+            _etch(address(mockVRF), IVRFCoordinatorV2_5Owner.cancelSubscription.selector, modes[i]);
             (bool ok,) = probe.invoke(address(admin), abi.encodeCall(admin.shutdownVrf, ()), 5_000_000);
             assertTrue(ok);
             assertEq(admin.subscriptionId(), 0);

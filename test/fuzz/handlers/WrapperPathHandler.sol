@@ -6,16 +6,15 @@ import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {DGNRS} from "../../../contracts/DGNRS.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
-import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
+import {RedemptionHandler} from "./RedemptionHandler.sol";
 
 
 /// @title WrapperPathHandler — drives the DGNRS wrapper's own mutation paths so the
 ///        wrapper-backing invariants are exercised non-vacuously.
 ///
 /// @notice The RedemptionHandler campaign proves burn/claim accounting but never MOVES the
-///         wrapper: without wrapper actions, `invariant_wrapperBackingSufficient` holds on a
-///         static pair (backing and supply both untouched), which is exactly the vacuity the
-///         DGNRS-WRAPPER-BACKING-PROOF follow-up flags. This handler adds the wrapper's two
+///         wrapper: without wrapper actions, `invariant_wrapperBackingExact` holds on a
+///         static pair (backing and supply both untouched). This handler adds the wrapper's two
 ///         paired-decrement paths as fuzz actions:
 ///           - `burnWrapped` (sDGNRS gambling path, active game): burns caller DGNRS via
 ///             burnForSdgnrs + burns the same amount of backing — paired.
@@ -32,7 +31,7 @@ contract WrapperPathHandler is Test {
     sDGNRS public sdgnrs;
     DGNRS public dgnrs;
     DegenerusGame public game;
-    MockVRFCoordinator public vrf;
+    RedemptionHandler private redemptions; // records this handler's burns beside its own
 
     address[] public actors;
     address internal currentActor;
@@ -54,29 +53,25 @@ contract WrapperPathHandler is Test {
     ///         term so both handlers' burns reconcile against the live totalSupply.
     uint256 public ghost_sdgnrsBurnedViaWrapper;
 
-    // --- Per-action coverage counters (surveillance) ---
-    uint256 public calls_burnWrapped;
-    uint256 public calls_postGameOverBurn;
-    uint256 public calls_yearSweep;
-
     modifier useActor(uint256 seed) {
         currentActor = actors[bound(seed, 0, actors.length - 1)];
         _;
     }
 
-    constructor(sDGNRS sdgnrs_, DGNRS dgnrs_, DegenerusGame game_, MockVRFCoordinator vrf_, uint256 numActors) {
+    constructor(sDGNRS sdgnrs_, DGNRS dgnrs_, DegenerusGame game_, RedemptionHandler redemptions_, uint256 numActors) {
         sdgnrs = sdgnrs_;
         dgnrs = dgnrs_;
         game = game_;
-        vrf = vrf_;
+        redemptions = redemptions_;
 
         for (uint256 i = 0; i < numActors; i++) {
             address actor = address(uint160(0xE0000 + i));
             actors.push(actor);
+            redemptions_.trackClaimant(actor);
             vm.deal(actor, 10 ether);
             // Fund with DGNRS from the Vault's deploy-time allocation (plain ERC20 transfer).
             vm.prank(ContractAddresses.VAULT);
-            dgnrs.transfer(actor, 1_000_000e12);
+            dgnrs.transfer(actor, 100_000_000e12);
         }
     }
 
@@ -92,14 +87,15 @@ contract WrapperPathHandler is Test {
     ///         burn precondition set (min burn, prior-day resolution, rng not locked, game not
     ///         over) — attempts are cheap, successes are what pair-decrement the wrapper.
     function tryBurnWrapped(uint256 actorSeed, uint256 amtSeed) external useActor(actorSeed) {
-        calls_burnWrapped++;
         if (game.gameOver()) return;
         uint256 bal = dgnrs.balanceOf(currentActor);
-        if (bal < 1 ether) return; // MIN_BURN floor
-        uint256 amt = bound(amtSeed, 1 ether, bal);
+        if (bal == 0) return;
+        uint256 amt = bound(amtSeed, 1, bal);
         uint256 supplyBefore = sdgnrs.totalSupply();
+        (uint32 id,,,) = sdgnrs.redemptionBatchState();
         vm.prank(currentActor);
         try sdgnrs.burnWrapped(amt) {
+            redemptions.recordSubmission(id, currentActor, amt);
             ghost_wrappedBurns++;
             ghost_sdgnrsBurnedViaWrapper += supplyBefore - sdgnrs.totalSupply();
         } catch {}
@@ -112,7 +108,6 @@ contract WrapperPathHandler is Test {
     /// @notice Burn DGNRS for proportional ETH/stETH once the game is over (the public
     ///         deterministic path). Paired: wrapper supply and sDGNRS backing fall together.
     function tryPostGameOverBurn(uint256 actorSeed, uint256 amtSeed) external useActor(actorSeed) {
-        calls_postGameOverBurn++;
         if (!game.gameOver()) return;
         uint256 bal = dgnrs.balanceOf(currentActor);
         if (bal == 0) return;
@@ -132,7 +127,6 @@ contract WrapperPathHandler is Test {
     /// @notice 365 days after gameOver, drive the Game's final sweep with ordinary mining, then
     ///         sweep all of sDGNRS's ETH/stETH to GNRUS and the Vault.
     function tryYearSweep() external {
-        calls_yearSweep++;
         uint48 goTime = game.gameOverTimestamp();
         if (goTime == 0) return; // not game-over yet — sweep unreachable
         if (block.timestamp < uint256(goTime) + 365 days) {

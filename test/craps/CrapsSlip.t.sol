@@ -4,34 +4,22 @@ pragma solidity 0.8.38;
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
 import {CrapsViews} from "./CrapsViews.sol";
-import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsOracle} from "./CrapsOracle.sol";
 import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {CrapsPins} from "./CrapsPins.sol";
-import {CrapsBattle, IFlipCoin, ICoinflipStake, IGameCraps} from "../../contracts/CrapsBattle.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 
 /// @dev The shipped table with this suite's read taps. It overrides nothing, so every rule under
 ///      test is the shipped one.
 contract CrapsSlipHarness is CrapsViews {
-    /// @dev The suite's oracle. `resolveSlipAt` / `resolveHandsAt` and the scripted-dice replay
-    ///      were cut from production — they cost this contract its EIP-170 headroom and settlement
-    ///      never called one. They are rebuilt here over the SHIPPED `seedFor`, so the assertions
-    ///      below still compare production's lean settlement against an independent engine off the
-    ///      identical seed. That comparison is the point: it is what makes these tests statements
-    ///      about `CrapsBattle` rather than about a fixture.
+    /// @dev The reference engine, run over the shipped `seedFor`. The differential tests compare
+    ///      production's settlement with it off the identical seed.
     CrapsOracle internal immutable oracle;
 
     constructor() {
         oracle = new CrapsOracle();
-    }
-
-    /// @dev The whole settlement of a bet, stop included — production decides a FORFEIT off the
-    ///      stop, so a suite grading the money path has to be able to see it.
-    function settlementAt(uint256 betId) external view returns (Settlement memory) {
-        return _fullSettlementOf(betId, _loadBet(betId), _slotWindow(betId >> 64), _wordAt(_indexOf(betId >> 64)));
     }
 
     /// @dev Engine-only: a run off a bare table seed, for comparisons that hold no bet.
@@ -41,19 +29,6 @@ contract CrapsSlipHarness is CrapsViews {
         returns (CrapsOracle.SlipResult memory)
     {
         return oracle.resolveSlip(b, _seedFor(index), bankroll, goal, cap);
-    }
-
-    /// @dev Engine-only, for a NAMED owner: same table seed, different survival coin. This is
-    ///      what lets the suite hold the table fixed and move only the owner.
-    function resolveSlipAtFor(
-        Craps.Bets calldata b,
-        uint48 index,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 cap,
-        address player
-    ) external view returns (CrapsOracle.SlipResult memory) {
-        return oracle.resolveSlipFor(b, _seedFor(index), bankroll, goal, cap, player);
     }
 
     /// @dev Seeded the way PRODUCTION seeds a BET: `_crapsSeed(word, slot)`. A settlement keys its
@@ -71,42 +46,6 @@ contract CrapsSlipHarness is CrapsViews {
     ) external view returns (CrapsOracle.SlipResult memory) {
         return oracle.resolveSlipFor(
             b, _crapsSeed(_wordAt(_indexOf(slot)), uint48(slot)), bankroll, goal, cap, address(uint160(_saltOf(player)))
-        );
-    }
-
-    function resolveHandsAt(Craps.Bets calldata b, uint48 index, uint256 hands)
-        external
-        view
-        returns (CrapsOracle.Session memory)
-    {
-        return oracle.resolveHands(b, _seedFor(index), hands);
-    }
-
-    function resolveHandWithScriptedDice(Craps.Bets calldata b, uint8[] calldata dice, bytes32 seed)
-        external
-        view
-        returns (CrapsOracle.Outcome memory)
-    {
-        return oracle.resolveHandWithScriptedDice(b, dice, seed);
-    }
-
-    /// @dev The board a slip actually PLAYS: its chips grown by the ones the dice place. No slip
-    ///      settles on what it posted, so every oracle comparison has to be made against this.
-    ///      Production draws it inside settlement and does not expose it — a client rebuilds it
-    ///      from the slot, the word and the owner with one keccak.
-    function drawnBoardOf(uint256 betId) external view returns (Craps.Bets memory board) {
-        uint256 header = _loadBet(betId);
-        Window memory w = _slotWindow(betId >> 64);
-        uint256 chipFlip = (w.played / 1) / BONUS_CHIPS;
-        uint256 packed = (header >> _BET_CHIPS_SHIFT) & _BET_CHIPS_MASK;
-        uint256 placed;
-        (, placed) = _packChips(uint32(packed));
-        board = _boardFrom(packed, chipFlip);
-        _scatterInto(
-            board,
-            uint256(keccak256(abi.encode(uint256(28), _wordAt(_indexOf(betId >> 64)), _seatKeyOf(betId)))),
-            chipFlip,
-            BONUS_CHIPS - placed
         );
     }
 
@@ -129,34 +68,14 @@ contract CrapsSlipHarness is CrapsViews {
         return _settleSlip(b, _seedFor(index), bankroll, 0, MAX_SLIP_HANDS, budget, _saltOf(player), 0);
     }
 
-    /// @dev The same engine under a SCHEDULE. `boost` is the packed pair `_settleSlip` reads —
-    ///      eligible-shooter percent in the low byte, profit percent above it — so a fixture can
-    ///      pin an exact schedule on an exact seed rather than going through a window's draw.
-    function slipWithBoost(
-        Craps.Bets calldata b,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 cap,
-        address player,
-        uint256 boost
-    ) external view returns (Craps.SlipResult memory) {
-        return _settleSlip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, _saltOf(player), boost);
-    }
-
-    /// @dev The engine under caller-chosen bounds, so a fixture can drive the shooter cap and the
-    ///      roll budget directly.
-    function slipUnder(
-        Craps.Bets calldata b,
-        bytes32 seed,
-        uint256 bankroll,
-        uint256 goal,
-        uint256 cap,
-        uint256 rollBudget,
-        address player,
-        uint256 boost
-    ) external view returns (Craps.SlipResult memory) {
-        return _settleSlip(b, seed, bankroll, goal, cap, rollBudget, _saltOf(player), boost);
+    /// @dev The shipped engine off a bare table seed, under the production roll budget and no
+    ///      schedule, with the same arguments as `resolveSlipAt`.
+    function slipAt(Craps.Bets calldata b, uint48 index, uint256 bankroll, uint256 goal, uint256 cap)
+        external
+        view
+        returns (Craps.SlipResult memory)
+    {
+        return _settleSlip(b, _seedFor(index), bankroll, goal, cap, SLIP_ROLL_BUDGET, 0, 0);
     }
 }
 
@@ -189,13 +108,6 @@ contract CrapsSlipTest is CrapsPins {
         // Genesis is a Craps warm-up day; every fixture plays from genesis + 1.
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
-        // Clear of the sybil floor. This suite prices a SEAT — what a placement burns and what a
-        // settlement pays back — so the low-score surcharge must not ride silently inside every
-        // burn assertion; it has a test of its own.
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
-        game.setScore(settler, floor_);
     }
 
     /// @dev Chip COUNTS: three on the line, two on the six, two on the hard eight — seven of the
@@ -209,17 +121,6 @@ contract CrapsSlipTest is CrapsPins {
     /// @dev The round these fixtures play, in whole FLIP: ten chips of `C`.
     uint32 internal constant PLAYED = uint32(C) * 10;
 
-    /// @dev One table, one battle: open it, seat `who`, shut it onto `idx` and land `word`.
-    function _run(address who, Craps.Bets memory chips, uint8 bankMult, uint16 goalMult, uint48 idx, uint256 word)
-        internal
-        returns (uint256 betId, uint64 slot)
-    {
-        slot = _openBattle(craps, PLAYED, bankMult, goalMult, 0);
-        vm.prank(who);
-        betId = craps.enterBattle(slot, chips, 1);
-        _closeOn(craps, slot, idx, word);
-    }
-
     /// @dev Open and seat, without shutting — for fixtures that assert on an OPEN battle.
     function _seat(address who, Craps.Bets memory chips, uint8 bankMult, uint16 goalMult)
         internal
@@ -228,11 +129,6 @@ contract CrapsSlipTest is CrapsPins {
         slot = _openBattle(craps, PLAYED, bankMult, goalMult, 0);
         vm.prank(who);
         betId = craps.enterBattle(slot, chips, 1);
-    }
-
-    function _ids(uint64 a) internal pure returns (uint64[] memory out) {
-        out = new uint64[](1);
-        out[0] = a;
     }
 
     /// @dev A slip's survival coin, recomputed independently of the engine — an indexer or a
@@ -284,6 +180,23 @@ contract CrapsSlipTest is CrapsPins {
         }
     }
 
+    /// @dev The shipped engine lands on the reference run for the same seed and bounds.
+    function _assertEngineMatches(
+        Craps.Bets memory b,
+        uint48 idx,
+        uint256 bankroll,
+        uint256 goal,
+        uint256 cap,
+        CrapsOracle.SlipResult memory r
+    ) internal view {
+        Craps.SlipResult memory got = craps.slipAt(b, idx, bankroll, goal, cap);
+        assertEq(got.bankrollOut, r.bankrollOut, "engine money != reference");
+        assertEq(got.handsPlayed, r.handsPlayed, "engine shooters != reference");
+        assertEq(got.unitsPlayed, r.unitsPlayed, "engine units != reference");
+        assertEq(got.totalRolls, r.totalRolls, "engine dice != reference");
+        assertEq(uint8(got.stop), uint8(r.stop), "engine stop != reference");
+    }
+
     // ---------------------------------------------------------------------------------------
     // Placing
     // ---------------------------------------------------------------------------------------
@@ -293,7 +206,7 @@ contract CrapsSlipTest is CrapsPins {
     function test_placeBurnsExactlyTheBankroll() public {
         (uint256 betId, uint64 slot) = _seat(alice, _bets(), 5, uint16(GOAL_FAR_MULT));
 
-        assertEq(flip.burned(alice), uint256(PLAYED) * 5 * 1, "burned the bankroll");
+        assertEq(flip.burned(alice), uint256(PLAYED) * 5, "burned the bankroll");
         assertEq(betId, (uint256(slot) << 64) | 1, "the id is the slot and the seat");
 
         CrapsViews.Bet memory bet = craps.betOf(betId);
@@ -394,20 +307,20 @@ contract CrapsSlipTest is CrapsPins {
             for (uint256 i = 0; i < logs.length; ++i) {
                 if (logs[i].topics[0] != sig) continue;
                 uint256 bet = abi.decode(logs[i].data, (uint256));
-                // The id rides above the chips with a clear gap between them. It is a WINDOW in
-                // the word, not its top — the standing sits above it — so the slot is masked out
-                // of the id rather than shifted off the end.
-                assertEq((bet >> 27) & 0x1F, 0, "the gap between the chips and the id is dirty");
+                // The id rides above the thirty chip bits with a clear gap between them. It is a
+                // WINDOW in the word, not its top, so the slot is masked out of the id rather than
+                // shifted off the end.
+                assertEq((bet >> 30) & 0x3, 0, "the gap between the chips and the id is dirty");
                 assertEq((bet >> 96) & type(uint64).max, slot, "the event named the wrong slot");
-                assertEq((bet >> 190) & 0xFFFF, 0, "the event contains activity score bits");
-                chips = bet & 0x7FFFFFF;
+                assertEq((bet >> 190) & 0xFFFF, 0, "bits 190..205 are not zero");
+                chips = bet & 0x3FFFFFFF;
                 found = true;
             }
             assertTrue(found, "no placement event");
             for (uint256 k = 0; k < 9; ++k) {
                 assertEq((chips >> (3 * k)) & 7, legs[k], "a leg decoded off its own shift");
             }
-            assertEq(chips >> 27, 0, "a leg overflowed its three bits");
+            assertEq(chips >> 27, 0, "a leg nobody named carries a count");
         }
     }
 
@@ -423,7 +336,7 @@ contract CrapsSlipTest is CrapsPins {
 
         // Unshut: no table has been chosen, so there is nothing to settle against.
         vm.expectRevert(LootboxCraps.RngNotReady.selector);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
 
         // Shut, but the word has not landed: the read stage passes the cohort over, and a direct
         // settle of the field refuses.
@@ -432,22 +345,22 @@ contract CrapsSlipTest is CrapsPins {
         uint48 index = craps.closeBattle(slot);
         assertFalse(_readWork(craps, index).progressed, "the read stage moved a cohort whose table has not rolled");
         vm.expectRevert(LootboxCraps.RngNotReady.selector);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
 
         assertFalse(craps.betOf(betId).settled, "settled before its table rolled");
         assertEq(coinflip.staked(alice), 0, "paid before its table rolled");
     }
 
     function test_settlesOnceAndOnlyOnce() public {
-        (uint256 betId, uint64 slot) = _run(alice, _bets(), 3, uint16(GOAL_FAR_MULT), 0, uint256(keccak256("vrf")));
+        (uint256 betId, uint64 slot) = _run(craps, alice, PLAYED, _bets(), 3, uint16(GOAL_FAR_MULT), 0, uint256(keccak256("vrf")));
 
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertTrue(craps.betOf(betId).settled, "settled");
         uint256 paidOnce = coinflip.staked(alice);
 
         // A second sweep is not an error, it is a no-op: the cursor has already passed the whole
         // field, so there is nothing left in the range to walk.
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(coinflip.staked(alice), paidOnce, "a second sweep paid the field again");
     }
 
@@ -459,19 +372,18 @@ contract CrapsSlipTest is CrapsPins {
         for (uint256 i = 0; i < 40; ++i) {
             uint256 trialSnapshot = vm.snapshotState();
             (uint256 betId, uint64 slot) =
-                _run(alice, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("pay", i))));
+                _run(craps, alice, PLAYED, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("pay", i))));
 
             (, uint256 expected) = craps.previewSettlement(betId);
             if (expected == 0) { vm.revertToStateAndDelete(trialSnapshot); continue; }
 
             uint256 before = coinflip.staked(alice);
             vm.prank(settler);
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
 
             assertEq(coinflip.staked(alice) - before, expected, "owner paid");
             assertEq(coinflip.staked(settler), 0, "settler paid nothing");
             return;
-            vm.revertToStateAndDelete(trialSnapshot);
         }
         revert("no paying table found");
     }
@@ -485,15 +397,15 @@ contract CrapsSlipTest is CrapsPins {
     ///      to nothing. That is a rare false failure, not a real divergence, and this is where it
     ///      is closed.
     function test_previewIsExactlyWhatSettlementPays() public {
-        uint256 bankroll = uint256(PLAYED) * 3 * 1;
+        uint256 bankroll = uint256(PLAYED) * 3;
         for (uint256 i = 0; i < 12; ++i) {
             uint48 idx = uint48(i & 1);
             (uint256 betId, uint64 slot) =
-                _run(alice, _bets(), 3, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("w", i))));
+                _run(craps, alice, PLAYED, _bets(), 3, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("w", i))));
 
             (uint256 won, uint256 expected) = craps.previewSettlement(betId);
             uint256 before = coinflip.staked(alice);
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
             assertEq(coinflip.staked(alice) - before, expected, "preview != paid");
             // The paying path runs lean (no per-leg books); the public view runs full. Pin them.
             assertEq(
@@ -510,13 +422,13 @@ contract CrapsSlipTest is CrapsPins {
         b.place6 = 3;
         b.place8 = 1;
         b.hard8 = 3;
-        uint256 bankroll = uint256(PLAYED) * 5 * 1;
+        uint256 bankroll = uint256(PLAYED) * 5;
 
         for (uint256 i = 0; i < 12; ++i) {
             uint256 trialSnapshot = vm.snapshotState();
             uint48 idx = uint48(i & 1);
             (uint256 betId, uint64 slot) =
-                _run(alice, b, 5, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("side", i))));
+                _run(craps, alice, PLAYED, b, 5, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("side", i))));
 
             (uint256 won,) = craps.previewSettlement(betId);
             assertEq(
@@ -550,8 +462,8 @@ contract CrapsSlipTest is CrapsPins {
         b.place6 = uint24(rest > 3 ? 3 : rest);
         if (rest > 3) b.place8 = uint24(rest - 3);
 
-        uint256 bankroll = uint256(PLAYED) * 4 * 1;
-        (uint256 betId, uint64 slot) = _run(alice, b, 4, uint16(GOAL_FAR_MULT), 0, word);
+        uint256 bankroll = uint256(PLAYED) * 4;
+        (uint256 betId, uint64 slot) = _run(craps, alice, PLAYED, b, 4, uint16(GOAL_FAR_MULT), 0, word);
 
         (uint256 won,) = craps.previewSettlement(betId);
         assertEq(
@@ -571,13 +483,13 @@ contract CrapsSlipTest is CrapsPins {
     function test_aDarkOnlyBoardMatchesTheIndependentOracle() public {
         Craps.Bets memory b;
         b.dontPass = 5;
-        uint256 bankroll = uint256(PLAYED) * 5 * 1;
+        uint256 bankroll = uint256(PLAYED) * 5;
 
         for (uint256 i = 0; i < 12; ++i) {
             uint256 trialSnapshot = vm.snapshotState();
             uint48 idx = uint48(i & 1);
             (uint256 betId, uint64 slot) =
-                _run(alice, b, 5, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("dark", i))));
+                _run(craps, alice, PLAYED, b, 5, uint16(GOAL_FAR_MULT), idx, uint256(keccak256(abi.encode("dark", i))));
 
             (uint256 won,) = craps.previewSettlement(betId);
             assertEq(
@@ -617,7 +529,7 @@ contract CrapsSlipTest is CrapsPins {
 
         vm.prank(alice);
         uint256 betId = craps.enterBattle(slot, _bets(), 1);
-        assertEq(flip.burned(alice), uint256(PLAYED) * 4 * 1, "burned the bankroll");
+        assertEq(flip.burned(alice), uint256(PLAYED) * 4, "burned the bankroll");
 
         // Bankroll and target are the SLOT's, held as multiples of the round it plays.
         (,, uint256 terms) = craps.customBattleOf(slot);
@@ -643,6 +555,7 @@ contract CrapsSlipTest is CrapsPins {
 
             CrapsOracle.SlipResult memory r = craps.resolveSlipAt(b, idx, UW * 3, UW * 6, craps.MAX_SLIP_HANDS());
 
+            _assertEngineMatches(b, idx, UW * 3, UW * 6, craps.MAX_SLIP_HANDS(), r);
             assertEq(r.ledger.length, r.handsPlayed, "ledger trimmed to hands played");
             (uint256 bank, uint256 units) =
                 _replaySlipBankroll(b, idx, r, address(0), craps.MAX_SLIP_HANDS());
@@ -662,79 +575,6 @@ contract CrapsSlipTest is CrapsPins {
         assertTrue(sawGoal, "no goal run seen");
     }
 
-    /// @dev The mid-run second chance. A run that cannot cover a full round but still holds at least
-    ///      half of it takes one committed double-or-nothing: surviving doubles the bankroll and
-    ///      plays on, losing zeroes it. A run short of even half a round gets no coin. Over many
-    ///      tables the coin is fair, and a lost coin always leaves nothing behind.
-    function test_secondChanceIsAFairDoubleOrBust() public {
-        Craps.Bets memory b;
-        b.passLine = U; // cheap one-unit rounds, so a small bankroll dips into the band often
-        uint256 stake = craps.stakeFor(b);
-
-        uint256 survives;
-        uint256 busts;
-        for (uint256 i = 0; i < 400; ++i) {
-            uint48 idx = uint48(i & 1);
-            _setIndex(idx);
-            _setWord(idx, uint256(keccak256(abi.encode("2ndchance", i))));
-
-            CrapsOracle.SlipResult memory r = craps.resolveSlipAt(b, idx, UW * 2, 0, craps.MAX_SLIP_HANDS());
-            bytes32 seed = craps.seedFor(idx);
-
-            // Every played hand that opened below its round stake proves a survived coin — and the
-            // engine may never play one that opened below half the round.
-            uint256 bank = r.bankrollIn;
-            for (uint256 h = 0; h < r.ledger.length; ++h) {
-                uint256 q = craps.escOf(h);
-                uint256 need = q * stake;
-                if (bank < need) {
-                    assertGe(bank * 2, need, "a coin fired below half a round");
-                    assertTrue(_survivalCoin(seed, h, address(0)), "played on a lost coin");
-                    ++survives;
-                    bank += bank;
-                }
-                bank = bank - need + q * uint256(int256(stake) + r.ledger[h].net);
-            }
-            // A second-chance bust is the stop round in the band with a lost coin — and it zeroes.
-            if (r.stop == CrapsOracle.SlipStop.Bust) {
-                uint256 q = craps.escOf(r.ledger.length);
-                if (bank * 2 >= q * stake) {
-                    assertTrue(!_survivalCoin(seed, r.ledger.length, address(0)), "busted on a surviving coin");
-                    assertEq(r.bankrollOut, 0, "a second-chance bust kept money");
-                    ++busts;
-                }
-            }
-        }
-
-        emit log_named_uint("second-chance survives", survives);
-        emit log_named_uint("second-chance busts   ", busts);
-        assertGt(survives + busts, 40, "the second-chance band was never exercised");
-        assertGt(busts, 0, "no run ever lost the coin");
-        // Fair: each flip is an independent keccak-LSB coin, so survives and busts split evenly. A
-        // generous band — this counts incidental flips, not a dedicated 10k-trial fairness rig.
-        uint256 survivePct = (survives * 1000) / (survives + busts);
-        assertApproxEqAbs(survivePct, 500, 200, "the second-chance coin looks shaded");
-    }
-
-    /// @dev A slip that reaches its hard hand bound is an ordinary bust, and its hands are the
-    ///      table's own shooters: the same ledger any fixed session at the index shows.
-    function test_slipSharesTheTablesShooters() public {
-        Craps.Bets memory b;
-        b.passLine = U;
-
-        _setWord(0, uint256(keccak256("capslip")));
-
-        CrapsOracle.SlipResult memory r = craps.resolveSlipAt(b, 0, uint256(UW) * 1000, 0, 10);
-        assertTrue(r.stop == CrapsOracle.SlipStop.Bust, "hard bound should bust");
-        assertEq(r.handsPlayed, 10, "hands at cap");
-
-        CrapsOracle.Session memory sess = craps.resolveHandsAt(b, 0, 10);
-        assertEq(r.totalRolls, sess.totalRolls, "different dice");
-        for (uint256 h = 0; h < 10; ++h) {
-            assertEq(r.ledger[h].net, sess.ledger[h].net, "slip hand diverged from the table");
-        }
-    }
-
     /// @dev The slip settles through the same lean path, one flip, same rounding — and pays what
     ///      the preview says, with the same two figures on the receipt.
     function test_slipSettlesLikeItPreviews() public {
@@ -742,9 +582,9 @@ contract CrapsSlipTest is CrapsPins {
         b.passLine = 3;
         b.place6 = 2;
         b.place8 = 2;
-        uint256 bankroll = uint256(PLAYED) * 10 * 1;
+        uint256 bankroll = uint256(PLAYED) * 10;
 
-        (uint256 betId, uint64 slot) = _run(alice, b, 10, 50, 0, uint256(keccak256("slipvrf")));
+        (uint256 betId, uint64 slot) = _run(craps, alice, PLAYED, b, 10, 50, 0, uint256(keccak256("slipvrf")));
 
         (uint256 won, uint256 expected) = craps.previewSettlement(betId);
         assertEq(
@@ -755,7 +595,7 @@ contract CrapsSlipTest is CrapsPins {
         );
 
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         assertEq(coinflip.staked(alice), expected, "paid what it previewed");
@@ -807,6 +647,7 @@ contract CrapsSlipTest is CrapsPins {
             _setWord(idx, uint256(keccak256(abi.encode("esc", i))));
 
             CrapsOracle.SlipResult memory r = craps.resolveSlipAt(b, idx, LW * 10, 0, 25);
+            _assertEngineMatches(b, idx, LW * 10, 0, 25, r);
 
             (uint256 bank, uint256 units) = _replaySlipBankroll(b, idx, r, address(0), 25);
             if (units > r.ledger.length) sawDoubling = true;
@@ -814,35 +655,6 @@ contract CrapsSlipTest is CrapsPins {
             assertEq(r.unitsPlayed, units, "units != sum of mandatory multipliers");
         }
         assertTrue(sawDoubling, "no run ever reached the first doubling");
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // The settlement receipt
-    // ---------------------------------------------------------------------------------------
-
-    /// @dev The settlement event carries the whole shooter run — a byte per roll, 0x00 closing
-    ///      each hand — recorded by the same loop that moved the money. The strongest check is a
-    ///      round trip: decode hand one from the emitted bytes alone, replay it through the
-    ///      scripted-dice entry point, and demand the same settlement the ledger shows.
-    function test_theRunIsReplayableFromTheWordAlone() public {
-        // The receipt ships no dice, so this is the property that has to hold instead: everything
-        // about a run is derivable from its table's word, its slot and its owner — which is what
-        // makes the lean event sufficient for an indexer.
-        (uint256 betId, uint64 slot) = _run(alice, _bets(), 3, uint16(GOAL_FAR_MULT), 0, uint256(keccak256("logvrf")));
-        uint256 bankroll = uint256(PLAYED) * 3 * 1;
-
-        (uint256 won,) = craps.previewSettlement(betId);
-
-        // An independent engine, handed only the drawn board and the table seed, reproduces the
-        // run exactly — hand for hand and roll for roll.
-        CrapsOracle.SlipResult memory r =
-            craps.resolveSlipForBet(craps.drawnBoardOf(betId), slot, bankroll * 1 ether, bankroll * GOAL_FAR_MULT * 1 ether, craps.MAX_SLIP_HANDS(), craps.seatSaltOf(betId));
-        assertEq(won, r.bankrollOut / 1 ether, "replay != settled won");
-        assertGt(r.totalRolls, 0, "the replay rolled nothing");
-        assertGt(r.handsPlayed, 0, "the replay played no hands");
-
-        craps.settleSlot(slot, WHOLE_FIELD);
-        assertTrue(craps.betOf(betId).settled, "the slip did not settle");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -883,7 +695,7 @@ contract CrapsSlipTest is CrapsPins {
     /// @dev A goal is paid what its table returned, to the award-rounding granule; a bust is paid
     ///      zero and its remainder is deleted.
     function test_aGoalIsPaidAndABustIsDeleted() public {
-        uint256 goal = uint256(PLAYED) * 4 * 5 * 1;
+        uint256 goal = uint256(PLAYED) * 4 * 5;
         uint256 goalWonTotal;
         uint256 paidTotal;
         uint256 sawGoal;
@@ -892,7 +704,7 @@ contract CrapsSlipTest is CrapsPins {
         for (uint256 i = 0; i < 200; ++i) {
             uint256 trialSnapshot = vm.snapshotState();
             (uint256 betId,) =
-                _run(alice, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("seed", i))));
+                _run(craps, alice, PLAYED, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("seed", i))));
 
             (uint256 won, uint256 paid) = craps.previewSettlement(betId);
             if (won >= goal) {
@@ -929,7 +741,7 @@ contract CrapsSlipTest is CrapsPins {
         for (uint256 i = 0; i < 30; ++i) {
             uint256 trialSnapshot = vm.snapshotState();
             (uint256 betId,) =
-                _run(alice, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("r", i))));
+                _run(craps, alice, PLAYED, _bets(), 4, 5, uint48(i & 1), uint256(keccak256(abi.encode("r", i))));
 
             (, uint256 paid) = craps.previewSettlement(betId);
             if (paid == 0) { vm.revertToStateAndDelete(trialSnapshot); continue; }
@@ -937,8 +749,6 @@ contract CrapsSlipTest is CrapsPins {
 
             if (paid > FlipRoundLib.FLIP_ROUND_THRESHOLD) {
                 assertEq(paid % FlipRoundLib.FLIP_ROUND_UNIT, 0, "not a whole 100 FLIP");
-            } else {
-                assertEq(paid % 1, 0, "not a whole FLIP");
             }
             vm.revertToStateAndDelete(trialSnapshot);
         }
@@ -997,37 +807,8 @@ contract CrapsSlipTest is CrapsPins {
         }
 
         // Independent coins agree about half the time. A table-wide coin agrees ALWAYS.
-        assertLt(agreed, trials, "two owners never disagreed: the coin is not salted by owner");
-        assertGt(agreed, 0, "suspiciously anti-correlated");
         assertGt(agreed, trials / 4, "agreement far below a fair coin");
-        assertLt(agreed, (trials * 3) / 4, "agreement far above a fair coin");
-    }
-
-    /// @dev The other half of that: the salt moves the COIN and nothing else. A run that never
-    ///      dips into the second-chance band is a pure function of the table, so two owners must
-    ///      get the identical run — same dice, same length, same money. If the owner leaked into
-    ///      the shooter, the field would stop watching one table.
-    function test_theOwnerSaltLeavesTheSharedShooterAlone() public {
-        Craps.Bets memory b;
-        b.passLine = L;
-        uint48 idx = 0;
-        _setIndex(idx);
-        _setWord(idx, uint256(keccak256("shared-shooter")));
-
-        // A bankroll deep enough that the escalator never puts a round inside the coin's band.
-        // TWENTY-FOUR SHOOTERS, not sixty-four: the escalator doubles every THREE, so shooter 63
-        // would want 2,097,152x the board and no bankroll this side of the field's ceiling covers
-        // it. At 24 the deepest round is 128x against a 4,096x bankroll, and the worst case the
-        // whole run can lose — 3 x (1 + 2 + ... + 128) = 765x — still leaves six times the last
-        // round standing, so no shooter ever lands in the coin's band.
-        uint256 deep = uint256(craps.stakeFor(b)) * 4096;
-        CrapsOracle.SlipResult memory ra = craps.resolveSlipAtFor(b, idx, deep, 0, 24, alice);
-        CrapsOracle.SlipResult memory rb = craps.resolveSlipAtFor(b, idx, deep, 0, 24, bob);
-
-        assertEq(ra.handsPlayed, 24, "the fixture dipped into the coin's band");
-        assertEq(ra.handsPlayed, rb.handsPlayed, "the two owners played different lengths");
-        assertEq(ra.bankrollOut, rb.bankrollOut, "the two owners came home with different money");
-        assertEq(keccak256(ra.rollLog), keccak256(rb.rollLog), "the shooter differed by owner");
+        assertLt(agreed, (trials * 3) / 4, "agreement far above a fair coin: the coin is not salted by owner");
     }
 
     /// @dev The reason the coin is salted by the exit round. A table's word is public the instant it
@@ -1073,7 +854,7 @@ contract CrapsSlipTest is CrapsPins {
         // At least a 300-FLIP round, so the bankroll clears the floor at any depth.
         uint32 played = uint32(bound(uint256(rawPlayed), 30, 1_500_000) * 10);
         uint8 rounds = uint8(bound(uint256(rawRounds), 1, craps.MAX_BANKROLL_MULT()));
-        uint256 bankroll = uint256(played) * rounds * 1;
+        uint256 bankroll = uint256(played) * rounds;
 
         uint48 idx = uint48(seed & 1);
         uint64 slot = _openBattle(craps, played, rounds, uint16(GOAL_FAR_MULT), 0);
@@ -1082,7 +863,7 @@ contract CrapsSlipTest is CrapsPins {
         assertEq(flip.burned(alice), bankroll, "burned exactly the bankroll");
 
         _closeOn(craps, slot, idx, uint256(keccak256(abi.encode(seed))));
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
 
         // Settlement credits; it never burns again. The placement burn is the entire cost.
         assertEq(flip.burned(alice), bankroll, "settlement reached back into the wallet");

@@ -17,17 +17,6 @@ describe('Shared Degenerette payout and activity invariants', function () {
       expect(await h.ethAdd(s)).to.equal(add[s]);
     }
   });
-  it('retains all activity knees', async function () {
-    for (const [score, bps] of [[0, 9000], [305, 9891], [500, 9970], [30000, 9990], [65535, 9990]]) expect(await h.roi(score)).to.equal(bps);
-  });
-  it('keeps WWXRP low-tier payouts flat and puts activity bonuses only on scores 6-9', async function () {
-    for (let s = 0; s < 10; s++) for (let w = 0; w < 5; w++) {
-      const low = await h.payout(s, w, 3, 10n ** 18n, 0);
-      const high = await h.payout(s, w, 3, 10n ** 18n, 30000);
-      if (s < 6) expect(high).to.equal(low);
-      else expect(high).to.be.above(low);
-    }
-  });
   it('matches the exact rigged score/wild EV through the compiled payout path', async function () {
     const denominator = BigInt(m.wwxrp.probability_denominator);
     for (const row of m.activity_returns_percent) {

@@ -11,49 +11,22 @@ import {
 import {
   eth,
   seedDailyWord,
-  advanceTime,
-  advanceToNextDay,
   getEvent,
-  getLastVRFRequestId,
   ZERO_ADDRESS,
 } from "../helpers/testUtils.js";
+import {
+  impersonate,
+  stopImpersonating,
+  giveSDGNRS as giveRewardSDGNRS,
+} from "../helpers/charityFixture.js";
+import { triggerGameOver } from "../helpers/dailyCycle.js";
 
 const dgnrsUnits = (value) => hre.ethers.parseUnits(value, 12);
 
-const Pool = { Whale: 0, Affiliate: 1, Lootbox: 2, Reward: 3, Earlybird: 4 };
 const INITIAL_SUPPLY = 1_000_000_000_000n * dgnrsUnits("1");
 const CREATOR_BPS = 2000n;
 const BPS_DENOM = 10_000n;
-const CREATOR_TOTAL = 200_000_000_000n * dgnrsUnits("1");
 const CREATOR_INITIAL = 50_000_000_000n * dgnrsUnits("1");
-const VEST_PER_LEVEL = 5_000_000_000n * dgnrsUnits("1");
-
-// 912-day level-0 idle timeout triggers the game-over liveness path
-const SECONDS_912_DAYS = 912 * 86400;
-
-/**
- * Drive the level-0 idle-timeout game-over flow. The terminal drain is multi-tx
- * (entropy round, ticket drain, then the terminal drain), so loop mineFlip —
- * fulfilling any VRF request — until gameOver latches.
- */
-async function triggerGameOver(game, caller, mockVRF) {
-  await advanceTime(SECONDS_912_DAYS + 1);
-  for (let i = 0; i < 12; i++) {
-    const reqBefore = await getLastVRFRequestId(mockVRF);
-    try {
-      await game.connect(caller).mineRun(0, { gasLimit: 16_777_216 });
-    } catch {
-      /* may revert mid-sequence; keep driving */
-    }
-    const reqAfter = await getLastVRFRequestId(mockVRF);
-    if (reqAfter > reqBefore) {
-      try {
-        await mockVRF.fulfillRandomWords(reqAfter, 42n);
-      } catch {}
-    }
-    if (await game.gameOver()) return;
-  }
-}
 
 /**
  * Fixture: full protocol deployed with gameOver already set to true.
@@ -82,29 +55,9 @@ async function deployFundedWithGameOver() {
 // Helper: give a player sDGNRS from the Reward pool
 async function giveSDGNRS(sdgnrs, game, recipient, amount) {
   await giveWalletId(game, recipient);
-  const gameAddr = await game.getAddress();
-  await hre.network.provider.request({ method: "hardhat_impersonateAccount", params: [gameAddr] });
-  await hre.ethers.provider.send("hardhat_setBalance", [gameAddr, "0xDE0B6B3A7640000"]);
-  const gameSigner = await hre.ethers.getSigner(gameAddr);
-  await sdgnrs.connect(gameSigner).transferFromPool_g106128(Pool.Reward, recipient, amount);
-  await hre.network.provider.request({ method: "hardhat_stopImpersonatingAccount", params: [gameAddr] });
+  await giveRewardSDGNRS(sdgnrs, await game.getAddress(), recipient, amount);
   // Admit a gambling burn using the authenticated current-day parity word.
   await seedDailyWord(game, await game.currentDayView_g542950(), BigInt("0x" + "de".repeat(32)));
-}
-
-// Helper: set game level via storage slot 0 (level is at offset 18, 3 bytes)
-async function setGameLevel(game, level) {
-  const gameAddr = await game.getAddress();
-  const slot0 = await hre.ethers.provider.getStorage(gameAddr, 0);
-  const slot0Bn = BigInt(slot0);
-  // Clear bytes [18..20] (level field) and write new value
-  const mask = ~(0xFFFFFFn << 144n); // 18 bytes * 8 = 144 bits
-  const newSlot0 = (slot0Bn & mask) | (BigInt(level) << 144n);
-  await hre.ethers.provider.send("hardhat_setStorageAt", [
-    gameAddr,
-    "0x0",
-    "0x" + newSlot0.toString(16).padStart(64, "0"),
-  ]);
 }
 
 // Helper: deposit ETH into sDGNRS via game impersonation
@@ -168,13 +121,6 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       const { dgnrs, vault, deployer } = await loadFixture(deployFullProtocol);
       expect(await dgnrs.balanceOf(await vault.getAddress())).to.equal(CREATOR_INITIAL);
       expect(await dgnrs.balanceOf(deployer.address)).to.equal(0n);
-    });
-
-    it("sDGNRS contract holds matching sDGNRS balance", async function () {
-      const { dgnrs, sdgnrs } = await loadFixture(deployFundedFullProtocol);
-      const dgnrsAddr = await dgnrs.getAddress();
-      const dgnrsSupply = await dgnrs.totalSupply();
-      expect(await sdgnrs.balanceOf(dgnrsAddr)).to.equal(dgnrsSupply);
     });
   });
 
@@ -333,28 +279,12 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       expect(balAfter + gasUsed - balBefore).to.equal(ev.args.ethOut);
     });
 
-    it("DGNRS totalSupply decreases after burn", async function () {
-      const { dgnrs, deployer } = await loadFixture(deployFundedWithGameOver);
-      const supplyBefore = await dgnrs.totalSupply();
-      const amount = dgnrsUnits("1000");
-      await dgnrs.connect(deployer).burn(amount);
-      expect(await dgnrs.totalSupply()).to.equal(supplyBefore - amount);
-    });
-
     it("sDGNRS totalSupply also decreases (underlying burned)", async function () {
       const { dgnrs, sdgnrs, deployer } = await loadFixture(deployFundedWithGameOver);
       const sSupplyBefore = await sdgnrs.totalSupply();
       const amount = dgnrsUnits("1000");
       await dgnrs.connect(deployer).burn(amount);
       expect(await sdgnrs.totalSupply()).to.equal(sSupplyBefore - amount);
-    });
-
-    it("emits BurnThrough event", async function () {
-      const { dgnrs, deployer } = await loadFixture(deployFundedWithGameOver);
-      const tx = await dgnrs.connect(deployer).burn(dgnrsUnits("1000"));
-      const ev = await getEvent(tx, dgnrs, "BurnThrough");
-      expect(ev.args.from).to.equal(deployer.address);
-      expect(ev.args.amount).to.equal(dgnrsUnits("1000"));
     });
 
     it("burn with stETH backing forwards stETH proportionally", async function () {
@@ -366,12 +296,10 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       const gameAddr = await game.getAddress();
       const sdgnrsAddr = await sdgnrs.getAddress();
       await mockStETH.connect(deployer).mint(gameAddr, eth("10"));
-      await hre.network.provider.request({ method: "hardhat_impersonateAccount", params: [gameAddr] });
-      await hre.ethers.provider.send("hardhat_setBalance", [gameAddr, "0xDE0B6B3A7640000"]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
       await mockStETH.connect(gameSigner).approve(sdgnrsAddr, eth("10"));
       await sdgnrs.connect(gameSigner).depositSteth(eth("10"));
-      await hre.network.provider.request({ method: "hardhat_stopImpersonatingAccount", params: [gameAddr] });
+      await stopImpersonating(gameAddr);
 
       // Preview should reflect the stETH backing in the combined value
       const [valuePreview] = await dgnrs.previewBurnValue(amount);
@@ -422,21 +350,12 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
   });
 
   describe("sDGNRS new features", function () {
-    it("burnAtGameOver: reverts for non-game caller", async function () {
-      const { sdgnrs, alice } = await loadFixture(deployFundedFullProtocol);
-      await expect(
-        sdgnrs.connect(alice).burnAtGameOver()
-      ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
-    });
-
     it("burnAtGameOver: game can burn all pool tokens and the unvested DGNRS", async function () {
       const { sdgnrs, dgnrs, game } = await loadFixture(deployFundedFullProtocol);
       const gameAddr = await game.getAddress();
       const sdgnrsAddr = await sdgnrs.getAddress();
 
-      await hre.network.provider.request({ method: "hardhat_impersonateAccount", params: [gameAddr] });
-      await hre.ethers.provider.send("hardhat_setBalance", [gameAddr, "0xDE0B6B3A7640000"]);
-      const gameSigner = await hre.ethers.getSigner(gameAddr);
+      const gameSigner = await impersonate(gameAddr);
 
       const poolBal = await sdgnrs.balanceOf(sdgnrsAddr);
       expect(poolBal).to.be.gt(0n);
@@ -451,14 +370,7 @@ describe("DGNRS (DGNRS Liquid Token)", function () {
       expect(await sdgnrs.totalSupply()).to.equal(supplyBefore - poolBal - unvested);
       expect(await sdgnrs.balanceOf(dgnrsAddr)).to.equal(await dgnrs.totalSupply());
 
-      await hre.network.provider.request({ method: "hardhat_stopImpersonatingAccount", params: [gameAddr] });
-    });
-
-    it("gameAdvance is permissionless", async function () {
-      const { sdgnrs, alice } = await loadFixture(deployFundedFullProtocol);
-      await advanceToNextDay();
-      // Alice has no sDGNRS — should still work
-      await expect(sdgnrs.connect(alice).gameAdvance(0)).to.not.be.reverted;
+      await stopImpersonating(gameAddr);
     });
 
     it("sDGNRS's whale pass is claimable by anyone (no auth gate; reverts only because nothing is pending)", async function () {

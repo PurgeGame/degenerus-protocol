@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Vm} from "forge-std/Vm.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {IDegenerusGameAdvanceModule, IDegenerusGameRngModule, IDegenerusGameTicketModule, IGameAfkingModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
@@ -59,25 +58,11 @@ contract RingSingleStepFixture is DegenerusGame {
 /// @notice Public lifecycle regressions for the linear AFKing cursor and subscription lock.
 ///         A guarded worker driver exposes partial checkpoints without fabricating paid boxes.
 contract AutoOpenCursorRing is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     // Game-resident storage slots
     uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR;           // packed: _subCursor u16 @byte0 · _subOpenCursor u16 @byte2 · _afkingResetDay u24 @byte4
     uint256 private constant OPEN_CURSOR_BYTE = 2;       // byte offset of _subOpenCursor within CURSOR_SLOT
 
     uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
     uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
 
     function setUp() public {
@@ -94,7 +79,7 @@ contract AutoOpenCursorRing is DeployProtocol {
         assertEq(_openCursor(), 0, "daily reset starts at the first box");
         address joiner = makeAddr("locked-joiner");
         uint256 seat = _grantSeat(joiner);
-        _fundPool(joiner, 80 ether);
+        _fundAfkingFor(joiner, 80 ether);
         vm.prank(joiner);
         vm.expectRevert(bytes4(keccak256("RngLocked()")));
         game.subscribe(0, false, 1, seat);
@@ -159,7 +144,7 @@ contract AutoOpenCursorRing is DeployProtocol {
         for (uint256 i; i < n; i++) {
             address p = makeAddr(string(abi.encodePacked("ring_sub_", vm.toString(i))));
             _grantSeat(p);          // the AFKing Subscription Token is the sole subscribe credential
-            _fundPool(p, 80 ether);
+            _fundAfkingFor(p, 80 ether);
             _subscribeLootbox(p, 1);
             subs[i] = p;
         }
@@ -217,16 +202,6 @@ contract AutoOpenCursorRing is DeployProtocol {
         }
     }
 
-    function _settleClean(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (_daySealed()) return;
-            _fulfillPending(vrfWord);
-            if (_daySealed()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
     /// @dev A false advance hint can mean the read cohort must drain first.
     function _daySealed() internal view returns (bool) {
         (bool complete,,) = game.dailySessionState();
@@ -234,25 +209,7 @@ contract AutoOpenCursorRing is DeployProtocol {
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 
     // =========================================================================
@@ -269,7 +226,7 @@ contract AutoOpenCursorRing is DeployProtocol {
     ///      stamp-day word has landed. Mirrors the _runAfkingWork predicate.
     function _isOpenable(address who) internal view returns (bool) {
         if (!GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(who))) return false;
-        uint24 stamp = uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_RESET_DAY))) >> (8 * GameSlots.AFKING_RESET_DAY_OFFSET));
+        uint24 stamp = GameSlotKeys.afkingResetDay(address(game));
         return game.rngWordForDay(stamp) != 0;
     }
 }

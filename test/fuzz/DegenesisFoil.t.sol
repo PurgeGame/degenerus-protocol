@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol, DegenesisDeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 import {FoilGenerationFreshRequest} from "./FoilResolveDayAlwaysTomorrow.t.sol";
-import {FoilPackEV} from "../economics/FoilPackEV.t.sol";
 import {FoilSnapPayout} from "../economics/FoilSnapPayout.t.sol";
 import {FoilClaimBatch} from "../economics/FoilClaimBatch.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -16,12 +14,6 @@ import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 // the same rules as on the ordinary timeline.
 
 contract DegenesisFoilGenerationFreshRequest is FoilGenerationFreshRequest, DegenesisDeployProtocol {
-    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisDeployProtocol) returns (uint256) {
-        return DEPLOY_TS_DEGENESIS;
-    }
-}
-
-contract DegenesisFoilPackEV is FoilPackEV, DegenesisDeployProtocol {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisDeployProtocol) returns (uint256) {
         return DEPLOY_TS_DEGENESIS;
     }
@@ -67,7 +59,7 @@ contract DegenesisFoilMatch is DegenesisFixture {
             draws += _countSig(vm.getRecordedLogs(), WINNING_TRAITS_SIG);
             for (uint256 day = 2; day <= d; ++day) {
                 for (uint256 t; t < 4; ++t) {
-                    vm.expectRevert();
+                    vm.expectRevert(bytes4(keccak256("NoClaimableMatch()")));
                     game.claimFoilMatch(id, day, t);
                 }
             }

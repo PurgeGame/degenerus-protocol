@@ -21,9 +21,7 @@ contract AfkingFullCapacityDailyWork is DeployProtocol {
     uint256 internal constant MAX_CALLS = 4_000;
 
     uint8 internal constant ACTION_TICKETS = 4;
-    uint8 internal constant ACTION_AFKING = 8;
     uint8 internal constant ACTION_PREPARE = 14;
-    uint8 internal constant ACTION_REQUEST_DAILY = 16;
 
     bytes32 internal constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
 
@@ -146,7 +144,7 @@ contract AfkingFullCapacityDailyWork is DeployProtocol {
             require(post.calls < MAX_CALLS, "post-RNG did not complete the session");
             _step(post, allowance);
         }
-        assertEq(_pendingBoxes(), 0, "every stamped box opened");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 0, "every stamped box opened");
 
         _report(tag, allowance, "pre", pre);
         _report(tag, allowance, "post", post);
@@ -158,14 +156,14 @@ contract AfkingFullCapacityDailyWork is DeployProtocol {
 
     function _step(Phase memory p, uint256 allowance) internal {
         _coolProtocol();
-        uint256 pendingBefore = _pendingBoxes();
+        uint256 pendingBefore = GameSlotKeys.pendingBoxCount(address(game));
         vm.recordLogs();
         vm.prank(MINER);
         uint256 before = gasleft();
         game.mineRun{gas: allowance}(0);
         uint256 used = before - gasleft();
         uint8 first = _firstAction(vm.getRecordedLogs());
-        uint256 pendingAfter = _pendingBoxes();
+        uint256 pendingAfter = GameSlotKeys.pendingBoxCount(address(game));
         p.gas[p.calls] = used;
         ++p.calls;
         p.total += used;
@@ -222,11 +220,6 @@ contract AfkingFullCapacityDailyWork is DeployProtocol {
             sorted[j] = v;
         }
         return sorted[n / 2];
-    }
-
-    function _pendingBoxes() internal view returns (uint256) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT)));
-        return uint16(packed >> (8 * GameSlots.PENDING_BOX_COUNT_OFFSET));
     }
 
     function _coolProtocol() internal {

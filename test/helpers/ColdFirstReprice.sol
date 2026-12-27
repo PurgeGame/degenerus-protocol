@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 import {MinerloopGasProbe} from "./MinerloopGasProbe.sol";
+import {measuredRecords} from "./BoundedGasProbe.sol";
 
 /// @dev After a recorded replay, later isolated calls in the same test see warm storage, so a
 ///      test that reprices several pre-states measures every one cold before recording any, then
@@ -28,15 +29,9 @@ abstract contract ColdFirstReprice is MinerloopGasProbe {
         (, bytes memory replay) = this.minerloopMeasured(target, sender, data, cap);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         assertEq(keccak256(replay), resultHash, "replay returns the cold result");
-        uint256 count;
-        for (uint256 i; i < acc.length; ++i) {
-            if (acc[i].account == address(vm)) continue;
-            if (acc[i].account == address(this) && acc[i].kind != VmSafe.AccountAccessKind.Resume) continue;
-            assertFalse(acc[i].reverted, "repricing assumes successful frames");
-            acc[count++] = acc[i];
-        }
-        assembly ("memory-safe") { mstore(acc, count) }
-        r = _repriceProbe(used, acc, target);
+        acc = measuredRecords(acc, address(vm), address(this));
+        for (uint256 i; i < acc.length; ++i) assertFalse(acc[i].reverted, "repricing assumes successful frames");
+        r = _repriceDeclared(used, acc, target);
         _logRaised(r);
         vm.stopMappingRecording();
         assertTrue(vm.revertToState(snap));

@@ -8,22 +8,11 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 ///        unconsumed across the day boundary resolves ONLY its request day; the following day
 ///        is settled by a fresh VRF request.
 ///
-/// @notice MECHANISM (AdvanceModule RNGREUSE guard, buffered arm):
-///         A delivered daily word (rngWordCurrent) is public from its fulfillment tx, and flip
-///         deposits stay open during the RNG lock targeting wallDay+1. Without the clamp, an
-///         advance on day D+1 routes the day-D-requested word through the daily RNG step's gap path: day D
-///         is backfilled with a derived word and day D+1 consumes the RAW word — so a flip
-///         deposited on day D after fulfillment (targeting D+1) would resolve against a word
-///         already public at deposit time. The buffered clamp arm instead points the word at its
-///         request day (whose deposit window closed before the request fired) and the next
-///         advance issues a fresh VRF request for the wall day.
-///
-/// @dev TEST-ONLY. No contracts/*.sol are touched. Run:
-///      forge test --match-path test/repro/StaleBufferedDailyWordClamp.t.sol -vvv
+/// @notice The daily request records its day (rngRequestDay) and the word is applied to that
+///         day, however late. The word is public from its fulfillment tx while flip deposits
+///         still target D+1, so applying it to D+1 would resolve those deposits against a known
+///         word; D+1 takes its own request instead.
 contract StaleBufferedDailyWordClamp is DeployProtocol {
-    uint256 private constant HEADER_SLOT = 0;
-    uint256 private constant OFF_DAILY_IDX = 3;
-
     // Opposite low bits so a word-reuse regression flips day D+1's coinflip outcome.
     uint256 private constant WORD_D = 0xC0FFEE01; // odd  -> win
     uint256 private constant WORD_E = 0xB16B00B0; // even -> loss
@@ -31,11 +20,6 @@ contract StaleBufferedDailyWordClamp is DeployProtocol {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-    }
-
-    function _dailyIdx() internal view returns (uint24) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(HEADER_SLOT)));
-        return uint24(packed >> (OFF_DAILY_IDX * 8));
     }
 
     /// @dev Complete a full day: mineFlip -> fulfill the pending daily word -> drain until unlocked.
@@ -62,7 +46,7 @@ contract StaleBufferedDailyWordClamp is DeployProtocol {
         // Seal the first post-deploy day normally.
         _completeDay(0xDEAD0001);
         _finishReadConsumers();
-        uint24 idxSealed = _dailyIdx();
+        uint24 idxSealed = _fixtureGameDay();
 
         // Day D: fire the daily request, then the word arrives the SAME day — but no advance
         // consumes it before the boundary. From the fulfillment tx onward the word is public
@@ -107,7 +91,7 @@ contract StaleBufferedDailyWordClamp is DeployProtocol {
             if (!game.rngLocked()) break;
             game.mineRun(0);
         }
-        assertEq(_dailyIdx(), dayD + 1, "day D+1 sealed");
+        assertEq(_fixtureGameDay(), dayD + 1, "day D+1 sealed");
         assertEq(game.rngWordForDay(dayD + 1), WORD_E, "day D+1 resolved with the fresh word");
         (uint16 rpE2, bool winE) = coinflip.getCoinflipDayResult(dayD + 1);
         assertTrue(rpE2 != 0, "day D+1 coinflip settled");

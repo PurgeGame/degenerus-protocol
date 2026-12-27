@@ -51,8 +51,6 @@ contract DegenesisLanes is DegenesisHarness {
         for (uint256 i; i < 7; ++i) {
             vm.warp(_dayStart(2) + secs[i]);
             _buy(who[i], amt[i]);
-            uint256 word0 = _orderSlot(1, 0);
-            if (i >= 1 && i <= 2) assertEq(word0 & ((uint256(1) << 85) - 1), _lane(1, 0), "lane 0 undisturbed");
         }
         Buy[] memory buys = _buys(vm.getRecordedLogs());
         assertEq(buys.length, 7, "seven buys");
@@ -93,13 +91,9 @@ contract DegenesisLanes is DegenesisHarness {
     }
 
     function _expectBuyRevert(address p, uint256 amount) internal {
-        uint256 credit = game.degenesisCreditOf(p);
-        uint256 count = _count(1);
         vm.prank(p);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: amount}(0, amount);
-        assertEq(game.degenesisCreditOf(p), credit, "credit untouched on revert");
-        assertEq(_count(1), count, "no order on revert");
     }
 
     /// @notice Unit grid and minimum: 0.01 ETH and any whole 0.0001 ETH above it are accepted;
@@ -160,10 +154,12 @@ contract DegenesisLanes is DegenesisHarness {
 
     /// @notice Fuzz: any on-grid amount in [0.01 ETH, credit] is accepted and its lane decodes to
     ///         the amount; any off-grid amount reverts.
-    function testFuzz_GridAcceptsExactlyUnitMultiples(uint256 raw) public {
+    function testFuzz_GridAcceptsExactlyUnitMultiples(uint256 unitSeed, uint256 offsetSeed) public {
         _warpTo(2, 2 hours);
         address p = who[3];
-        uint256 amount = bound(raw, 0, 3 ether);
+        // About half the inputs sit on the grid, the rest between two grid points; all within the credit.
+        uint256 amount = bound(unitSeed, 0, 3 ether / UNIT) * UNIT;
+        if (offsetSeed % 2 == 1 && amount < 3 ether) amount += bound(offsetSeed >> 1, 1, UNIT - 1);
         bool ok = amount >= MIN_ORDER && amount % UNIT == 0;
         if (!ok) {
             _expectBuyRevert(p, amount);

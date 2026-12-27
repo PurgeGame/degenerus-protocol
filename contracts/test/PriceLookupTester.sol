@@ -10,15 +10,4 @@ contract PriceLookupTester {
     function priceForLevel(uint24 level) external pure returns (uint256) {
         return PriceLookupLib.priceForLevel(level);
     }
-
-    /// @notice Compute the sum of prices for 10 consecutive levels starting at startLevel.
-    /// @dev Mirrors the lazy pass cost calculation in WhaleModule._lazyPassCost().
-    function lazyPassCost(uint24 startLevel) external pure returns (uint256 total) {
-        for (uint24 i = 0; i < 10; ) {
-            total += PriceLookupLib.priceForLevel(startLevel + i);
-            unchecked {
-                ++i;
-            }
-        }
-    }
 }

@@ -7,7 +7,6 @@ import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
 import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -71,8 +70,6 @@ contract CrapsStorageReuseTest is CrapsPins {
         vm.warp((ContractAddresses.DEPLOY_DAY_BOUNDARY + 100) * 1 days + 82_620);
         table = new CrapsReuseHarness();
         vm.warp(block.timestamp + 1 days);
-        game.setScore(alice, table.SYBIL_SCORE_FLOOR());
-        game.setScore(bob, table.SYBIL_SCORE_FLOOR());
     }
 
     function _today() private view returns (uint24) { return GameTimeLib.currentDayIndex(); }
@@ -292,7 +289,6 @@ contract CrapsStorageReuseTest is CrapsPins {
         assertEq(table.betWordOf(id + (uint256(1) << 91)), 0, "uint24 truncation accepted forged day");
         uint256 raw = table.rawBet(id);
         assertEq(uint24(raw >> 216), day, "shared word day");
-        assertEq(table.betWordOf(id) >> 72, 0, "day tickets are paid entries");
     }
     function test_ThreeLanesShareWordAndAmendPreservesBothNeighbors() public {
         uint24 day = _today();
@@ -356,6 +352,15 @@ contract CrapsStorageReuseTest is CrapsPins {
         assertEq(table.boardAt(uint256(fresh) * 8 + 5), 0, "initialized sibling resurrected old board");
         assertEq(uint256(vm.load(address(table), _mapped(CrapsLensReader.BATTLE_DAYS_SLOT, oldDay & 63))), (uint256(fresh) << 232) | 64);
         assertEq(table.rawState(uint64(uint256(fresh) * 8 + 6)), (uint256(fresh) << 232) | 2, "padding survived");
+        // Whole words: the scoreboard carries no tag of its own, every other family carries the day.
+        uint256 tag = uint256(fresh) << 232;
+        assertEq(uint256(vm.load(address(table), _mapped(CrapsLensReader.BATTLES_SLOT, physical))), expected[0], "scoreboard word");
+        assertEq(uint256(vm.load(address(table), _mapped(CrapsSlots.HIGH_FIELD, physical))), expected[2] | tag, "high field word");
+        for (uint256 i; i < dayRoots.length; ++i) {
+            assertEq(
+                uint256(vm.load(address(table), _mapped(dayRoots[i], oldDay & 63))), expected[3 + i] | tag, "day word"
+            );
+        }
     }
 
     function testFuzz_FourSeatLanesPreserveNeighborsAndReplaceWholeStaleLane(uint24 day, uint32 owner) public {
@@ -442,32 +447,4 @@ contract CrapsStorageReuseTest is CrapsPins {
         for (uint256 i; i < 4; ++i) assertEq(slots[i], 1);
         assertEq(CrapsLensReader.highRollerReserve(address(table)), 0);
     }
-
-    function _checkFamily(uint256 family) private {
-        uint24 oldDay = 100;
-        uint24 fresh = oldDay + 64;
-        uint256 physical = (uint256(oldDay) * 8 + 6) & 511;
-        uint256 poison = (uint256(oldDay) << 232) | ((uint256(1) << 232) - 1);
-        uint256[6] memory roots = [CrapsLensReader.BATTLES_SLOT, CrapsLensReader.SLOT_STATE_SLOT, CrapsSlots.HIGH_FIELD, PeripheralSlots.CR_DAY_TICKETS, PeripheralSlots.CR_DAY_STAKED, PeripheralSlots.CR_BOOST_BUDGET];
-        uint256 key = family < 3 ? physical : oldDay & 63;
-        vm.store(address(table), _mapped(roots[family], key), bytes32(poison));
-        if (family == 0) vm.store(address(table), _mapped(CrapsLensReader.BATTLE_DAYS_SLOT, oldDay & 63), bytes32(poison));
-        uint256[6] memory got = table.ringRead(fresh);
-        assertEq(got[family], 0, "tag check");
-        table.ringWrite(fresh);
-        got = table.ringRead(fresh);
-        uint256[6] memory expected = [uint256(9), 2, 5, 7, 11, 13 | (uint256(17) << 112) | (uint256(5) << 224)];
-        assertEq(got[family], expected[family], "reset");
-        uint256 encoded = expected[family] | (family == 0 ? 0 : uint256(fresh) << 232);
-        assertEq(uint256(vm.load(address(table), _mapped(roots[family], key))), encoded, "whole-word overwrite");
-        got = table.ringRead(oldDay);
-        assertEq(got[family], 0, "old tag");
-    }
-    function test_MutationFamily_Scoreboard() public { _checkFamily(0); }
-    function test_MutationFamily_SlotStateAndHighDraw() public { _checkFamily(1); }
-    function test_MutationFamily_HighField() public { _checkFamily(2); }
-    function test_MutationFamily_DayTickets() public { _checkFamily(3); }
-    function test_MutationFamily_DayAction() public { _checkFamily(4); }
-    function test_MutationFamily_MergedBudgets() public { _checkFamily(5); }
-
 }

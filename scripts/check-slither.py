@@ -45,14 +45,15 @@ class AnalysisErrors(logging.Handler):
         self.errors.append(record.getMessage())
 
 
-def analyze(out):
+def load(root, out):
+    """Slither over a Foundry build, with every IR omission or logged error rejected."""
     from slither.slither import Slither
 
     class CompleteIR(Slither):
         def _init_parsing_and_analyses(self, skip_analyze):
             # Slither 0.11.5's analysis hook always generates SlithIR and storage
             # layouts. Its optional, expensive transitive dependency closure is
-            # needed by detectors, not by this compiler-integrity gate.
+            # needed by detectors, not by this gate or the randomness analysis.
             self.skip_data_dependency = True
             super()._init_parsing_and_analyses(skip_analyze)
 
@@ -62,15 +63,19 @@ def analyze(out):
     logger = logging.getLogger()
     logger.addHandler(errors)
     try:
-        slither = CompleteIR(str(ROOT), compile_force_framework="foundry", ignore_compile=True,
+        slither = CompleteIR(str(root), compile_force_framework="foundry", ignore_compile=True,
                              foundry_out_directory=str(out), disallow_partial=True)
     finally:
         logger.removeHandler(errors)
     if errors.errors:
         raise ValueError("Incomplete Slither analysis:\n" + "\n".join(errors.errors))
-    contracts = slither.contracts
-    if not contracts or any(c.is_incorrectly_constructed for c in contracts):
+    if not slither.contracts or any(c.is_incorrectly_constructed for c in slither.contracts):
         raise ValueError("Slither returned empty or partially constructed contracts")
+    return slither
+
+
+def analyze(out):
+    contracts = load(ROOT, out).contracts
     return {"contracts": len(contracts),
             "functions": sum(len(c.functions_declared) for c in contracts),
             "analysis": "complete parsing and SlithIR; detector dependency closure is a separate run"}

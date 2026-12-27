@@ -6,8 +6,6 @@ import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusQuests} from "../../contracts/DegenerusQuests.sol";
 
 /// @notice Daily-spine degrade: the opening-day protocol Decimator entry skips the

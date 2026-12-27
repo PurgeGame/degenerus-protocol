@@ -4,7 +4,6 @@ import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 
 /// @title RedemptionFlipCreditWalletId -- a redemption win credits FLIP to the claim's wallet ID
 /// @notice The claim already holds the beneficiary's wallet ID (committed at the burn); a batch
@@ -28,7 +27,7 @@ contract RedemptionFlipCreditWalletIdTest is RedemptionFixture {
         uint32 aliceId = game.walletIdOf_g3120(alice);
         assertTrue(aliceId != 0);
 
-        uint32 batchId = _openBatchId();
+        uint32 batchId = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _closeAsGame();
         settlementWord = _winningWord(100, batchId);

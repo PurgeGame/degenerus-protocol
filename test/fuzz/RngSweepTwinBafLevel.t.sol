@@ -14,10 +14,6 @@ contract RngSweepTwinBafLevel is RngSweepTwin {
         _twinMatureFixture();
     }
 
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
-    }
-
     function _kinds() internal pure override returns (string[][] memory k) {
         k = new string[][](10);
         k[0] = _kind("TraitsGenerated(uint32,uint256,uint32)");
@@ -38,8 +34,7 @@ contract RngSweepTwinBafLevel is RngSweepTwin {
     ///      long climb spent the prepared custom battle's periods (donate, entry, Vault comp
     ///      donation) and let the prepared proposal lapse; the prepared slip is refused
     ///      NotYourBet until the crank applies the day's word.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
         _levelGuards(e);
@@ -65,7 +60,7 @@ contract RngSweepTwinBafLevel is RngSweepTwin {
             0x0baf_9e8d_7c6b_5a49_3827_1605_f4e3_d2c1_b0a9_9887_7665_5443_3221_100f
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
+import {CommonBase} from "forge-std/Base.sol";
 
 /// @title RunFloors
 /// @notice Campaign-level progress floors for invariant suites.
@@ -37,5 +38,42 @@ library RunFloors {
     function _bump(string memory key, uint256 v) private returns (uint256 total) {
         total = vm.envOr(key, uint256(0)) + v;
         vm.setEnv(key, vm.toString(total));
+    }
+}
+
+/// @title EnvCounters
+/// @notice Campaign counters kept in the process environment, so they accumulate across a suite's runs.
+abstract contract EnvCounters is CommonBase {
+    /// @dev Process-environment key for a campaign counter; a variant sharing the process overrides it.
+    function _counterKey(string memory k) internal pure virtual returns (string memory) {
+        return k;
+    }
+
+    /// @dev Adds `v` to the counter `key` and returns the new total.
+    function _bump(string memory key, uint256 v) internal returns (uint256 total) {
+        total = vm.envOr(key, uint256(0)) + v;
+        vm.setEnv(key, vm.toString(total));
+    }
+
+    /// @dev " <selector>x<count>" for each revert selector listed under `<tag>_RVL_<k>`, counted
+    ///      under `<tag>_RV_<k>_<selector>`.
+    function _revList(string memory tag, string memory k) internal view returns (string memory out) {
+        string memory list = vm.envOr(string.concat(_counterKey(string.concat(tag, "_RVL_")), k), string(""));
+        if (bytes(list).length == 0) return "";
+        string[] memory parts = vm.split(list, " ");
+        for (uint256 i; i < parts.length; ++i) {
+            if (bytes(parts[i]).length == 0) continue;
+            out = string.concat(out, " ", parts[i], "x",
+                vm.toString(vm.envOr(string.concat(_counterKey(string.concat(tag, "_RV_")), k, "_", parts[i]), uint256(0))));
+        }
+    }
+}
+
+/// @title RunTally
+/// @notice The tally an invariant suite accumulates across its runs.
+abstract contract RunTally is EnvCounters {
+    /// @dev Adds `v` to the tally `k` and returns the new total; a variant overrides it to prefix its keys.
+    function _acc(string memory k, uint256 v) internal virtual returns (uint256) {
+        return _bump(k, v);
     }
 }

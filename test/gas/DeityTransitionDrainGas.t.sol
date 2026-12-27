@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {TicketQueueStorage as RingStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {BoundaryGasFixture, PhaseEndSeeder} from "./Lvl100PhaseEndAdvanceGas.t.sol";
@@ -61,7 +60,7 @@ contract DeityTransitionDrainGasTest is BoundaryGasFixture {
 
     function testColdThirtyTwoPerpetualGrantsFitAndCloseWithoutDrainingUnmintedQueue() public {
         uint24 ffKey = (uint24(1) << 22) | (LVL + 2);
-        bytes32 ffLenSlot = keccak256(abi.encode(uint256(RingStorage.queueKey(uint24(ffKey))), GameSlots.TICKET_QUEUE));
+        bytes32 ffLenSlot = keccak256(abi.encode(uint256(TQ.queueKey(uint24(ffKey))), GameSlots.TICKET_QUEUE));
 
         // A realistic 10M allowance succeeds and closes the transition. The call is reported, not
         // bounded (the engine admits chunks while the allowance lasts); the close checkpoint itself

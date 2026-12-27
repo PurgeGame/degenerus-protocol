@@ -3,32 +3,12 @@ pragma solidity 0.8.38;
 
 import {RedemptionCloseTools} from "../fuzz/helpers/RedemptionCloseTools.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @notice Local mirror of the coinflip player surface so the submit-time FLIP leg is mocked to a
-///         no-op, keeping the focus on the ETH/stETH redemption reserve identity.
-interface IFlipCoinflipPlayerMock {
-    function previewClaimCoinflips(address player) external view returns (uint256 mintable);
-    function redeemableFlipBacking() external returns (uint256 backing);
-    function withdrawRedeemedFlip(uint256 base) external;
-}
-
-/// @title SdgnrsReserveUnderpullDoS — repro for finding B (post-gameOver reserve under-pull).
-/// @notice A resolved-but-unclaimed gambling-burn claim leaves a segregated reserve
-///         `_pendingRedemptionEthValue` (P) owed to that claimant. Post-gameOver, a deterministic
-///         burn by another holder computes its payout net of P but pays the ETH leg out of raw
-///         balance (which includes P), pulling game-side claimable only when the ETH leg alone is
-///         short. When stETH + claimable <= P the burn draws down the reserve, leaving in-contract
-///         ETH+stETH below P, so the earlier claimant's `_payEth` reverts (TransferFailed).
-///         Pre-fix this test's reserve-identity assertion and the claim both fail; post-fix both hold.
-/// @dev TEST-ONLY. No contracts/*.sol are mutated here.
-///      Run: forge test --match-path test/repro/SdgnrsReserveUnderpullDoS.t.sol -vv
+/// @title SdgnrsReserveUnderpullDoS — a post-gameOver burn cannot draw down another claimant's reserve.
+/// @notice A resolved, unclaimed gambling burn leaves a reserve owed to its claimant. A
+///         deterministic burn by another holder after gameOver must keep sDGNRS's ETH + stETH
+///         covering that reserve, pulling its Game claimable when needed, so the claim still pays.
 contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
-    /// @dev balancesPacked (DegenerusGame) at slot 7; low 128 bits = claimable.
-    uint256 internal constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED;
-    /// @dev claimablePool in the upper 128 bits of slot 1.
-    uint256 internal constant GAME_SLOT1 = 1;
-
     address internal playerX = address(0xBEEF01); // gambling-burn claimant, owed the reserve P
     address internal playerY = address(0xBEEF02); // post-gameOver deterministic burner (the drain)
 
@@ -39,34 +19,12 @@ contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
 
-        // Fund the game with ETH backing + claimable[SDGNRS] so the submit-time pullRedemptionReserve
-        // ETH leg segregates the reserve into sDGNRS's balance.
-        vm.deal(address(game), 1000 ether);
-        _setGameClaimableSdgnrs(1000 ether);
-        _setGameClaimablePool(uint128(1000 ether));
+        _backSdgnrsWithoutFlip();
 
         vm.startPrank(address(game));
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, playerX, FUND);
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, playerY, FUND);
         vm.stopPrank();
-
-        // FLIP legs no-op → escrow slice is 0, claim-time FLIP leg skipped; focus stays on ETH/stETH.
-        vm.mockCall(address(coinflip), abi.encodeWithSelector(IFlipCoinflipPlayerMock.previewClaimCoinflips.selector), abi.encode(uint256(0)));
-        vm.mockCall(address(coinflip), abi.encodeWithSelector(IFlipCoinflipPlayerMock.redeemableFlipBacking.selector), abi.encode(uint256(0)));
-        vm.mockCall(address(coinflip), abi.encodeWithSelector(IFlipCoinflipPlayerMock.withdrawRedeemedFlip.selector), abi.encode());
-    }
-
-    function _setGameClaimableSdgnrs(uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(game.walletIdOf_g3120(address(sdgnrs))), GAME_CLAIMABLE_SLOT));
-        uint256 word = uint256(vm.load(address(game), slot));
-        word = (word & (type(uint256).max << 128)) | uint128(amount);
-        vm.store(address(game), slot, bytes32(word));
-    }
-
-    function _setGameClaimablePool(uint128 amount) internal {
-        uint256 slot1Val = uint256(vm.load(address(game), bytes32(uint256(GAME_SLOT1))));
-        slot1Val = (slot1Val & type(uint128).max) | (uint256(amount) << 128);
-        vm.store(address(game), bytes32(uint256(GAME_SLOT1)), bytes32(slot1Val));
     }
 
     function _reserveIdentityHolds() internal view returns (bool) {
@@ -113,14 +71,14 @@ contract SdgnrsReserveUnderpullDoS is RedemptionCloseTools {
         vm.prank(playerY);
         sdgnrs.burn(BURN);
 
-        // 6a. The reserve must still be covered by in-contract ETH+stETH (pre-fix: violated).
-        assertTrue(_reserveIdentityHolds(), "FIX B: in-contract ETH+stETH must still cover the reserve after the drain burn");
+        // 6a. The reserve must still be covered by in-contract ETH+stETH.
+        assertTrue(_reserveIdentityHolds(), "in-contract ETH+stETH must still cover the reserve after the drain burn");
 
         // 6b. X's resolved claim must be payable.
         uint256 xBefore = playerX.balance;
         vm.prank(playerX);
         sdgnrs.claimRedemption(0, dayD);
-        assertGt(playerX.balance, xBefore, "FIX B: the resolved claimant must receive their redemption");
+        assertGt(playerX.balance, xBefore, "the resolved claimant must receive their redemption");
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "reserve fully released after the only claimant is paid");
     }
 }

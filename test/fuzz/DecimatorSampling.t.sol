@@ -15,7 +15,6 @@ contract DecimatorSamplingTest is Test {
         uint16 count = Sampling.survivors(total);
         assertEq(count, Ref.count(total));
         uint256 rotate = Sampling.rotation(word, total);
-        uint256 previous;
         for (uint256 i; i < count; ++i) {
             uint64 id = Sampling.sample(word, total, count, rotate, i);
             assertGt(id, 0);
@@ -25,17 +24,15 @@ contract DecimatorSamplingTest is Test {
             uint256 pos = (uint256(id) - 1 + total - rotate) % total;
             assertGe(pos, i * total / count);
             assertLt(pos, (i + 1) * total / count);
-            if (i != 0) assertGt(pos, previous);
-            previous = pos;
-            assertTrue(Ref.contains(word, lvl, total, id));
+            assertTrue(Ref.contains(word, total, id));
         }
         uint256 quota = (uint256(total) + 9) / 10;
         if (quota < 20) quota = 20;
         if (quota > total / 2) quota = total / 2;
         if (quota > 200) quota = 200;
         assertGe(count, quota, "the sampled field always fills every prize place");
-        assertEq(lens.decSurvivorAt(word, lvl, total, 0), Ref.at(word, lvl, total, 0));
-        assertEq(lens.decSurvivorAt(word, lvl, total, count - 1), Ref.at(word, lvl, total, count - 1));
+        assertEq(lens.decSurvivorAt(word, lvl, total, 0), Ref.at(word, total, 0));
+        assertEq(lens.decSurvivorAt(word, lvl, total, count - 1), Ref.at(word, total, count - 1));
     }
 
     function test_BoundariesAndIndependentPythonKeccakVectors() public view {

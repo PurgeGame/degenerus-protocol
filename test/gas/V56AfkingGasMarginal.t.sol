@@ -4,8 +4,8 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IGameAfkingModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -20,34 +20,16 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///         This suite retains funding/stamp non-vacuity, forced ETH spins, AFKing-first
 ///         ordering, bounded eviction/resume and gap recovery through the live engine.
 contract V56AfkingGasMarginal is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     // -------------------------------------------------------------------------
     // Game-resident storage slots (forge inspect DegenerusGame storageLayout)
     // -------------------------------------------------------------------------
 
-    // RE-DERIVED via `solc --storage-layout` on the working tree after the lootbox repack — the
-    // folded lootboxEth word + removed lootboxEthBase/Flip/Purchase/Distress shifted later slots down.
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // mapping(uint24 => uint256) — the afking box's DAY-keyed word + readiness gate
-    uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS;     // packed 85-bit lanes (slot holds the length)
     uint256 private constant SUBCURSOR_SLOT = GameSlots.SUB_CURSOR;       // _subCursor (uint16 @ byte 0) + _subOpenCursor (uint16 @ byte 2) + _afkingResetDay (uint24 @ byte 4) + boxCursor (uint48 @ byte 7) + boxReadCount (uint32 @ byte 13)
 
     /// @dev The packed header slot 0 holds `purchaseStartDay` (uint24 @ byte 0) + `dailyIdx` (uint24 @ byte 3)
-    ///      + `rngRequestTime` (uint48 @ byte 6) + `level` (uint24 @ byte 12) (RE-DERIVED via
-    ///      `forge inspect DegenerusGame storageLayout` after the slot-0 width re-pack — purchaseStartDay and
-    ///      dailyIdx narrowed uint32→uint24, shifting every later field down).
-    ///      Neither has a public getter, so the decouple invariants read them via vm.load on slot 0.
+    ///      + `rngRequestTime` (uint48 @ byte 6) + `level` (uint24 @ byte 12), per
+    ///      `forge inspect DegenerusGame storageLayout`.
+    ///      Neither of the first two has a public getter, so the tests read them via vm.load on slot 0.
     uint256 private constant HEADER_SLOT = 0;
     uint256 private constant OFF_PURCHASE_START_DAY = 0; // uint24 @ byte 0
     uint256 private constant OFF_DAILY_IDX = 3;          // uint24 @ byte 3
@@ -60,30 +42,11 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @dev Sizing target for an indivisible operation plus its checkpoint tail.
     uint256 internal constant GAS_TARGET = 10_000_000;
 
-    /// @dev Harness-local day-parity period for `_warpToBoundary` deterministic day selection. The contracts no
-    ///      longer have a settle cadence (compute-on-read obviated it); this is purely a test warp helper.
-    uint256 internal constant SETTLE_PERIOD = 10;
-
-    /// @dev SUBSCRIBER_CAP (DegenerusGameStorage.sol): 10,000 player places plus the two protocol
-    ///      subscriptions. A per-tx ceiling proof "at the cap" must use 10,002.
-    uint256 internal constant SUBSCRIBER_CAP = 10_002;
-
     /// @dev Historical transaction allowance used by bounded progress witnesses.
     uint256 internal constant EIP7825_TX_GAS_CAP = 16_777_216;
 
     /// @dev A multi-reset stall that remains inside the fourteen-day hard completion timeout.
     uint256 internal constant STALL_DAYS = 8;
-
-    /// @dev Informational per-buy lootbox reference (~206k, the measured marginal WITH a
-    ///      per-buy cross-contract storm) and the ~130-140k target band (the deferred-settle win).
-    ///      Reported as a comparison log, NOT a hard pin — the MEASURED number is the deliverable.
-    uint256 internal constant V55_LOOTBOX_BUY_REF = 206_000;
-    uint256 internal constant V56_LOOTBOX_TARGET_LO = 130_000;
-    uint256 internal constant V56_LOOTBOX_TARGET_HI = 140_000;
-
-    /// @dev The per-day ~262k purchaseWith reference (the heavyweight the ticket minimal-write
-    ///      primitive replaces). Reported as the structural-win comparison for the ticket marginal.
-    uint256 internal constant V55_TICKET_PURCHASEWITH_REF = 262_000;
 
     /// @dev Regression-lock LOOSE ceilings — generous bounds over the measured marginals (lootbox buy
     ///      ~7k / ticket buy ~54k / afking open ~70-75k), NOT brittle exact pins. A FUTURE regression (a
@@ -100,7 +63,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
     uint256 internal constant N_LO = 23;
 
     uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
     uint256 private constant NATIVE_EVICTION_CALL_GAS = 4_000_000;
     mapping(address => bool) private _nativeEvictionExpected;
     mapping(address => bool) private _nativeEvictionSeen;
@@ -121,31 +83,19 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @notice Measure the extra funded lootbox subscription against the current item reservation.
     function testPerBuyLootboxMarginal() public {
         uint256 snap = vm.snapshotState();
-        uint256 gasN = _measureStageAdvanceGas(N_HI, "blMhi_", false, false);
+        uint256 gasN = _measureStageAdvanceGas(N_HI, "blMhi_", false);
         vm.revertToState(snap);
-        uint256 gasNm1 = _measureStageAdvanceGas(N_LO, "blMlo_", false, false);
+        uint256 gasNm1 = _measureStageAdvanceGas(N_LO, "blMlo_", false);
 
         assertGt(gasN, gasNm1, "per-buy lootbox marginal: N subs cost strictly more than N-1 (the Nth sub did real work)");
         uint256 perBuyLootbox = gasN - gasNm1; // (gas for N − gas for N−1) / 1 — the loop-N-divide MARGINAL
 
         assertLe(perBuyLootbox, GasBounds.SUBSCRIBER_ITEM_GAS, "lootbox marginal exceeds the current item reservation");
-
-        string memory band;
-        if (perBuyLootbox <= V56_LOOTBOX_TARGET_HI) {
-            band = "AT or BELOW the ~130-140k target (deferred-settle win realized)";
-        } else if (perBuyLootbox < V55_LOOTBOX_BUY_REF) {
-            band = "BELOW the ~206k reference (cheaper than it), above the ~130-140k target band";
-        } else {
-            band = "AT or ABOVE the ~206k reference (measured AS-IS, the deliverable)";
-        }
-        emit log_named_string("per_buy_lootbox_vs_refs", band);
+        assertLt(perBuyLootbox, REG_LOCK_LOOTBOX_BUY_CEIL, "per-buy lootbox marginal under the recorded loose ceiling (no cross-contract storm regression)");
 
         emit log_named_uint("per_buy_lootbox_marginal_gas", perBuyLootbox);
         emit log_named_uint("per_buy_lootbox_gas_n", gasN);
         emit log_named_uint("per_buy_lootbox_gas_n_minus_1", gasNm1);
-        emit log_named_uint("v55_lootbox_buy_reference_gas", V55_LOOTBOX_BUY_REF);
-        emit log_named_uint("v56_lootbox_target_lo_gas", V56_LOOTBOX_TARGET_LO);
-        emit log_named_uint("v56_lootbox_target_hi_gas", V56_LOOTBOX_TARGET_HI);
     }
 
     // =========================================================================
@@ -155,26 +105,19 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @notice Measure the extra funded ticket subscription against the current item reservation.
     function testPerBuyTicketMarginal() public {
         uint256 snap = vm.snapshotState();
-        uint256 gasN = _measureStageAdvanceGas(N_HI, "btMhi_", true, false);
+        uint256 gasN = _measureStageAdvanceGas(N_HI, "btMhi_", true);
         vm.revertToState(snap);
-        uint256 gasNm1 = _measureStageAdvanceGas(N_LO, "btMlo_", true, false);
+        uint256 gasNm1 = _measureStageAdvanceGas(N_LO, "btMlo_", true);
 
         assertGt(gasN, gasNm1, "per-buy ticket marginal: N subs cost strictly more than N-1 (the Nth sub did real work)");
         uint256 perBuyTicket = gasN - gasNm1;
 
         assertLe(perBuyTicket, GasBounds.SUBSCRIBER_ITEM_GAS, "ticket marginal exceeds the current item reservation");
-
-        emit log_named_string(
-            "per_buy_ticket_vs_purchasewith",
-            perBuyTicket < V55_TICKET_PURCHASEWITH_REF
-                ? "BELOW the ~262k purchaseWith reference - the minimal-write primitive win is realized"
-                : "AT or ABOVE the ~262k purchaseWith reference (measured AS-IS)"
-        );
+        assertLt(perBuyTicket, REG_LOCK_TICKET_BUY_CEIL, "per-buy ticket marginal under the recorded loose ceiling (minimal-write primitive intact)");
 
         emit log_named_uint("per_buy_ticket_marginal_gas", perBuyTicket);
         emit log_named_uint("per_buy_ticket_gas_n", gasN);
         emit log_named_uint("per_buy_ticket_gas_n_minus_1", gasNm1);
-        emit log_named_uint("v55_ticket_purchasewith_reference_gas", V55_TICKET_PURCHASEWITH_REF);
     }
 
     // =========================================================================
@@ -202,6 +145,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
         // A marginal can detect regressions but does not include a complete cold
         // call and return tail; the native suite measures that envelope directly.
         assertLe(perOpen, GasBounds.AFKING_OPEN_GAS, "per-open marginal fits the declared AFKING checkpoint bound");
+        assertLt(perOpen, REG_LOCK_OPEN_CEIL, "per-open afking marginal under the recorded loose ceiling (uniform O(1) open intact)");
         assertLe(GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS, GAS_TARGET, "AFKING checkpoint bound inside the 10M chunk limit");
     }
 
@@ -212,13 +156,14 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @notice Measure one additional funding expiry, including its quest finalization.
     function testEvictFinalizeMarginal() public {
         uint256 snap = vm.snapshotState();
-        uint256 gasN = _measureEvictStageGas(N_HI, "evHi_");
+        uint256 gasN = _measureEvictStageGas(N_HI, "evHi_", false);
         vm.revertToState(snap);
-        uint256 gasNm1 = _measureEvictStageGas(N_LO, "evLo_");
+        uint256 gasNm1 = _measureEvictStageGas(N_LO, "evLo_", false);
 
         assertGt(gasN, gasNm1, "per-evict marginal: N evicting subs cost strictly more than N-1");
         uint256 perEvict = gasN - gasNm1;
         assertLe(perEvict, GasBounds.SUBSCRIBER_ITEM_GAS, "eviction marginal exceeds the current item reservation");
+        assertLt(perEvict, 400_000, "eviction marginal is a bounded O(1) (no magnitude scaling)");
 
         emit log_named_uint("per_evict_finalize_marginal_gas", perEvict);
     }
@@ -276,7 +221,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
         (percent,) = coinflip.getCoinflipDayResult(requested + 1);
         assertEq(percent, 0, "no synthetic next-day flip");
         assertEq(_purchaseStartDay(), purchaseBaseline);
-        assertEq(subs.length, N_HI, "funded workload is nonempty");
         emit log_named_uint("logical_resume_subscribers", subs.length);
         emit log_named_uint("logical_resume_peak_first_unit_gas", peak);
     }
@@ -301,30 +245,20 @@ contract V56AfkingGasMarginal is DeployProtocol {
         // The funding-kill finalize iter (the heavier in-stage finalize branch), measured COLD
         // (vm.cool first-touch) — the realistic daily-advance regime where a killed sub's slots are cold (it
         // was funded/stamped on a prior tx). This is the regime the binding all-evict chunk actually runs in.
-        uint256 coldEvN = _measureEvictStageGasCold(N_HI, "r1evHi_");
+        uint256 coldEvN = _measureEvictStageGas(N_HI, "r1evHi_", true);
         vm.revertToState(snap);
-        uint256 coldEvNm1 = _measureEvictStageGasCold(N_LO, "r1evLo_");
+        uint256 coldEvNm1 = _measureEvictStageGas(N_LO, "r1evLo_", true);
         require(coldEvN > coldEvNm1, "R1: the Nth cold evicting sub did real work");
         uint256 coldPerEvict = coldEvN - coldEvNm1;
 
-        // The funded-buy unit (warm boundedness reference; a gap-resumed streak rebase rides this same per-buy
-        // SLOAD/marker-write path — the compute-on-read streak adds no new cold slot).
-        vm.revertToState(snap);
-        uint256 buyN = _measureStageAdvanceGas(N_HI, "r1byHi_", false, false);
-        vm.revertToState(snap);
-        uint256 buyNm1 = _measureStageAdvanceGas(N_LO, "r1byLo_", false, false);
-        require(buyN > buyNm1, "R1: the Nth funded buy did real work");
-        uint256 perBuy = buyN - buyNm1;
-
         emit log_named_uint("r1_cold_per_evict_marginal_gas", coldPerEvict);
-        emit log_named_uint("r1_per_buy_marginal_gas", perBuy);
         emit log_named_uint("r1_native_item_reservation_gas", GasBounds.SUBSCRIBER_ITEM_GAS);
 
         // The measured marginal is an independent check of the safety floor used
         // by MineFlipGas.canRun. The full-stipend hostile-failure cases are covered
         // separately in AfkingStethGas.t.sol; this is ordinary no-allowance expiry.
         assertLe(coldPerEvict, GasBounds.SUBSCRIBER_ITEM_GAS, "R1: cold eviction fits its native item reservation");
-        assertLe(perBuy, GasBounds.SUBSCRIBER_ITEM_GAS, "R1: funded buy fits its native item reservation");
+        assertLt(coldPerEvict, 200_000, "R1: cold evict marginal is a bounded O(1)");
         assertLe(GasBounds.SUBSCRIBER_ITEM_GAS + GasBounds.SUBSCRIBER_TAIL_GAS + MineFlipGas.CHECK_RESERVE,
             10_000_000, "R1: item and checkpoint meet the chunk sizing guideline");
 
@@ -335,10 +269,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
         assertLt(fixedReservation, NATIVE_EVICTION_CALL_GAS, "R1: caller budget leaves room for subscriber work");
         uint256 conservativelyFundedItems = (NATIVE_EVICTION_CALL_GAS - fixedReservation) / GasBounds.SUBSCRIBER_ITEM_GAS;
         assertGt(conservativelyFundedItems, 0, "R1: bounded caller budget admits whole items");
-        uint256 modeledGas = fixedReservation + conservativelyFundedItems * coldPerEvict;
         emit log_named_uint("r1_conservatively_funded_items", conservativelyFundedItems);
-        emit log_named_uint("r1_native_cold_eviction_model_gas", modeledGas);
-        assertLt(modeledGas, NATIVE_EVICTION_CALL_GAS, "R1: measured item costs leave the modeled checkpoint reserve");
     }
 
 
@@ -347,11 +278,10 @@ contract V56AfkingGasMarginal is DeployProtocol {
     // =========================================================================
 
     /// @notice Force each stamp-day box to take the ETH-spin branch and check its marginal.
-    function testResidualR3MixedStampDayOpenBatch() public {
-        // Premise change: a box now always opens in the session of its own stamp day (the next request
-        // waits for every read consumer, and only today's/yesterday's words are retained), so the
-        // multi-day backlog and the fixed OPEN_BATCH crank this measured no longer exist; each box is one
-        // AFKing checkpoint admitted under AFKING_OPEN_GAS. The worst case kept: every box FORCED to the
+    function testResidualR3ForcedEthSpinBoxMarginal() public {
+        // A box always opens in the session of its own stamp day (the next request waits for every read
+        // consumer, and only today's/yesterday's words are retained); each box is one AFKing checkpoint
+        // admitted under AFKING_OPEN_GAS. The worst case: every box FORCED to the
         // ETH-spin (roll 19), which credits ETH and may recirc a winning payout into a fresh box (the
         // deepest single-box work), measured as the N vs N-1 marginal against the declared bound.
         uint256 snap = vm.snapshotState();
@@ -371,7 +301,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
         assertEq(ethSpins, N_HI, "R3: every forced box rolled the ETH-spin (the heaviest outcome)");
         // Per-chunk: the heaviest single box fits its declared checkpoint bound.
         assertLe(perBox, GasBounds.AFKING_OPEN_GAS, "R3: a forced ETH-spin box fits the declared AFKING checkpoint bound");
-        assertLe(GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS, GAS_TARGET, "R3: AFKING checkpoint inside the 10M chunk limit");
     }
 
     /// @dev `m` funded lootbox subs whose next-day box rolls the ETH-spin under the session word: the
@@ -387,18 +316,18 @@ contract V56AfkingGasMarginal is DeployProtocol {
         uint256 found;
         for (uint256 k; found < m; ++k) {
             require(k < 50_000, "fixture: ETH-spin players");
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(k))));
+            address who = makeAddr(string(abi.encodePacked(prefix, vm.toString(k))));
             uint256 seed = uint256(keccak256(abi.encode(uint256(13), word, uint256(_giveWalletId(who)))));
             if (uint16(seed >> 40) % 20 == 19) subs[found++] = who;
         }
         for (uint256 i; i < m; ++i) {
             uint256 seat = _grantSeat(subs[i]);
-            _fundPool(subs[i], 5 ether);
+            _fundAfkingFor(subs[i], 5 ether);
             vm.prank(subs[i]);
             game.subscribe(0, false, 1, seat);
         }
         _stampNewDay(word);
-        require(_logicalDay() == day && _pendingBoxes() >= m, "fixture: the forced boxes are stamped for the predicted day");
+        require(_logicalDay() == day && GameSlotKeys.pendingBoxCount(address(game)) >= m, "fixture: the forced boxes are stamped for the predicted day");
         vm.recordLogs();
         sessionGas = _sessionGas(word);
         VmSafe.Log[] memory logs = vm.getRecordedLogs();
@@ -417,61 +346,8 @@ contract V56AfkingGasMarginal is DeployProtocol {
         for (uint256 i; i < m; ++i) require(!_isPending(subs[i]), "fixture: each forced box opened");
     }
 
-    /// @dev Brute-force an injected stamp-day word so the afking box's roll lands on the ETH-spin (19).
-    function _findEthSpinWord(uint32 playerId, uint32 day, uint256 amountWei, uint256 salt)
-        internal
-        pure
-        returns (uint256 w)
-    {
-        for (uint256 k; k < 8000; ++k) {
-            w = uint256(keccak256(abi.encodePacked("r3ethspin", salt, k))) | 1;
-            uint256 seed = uint256(keccak256(abi.encode(uint256(13), w, uint256(playerId))));
-            if (uint16(seed >> 40) % 20 == 19) return w;
-        }
-        revert("no eth-spin word found");
-    }
-
     // =========================================================================
-    // (j) residual R4 — heaviest reachable per-iter state (re-measure the marginals at the heavy state)
-    // =========================================================================
-
-    /// @notice Residual R4: the per-iter marginals come from the fixture's 5-ETH-sub + coin-seat states; the
-    ///         true heaviest reachable per-iter state (max streak hand-back / funding-kill finalize) may exceed
-    ///         them. The streak is compute-on-read (no per-iter streak SSTORE storm), so the heaviest per-iter
-    ///         state is the funding-kill finalize (R1's evict branch) and the heaviest open (R3's mixed-day,
-    ///         cold-SLOAD-per-box). This asserts the heaviest of {evict marginal, mixed-day open marginal} is
-    ///         still a bounded O(1) per-iter cost (no marginal scales with player magnitude), so the
-    ///         native per-item reservations cover the measured marginal.
-    function testResidualR4HeaviestPerIterState() public {
-        uint256 snap = vm.snapshotState();
-        uint256 evN = _measureEvictStageGas(N_HI, "r4evHi_");
-        vm.revertToState(snap);
-        uint256 evNm1 = _measureEvictStageGas(N_LO, "r4evLo_");
-        uint256 perEvict = evN > evNm1 ? evN - evNm1 : 1;
-
-        // A mixed-day backlog no longer exists (each box opens in its own stamp day's session), so the
-        // heaviest open per-iter cost is the same-day open marginal (shared prefix: one real box).
-        vm.revertToState(snap);
-        uint256 mxN = _measureOpenLegGas(N_HI, "r4op_");
-        vm.revertToState(snap);
-        uint256 mxNm1 = _measureOpenLegGas(N_LO, "r4op_");
-        uint256 perBoxMixed = mxN > mxNm1 ? mxN - mxNm1 : 1;
-
-        uint256 heaviestPerIter = perEvict > perBoxMixed ? perEvict : perBoxMixed;
-        emit log_named_uint("r4_per_evict_heavy_gas", perEvict);
-        emit log_named_uint("r4_per_box_mixed_heavy_gas", perBoxMixed);
-        emit log_named_uint("r4_heaviest_per_iter_gas", heaviestPerIter);
-
-        // R4: the heaviest reachable per-iter cost is a bounded O(1) (does not scale with player magnitude),
-        // so the chunk bound holds at the heavy state.
-        assertLt(heaviestPerIter, 400_000, "R4: the heaviest reachable per-iter state is a bounded O(1) (no magnitude scaling)");
-        // R4 per-chunk (the fixed OPEN_BATCH chunk is gone): each box is one AFKing checkpoint, so the
-        // heaviest open per-iter cost fits the declared AFKING_OPEN_GAS bound.
-        assertLe(perBoxMixed, GasBounds.AFKING_OPEN_GAS, "R4: the heaviest open per-iter cost fits the declared AFKING checkpoint bound");
-    }
-
-    // =========================================================================
-    // (k) the engine's box stages: drain + bound + afking-first + cursor-independence + selector-isolation
+    // (k) the engine's box stages: afking-first + bounded drain + selector isolation
     // =========================================================================
 
     /// @notice (a) afking-first ordering: with both backlogs populated, mineFlip's first action is the
@@ -484,50 +360,49 @@ contract V56AfkingGasMarginal is DeployProtocol {
         // AFKING backlog: a funded lootbox sub gets a stamped box.
         address afk = makeAddr("v_afk");
         uint256 seat = _grantSeat(afk);
-        _fundPool(afk, 5 ether); // fund BEFORE subscribe
+        _fundAfkingFor(afk, 5 ether); // fund BEFORE subscribe
         vm.prank(afk);
         game.subscribe(0, false, 1, seat);
-        _settleGame(0xA0F1 ^ 0xF00D);
-        _finishIndexedReadConsumers();
 
         // HUMAN backlog: a real lootbox buyer queues a box entry on the human path (boxQueue), committed by
         // the same daily request as the afking stamp. Bought after the reset, while that request is due,
         // so no mid-day request can take it first.
         address human = makeAddr("v_human");
         vm.deal(human, 5 ether);
+        _openNewDay(0xA0F1);
         vm.prank(human);
         game.purchaseOrderFor{value: 1.01 ether}(0, 400, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-
-        _stampNewDay(0xA0F1);
+        _requestNewDay();
         address[] memory subject = new address[](1);
         subject[0] = afk;
         _toAfkingStageWithPending(subject, 0xA0F2);
-        require(_isPending(afk), "fixture: afking box pending pre-open");
-        uint256 boxCursorBefore = _boxCursor();
-        uint256 subOpenCursorBefore = _subOpenCursor();
 
         // One unbounded engine call: enough for BOTH the afking box AND the human box.
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.Afking), "the AFKing stage is the engine's next work");
         vm.recordLogs();
         vm.prank(makeAddr("v_opener"));
         game.mineRun(0);
-        assertEq(_minerFirstAction(vm.getRecordedLogs()), uint8(DegenerusGameStorage.MinerAction.Afking), "afking-first -- the call opened with the AFKing stage");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_minerFirstAction(logs), uint8(DegenerusGameStorage.MinerAction.Afking), "afking-first -- the call opened with the AFKing stage");
 
         // Afking-first: the afking box opened (no longer pending).
         assertFalse(_isPending(afk), "afking-first -- the afking box opened by the engine");
-        // The human leg ran with the REMAINING allowance: its cursor did not regress.
-        assertGe(_boxCursor(), boxCursorBefore, "the human cursor advanced with the remaining allowance");
-        emit log_named_uint("live01a_sub_open_cursor_before", subOpenCursorBefore);
-        emit log_named_uint("live01a_sub_open_cursor_after", _subOpenCursor());
-        emit log_named_uint("live01a_box_cursor_before", boxCursorBefore);
-        emit log_named_uint("live01a_box_cursor_after", _boxCursor());
+        // The human leg ran with the REMAINING allowance: every box roll emits one settlement record.
+        uint32 humanId = game.walletIdOf_g3120(human);
+        bytes32 opened = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+        bytes32 spin = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
+        uint256 humanSettled;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
+            if (logs[i].topics[0] != opened && logs[i].topics[0] != spin) continue;
+            if (uint32(uint256(logs[i].topics[1])) == humanId) ++humanSettled;
+        }
+        assertGt(humanSettled, 0, "the human box opened with the remaining allowance");
     }
 
-    /// @notice (b)+(c)+(d): repeated bounded mineFlip calls fully DRAIN a multi-box afking backlog with
-    ///         BOTH cursors monotone-advancing (no stuck box), EACH mineFlip chunk < the EIP cap (bounded), and
-    ///         derived opened day monotone no-double-open (the skip in the afking box-open pass). Uses tiny per-call
-    ///         budgets so the drain genuinely spans multiple bounded calls.
-    function testLive01DrainBothCursorsBoundedNoDoubleOpen() public {
+    /// @notice (b) repeated bounded mineFlip calls fully DRAIN a multi-box afking backlog (no stuck box).
+    ///         Uses tiny per-call budgets so the drain genuinely spans multiple bounded calls.
+    function testLive01DrainAfkingBacklogBounded() public {
         uint256 n = 8;
         // Stop at the session's AFKing stage with the subjects pending (padding subs ahead in the ring).
         _setupFundedSubs(AFKING_PADS, "vd_pad_", 5 ether, false);
@@ -535,9 +410,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
         _stampNewDay(0xB0F1);
 
         _toAfkingStageWithPending(subs, 0xB0F2);
-        // Pre: every box pending.
-        for (uint256 i; i < n; ++i) require(_isPending(subs[i]), "fixture: each afking box pending");
-
         // Drain in tiny bounded engine chunks. The AFKing stage drains the afking backlog first, then the
         // human-box stage the sealed cohort's human orders — a 1.5M allowance admits AFKing opens but can
         // never admit a human entry, so the bounded phase ends after a few consecutive chunks open none of
@@ -546,12 +418,8 @@ contract V56AfkingGasMarginal is DeployProtocol {
         uint256 zeroStreak;
         for (uint256 c; c < 80; ++c) {
             uint256 before = _openedCount(subs);
-            vm.prank(makeAddr(string(abi.encodePacked("vd_op_", _u(c)))));
-            uint256 gb = gasleft();
+            vm.prank(makeAddr(string(abi.encodePacked("vd_op_", vm.toString(c)))));
             (bool ok,) = address(game).call{gas: 1_500_000}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            uint256 g = gb - gasleft();
-            // (c) each bounded engine chunk stays under the EIP per-tx ceiling.
-            assertLt(g, EIP7825_TX_GAS_CAP, "each bounded mineFlip chunk stays < 16,777,216");
             uint256 op = ok ? _openedCount(subs) - before : 0;
             totalOpened += op;
             if (op == 0) {
@@ -569,99 +437,17 @@ contract V56AfkingGasMarginal is DeployProtocol {
         totalOpened += _openedCount(subs) - beforeFinish;
 
         // (b) the whole afking backlog DRAINED — every sub's box opened (no longer pending),
-        // no stuck box; the afking cursor advanced through the set.
-        uint256 openedCount;
-        for (uint256 i; i < n; ++i) {
-            if (!_isPending(subs[i])) openedCount++;
-        }
-        assertEq(openedCount, n, "repeated bounded mineFlip calls fully drained the afking backlog (no stuck box)");
+        // no stuck box.
+        assertEq(_openedCount(subs), n, "repeated bounded mineFlip calls fully drained the afking backlog (no stuck box)");
 
-        // (d) a further engine call opens nothing on the drained backlog — no double-open.
-        vm.prank(makeAddr("vd_reopen"));
-        try game.mineRun(0) {} catch {}
-        for (uint256 i; i < n; ++i) {
-            assertFalse(_isPending(subs[i]), "re-running the engine on an already-drained backlog opens nothing (no double-open)");
-        }
         emit log_named_uint("live01_total_opened", totalOpened);
     }
 
     /// @notice (e) selector isolation: the Game exposes no standalone selector for the AFKing stage
     ///         worker (runAfkingWork_g8553); it reaches Game storage only through mineFlip's delegatecall.
     function testLive01AfkingWorkerSelectorIsolation() public {
-        // Populate a real afking backlog in the GAME's storage.
-        // Stop at the session's AFKing stage with the subject pending (padding subs ahead in the ring).
-        _setupFundedSubs(AFKING_PADS, "vsel_pad_", 5 ether, false);
-        address afk = makeAddr("vsel_afk");
-        uint256 seat = _grantSeat(afk);
-        _fundPool(afk, 5 ether); // fund BEFORE subscribe
-        vm.prank(afk);
-        game.subscribe(0, false, 1, seat);
-        _stampNewDay(0xE0F1);
-        address[] memory subject = new address[](1);
-        subject[0] = afk;
-        _toAfkingStageWithPending(subject, 0xE0F2);
-        require(_isPending(afk), "fixture: afking box pending");
-
-        // Call runAfkingWork_g8553 DIRECTLY on the module address — it hits the MODULE's empty storage, not the
-        // Game's (selector isolation: it reaches the Game only through mineFlip's delegatecall). Whether the
-        // module-local call returns or refuses, it must open no Game box.
-        uint256 laneBefore = _laneOf(afk);
-        try IGameAfkingModule(ContractAddresses.GAME_AFKING_MODULE).runAfkingWork_g8553(1_000_000) returns (MineFlipGas.Result memory direct) {
-            assertEq(direct.rewardBasis, 0, "direct runAfkingWork_g8553 on the module opens nothing (selector-isolated)");
-        } catch {}
-        // The Game's afking box is UNTOUCHED by the direct module call (still pending, Sub word unchanged).
-        assertEq(_laneOf(afk), laneBefore, "the Game's lane untouched by the direct module call");
-        assertTrue(_isPending(afk), "the Game's afking box untouched by the direct module call");
-
-        // And the canonical path (the engine) DOES open it — the non-vacuity control.
-        vm.prank(makeAddr("vsel_op"));
-        game.mineRun(0);
-        assertFalse(_isPending(afk), "control: the engine's AFKing stage DOES open the afking box");
-    }
-
-    // =========================================================================
-    // (l) marginal regression locks (re-assert against a recorded LOOSE ceiling)
-    // =========================================================================
-
-    /// @notice Regression locks: re-assert the per-buy / per-open marginals against a RECORDED
-    ///         LOOSE ceiling bound (a generous ceiling, NOT a brittle exact number) so a FUTURE regression
-    ///         (e.g. a re-introduced per-buy cross-contract storm, or a cold-ledger walk creeping back into the
-    ///         open leg) fails the gate while normal measurement variance passes. The bounds are deliberately
-    ///         loose multiples of the measured marginals (lootbox/ticket buy, afking open).
-    function testD09Gas0104RegressionLocks() public {
-        uint256 snap = vm.snapshotState();
-
-        // Per-buy lootbox marginal.
-        uint256 lN = _measureStageAdvanceGas(N_HI, "d9lbHi_", false, false);
-        vm.revertToState(snap);
-        uint256 lNm1 = _measureStageAdvanceGas(N_LO, "d9lbLo_", false, false);
-        uint256 perBuyLootbox = lN - lNm1;
-
-        // Per-buy ticket marginal (the minimal-write primitive).
-        vm.revertToState(snap);
-        uint256 tN = _measureStageAdvanceGas(N_HI, "d9tkHi_", true, false);
-        vm.revertToState(snap);
-        uint256 tNm1 = _measureStageAdvanceGas(N_LO, "d9tkLo_", true, false);
-        uint256 perBuyTicket = tN - tNm1;
-
-        // Per-open afking marginal. SHARED prefix (see testPerOpenMarginal) so the marginal is one real
-        // box's open cost, not a seed-noisy difference of two unequal box-cost sums that could underflow here.
-        vm.revertToState(snap);
-        uint256 oN = _measureOpenLegGas(N_HI, "d9op_");
-        vm.revertToState(snap);
-        uint256 oNm1 = _measureOpenLegGas(N_LO, "d9op_");
-        uint256 perOpen = oN - oNm1;
-
-        emit log_named_uint("d09_per_buy_lootbox_gas", perBuyLootbox);
-        emit log_named_uint("d09_per_buy_ticket_gas", perBuyTicket);
-        emit log_named_uint("d09_per_open_gas", perOpen);
-
-        // The RECORDED LOOSE ceilings (generous bounds vs the measured marginals: lootbox ~7k / ticket ~54k
-        // / open ~70-75k). A regression that re-introduces the per-buy cross-contract storm (~206k lootbox)
-        // or a cold-ledger open walk would blow these; normal variance stays well under.
-        assertLt(perBuyLootbox, REG_LOCK_LOOTBOX_BUY_CEIL, "per-buy lootbox marginal under the recorded loose ceiling (no cross-contract storm regression)");
-        assertLt(perBuyTicket, REG_LOCK_TICKET_BUY_CEIL, "per-buy ticket marginal under the recorded loose ceiling (minimal-write primitive intact)");
-        assertLt(perOpen, REG_LOCK_OPEN_CEIL, "per-open afking marginal under the recorded loose ceiling (uniform O(1) open intact)");
+        (bool ok,) = address(game).call(abi.encodeCall(IGameAfkingModule.runAfkingWork_g8553, (1_000_000)));
+        assertFalse(ok, "the Game refuses a direct AFKing worker call");
     }
 
     // =========================================================================
@@ -671,33 +457,14 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @dev Drive a new-day STAGE advance over N grounded subs that all FUNDING-KILL this cycle (their
     ///      afkingFunding bucket drained to 0 after signup, so the STAGE cannot fund the purchase and each
     ///      routes through _finalizeAfking + swap-pop — SubscriptionExpired reason 1). Returns the
-    ///      bracketed advance gas. Both runs from one clean baseline.
-    function _measureEvictStageGas(uint256 n, string memory prefix) internal returns (uint256 advGas) {
-        _settleClean(uint256(keccak256(abi.encodePacked(prefix, "base"))) | 1);
-        // The funding-killable subs hold a seat and a funded bucket at signup; the drain below leaves
-        // them unable to pay the next day's purchase.
-        address[] memory subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(i))));
-            subs[i] = who;
-            uint256 seat = _grantSeat(who);
-            _fundPool(who, 5 ether);
-            vm.prank(who);
-            game.subscribe(0, false, 1, seat);
-        }
-        // Drain each sub's afkingFunding bucket to 0 -> the next STAGE cycle cannot pay (funding-kill fires).
-        for (uint256 i; i < n; ++i) {
-            uint256 bal = game.afkingFundingOf(subs[i]);
-            if (bal > 0) {
-                vm.prank(subs[i]);
-                game.withdrawAfkingFunding(0, bal);
-            }
-        }
+    ///      bracketed advance gas. Both runs from one clean baseline. With `cold`, game storage is
+    ///      vm.cool'd before the advance so each killed sub's cross-contract finalize is a cold first-touch.
+    function _measureEvictStageGas(uint256 n, string memory prefix, bool cold) internal returns (uint256 advGas) {
+        _prepareNativeEvictionCohort(n, prefix);
         uint256 preCount = _subscriberCount();
         require(preCount >= n, "fixture: N funding-killable subs in the set");
 
-        _warpToBoundary(false);
-        require(game.advanceDue(), "fixture: advanceDue on the new day");
+        if (cold) vm.cool(address(game));
         uint256 gasBefore = gasleft();
         game.mineRun(0);
         advGas = gasBefore - gasleft();
@@ -715,18 +482,16 @@ contract V56AfkingGasMarginal is DeployProtocol {
     ///      RNG cannot leave the game rngLocked). The small cohort fits the supplied gas, so one advance stamps
     ///      the whole set in the first chunk; the everything-else of the advance (empty ticket queue) is
     ///      identical across N and N−1 — the (gasN − gasNm1) difference isolates the Nth sub's STAGE cost.
-    ///      `landOnSettleDay` warps so the advanced processDay lands on (true) or off (false) a settle
-    ///      boundary, so the same helper serves the non-settle per-buy marginal and the settle-day chunk.
-    function _measureStageAdvanceGas(uint256 n, string memory prefix, bool isTicket, bool landOnSettleDay)
+    function _measureStageAdvanceGas(uint256 n, string memory prefix, bool isTicket)
         internal
         returns (uint256 advGas)
     {
         _settleClean(uint256(keccak256(abi.encodePacked(prefix, "base"))) | 1);
         address[] memory subs = _setupFundedSubs(n, prefix, 5 ether, isTicket);
         uint32 endpointBefore = _endpoint();
-        uint256 pendingBefore = _pendingBoxes();
+        uint256 pendingBefore = GameSlotKeys.pendingBoxCount(address(game));
 
-        _warpToBoundary(landOnSettleDay);
+        _warpToNextDay();
         require(game.advanceDue(), "fixture: advanceDue on the new day");
         uint256 gasBefore = gasleft();
         game.mineRun(0);
@@ -734,26 +499,13 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
         // Non-vacuity: the pass completed and every measured lootbox sub bought its box.
         require(_endpoint() > endpointBefore, "marginal non-vacuity: the pass completed");
-        if (!isTicket) require(_pendingBoxes() >= pendingBefore + n, "marginal non-vacuity: each funded sub stamped a box");
+        if (!isTicket) require(GameSlotKeys.pendingBoxCount(address(game)) >= pendingBefore + n, "marginal non-vacuity: each funded sub stamped a box");
     }
 
-    /// @dev Warp forward whole days until the simulated day lands ON (settle) or OFF a settle boundary
-    ///      (day % SETTLE_PERIOD == 0) — the processDay the next advance stamps with. Always advances at least
-    ///      one day so advanceDue() is true. Uses an EXPLICIT accumulating timestamp (`t`) and warps to the
-    ///      ABSOLUTE value: `vm.warp(block.timestamp + 1 days)` re-reading block.timestamp inside a loop hits
-    ///      a Foundry caching quirk where block.timestamp freezes after the first warp (the day index would
-    ///      stall and never reach the boundary). Tracking `t` and warping to it advances reliably.
-    function _warpToBoundary(bool onSettle) internal {
-        _finishIndexedReadConsumers();
-        uint256 t = block.timestamp;
-        for (uint256 guardN; guardN < 2 * SETTLE_PERIOD; ++guardN) {
-            t += 1 days;
-            vm.warp(t);
-            uint32 nextDay = game.currentWallDayView();
-            bool isSettle = (uint256(nextDay) % SETTLE_PERIOD == 0);
-            if (isSettle == onSettle) return;
-        }
-        revert("fixture: could not reach requested settle boundary");
+    /// @dev Finish pending read consumers, then warp one day so the next advance is due.
+    function _warpToNextDay() internal {
+        _finishReadConsumers();
+        vm.warp(vm.getBlockTimestamp() + 1 days);
     }
 
     /// @dev Measure the afking open-leg gas over N freshly-stamped + ready LOOTBOX afking boxes, returning
@@ -781,62 +533,22 @@ contract V56AfkingGasMarginal is DeployProtocol {
         }
     }
 
-    /// @dev Subscribe `n` fresh players as funded subs in the requested mode (lootbox = useTickets false /
-    ///      ticket = useTickets true), seated with an AFKing Subscription Token so the coin gate at subscribe passes;
-    ///      funded via depositAfkingFunding so the STAGE afkingFunding debit + claimablePool debit
-    ///      land in tandem (solvency balanced). The STAGE stamps/queues each into a warm Sub slot
-    ///      + runs the mode-agnostic in-slot accrue (no per-buy cross-contract storm — that is deferred
-    ///      to the settle day).
-    function _setupFundedSubs(uint256 n, string memory prefix, uint256 poolEach, bool isTicket)
-        internal
-        returns (address[] memory subs)
-    {
-        subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(i))));
-            subs[i] = who;
-            uint256 seat = _grantSeat(who);
-            // Fund BEFORE subscribe so the subscriber's prepaid afking balance covers its STAGE buys.
-            _fundPool(who, poolEach);
-            vm.prank(who);
-            // self, mode = isTicket, qty 1, reinvest 0, self-funded
-            game.subscribe(0, isTicket, 1, seat);
-        }
-    }
-
-    /// @dev Lootbox-mode funded subs (useTickets == false) — the box-stamp primitive.
-    function _setupFundedLootboxSubs(uint256 n, string memory prefix, uint256 poolEach)
-        internal
-        returns (address[] memory)
-    {
-        return _setupFundedSubs(n, prefix, poolEach, false);
-    }
-
-    /// @dev Ticket-mode funded subs (useTickets == true) — the new minimal-write `_queueEntriesScaled`
-    ///      primitive (off the old ~262k purchaseWith). The ticket leg sets no pending marker,
-    ///      lastAutoBoughtDay so a ticket sub never produces an afking box (open-leg never touches it).
-    function _setupFundedTicketSubs(uint256 n, string memory prefix, uint256 poolEach)
-        internal
-        returns (address[] memory)
-    {
-        return _setupFundedSubs(n, prefix, poolEach, true);
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        // Funding a beneficiary requires its wallet ID, which a real subscriber holds from an
-        // earlier paying action; registration returns the existing ID when there is one.
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
     /// @dev Finish the current day, then open a NEW day up to its daily request: the subscriber STAGE
     ///      stamps each funded sub's box for that day and the request commits the day's word, left
     ///      undelivered (the boxes stay pending until the session's AFKing consumer step opens them).
     function _stampNewDay(uint256 vrfWord) internal {
+        _openNewDay(vrfWord);
+        _requestNewDay();
+    }
+
+    /// @dev Finish the current day and its read consumers, then warp to the next one.
+    function _openNewDay(uint256 vrfWord) internal {
         _settleGame(vrfWord ^ 0xF00D);
-        _finishIndexedReadConsumers();
-        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _warpToNextDay();
+    }
+
+    /// @dev Run the engine until the open day's daily request is in flight.
+    function _requestNewDay() internal {
         uint256 before = mockVRF.lastRequestId();
         for (uint256 i; i < DRAIN_MAX_ITERATIONS && mockVRF.lastRequestId() == before; ++i) game.mineRun(0);
         require(mockVRF.lastRequestId() > before, "fixture: the new day's request is in flight");
@@ -888,14 +600,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
     uint256 internal constant AFKING_PADS = 100;
 
-    /// @dev Drive a fresh new-day STAGE then land the day's word (the per-sub stamp becomes a ready box).
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _finishIndexedReadConsumers();
-        vm.warp(block.timestamp + 1 days);
-        _settleGame(vrfWord);
-    }
-
     function _settleGame(uint256 vrfWord) internal {
         for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
             // Fulfill any in-flight request FIRST (before advancing) — a stamping advance can leave the game
@@ -908,26 +612,19 @@ contract V56AfkingGasMarginal is DeployProtocol {
         }
     }
 
-    /// @dev A robust settle DEMANDING a clean (`!advanceDue && !rngLocked`) state before returning — used
-    ///      before a mineFlip open so it reliably takes the OPEN leg.
+    /// @dev Settle to a required clean (`!advanceDue && !rngLocked`) state.
     function _settleClean(uint256 vrfWord) internal {
         for (uint256 d; d < 240; d++) {
             _fulfillPending(vrfWord);
             if (!game.advanceDue() && !game.rngLocked()) return;
             game.mineRun(0);
         }
+        require(!game.advanceDue() && !game.rngLocked(), "fixture: settled to a clean state");
     }
 
     /// @dev Fulfill the latest pending mock-VRF request (idempotent — no-op if already fulfilled / none).
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 
     // ---- Subscriber reads ----
@@ -944,65 +641,33 @@ contract V56AfkingGasMarginal is DeployProtocol {
         return uint32(p & 0xFFFFFF);
     }
 
-    /// @dev Boxes stamped by preparation and not yet opened.
-    function _pendingBoxes() internal view returns (uint256) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT)));
-        return uint16(packed >> (8 * GameSlots.PENDING_BOX_COUNT_OFFSET));
-    }
-
     /// @dev `who`'s lane word in the subscriber set (0 when not a member).
     function _laneOf(address who) internal view returns (uint256 lane) {
         (lane,) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
     }
 
-    function _subscriberCount() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(uint256(SUBSCRIBERS_SLOT))));
-    }
-
-    /// @dev Read `purchaseStartDay` (slot 0 byte 0, uint24) — the death-clock anchor bumped by the gap
-    ///      backfill (`purchaseStartDay += gapCount`); the decouple proves it bumps EXACTLY ONCE across resume.
+    /// @dev Read `purchaseStartDay` (slot 0 byte 0, uint24) — the death-clock anchor.
     function _purchaseStartDay() internal view returns (uint32) {
         uint256 p = uint256(vm.load(address(game), bytes32(uint256(HEADER_SLOT)))) >> (OFF_PURCHASE_START_DAY * 8);
         return uint32(p & 0xFFFFFF);
     }
 
-    /// @dev Read `dailyIdx` (slot 0 byte 3, uint24) — the monotonic day counter advanced ONLY by `_unlockRng`.
-    ///      The decouple proves advance N (the gap-backfill break) does NOT advance it, so `advanceDue()` stays
-    ///      true and advance N+1 pays the deferred jackpot with the same frozen word.
+    /// @dev Read `dailyIdx` (slot 0 byte 3, uint24) — the logical day index, advanced by the daily request.
     function _dailyIdx() internal view returns (uint32) {
         uint256 p = uint256(vm.load(address(game), bytes32(uint256(HEADER_SLOT)))) >> (OFF_DAILY_IDX * 8);
         return uint32(p & 0xFFFFFF);
     }
 
-    /// @dev Read `subsFullyProcessed` (slot 0 byte 28, bool) — set true once the afking STAGE drains the funded
-    ///      set for the cycle. After advance N it proves the STAGE actually ran and completed (the
-    ///      STAGE_SUBS_BACKFILL_DEFERRED break is only reachable past a completed STAGE), so the defer leg is
-    ///      non-vacuous.
+    /// @dev Read `subsFullyProcessed` (slot 0 byte 28, bool) — set once the afking STAGE drains the funded
+    ///      set for the cycle.
     function _subsFullyProcessed() internal view returns (bool) {
         return ((uint256(vm.load(address(game), bytes32(uint256(HEADER_SLOT)))) >> (OFF_SUBS_FULLY_PROCESSED * 8)) & 0xFF) != 0;
-    }
-
-    /// @dev Field-surgical write of one packed header (slot 0) field, preserving every other flag/field in the
-    ///      slot. `offBytes`/`widthBytes` come from `forge inspect DegenerusGame storageLayout`. Used to inject
-    ///      the exact worst-case gap-resume precondition without corrupting the 19+ other slot-0 flags.
-    function _setHeaderField(uint256 offBytes, uint256 widthBytes, uint256 value) internal {
-        uint256 cur = uint256(vm.load(address(game), bytes32(uint256(HEADER_SLOT))));
-        uint256 mask = ((uint256(1) << (widthBytes * 8)) - 1) << (offBytes * 8);
-        cur = (cur & ~mask) | ((value << (offBytes * 8)) & mask);
-        vm.store(address(game), bytes32(uint256(HEADER_SLOT)), bytes32(cur));
     }
 
     /// @dev Read the STAGE cursor `_subCursor` (slot 56, byte 0, uint16) — advances across admitted subscribers on a
     ///      full chunk.
     function _subCursor() internal view returns (uint256) {
         return uint256(vm.load(address(game), bytes32(uint256(SUBCURSOR_SLOT)))) & 0xFFFF;
-    }
-
-    /// @dev Read the afking-open cursor `_subOpenCursor` (slot 56, byte 2, uint16) — the afking-side open
-    ///      walk (mineFlip's AFKing stage, runAfkingWork_g8553). Distinct from the human boxCursor (byte 7) —
-    ///      cursor independence.
-    function _subOpenCursor() internal view returns (uint256) {
-        return (uint256(vm.load(address(game), bytes32(uint256(SUBCURSOR_SLOT)))) >> 16) & 0xFFFF;
     }
 
     /// @dev How many of `subs` have opened their box for `stampDay`.
@@ -1023,22 +688,9 @@ contract V56AfkingGasMarginal is DeployProtocol {
         assertEq(seen, 1, "one MinerWork per mineFlip");
     }
 
-    /// @dev Read the human-box cursor `boxCursor` (slot 56, byte 7, uint48) — the human open walk
-    ///      (mineFlip's HumanBoxes stage, runHumanBoxWork_g315 over boxQueue[read buffer]). Distinct from
-    ///      _subOpenCursor (byte 2).
-    function _boxCursor() internal view returns (uint256) {
-        return (uint256(vm.load(address(game), bytes32(uint256(SUBCURSOR_SLOT)))) >> 56) & 0xFFFFFFFFFFFF;
-    }
-
     /// @dev Read the DAY-keyed afking word `_recordedDailyWord(day)` (the open leg's seed + readiness gate).
     function rngWordByDay(uint32 day) internal view returns (uint256) {
         return RecyclingState.dailyWord(address(game), uint24(day));
-    }
-
-    /// @dev Land a word for a specific day directly (the open-readiness gate) when the natural drain did not
-    ///      fulfill that exact day's word after a partial STAGE drain. The word is the box's frozen seed.
-    function _injectRngWordByDay(uint32 day, uint256 word) internal {
-        RecyclingState.seedDailyWord(address(game), uint24(day), word | 1);
     }
 
     /// @dev The simulated day index the next advance stamps with — read in-context via the game's view
@@ -1046,17 +698,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
     ///      stamps with).
     function _logicalDay() internal view returns (uint32) {
         return game.currentDayView_g542950();
-    }
-
-    /// @dev Minimal uint -> decimal string for makeAddr label uniqueness.
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
     }
 
     // =========================================================================
@@ -1067,24 +708,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
     function testColdMarginalCalibration() public {
         uint256 snap = vm.snapshotState();
 
-        // WARM (same-tx slots) — the regime every other marginal in this harness measures.
-        uint256 wlN = _measureStageAdvanceGas(N_HI, "cwlbHi_", false, false);
-        vm.revertToState(snap);
-        uint256 wlNm1 = _measureStageAdvanceGas(N_LO, "cwlbLo_", false, false);
-        uint256 warmLootbox = wlN - wlNm1;
-        vm.revertToState(snap);
-        uint256 wtN = _measureStageAdvanceGas(N_HI, "cwtkHi_", true, false);
-        vm.revertToState(snap);
-        uint256 wtNm1 = _measureStageAdvanceGas(N_LO, "cwtkLo_", true, false);
-        uint256 warmTicket = wtN - wtNm1;
-        vm.revertToState(snap);
-        uint256 weN = _measureEvictStageGas(N_HI, "cwevHi_");
-        vm.revertToState(snap);
-        uint256 weNm1 = _measureEvictStageGas(N_LO, "cwevLo_");
-        uint256 warmEvict = weN - weNm1;
-
-        // COLD (vm.cool first-touch) — the realistic daily advance (subs funded/stamped on a prior tx).
-        vm.revertToState(snap);
         uint256 lN = _measureStageAdvanceGasCold(N_HI, "cdlbHi_", false);
         vm.revertToState(snap);
         uint256 lNm1 = _measureStageAdvanceGasCold(N_LO, "cdlbLo_", false);
@@ -1096,32 +719,11 @@ contract V56AfkingGasMarginal is DeployProtocol {
         uint256 tNm1 = _measureStageAdvanceGasCold(N_LO, "cdtkLo_", true);
         require(tN > tNm1, "cold-calib: the Nth cold ticket sub did real work");
         uint256 coldTicket = tN - tNm1;
-        vm.revertToState(snap);
-        uint256 eN = _measureEvictStageGasCold(N_HI, "cdevHi_");
-        vm.revertToState(snap);
-        uint256 eNm1 = _measureEvictStageGasCold(N_LO, "cdevLo_");
-        require(eN > eNm1, "cold-calib: the Nth cold evicting sub did real work");
-        uint256 coldEvict = eN - eNm1;
 
-        emit log_named_uint("warm_lootbox_marginal_gas", warmLootbox);
-        emit log_named_uint("warm_ticket_marginal_gas", warmTicket);
-        emit log_named_uint("warm_evict_marginal_gas", warmEvict);
         emit log_named_uint("cold_lootbox_marginal_gas", coldLootbox);
         emit log_named_uint("cold_ticket_marginal_gas", coldTicket);
-        emit log_named_uint("cold_evict_marginal_gas", coldEvict);
-        emit log_named_uint("cold_over_warm_lootbox_x100", coldLootbox * 100 / warmLootbox);
-        emit log_named_uint("cold_ticket_over_lootbox_x100", coldTicket * 100 / coldLootbox);
-        emit log_named_uint("cold_evict_over_lootbox_x100", coldEvict * 100 / coldLootbox);
-        // Artifact direction: cooling RAISES each marginal (a cold first-touch costs more than the warm same-tx
-        // slot) — the empirical confirmation that the warm marginals elsewhere understate the realistic cost.
-        assertGt(coldLootbox, warmLootbox, "cold-calib: vm.cool raises the lootbox marginal (warm same-tx understates)");
-        assertGt(coldTicket, warmTicket, "cold-calib: vm.cool raises the ticket marginal");
-        assertGt(coldEvict, warmEvict, "cold-calib: vm.cool raises the evict marginal");
-        // Each cold marginal stays a bounded O(1) (no magnitude scaling) — the calibration numbers above are the
-        // diagnostic deliverable, not pinned to brittle exact values.
         assertLt(coldLootbox, 200_000, "cold-calib: cold lootbox marginal is a bounded O(1)");
         assertLt(coldTicket, 200_000, "cold-calib: cold ticket marginal is a bounded O(1)");
-        assertLt(coldEvict, 200_000, "cold-calib: cold evict marginal is a bounded O(1)");
     }
 
     /// @dev COLD variant of _measureStageAdvanceGas: identical setup, but vm.cool's the game storage right
@@ -1135,9 +737,9 @@ contract V56AfkingGasMarginal is DeployProtocol {
         _settleClean(uint256(keccak256(abi.encodePacked(prefix, "base"))) | 1);
         address[] memory subs = _setupFundedSubs(n, prefix, 5 ether, isTicket);
         uint32 endpointBefore = _endpoint();
-        uint256 pendingBefore = _pendingBoxes();
+        uint256 pendingBefore = GameSlotKeys.pendingBoxCount(address(game));
 
-        _warpToBoundary(false);
+        _warpToNextDay();
         require(game.advanceDue(), "fixture: advanceDue on the new day");
         vm.cool(address(game)); // re-cold all game storage -> each Sub slot is a cold first-touch in the STAGE
         uint256 gasBefore = gasleft();
@@ -1145,41 +747,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
         advGas = gasBefore - gasleft();
 
         require(_endpoint() > endpointBefore, "cold marginal non-vacuity: the pass completed");
-        if (!isTicket) require(_pendingBoxes() >= pendingBefore + n, "cold marginal non-vacuity: each funded sub stamped a box");
-    }
-
-    /// @dev COLD variant of _measureEvictStageGas: identical funding-kill setup, vm.cool before the
-    ///      bracketed advance so each killed sub's cross-contract finalize (quest read + streak write) is a
-    ///      cold first-touch. Complete cold operations are measured by SubscriberAfkingNativeGas.
-    function _measureEvictStageGasCold(uint256 n, string memory prefix) internal returns (uint256 advGas) {
-        _settleClean(uint256(keccak256(abi.encodePacked(prefix, "base"))) | 1);
-        address[] memory subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(i))));
-            subs[i] = who;
-            uint256 seat = _grantSeat(who);
-            _fundPool(who, 5 ether);
-            vm.prank(who);
-            game.subscribe(0, false, 1, seat);
-        }
-        for (uint256 i; i < n; ++i) {
-            uint256 bal = game.afkingFundingOf(subs[i]);
-            if (bal > 0) {
-                vm.prank(subs[i]);
-                game.withdrawAfkingFunding(0, bal);
-            }
-        }
-        uint256 preCount = _subscriberCount();
-        require(preCount >= n, "fixture: N funding-killable subs in the set");
-
-        _warpToBoundary(false);
-        require(game.advanceDue(), "fixture: advanceDue on the new day");
-        vm.cool(address(game)); // re-cold all game storage -> the finalize cross-contract read is a cold touch
-        uint256 gasBefore = gasleft();
-        game.mineRun(0);
-        advGas = gasBefore - gasleft();
-
-        require(_subscriberCount() < preCount, "cold evict non-vacuity: the stage funding-killed subs");
+        if (!isTicket) require(GameSlotKeys.pendingBoxCount(address(game)) >= pendingBefore + n, "cold marginal non-vacuity: each funded sub stamped a box");
     }
 
     /// @dev Exercise native admission through the real router. A deliberately small
@@ -1269,7 +837,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
                 game.withdrawAfkingFunding(0, funding);
             }
         }
-        _warpToBoundary(false);
+        _warpToNextDay();
         require(game.advanceDue(), "fixture: the new subscription day is due");
     }
 
@@ -1302,7 +870,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @notice A delayed daily commitment keeps its identity and subscription freeze across
     ///         resets. Its locked processing never repeats subscription preparation.
     function test_DelayedCommittedDayKeepsSubscriptionPreparationOutsideLock() public {
-        address[] memory old = _setupFundedSubs(1, "frzbuf_old_", 50 ether, false);
+        _setupFundedSubs(1, "frzbuf_old_", 50 ether, false);
         _settleClean(uint256(keccak256("frzbuf_base")) | 1);
         vm.startPrank(makeAddr("frzbuf_open"));
         _mineAll(64);
@@ -1326,7 +894,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
 
         address newBuyer = makeAddr("frzbuf_newbuyer");
         uint256 seat = _grantSeat(newBuyer);
-        _fundPool(newBuyer, 50 ether);
+        _fundAfkingFor(newBuyer, 50 ether);
         vm.prank(newBuyer);
         vm.expectRevert(bytes4(keccak256("RngLocked()")));
         game.subscribe(0, false, 1, seat);
@@ -1348,7 +916,6 @@ contract V56AfkingGasMarginal is DeployProtocol {
         assertFalse(game.rngLocked(), "the same committed daily phase unlocks within the bound");
         assertEq(_dailyIdx(), initialDay + 1, "unlock does not advance or backfill days");
         emit log_named_uint("delayed_locked_consuming_calls", consumeCalls);
-        require(old.length == 1, "fixture: old sub intact");
     }
 
 

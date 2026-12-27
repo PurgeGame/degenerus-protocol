@@ -197,7 +197,7 @@ contract AcquiredDeityControlTest is AccountFixture {
         address lenderAddr = _lenderAddress(lender);
         _buyDeity(owner, 0, 3);
         uint256 pricePaid = ext.x_deityPricePaid(ownerId);
-        ext.x_setBalances(ownerId, 1, 0); // the purchase's change would otherwise repay
+        ext.setBalances(ownerId, 1, 0); // the purchase's change would otherwise repay
         _acquire(owner, ownerId, lender);
 
         assertEq(deityPass.ownerOf(3), lenderAddr, "the pass follows its account to the lender");

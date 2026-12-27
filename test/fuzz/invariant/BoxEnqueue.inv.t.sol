@@ -5,7 +5,7 @@ import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {BoxCreationHandler} from "../handlers/BoxCreationHandler.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {RunFloors, RunTally} from "../helpers/RunFloors.sol";
 
 /// @title BoxEnqueue — canonical always-on box-queue invariant.
 ///
@@ -37,9 +37,9 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///         handler's debugRewriteEntry seam and asserts property (2)'s check registers the break,
 ///         then restores it.
 ///
-/// @dev Test-only. ZERO contracts/*.sol mutation. Entries are read through the queue's storage
+/// @dev Test-only. Entries are read through the queue's storage
 ///      location (RecyclingState.boxEntry / boxCount); slots come from GameSlots.
-contract BoxEnqueue is DeployProtocol {
+contract BoxEnqueue is DeployProtocol, RunTally {
     BoxCreationHandler public handler;
 
     function setUp() public virtual {
@@ -50,7 +50,7 @@ contract BoxEnqueue is DeployProtocol {
         vm.deal(address(game), 5_000_000 ether);
         mockVRF.fundSubscription(1, 100e18);
 
-        handler = new BoxCreationHandler(game, deityPass, mockVRF, 5);
+        handler = new BoxCreationHandler(game, mockVRF, 5);
         targetContract(address(handler));
 
         // The falsifiability seam is a TEST-ONLY hook for the focused falsifiability test; the
@@ -93,7 +93,6 @@ contract BoxEnqueue is DeployProtocol {
             handler.pathsExercised() >= 2,
             "NON-VACUITY: boxes must be created across >= 2 distinct paths (else the queue invariants are vacuous)"
         );
-        RunFloors.check("anyBox", handler.totalBoxesCreated() > 0, "NON-VACUITY: the campaign must create > 0 boxes");
         // The FIFO property only bites when the engine settles queued entries under observation. Measured
         // minima over 771 default-profile runs: 50 observed resolutions and 52 boxes per run.
         RunFloors.check("resolutions", handler.resolutionsObserved() >= 10, "NON-VACUITY: the engine settled (almost) no queued entry");
@@ -111,11 +110,6 @@ contract BoxEnqueue is DeployProtocol {
         for (uint256 i; i < paths.length; ++i) {
             assertGt(paths[i], 0, string.concat("NON-VACUITY: box creation path never appended: ", vm.toString(i)));
         }
-    }
-
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 
     /// @notice Drive the handler's creation actions directly (deterministic seeds spanning the actor

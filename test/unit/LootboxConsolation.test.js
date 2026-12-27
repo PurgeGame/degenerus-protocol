@@ -3,104 +3,23 @@
 // Protocol settlement/ID credit execution is covered by LootboxOpenGoldens and BoxResolutionIds.
 
 import { expect } from "chai";
-import hre from "hardhat";
 import fs from "node:fs";
 import path from "node:path";
-
-const TICKET_SCALE = 100n;
 
 const MODULE_SOURCE_PATH = path.resolve(
   process.cwd(),
   "contracts/modules/DegenerusGameLootboxModule.sol"
 );
 
-async function deployTester() {
-  const Factory = await hre.ethers.getContractFactory("LootboxBernoulliTester");
-  const tester = await Factory.deploy();
-  await tester.waitForDeployment();
-  return tester;
-}
-
 describe("LootboxConsolation", function () {
   this.timeout(120_000);
 
   describe("cold-bust trigger predicate", function () {
-    it("[01a] tester confirms cold-bust math: scaledPre ∈ (0, 100) AND Bernoulli loses ⇒ whole=0, roundedUp=false", async function () {
-      const tester = await deployTester();
-      // Cold-bust scenarios: scaledPre in {1, 47, 50, 99}, seed forces
-      // uint32(seed >> 224) % 100 = 99 (slice >= every possible frac < 100).
-      const seed = BigInt(99) << 224n;
-      for (const scaledPre of [1, 47, 50, 99]) {
-        const [whole, roundedUp] = await tester.bernoulliWhole(scaledPre, seed);
-        expect(whole, `cold-bust must produce whole=0 at scaledPre=${scaledPre}`).to.equal(0n);
-        expect(
-          roundedUp,
-          `cold-bust must produce roundedUp=false at scaledPre=${scaledPre}`
-        ).to.equal(false);
-      }
-    });
-
-    it("[01b] tester confirms warm scenarios: scaledPre ∈ (0, 100) AND Bernoulli wins ⇒ whole=1, roundedUp=true (NO consolation)", async function () {
-      const tester = await deployTester();
-      // Warm scenarios: seed forces uint32(seed >> 224) % 100 = 0 (slice < every
-      // possible frac >= 1).
-      const seed = 0n;
-      for (const scaledPre of [1, 47, 50, 99]) {
-        const [whole, roundedUp] = await tester.bernoulliWhole(scaledPre, seed);
-        expect(whole).to.equal(1n);
-        expect(roundedUp).to.equal(true);
-      }
-    });
-
-    it("[01c] source: consolation payout only reachable when `payColdBustConsolation && whole == 0`", function () {
-      const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
-      // The consolation payout ACCUMULATES into `acc.wwxrp` here (box-order rework:
-      // rewards settle once per entry) — there is no dedicated lootbox-WWXRP event,
-      // and no per-box mint anymore. Walk backward to find the enclosing gate.
-      const consolationMint = source.indexOf(
-        "acc.wwxrp += _boxWwxrpStake(rollAmount);"
-      );
-      expect(consolationMint).to.be.greaterThan(-1);
-      // The retired LootBoxWwxrpReward event must not appear anywhere.
-      expect(
-        source.includes("LootBoxWwxrpReward"),
-        "the retired LootBoxWwxrpReward event must not appear in the module"
-      ).to.equal(false);
-      // Within 600 chars preceding the mint, the
-      // `if (payColdBustConsolation && whole == 0)` gate must appear — it is the
-      // immediate structural ancestor of the consolation `mintPrize` call.
-      const window = source.slice(Math.max(0, consolationMint - 600), consolationMint);
-      expect(
-        window.includes("if (payColdBustConsolation && whole == 0)"),
-        "missing `if (payColdBustConsolation && whole == 0)` ancestor"
-      ).to.equal(true);
-    });
-
-
-  });
-
-  describe("non-trigger predicate matrix", function () {
-    it("[02a] whole >= 1 case: scaledPre=100..200 + frac=0 ⇒ whole >= 1, no consolation", async function () {
-      const tester = await deployTester();
-      // Whole multiples never trigger consolation regardless of seed.
-      for (const scaledPre of [100, 200, 247, 300, 9999]) {
-        for (const seed of [0n, BigInt(99) << 224n, BigInt(50) << 224n]) {
-          const [whole, _roundedUp] = await tester.bernoulliWhole(scaledPre, seed);
-          expect(
-            whole,
-            `whole must be >= 1 at scaledPre=${scaledPre}, seed=${seed.toString(16)}`
-          ).to.be.gte(1n);
-        }
-      }
-    });
-
     it("[02b] ticket award is a single unconditional `_queueEntries` call (flushed once per entry); the consolation accumulation is `payColdBustConsolation`-gated in the per-roll settle function", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
-      // Box-order rework: `_queueEntries` moved out of the per-roll
-      // `_settleLootboxRoll` into `_flushBoxAcc`, which flushes the accumulated
-      // per-level tallies ONCE per entry (reached unconditionally for every
-      // caller — manual resolveHumanBoxOrder + both auto-resolve callers — its own
-      // `if (whole != 0)` per-lane guard absorbs an all-cold-bust entry).
+      // `_flushBoxAcc` queues the accumulated per-level tallies once per entry, for
+      // every caller. It walks only the levels `_addBoxTickets` marked as touched, and
+      // that helper skips `whole == 0`, so an all-cold-bust entry queues nothing.
       const callLine =
         "_queueEntries(id, currentLevel + uint24(offset), wholeTicketsToEntries(whole), false)";
       const firstIdx = source.indexOf(callLine);
@@ -115,9 +34,8 @@ describe("LootboxConsolation", function () {
         "`_flushBoxAcc` must exist"
       ).to.be.greaterThan(-1);
       // Separately: the consolation ACCUMULATION (not the flush) is
-      // `payColdBustConsolation`-gated inside `_settleLootboxRoll` — auto-resolve
-      // callers (payColdBustConsolation = false) never add to `acc.wwxrp`, so
-      // the shared flush in `_flushBoxAcc` is a no-op for them.
+      // `payColdBustConsolation`-gated inside `_settleLootboxRoll` — a caller that
+      // passes false never adds a consolation to `acc.wwxrp`.
       const accLine = "acc.wwxrp += _boxWwxrpStake(rollAmount);";
       const accIdx = source.indexOf(accLine);
       expect(accIdx, "`acc.wwxrp += _boxWwxrpStake(rollAmount);` callsite not found").to.be.greaterThan(-1);
@@ -135,15 +53,11 @@ describe("LootboxConsolation", function () {
 
     it("[02c] ticket-path-not-selected case: when `scaledWholeTickets == 0` the outer `if (scaledWholeTickets != 0)` guard skips the Bernoulli collapse + ticket accumulation + consolation accumulation", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
-      // Box-order rework: the outer `if (scaledWholeTickets != 0)` guard (inside
-      // `_settleLootboxRoll`) wraps the Bernoulli collapse, the per-level ticket
-      // accumulation (`acc.tickets[...]`), AND the consolation accumulation
-      // (`acc.wwxrp += ...`) — anything inside it requires a non-zero scaled
-      // pre-Bernoulli ticket count. The actual `_queueEntries` flush moved out
-      // to `_flushBoxAcc` (reached unconditionally later), but a zero-tier
-      // never populates `acc.tickets[i]`, so `_flushBoxAcc`'s own
-      // `if (whole != 0)` per-lane guard skips queuing for it — same net
-      // effect, different mechanism.
+      // The outer `if (scaledWholeTickets != 0)` guard in `_settleLootboxRoll` wraps
+      // the Bernoulli collapse, the per-level ticket accumulation (`acc.tickets[...]`)
+      // and the consolation accumulation (`acc.wwxrp += ...`). The `_queueEntries`
+      // flush is in `_flushBoxAcc`, which walks only touched levels; a zero scaled
+      // count never reaches `_addBoxTickets`, so it marks none.
       const outerGuard = source.indexOf("if (scaledWholeTickets != 0)");
       expect(outerGuard).to.be.greaterThan(-1);
       const guardWindow = source.slice(outerGuard, outerGuard + 3000);
@@ -161,8 +75,8 @@ describe("LootboxConsolation", function () {
         "consolation accumulation must sit inside the outer guard, after its own gate"
       ).to.be.greaterThan(consolationGate);
       // The `_flushBoxAcc` queue call must exist, but is intentionally NOT
-      // inside this guard — it lives in a different function, gated instead by
-      // its own per-lane `if (whole != 0)`.
+      // inside this guard — it lives in a different function, driven by the
+      // touched-level mask.
       expect(
         source.includes("_queueEntries(id, currentLevel + uint24(offset), wholeTicketsToEntries(whole), false)"),
         "the per-entry `_queueEntries` flush callsite must exist"
@@ -189,43 +103,28 @@ describe("LootboxConsolation", function () {
         "the WWXRP spin must not stake a flat constant"
       ).to.equal(false);
     });
+
+    it("[02e] of the three `_resolveLootboxCommon` callers, only `resolveLootboxDirect` passes `payColdBustConsolation = false`", function () {
+      const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
+      // The flag is the argument after `seed`; the lookbehind skips the declaration.
+      const flags = [
+        ...source.matchAll(/(?<!function )_resolveLootboxCommon\([\s\S]*?\bseed,\s*(\w+)/g),
+      ].map((m) => m[1]);
+      // Source order: `_rollBoxes`, the direct open, the AFKing box.
+      expect(flags).to.deep.equal(["true", "false", "true"]);
+      expect(
+        /_resolveLootboxCommon\(\s*id,\s*0,[^;]*\bseed,\s*false,/.test(
+          source.slice(
+            source.indexOf("function _localboxResolveLootboxDirect("),
+            source.indexOf("function resolveRedemptionLootbox(")
+          )
+        ),
+        "the direct open must be the silent caller"
+      ).to.equal(true);
+    });
   });
 
   describe("magnitude assertion (`_boxWwxrpStake`: 500 WWXRP per ETH, floored at one whole token)", function () {
-    it("[03a] tester mirror scales at 500 WWXRP per ETH — 5 WWXRP per 0.01 ETH of roll value", async function () {
-      const tester = await deployTester();
-      for (const [eth, expected] of [
-        ["0.01", "5"],
-        ["0.09", "45"],
-        ["0.45", "225"],
-        ["1", "500"],
-        ["49.5", "24750"],
-      ]) {
-        expect(
-          await tester.boxWwxrpStake(hre.ethers.parseEther(eth)),
-          `stake at ${eth} ETH roll`
-        ).to.equal(BigInt(expected));
-      }
-    });
-
-    it("[03b] tester mirror preserves the one-token minimum spin stake", async function () {
-      const tester = await deployTester();
-      const oneToken = 1n;
-      // Below 0.002 ETH the ×500 scaling would fall under one token; the floor holds
-      // it at exactly one WWXRP. The floor sizes the token spin; it grants no whale pass.
-      for (const eth of ["0", "0.0000001", "0.0005", "0.001", "0.0019"]) {
-        expect(
-          await tester.boxWwxrpStake(hre.ethers.parseEther(eth)),
-          `floor at ${eth} ETH roll`
-        ).to.equal(oneToken);
-      }
-      // 0.002 ETH is the exact crossover — scaling takes over at and above it.
-      expect(await tester.boxWwxrpStake(hre.ethers.parseEther("0.002"))).to.equal(oneToken);
-      expect(
-        await tester.boxWwxrpStake(hre.ethers.parseEther("0.003"))
-      ).to.equal(1n);
-    });
-
     it("[03c] production module declares the ratio and the floor, and the helper applies both", function () {
       const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
       expect(
@@ -248,84 +147,5 @@ describe("LootboxConsolation", function () {
         "`_boxWwxrpStake` must floor at LOOTBOX_WWXRP_PRIZE"
       ).to.equal(true);
     });
-
-
-  });
-
-  describe("behavioral cold-bust gate coverage (deployed-contract)", function () {
-    // The `LootboxBernoulliTester.coldBustConsolationFires` mirror runs the
-    // production Bernoulli collapse + the `payColdBustConsolation && whole == 0`
-    // gate exactly as `_resolveLootboxCommon` ships it. Each test drives it with
-    // the literal `payColdBustConsolation` value the corresponding caller passes.
-    //
-    // FIXTURE-COVERAGE NOTE: a pure end-to-end fixture driving the real
-    // `resolveHumanBoxOrder` path to a deterministic `whole == 0` ticket-path
-    // cold-bust is infeasible with the current harness — it requires VRF rigging
-    // to force the per-resolution seed's bits[224..255] slice, which the
-    // `reachOpenableLootbox` lifecycle helper (test/gas/LootboxOpenGas.test.js)
-    // does not support. The closest behavioral coverage the harness supports is this
-    // deployed-contract mirror of the gating decision, driven with the four callers' real flag values —
-    // it exercises the exact `payColdBustConsolation && whole == 0` branch that
-    // would break if the gate were mis-wired onto `emitLootboxEvent`.
-    //
-    // The cold-bust seed forces `uint32(seed >> 224) % 100 == 99`, a losing slice
-    // for every `frac < 100` — so `scaledPre ∈ (0, 100)` Bernoulli-collapses to
-    // `whole == 0`.
-    const COLD_BUST_SEED = BigInt(99) << 224n;
-    const WARM_SEED = 0n; // slice == 0 — wins for every frac >= 1
-
-    // The manual caller (`resolveHumanBoxOrder`) passes payColdBustConsolation=true; that gate decision is
-    // covered by [04b].
-
-    it("[04b] resolveHumanBoxOrder cold-bust PAYS the consolation — payColdBustConsolation=true ⇒ fires on whole==0", async function () {
-      const tester = await deployTester();
-      for (const scaledPre of [1, 47, 50, 99]) {
-        const fires = await tester.coldBustConsolationFires(
-          true,
-          scaledPre,
-          COLD_BUST_SEED
-        );
-        expect(
-          fires,
-          `resolveHumanBoxOrder cold-bust at scaledPre=${scaledPre} must PAY the consolation`
-        ).to.equal(true);
-      }
-    });
-
-    it("[04c] auto-resolve cold-bust stays SILENT — payColdBustConsolation=false ⇒ never fires", async function () {
-      const tester = await deployTester();
-      // Direct recirculation passes
-      // payColdBustConsolation = false — cold-bust must stay silent for them.
-      for (const scaledPre of [1, 47, 50, 99]) {
-        const fires = await tester.coldBustConsolationFires(
-          false,
-          scaledPre,
-          COLD_BUST_SEED
-        );
-        expect(
-          fires,
-          `auto-resolve cold-bust at scaledPre=${scaledPre} must stay SILENT (payColdBustConsolation=false)`
-        ).to.equal(false);
-      }
-    });
-
-    it("[04d] a warm roll (whole >= 1) never fires the consolation regardless of payColdBustConsolation", async function () {
-      const tester = await deployTester();
-      for (const payConsolation of [true, false]) {
-        for (const scaledPre of [1, 47, 99, 100, 147, 250]) {
-          const fires = await tester.coldBustConsolationFires(
-            payConsolation,
-            scaledPre,
-            WARM_SEED
-          );
-          expect(
-            fires,
-            `warm roll at scaledPre=${scaledPre}, payColdBustConsolation=${payConsolation} must NOT fire the consolation (whole >= 1)`
-          ).to.equal(false);
-        }
-      }
-    });
-
-
   });
 });

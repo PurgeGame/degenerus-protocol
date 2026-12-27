@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
-import "forge-std/Test.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {RedemptionHandler} from "../handlers/RedemptionHandler.sol";
@@ -10,6 +9,7 @@ import {WrapperPathHandler} from "../handlers/WrapperPathHandler.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title RedemptionInvariants -- Proves gambling burn redemption system invariants
 /// @notice Current redemption solvency, supply, wrapper backing and claim invariants.
@@ -17,7 +17,7 @@ import {GameFunding} from "../../helpers/GameFunding.sol";
 ///         Exercises the full burn-resolve-claim lifecycle via RedemptionHandler and VRFHandler.
 /// @dev Run: forge test --match-contract RedemptionInvariants -vv
 ///      Default profile: 256 runs, depth 128, fail_on_revert=false, show_metrics=true.
-contract RedemptionInvariants is DeployProtocol {
+contract RedemptionInvariants is DeployProtocol, RunTally {
     RedemptionHandler public handler;
     VRFHandler public vrfHandler;
     WrapperPathHandler public wrapperHandler;
@@ -25,9 +25,9 @@ contract RedemptionInvariants is DeployProtocol {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-        handler = new RedemptionHandler(sdgnrs, game, mockVRF, coin, 5);
+        handler = new RedemptionHandler(sdgnrs, game, mockVRF, 5);
         vrfHandler = new VRFHandler(mockVRF, game);
-        wrapperHandler = new WrapperPathHandler(sdgnrs, dgnrs, game, mockVRF, 3);
+        wrapperHandler = new WrapperPathHandler(sdgnrs, dgnrs, game, handler, 3);
         GameFunding.credit(2, 10_000 ether);
         mockVRF.fundSubscription(1, 100 ether);
         for (uint256 i; i < handler.getActorCount(); ++i) _giveWalletId(handler.getActor(i));
@@ -46,16 +46,15 @@ contract RedemptionInvariants is DeployProtocol {
         // The handlers never read msg.sender. The fuzz dictionary includes protocol addresses; with sDGNRS as
         // the sender the deep run lost its ETH between two calls (no replay reproduces it), so callers are plain accounts.
         for (uint160 i = 1; i <= 4; ++i) targetSender(address(0xCAFE00 + i));
-        // The two fixture setters are configuration, not actions: a random setStethMock address makes
-        // every later funding toggle revert.
-        bytes4[] memory redemptionSelectors = new bytes4[](7);
+        // setStethMock is configuration, not an action: a random address makes every later funding
+        // toggle revert.
+        bytes4[] memory redemptionSelectors = new bytes4[](6);
         redemptionSelectors[0] = RedemptionHandler.action_burn.selector;
-        redemptionSelectors[1] = RedemptionHandler.action_burnOnPreviousDay.selector;
-        redemptionSelectors[2] = RedemptionHandler.action_advanceDay.selector;
-        redemptionSelectors[3] = RedemptionHandler.action_settle.selector;
-        redemptionSelectors[4] = RedemptionHandler.action_triggerGameOverSometimes.selector;
-        redemptionSelectors[5] = RedemptionHandler.action_claim.selector;
-        redemptionSelectors[6] = RedemptionHandler.action_toggleStethFallback.selector;
+        redemptionSelectors[1] = RedemptionHandler.action_advanceDay.selector;
+        redemptionSelectors[2] = RedemptionHandler.action_settle.selector;
+        redemptionSelectors[3] = RedemptionHandler.action_triggerGameOverSometimes.selector;
+        redemptionSelectors[4] = RedemptionHandler.action_claim.selector;
+        redemptionSelectors[5] = RedemptionHandler.action_toggleStethFallback.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: redemptionSelectors}));
         // VRF transport only: the 30-day warpTime trips the VRF deadman (liveness) within a few draws, which
         // blocks every burn; game over is driven by the redemption handler's own trigger.
@@ -127,22 +126,12 @@ contract RedemptionInvariants is DeployProtocol {
     //         INV-WRAP: DGNRS WRAPPER BACKING TRACKS SUPPLY
     // =========================================================================
 
-    /// @notice The DGNRS wrapper holds at least one sDGNRS unit of backing per liquid
-    ///         DGNRS unit: `sDGNRS.balanceOf(DGNRS) >= DGNRS.totalSupply()`.
+    /// @notice STRICT equality: backing tracks wrapper supply EXACTLY —
+    ///         `sDGNRS.balanceOf(DGNRS) == DGNRS.totalSupply()`.
     /// @dev Every wrapper burn (burn, burnWrapped) decrements both sides equally — the
     ///      WrapperPathHandler drives both as fuzz actions, so this holds non-vacuously over a
     ///      MOVING pair. sDGNRS's year sweep moves ETH/stETH, not tokens, so it holds across it.
-    function invariant_wrapperBackingSufficient() public view {
-        assertGe(
-            sdgnrs.balanceOf(address(dgnrs)),
-            dgnrs.totalSupply(),
-            "INV-WRAP: DGNRS wrapper under-backed (sDGNRS.balanceOf(DGNRS) < DGNRS.totalSupply)"
-        );
-    }
-
-    /// @notice STRICT equality: backing tracks wrapper supply EXACTLY —
-    ///         `sDGNRS.balanceOf(DGNRS) == DGNRS.totalSupply()`.
-    /// @dev The proof's `==` needs that the game never calls transferFromPool_g106128→wrapper; this
+    ///      The `==` needs that the game never calls transferFromPool_g106128→wrapper; this
     ///      campaign's handlers satisfy it by construction (actors are the only recipients), so any
     ///      drift the fuzzer finds is a REAL paired-decrement break, not benign over-backing.
     function invariant_wrapperBackingExact() public view {
@@ -168,14 +157,10 @@ contract RedemptionInvariants is DeployProtocol {
     ///      only once enough cumulative runs hold distinct ones.
     uint256 private constant POST_GO_MIN_RUNS = 256;
 
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("RedemptionInvariants", handler);
         ChainStallProbe.check("RedemptionInvariants", address(game), mockVRF);
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         uint256 runs = _acc("RI_RUNS", 1);
         uint256 burns = _acc("RI_burns", handler.successfulBurns() - 1); // the seeded burn excluded
         uint256 resolved = _acc("RI_resolved", handler.ghost_resolvedBatches());
@@ -274,12 +259,7 @@ contract RedemptionInvariants is DeployProtocol {
     /// @notice sDGNRS's year sweep takes every wei it holds to GNRUS and the Vault, half each,
     ///         leaves the wrapper token pair untouched, and ends burns and redemption claims.
     function test_yearSweepTakesAllSdgnrsMoneyAndEndsClaims() public {
-        // Drive a REAL game-over via the liveness timeout (the redemption handler's machinery).
-        // Twelve actions: the genesis cohort's drain and the request cycle it shifts take ten.
-        for (uint256 i; i < 12 && !game.gameOver(); i++) {
-            handler.action_triggerGameOver();
-        }
-        assertTrue(game.gameOver(), "precondition: liveness game-over latched");
+        _driveGameOver();
         uint256 backingTokens = sdgnrs.balanceOf(address(dgnrs));
         uint256 supplyBefore = dgnrs.totalSupply();
         assertGt(backingTokens, 0, "precondition: wrapper backing present");
@@ -290,9 +270,7 @@ contract RedemptionInvariants is DeployProtocol {
 
         // A year on, the Game's final sweep runs first (it pays GNRUS and the Vault their own
         // thirds); snapshot after it so the deltas below are the year sweep's alone.
-        vm.warp(uint256(game.gameOverTimestamp()) + 365 days + 1);
-        for (uint256 i; i < 8 && !game.isFinalSwept(); ++i) try game.mineRun(0) {} catch {}
-        assertTrue(game.isFinalSwept(), "precondition: final sweep ran");
+        _runFinalSweep();
         uint256 sdgnrsEth = address(sdgnrs).balance;
         uint256 gnrusEth = ContractAddresses.GNRUS.balance;
         uint256 vaultEth = ContractAddresses.VAULT.balance;
@@ -378,8 +356,7 @@ contract RedemptionInvariants is DeployProtocol {
         sdgnrs.yearSweep();
         assertEq(sdgnrs.yearSweptAt(), 0, "nothing latched");
 
-        for (uint256 i; i < 8 && !game.isFinalSwept(); ++i) try game.mineRun(0) {} catch {}
-        assertTrue(game.isFinalSwept(), "precondition: final sweep ran");
+        _runFinalSweep();
         sdgnrs.yearSweep();
         assertGt(sdgnrs.yearSweptAt(), 0, "the sweep runs once the Game's has");
     }

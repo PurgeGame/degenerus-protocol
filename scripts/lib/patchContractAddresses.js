@@ -1,5 +1,5 @@
 import { vrfNativeConfig } from "./vrfNativeConfig.js";
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { selectProfile } from "./selectProfile.js";
@@ -54,42 +54,18 @@ export function patchContractAddresses(
 
   // Optional integrations belong to this build, never to a previous patch.
   const externalAddresses = { ...external };
-  for (const key of ["ENS_REVERSE_REGISTRAR"]) { // the optional member of PATCHED_EXTERNAL_ADDRESSES
-    externalAddresses[key] ||= "0x0000000000000000000000000000000000000000";
-  }
+  externalAddresses.ENS_REVERSE_REGISTRAR ||= "0x0000000000000000000000000000000000000000";
   for (const [key, addr] of Object.entries(externalAddresses)) {
-    if (key === "VRF_KEY_HASH") continue; // handled separately
-    if (addr) {
-      src = replaceAddressConstant(src, key, addr);
-    }
+    src = replaceAddressConstant(src, key, addr);
   }
 
   src = patchScalar(src, "DEPLOY_DAY_BOUNDARY", `${deployDayBoundary}`);
 
-  // Patch VRF_KEY_HASH
-  if (vrfKeyHash) {
-    src = patchScalar(src, "VRF_KEY_HASH", vrfKeyHash);
-  }
-
-  const effectiveKeyHash = vrfKeyHash || src.match(/bytes32 internal constant VRF_KEY_HASH =\s*(0x[0-9a-fA-F]+);/)[1];
-  const native = vrfNativeConfig(effectiveKeyHash);
+  src = patchScalar(src, "VRF_KEY_HASH", vrfKeyHash);
+  const native = vrfNativeConfig(vrfKeyHash);
   src = patchScalar(src, "VRF_LANE_MAX_GAS_PRICE", String(native.laneMaxGasPrice));
   src = patchScalar(src, "VRF_NATIVE_PREMIUM", String(native.premium));
   writeFileSync(CONTRACT_FILE, src, "utf8");
-}
-
-/**
- * Purge any stale ContractAddresses.sol.bak left by older tooling. Backups are
- * no longer created; this only deletes a leftover so it can't resurrect a
- * removed constant. Safe to call when no .bak exists.
- * @param {string} [contractFilePath] - Optional path (must match the one used in patch)
- */
-export function cleanupBackup(contractFilePath) {
-  const CONTRACT_FILE = contractFilePath || DEFAULT_CONTRACT_FILE;
-  const BACKUP_FILE = CONTRACT_FILE + ".bak";
-  if (existsSync(BACKUP_FILE)) {
-    unlinkSync(BACKUP_FILE);
-  }
 }
 
 // --- Internal ---
@@ -120,27 +96,8 @@ function replaceScalarConstant(src, typeName, constantName, valuePattern, value)
   return src.replace(regex, `$1${value};`);
 }
 
+// Matches `address(0)` or `address(0x...)`. The exactly-one-match rule also keeps a contract
+// from being built against a stale peer address.
 function replaceAddressConstant(src, constantName, address) {
-  // Match: address internal constant NAME = address(0);
-  //   or:  address internal constant NAME = address(0x...);
-  //   or:  address internal constant NAME =\n        address(0x...);
-  //
-  // The `=` may be followed by whitespace including newlines/indent when the
-  // declaration spans two lines. Match any whitespace between `=` and the
-  // `address(...)` literal so both single-line and multi-line formats work.
-  const regex = new RegExp(
-    `(address internal constant ${constantName} =\\s*)address\\(0x?[0-9a-fA-F]*\\);`,
-    "g"
-  );
-  // Assert exactly one match: a renamed/removed constant or a format change would
-  // otherwise silently no-op, deploying a contract wired to a stale peer address.
-  const matches = src.match(regex);
-  if (!matches || matches.length !== 1) {
-    throw new Error(
-      `patchContractAddresses: expected exactly one '${constantName}' address constant, ` +
-        `found ${matches ? matches.length : 0} — refusing to patch (renamed/removed constant ` +
-        `or format drift in ContractAddresses.sol).`
-    );
-  }
-  return src.replace(regex, `$1address(${address});`);
+  return replaceScalarConstant(src, "address", constantName, "address\\(0x?[0-9a-fA-F]*\\)", `address(${address})`);
 }

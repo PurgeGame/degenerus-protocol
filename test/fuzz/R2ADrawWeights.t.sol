@@ -6,7 +6,7 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {WwxrpRequestFixture} from "./helpers/WwxrpDrawFixture.sol";
 
 /// @title R2ADrawWeights -- a draw weight is fixed when the entry is placed.
 /// @notice The WWXRP daily draw stores each entry's winner weight, scaled by the entrant's
@@ -14,23 +14,11 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 ///         after the request cannot change the stored weights, the winning bucket, the winner or the
 ///         prize. Each prize word is chosen so the winning bucket holds two or more entries, so the
 ///         stored weights decide the winner inside it.
-contract R2ADrawWeightsTest is DeployProtocol {
+contract R2ADrawWeightsTest is WwxrpRequestFixture {
     uint256 private constant COHORT = 8;
 
     address[COHORT] private cohort;
     address private deity;
-
-    struct Outcome {
-        bool prize;
-        bool big;
-        uint8 bucket;
-        uint256 roll;
-        uint256 total;
-        uint32 entryIndex;
-        uint32 winnerId;
-        uint256 paid;
-        bytes32 dayState;
-    }
 
     function setUp() public {
         _deployProtocol();
@@ -60,29 +48,14 @@ contract R2ADrawWeightsTest is DeployProtocol {
 
     function test_SmiteAfterTheRequestLeavesTheDrawWeightsAndWinnerUnchanged() public {
         uint24 day = game.currentDayView_g542950();
-        for (uint256 i; i < COHORT; ++i) {
-            vm.prank(cohort[i]);
-            wwxrp.enterDraw(0, 100 + 37 * i);
-        }
-        bytes32 placed = _dayState(day);
+        bytes32 placed = _enterCohort(day);
         uint256[COHORT] memory scoreBefore;
         for (uint256 i; i < COHORT; ++i) (scoreBefore[i],) = game.playerActivityScore(cohort[i]);
         assertGt(scoreBefore[0], 0, "fixture: the entrants carry an activity score");
 
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _mineToRequest();
-        assertEq(game.currentDayView_g542950(), day + 1, "the request advanced the logical day");
-        uint256 word = _prizeWord(day, 1, _sharedPick(day));
-        uint256 snap = vm.snapshotState();
-
-        // Twin A: the word arrives with nothing in between.
-        _deliver(word);
-        _finishDay();
-        Outcome memory quiet = _readAndClaim(day);
-        assertTrue(quiet.prize && quiet.big, "BIG prize day");
+        (uint256 word, Outcome memory quiet) = _quietTwin(day);
 
         // Twin B: every entrant is smitten after the request, before and after the word.
-        assertTrue(vm.revertToState(snap));
         for (uint256 i; i < COHORT; ++i) {
             uint32 victim = game.walletIdOf_g3120(cohort[i]);
             vm.prank(deity);
@@ -140,23 +113,8 @@ contract R2ADrawWeightsTest is DeployProtocol {
                 assertGt(game.curseCountOf(cohort[i]), 0, "fixture: the entrant is cursed at entry");
             }
         }
-        for (uint256 i; i < COHORT; ++i) {
-            vm.prank(cohort[i]);
-            wwxrp.enterDraw(0, 100 + 37 * i);
-        }
-        bytes32 placed = _dayState(day);
-
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _mineToRequest();
-        uint256 word = _prizeWord(day, 1, _sharedPick(day));
-        uint256 snap = vm.snapshotState();
-
-        _deliver(word);
-        _finishDay();
-        Outcome memory quiet = _readAndClaim(day);
-        assertTrue(quiet.prize && quiet.big, "BIG prize day");
-
-        assertTrue(vm.revertToState(snap));
+        bytes32 placed = _enterCohort(day);
+        (uint256 word, Outcome memory quiet) = _quietTwin(day);
         cacheWindow = 0;
         _act(action);
         assertEq(_dayState(day), placed, "the stored entry weights did not move");
@@ -178,6 +136,31 @@ contract R2ADrawWeightsTest is DeployProtocol {
         _finishDay();
         Outcome memory acted = _readAndClaim(day);
         assertEq(keccak256(abi.encode(acted)), keccak256(abi.encode(quiet)), "the action moved the draw");
+    }
+
+    /// @dev Every cohort member enters `day`'s draw; returns the stored entry state.
+    function _enterCohort(uint24 day) private returns (bytes32) {
+        for (uint256 i; i < COHORT; ++i) {
+            vm.prank(cohort[i]);
+            wwxrp.enterDraw(0, 100 + 37 * i);
+        }
+        return _dayState(day);
+    }
+
+    /// @dev Requests `day`'s word, settles the untouched run on a BIG prize word, then returns
+    ///      the chain to the outstanding request for the second run.
+    function _quietTwin(uint24 day) private returns (uint256 word, Outcome memory quiet) {
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _mineToRequest();
+        assertEq(game.currentDayView_g542950(), day + 1, "the request advanced the logical day");
+        word = _prizeWord(day, 1, _sharedPick(day));
+        uint256 snap = vm.snapshotState();
+
+        _deliver(word);
+        _finishDay();
+        quiet = _readAndClaim(day);
+        assertTrue(quiet.prize && quiet.big, "BIG prize day");
+        assertTrue(vm.revertToState(snap));
     }
 
     function _act(uint8 action) private {
@@ -231,38 +214,6 @@ contract R2ADrawWeightsTest is DeployProtocol {
 
     // ---- helpers (the WWXRP draw twin harness) ----
 
-    function _mineToRequest() private {
-        uint24 beforeDay = game.currentDayView_g542950();
-        for (uint256 i; i < 200 && game.currentDayView_g542950() == beforeDay; ++i) {
-            uint256 old = mockVRF.lastRequestId();
-            if (old != 0 && !_fulfilled(old)) mockVRF.fulfillRandomWords(old, 777);
-            game.mineRun(type(uint32).max);
-        }
-        assertEq(game.currentDayView_g542950(), beforeDay + 1, "daily request went out");
-        assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
-    }
-
-    function _deliver(uint256 word) private {
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
-    }
-
-    function _finishDay() private {
-        for (uint256 i; i < 200; ++i) {
-            (bool complete,,) = game.dailySessionState();
-            if (complete) return;
-            game.mineRun(type(uint32).max);
-        }
-        fail("daily consumers did not complete");
-    }
-
-    function _fulfilled(uint256 id) private view returns (bool result) {
-        (,, result) = mockVRF.pendingRequests(id);
-    }
-
-    function _h(uint256 tag, uint256 word) private pure returns (uint256) {
-        return uint256(keccak256(abi.encode(tag, word)));
-    }
-
     /// @dev A cohort member whose bucket for `day` holds another member's entry too.
     function _sharedPick(uint24 day) private view returns (uint256) {
         for (uint256 i; i < COHORT; ++i) {
@@ -284,31 +235,10 @@ contract R2ADrawWeightsTest is DeployProtocol {
         }
     }
 
-    function _dayState(uint24 day) private view returns (bytes32 acc) {
-        for (uint8 b; b < 10; ++b) {
-            (uint256 raw, uint256 total, uint32 count) = wwxrp.bucketInfo(day, b);
-            acc = keccak256(abi.encode(acc, b, raw, total, count));
-            for (uint32 i; i < count; ++i) {
-                (uint32 id, uint256 cum) = wwxrp.entryAt(day, b, i);
-                acc = keccak256(abi.encode(acc, i, id, cum));
-            }
-        }
-    }
-
-    function _readAndClaim(uint24 day) private returns (Outcome memory o) {
-        bool available;
-        (available, o.prize, o.big, o.bucket, o.roll, o.total,) = wwxrp.previewOutcome(day);
-        assertTrue(available, "word recorded");
-        o.dayState = _dayState(day);
+    function _readAndClaim(uint24 day) internal override returns (Outcome memory o) {
+        o = super._readAndClaim(day);
         if (!o.prize) return o;
         (,, uint32 inBucket) = wwxrp.bucketInfo(day, o.bucket);
         assertGe(inBucket, 2, "the winning bucket holds two or more entries");
-        bool found;
-        (found, o.entryIndex, o.winnerId) = wwxrp.findWinningEntry(day);
-        assertTrue(found, "winning entry");
-        address winner = _fixturePayee(o.winnerId);
-        uint256 before = coinflip.coinflipAmount(winner);
-        wwxrp.claim(day, o.entryIndex);
-        o.paid = coinflip.coinflipAmount(winner) - before;
     }
 }

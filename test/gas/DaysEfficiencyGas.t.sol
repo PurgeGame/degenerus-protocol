@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {LogicalDaysGasTest} from "./LogicalDaysGas.t.sol";
 import {CrapsScheduledCursorTest} from "../craps/CrapsScheduledCursor.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
@@ -44,24 +43,6 @@ contract DaysEfficiencyProtocolGasTest is LogicalDaysGasTest {
         assertEq(afterDay, since);
     }
 
-    function test_DaysEffCoinflipHeaderReads() public {
-        if (!vm.envOr("DAYSEFF_TRACE", false)) return;
-        address player = address(0xEFFE);
-        uint32 id = _giveWalletId(player);
-        vm.prank(address(game)); coin.mintForGame_g152734(player, 10_000);
-        vm.startStateDiffRecording();
-        vm.prank(player); coinflip.playCoinflip(id, 1_000);
-        Vm.AccountAccess[] memory calls = vm.stopAndReturnStateDiff();
-        uint256 reads;
-        for (uint256 i; i < calls.length; ++i) {
-            for (uint256 j; j < calls[i].storageAccesses.length; ++j) {
-                Vm.StorageAccess memory access = calls[i].storageAccesses[j];
-                if (access.account == address(coinflip) && access.slot == bytes32(uint256(4)) && !access.isWrite) ++reads;
-            }
-        }
-        emit log_named_uint("dayseff_deposit_slot4_reads", reads);
-    }
-
     function test_DaysEffDiceRecord() public {
         uint32 id = _giveWalletId(address(0xEFFE));
         emit log_named_uint("dayseff_record_dice", this.measure(address(coinflip), ContractAddresses.CRAPS,
@@ -75,23 +56,12 @@ contract DaysEfficiencyProtocolGasTest is LogicalDaysGasTest {
 contract DaysEfficiencyCrapsGasTest is CrapsScheduledCursorTest {
     function probe(address caller, bytes calldata data, string calldata label) external returns (bytes memory result) {
         require(msg.sender == address(this));
-        bool trace = vm.envOr("DAYSEFF_TRACE", false);
-        if (trace) vm.startStateDiffRecording();
         vm.prank(caller);
         bool ok;
         (ok, result) = address(craps).call(data);
         uint256 used = vm.lastCallGas().gasTotalUsed;
         if (!ok) assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
-        if (trace) {
-            Vm.AccountAccess[] memory calls = vm.stopAndReturnStateDiff();
-            bytes32 inputHash = keccak256(abi.encodeWithSignature("extsload_g2807007(bytes32)", bytes32(0)));
-            uint256 headers;
-            for (uint256 i; i < calls.length; ++i) {
-                if (calls[i].kind == VmSafe.AccountAccessKind.StaticCall && calls[i].account == ContractAddresses.GAME
-                    && keccak256(calls[i].data) == inputHash) ++headers;
-            }
-            emit log_named_uint(string.concat(label, " headers"), headers);
-        } else emit log_named_uint(label, used);
+        emit log_named_uint(label, used);
     }
 
     function test_DaysEffOpenDay() public {
@@ -116,7 +86,7 @@ contract DaysEfficiencyCrapsGasTest is CrapsScheduledCursorTest {
         _openDay();
         _seat(alice, PER);
         _warpPastClose(PER);
-        uint64 slot = _slotAt(PER);
+        uint64 slot = _slotAt(craps, PER);
         _driveCursorTo(slot);
         uint48 index = craps.slotIndexOf(slot) - 1;
         _setWord(index, uint256(keccak256("dayseff")));
@@ -175,7 +145,7 @@ contract DaysEfficiencyCrapsGasTest is CrapsScheduledCursorTest {
     }
 
     function test_DaysEffCustomEntry() public {
-        uint64 slot = _openBattle(craps, 200, 2, 5, 1, 0);
+        uint64 slot = _openBattle(craps, 200, 2, 5, 1);
         this.probe(alice, abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", 0, slot, SEVEN, 1), "dayseff_custom_entry");
     }
 }

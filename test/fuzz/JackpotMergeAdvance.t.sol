@@ -8,36 +8,21 @@ import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IJackpotBattle} from "../../contracts/interfaces/IJackpotBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {IdleLevelSixSeeder} from "./JackpotCommitmentFreeze.t.sol";
 
-contract JackpotMergeSeeder is DegenerusGame, WalletSeed {
+contract JackpotMergeSeeder is IdleLevelSixSeeder {
     function seed(bool phase, bool transition, bool last, uint256 holders) external {
         // The synthetic jump to level 6 models levels 1..6 as drained: free their recycled roots.
         TQ.retireCompleted(address(this), 6);
-        uint24 day = _wallDay();
-        level = 6;
-        purchaseStartDay = day - 2;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
+        uint24 day = _seedIdleLevelSix();
         jackpotPhaseFlag = phase;
         phaseTransitionActive = transition;
         lastPurchaseDay = last;
         jackpotFlags = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-        rngLockedFlag = false;
-        rngRequestTime = 0;
-        rngWordCurrent = RNG_WORD_WAITING;
-        vrfRequestId = 0;
-        dailyTicketBudgetsPacked = 0;
         dailyJackpotCoinTicketsPending = false;
         jackpotCounter = 0;
         _setLevelPrizePool(5, 1_000 ether);
@@ -264,14 +249,13 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
             assertEq(stages[0], 17);
             if (started) {
                 if (gasUsed > maxSettle) maxSettle = gasUsed;
-                ++settles;
+                if (++settles == 1 && sealCursor == 0) assertGt(_settledCursor(), 0, "the first metered call settles");
                 continue;
             }
             if (gasUsed > maxDraw) maxDraw = gasUsed;
             ++draws;
-            (,,uint64 cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
             (,,bool sealedNow,) = api.jackpotProgress();
-            (CrapsBattleStorage.JackpotRound memory afterRound,,) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
+            (CrapsBattleStorage.JackpotRound memory afterRound,,uint64 cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
             uint256 appended = afterRound.drawnUnits - beforeRound.drawnUnits;
             assertGt(appended, 0, "every draw transaction appends awards");
             assertLe(afterRound.drawnUnits, afterRound.awardTarget, "draw cannot overfill its target");
@@ -295,6 +279,9 @@ contract JackpotMergeAdvanceTest is DeployProtocol {
         emit log_named_uint("settlement transactions", settles);
         for (uint256 i; i < 60 && game.rngLocked() && mockVRF.lastRequestId() == requestId; ++i) _step(SETTLE_GAS);
         assertTrue(!game.rngLocked() || mockVRF.lastRequestId() != requestId, "daily chain never released");
+    }
+    function _settledCursor() private view returns (uint64 cursor) {
+        (,,cursor) = CrapsLensReader.jackpotBattleOf(address(reader), slot);
     }
     function test_FullDrawChunksAndSettleCallsStayUnderTenMillion() public {
         (, uint256 draws, uint256 settles, uint64 sealCursor) = _driveChunks(30_000 ether);

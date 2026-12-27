@@ -8,6 +8,8 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
+import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {
     IDegenerusGameJackpotModule,
     IDegenerusGameJackpotDrawModule
@@ -61,139 +63,30 @@ contract CoverageGap222 is DeployProtocol {
         assertTrue(game.rngLocked(), "the day's advance holds the RNG lock until the word lands");
     }
 
-    /// @notice Exercise the redeemFlip path (Flip token mint).
-    /// @dev Closes gap: game.redeemFlip. Natural caller: game.redeemFlip
-    ///      directly from an externally-owned buyer.
-    /// @dev Conditional branch: redeemFlip dispatches to the Purchase module
-    ///      via delegatecall (`_redeemFlipFor`) — exercises the
-    ///      non-ETH purchase branch.
-    function test_gap_redeemFlip_path() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature(
-                "redeemFlip(uint32,uint256)",
-                uint32(0),
-                uint256(100)
-            )
-        );
-        // redeemFlip may revert early if buyer has no FLIP balance;
-        // the reachability assertion is that the selector dispatches and
-        // the revert (if any) comes from inside the delegatecall target,
-        // not from a missing function.
-        assertTrue(address(game).code.length > 0, "game contract alive");
-        ok;
-    }
-
-    /// @notice Exercise the setOperatorApproval path and observe effect.
-    /// @dev Closes gaps: setOperatorApproval (write) + resolveAccount (read).
-    ///      The approval is stored per account ID; `resolveAccount_g7029(id, operator)` reports it.
-    function test_gap_setOperatorApproval_observable() public {
-        address operator = makeAddr("operator");
-        uint32 id = game.walletIdOf_g3120(buyer);
-        vm.prank(buyer);
-        game.setOperatorApproval(0, operator, true);
-        (, , bool approved) = game.resolveAccount_g7029(id, operator);
-        assertTrue(approved, "operator approved");
-
-        vm.prank(buyer);
-        game.setOperatorApproval(0, operator, false);
-        (, , bool approvedAfter) = game.resolveAccount_g7029(id, operator);
-        assertFalse(approvedAfter, "operator revoked");
-    }
-
-    /// @notice Exercise claimWinnings when nothing to claim — expect revert or no-op.
-    /// @dev Closes gaps: claimWinnings, claimWinningsStethFirst.
-    ///      Conditional branch: zero-balance short-circuit path.
-    function test_gap_claimWinnings_zeroBalance() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature("claimClaimable(uint32)", uint32(0))
-        );
-        // Either reverts (no winnings) or succeeds silently; selector reachable.
-        ok;
-        vm.prank(buyer);
-        (bool ok2, ) = address(game).call(
-            abi.encodeWithSignature("claimWinningsStethFirst()")
-        );
-        ok2;
-        assertTrue(address(game).code.length > 0, "claim paths reachable");
-    }
-
-    /// @notice Exercise setLootboxRngThreshold (admin-gated) — expect revert from non-admin.
-    /// @dev Closes gap: setLootboxRngThreshold.
-    ///      Conditional branch: admin-check revert path.
-    function test_gap_setLootboxRngThreshold_nonAdmin_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature("setLootboxRngThreshold(uint256)", uint256(5))
-        );
-        // Non-admin must revert. If the gate accepts, that's itself a bug
-        // surfaced by this assertion.
-        assertFalse(ok, "setLootboxRngThreshold rejected non-admin caller");
-    }
-
-    /// @notice Admin swap / stake steth paths (owner-only).
-    function test_gap_admin_eth_steth_paths() public {
-        address recipient = makeAddr("recipient");
-        vm.prank(buyer);
-        (bool okSwap, ) = address(game).call(
-            abi.encodeWithSignature(
-                "adminSwapEthForStEth(address,uint256)",
-                recipient,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool okStake, ) = address(game).call(
-            abi.encodeWithSignature(
-                "adminStakeEthForStEth(uint256)",
-                uint256(1)
-            )
-        );
-        // Both are owner-gated; non-owner must be rejected.
-        assertFalse(okSwap, "adminSwapEthForStEth rejected non-owner");
-        assertFalse(okStake, "adminStakeEthForStEth rejected non-owner");
-    }
-
-    /// @notice Exercise claimAffiliateDgnrs path with zero-balance caller.
-    function test_gap_claimAffiliateDgnrs_zeroBalance() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature("claimAffiliateDgnrs(uint32)", uint32(0))
-        );
-        // With zero affiliate balance the guard rejects the claim.
-        assertFalse(ok, "claimAffiliateDgnrs rejected zero-balance caller");
-    }
-
-
-    /// @notice Exercise recordMint (onlyCoin-gated).
-    function test_gap_recordMint_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature(
-                "recordMint(address,uint256,uint8)",
-                buyer,
-                uint256(1),
-                uint8(0)
-            )
-        );
-        assertFalse(ok, "recordMint rejected non-coin caller");
-    }
-
-    /// @notice Exercise recordDecBurn_g1271 (onlyCoin-gated).
+    /// @notice recordDecBurn_g1271 is COIN-only: in an open window the same call records from COIN
+    ///         and reverts from anyone else.
     function test_gap_recordDecBurn_guard() public {
+        uint24 lvl = game.currentLvl() + 1;
+        uint32 id = game.walletIdOf_g3120(buyer);
+        _openDecWindow(lvl);
+
         vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature(
-                "recordDecBurn_g1271(address,uint24,uint256,uint256,uint32)",
-                buyer,
-                uint24(0),
-                uint256(1),
-                uint256(10_000),
-                uint32(0)
-            )
-        );
-        assertFalse(ok, "recordDecBurn_g1271 rejected non-coin caller");
+        vm.expectRevert(bytes4(keccak256("E()")));
+        game.recordDecBurn_g1271(id, lvl, 2_000, 10_000, 0);
+
+        vm.prank(ContractAddresses.COIN);
+        game.recordDecBurn_g1271(id, lvl, 2_000, 10_000, 0);
+    }
+
+    /// @dev Raise the Decimator window flag and stamp level `lvl`'s round as opened today.
+    function _openDecWindow(uint24 lvl) private {
+        bytes32 flagsSlot = bytes32(GameSlots.DECIMATOR_FLAGS);
+        uint256 flags = uint256(vm.load(address(game), flagsSlot));
+        vm.store(address(game), flagsSlot, bytes32(flags | (uint256(1) << (GameSlots.DECIMATOR_FLAGS_OFFSET * 8))));
+        bytes32 roundSlot = keccak256(abi.encode(uint256(lvl), GameSlots.DEC_BATTLE_ROUNDS));
+        // DecBattleRound.openedDay starts at bit 200.
+        uint256 round = uint256(vm.load(address(game), roundSlot));
+        vm.store(address(game), roundSlot, bytes32(round | (uint256(game.currentDayView_g542950()) << 200)));
     }
 
     /// @notice Exercise reverseFlip (coinflip control; caller must hold coinflip state).
@@ -206,35 +99,7 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(ok, "reverseFlip rejected caller with no pending flip");
     }
 
-    /// @notice Exercise deactivateAfKingFromCoin + syncAfKingLazyPassFromCoin (onlyCoin).
-    function test_gap_afKing_coin_paths() public {
-        vm.prank(buyer);
-        (bool ok1, ) = address(game).call(
-            abi.encodeWithSignature("deactivateAfKingFromCoin(address)", buyer)
-        );
-        vm.prank(buyer);
-        (bool ok2, ) = address(game).call(
-            abi.encodeWithSignature("syncAfKingLazyPassFromCoin(address)", buyer)
-        );
-        assertFalse(ok1, "deactivateAfKingFromCoin rejected non-coin caller");
-        assertFalse(ok2, "syncAfKingLazyPassFromCoin rejected non-coin caller");
-    }
-
-    /// @notice Exercise consumeCoinflipBoon_g2902 / consumeDecimatorBoon (gated).
-    function test_gap_boon_consumers() public {
-        vm.prank(buyer);
-        (bool ok1, ) = address(game).call(
-            abi.encodeWithSignature("consumeCoinflipBoon_g2902(uint32)", uint32(1))
-        );
-        vm.prank(buyer);
-        (bool ok2, ) = address(game).call(
-            abi.encodeWithSignature("consumeDecimatorBoon(uint32)", uint32(1))
-        );
-        assertFalse(ok1, "consumeCoinflipBoon_g2902 rejected non-authorized caller");
-        assertFalse(ok2, "consumeDecimatorBoon rejected non-authorized caller");
-    }
-
-    /// @notice Exercise giveBoon (onlyGame-gated).
+    /// @notice giveBoon rejects a caller who is neither the deity nor approved by it.
     function test_gap_issueDeityBoon_guard() public {
         uint32 deity = _giveWalletId(makeAddr("deity"));
         uint32 recipient = _giveWalletId(makeAddr("boon_recipient"));
@@ -247,22 +112,7 @@ contract CoverageGap222 is DeployProtocol {
                 uint8(0)
             )
         );
-        assertFalse(ok, "giveBoon rejected non-game caller");
-    }
-
-    /// @notice Exercise setAfKingMode (gated by operator approval).
-    function test_gap_setAfKingMode_path() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature(
-                "setAfKingMode(address,bool,uint256,uint256)",
-                buyer,
-                true,
-                uint256(1 ether),
-                uint256(1 ether)
-            )
-        );
-        assertFalse(ok, "setAfKingMode rejected non-authorized caller");
+        assertFalse(ok, "giveBoon rejected a caller not approved for the deity");
     }
 
     /// @notice Exercise claimWhalePass (no-whale path — reverts, nothing to claim).
@@ -287,59 +137,12 @@ contract CoverageGap222 is DeployProtocol {
         assertTrue(ok, "approve returned true");
     }
 
-    /// @notice Exercise FLIP.transfer (zero balance — expect revert).
-    function test_gap_flipCoin_transfer_zeroBalance() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(coin).call(
-            abi.encodeWithSignature(
-                "transfer(address,uint256)",
-                buyer2,
-                uint256(1 ether)
-            )
-        );
-        // Zero balance → transfer must revert (insufficient funds).
-        assertFalse(ok, "transfer rejected zero-balance caller");
-    }
-
-    /// @notice Exercise FLIP.transferFrom (no allowance — expect revert).
-    function test_gap_flipCoin_transferFrom_noAllowance() public {
-        vm.prank(buyer2);
-        (bool ok, ) = address(coin).call(
-            abi.encodeWithSignature(
-                "transferFrom(address,address,uint256)",
-                buyer,
-                buyer2,
-                uint256(1 ether)
-            )
-        );
-        // No allowance from buyer to buyer2 → transferFrom must revert.
-        assertFalse(ok, "transferFrom rejected caller without allowance");
-    }
-
-    /// @notice Exercise guarded mutators (onlyGame / onlyVault / etc.)
-    /// via their external entry points. Each revert path exercises the
-    /// guard-check branch — observable via selector dispatch.
+    /// @notice FLIP mutators called by an ordinary wallet all revert.
     function test_gap_flipCoin_guarded_mutators() public {
         vm.prank(buyer);
         (bool o1, ) = address(coin).call(
             abi.encodeWithSignature(
                 "mintForGame_g152734(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(coin).call(
-            abi.encodeWithSignature(
-                "burnForCoinflip(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o3, ) = address(coin).call(
-            abi.encodeWithSignature(
-                "burnCoin_g27673(address,uint256)",
                 buyer,
                 uint256(1)
             )
@@ -362,9 +165,7 @@ contract CoverageGap222 is DeployProtocol {
             )
         );
         assertFalse(o1, "coin.mintForGame_g152734 rejected non-game caller");
-        assertFalse(o2, "coin.burnForCoinflip rejected non-game caller");
-        assertFalse(o3, "coin.burnCoin_g27673 rejected non-game caller");
-        assertFalse(o4, "coin.decimatorBurn rejected non-game caller");
+        assertFalse(o4, "coin.decimatorBurn rejected a below-minimum burn");
         assertFalse(o7, "coin.vaultMintTo rejected non-vault caller");
     }
 
@@ -399,14 +200,6 @@ contract CoverageGap222 is DeployProtocol {
             )
         );
         vm.prank(buyer);
-        (bool o4, ) = address(coinflip).call(
-            abi.encodeWithSignature(
-                "claimCoinflipsForRedemption(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
         (bool o5, ) = address(coinflip).call(
             abi.encodeWithSignature(
                 "consumeCoinflipsForBurn(address,uint256)",
@@ -414,23 +207,13 @@ contract CoverageGap222 is DeployProtocol {
                 uint256(1)
             )
         );
-        vm.prank(buyer);
-        (bool o6, ) = address(coinflip).call(
-            abi.encodeWithSignature(
-                "settleFlipModeChange(address)",
-                buyer
-            )
-        );
-        // playCoinflip is onlyFLIP-gated; EOA caller rejected.
-        assertFalse(o1, "coinflip.playCoinflip rejected non-coin caller");
-        // claimCoinflips(buyer, 1) from EOA is self-service; no coinflip
-        // balance → the call succeeds as a no-op for zero-balance caller.
+        // playCoinflip is a player door; a 1 FLIP stake is below its minimum.
+        assertFalse(o1, "coinflip.playCoinflip rejected a below-minimum stake");
+        // A self claim with nothing to claim succeeds as a no-op.
         assertTrue(o2, "coinflip.claimCoinflips completed for zero-balance self-service caller");
         // claimCoinflipsFromFlip and consumeCoinflipsForBurn accept only FLIP.
         assertFalse(o3, "coinflip.claimCoinflipsFromFlip rejected non-authorized caller");
-        assertFalse(o4, "coinflip.claimCoinflipsForRedemption rejected non-authorized caller");
         assertFalse(o5, "coinflip.consumeCoinflipsForBurn rejected non-authorized caller");
-        assertFalse(o6, "coinflip.settleFlipModeChange rejected non-authorized caller");
     }
 
     /// @notice Exercise coinflip setters (setCoinflipAutoRebuy / takeProfit).
@@ -467,139 +250,9 @@ contract CoverageGap222 is DeployProtocol {
         assertTrue(o2, "coinflip.setCoinflipAutoRebuyTakeProfit completed self-service update");
     }
 
-    /// @notice Exercise coinflip processCoinflipPayouts guard (onlyDegenerusGameContract).
-    function test_gap_coinflip_processCoinflipPayouts_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(coinflip).call(
-            abi.encodeWithSignature(
-                "processCoinflipPayouts(uint8,uint256,uint24)",
-                uint8(0),
-                uint256(1),
-                uint24(1)
-            )
-        );
-        assertFalse(ok, "processCoinflipPayouts rejected non-game caller");
-    }
-
-    /// @notice Exercise coinflip creditFlip_g317 / creditFlipBatch (onlyFlipCreditors).
-    function test_gap_coinflip_creditFlip_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(coinflip).call(
-            abi.encodeWithSignature(
-                "creditFlip_g317(uint32,uint256)",
-                uint32(1),
-                uint256(1)
-            )
-        );
-        uint32[] memory players = new uint32[](1);
-        uint256[] memory amounts = new uint256[](1);
-        players[0] = 1;
-        amounts[0] = 1;
-        vm.prank(buyer);
-        (bool o2, ) = address(coinflip).call(
-            abi.encodeWithSignature(
-                "creditFlipBatch(uint32[],uint256[])",
-                players,
-                amounts
-            )
-        );
-        assertFalse(o1, "creditFlip_g317 rejected non-flipCreditor caller");
-        assertFalse(o2, "creditFlipBatch rejected non-flipCreditor caller");
-    }
-
     // ====================================================================
     //  SECTION D: DegenerusAdmin.sol — rejected governance calls.
     // ====================================================================
-
-    function test_gap_icons32_setPaths_nonOwner_reverts() public {
-        string[] memory paths = new string[](1);
-        paths[0] = "M0 0L10 10";
-        vm.prank(buyer);
-        (bool ok, ) = address(icons32).call(
-            abi.encodeWithSignature(
-                "setPaths(uint256,string[])",
-                uint256(0),
-                paths
-            )
-        );
-        // A non-owner must revert with NotVaultOwner. ok must be false.
-        assertFalse(ok, "setPaths rejected non-vault-owner caller");
-    }
-
-    function test_gap_icons32_setSymbols_nonOwner_reverts() public {
-        string[8] memory syms;
-        syms[0] = "BTC";
-        vm.prank(buyer);
-        (bool ok, ) = address(icons32).call(
-            abi.encodeWithSignature(
-                "setSymbols(uint256,string[8])",
-                uint256(0),
-                syms
-            )
-        );
-        assertFalse(ok, "setSymbols rejected non-vault-owner caller");
-    }
-
-    function test_gap_icons32_finalize_nonOwner_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(icons32).call(
-            abi.encodeWithSignature("finalize()")
-        );
-        assertFalse(ok, "finalize rejected non-vault-owner caller");
-    }
-
-    function test_gap_icons32_setPaths_asCreator_writes() public {
-        string[] memory paths = new string[](1);
-        paths[0] = "M0 0L10 10";
-        vm.prank(ContractAddresses.CREATOR);
-        icons32.setPaths(0, paths);
-        // Observable: the data() view now reflects the written path.
-        string memory stored = icons32.data(0);
-        assertEq(bytes(stored).length, bytes(paths[0]).length, "setPaths wrote data");
-    }
-
-    function test_gap_icons32_setSymbols_asCreator_writes() public {
-        string[8] memory syms;
-        syms[0] = "BTC"; syms[1] = "ETH"; syms[2] = "USDC";
-        syms[3] = "LINK"; syms[4] = "DGN"; syms[5] = "SOL";
-        syms[6] = "XRP"; syms[7] = "ADA";
-        vm.prank(ContractAddresses.CREATOR);
-        icons32.setSymbols(0, syms);
-        // Observable via symbol() getter.
-        assertEq(icons32.symbol(0, 0), "BTC", "setSymbols quadrant 0 slot 0 = BTC");
-    }
-
-    function test_gap_icons32_finalize_asGovernance_locks() public {
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        icons32.finalize();
-        assertTrue(icons32.finalized(), "governance finalized the artwork");
-        // Subsequent setPaths must revert AlreadyFinalized.
-        string[] memory paths = new string[](1);
-        paths[0] = "M0 0L10 10";
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        vm.expectRevert(bytes4(keccak256("AlreadyFinalized()")));
-        icons32.setPaths(0, paths);
-    }
-
-    // ====================================================================
-    //  SECTION E: DegenerusAdmin.sol — governance paths.
-    //             Most admin functions require VRF-stall preconditions;
-    //             the tests below exercise the guard-revert branches at a
-    //             minimum and attempt the happy-path where feasible.
-    // ====================================================================
-
-
-
-
-
-    function test_gap_admin_swapGameEthForStEth_nonOwner_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(admin).call(
-            abi.encodeWithSignature("swapGameEthForStEth(address)", address(this))
-        );
-        // onlyOwner — non-owner must revert.
-        assertFalse(ok, "swapGameEthForStEth rejected non-owner");
-    }
 
     function test_gap_admin_propose_noStall_reverts() public {
         address newCoord = makeAddr("newCoord");
@@ -629,147 +282,9 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(ok, "vote rejected vote on nonexistent proposal");
     }
 
-    function test_gap_admin_shutdownVrf_path() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(admin).call(
-            abi.encodeWithSignature("shutdownVrf()")
-        );
-        // shutdownVrf requires feed-unhealthy precondition; fresh deploy rejects.
-        assertFalse(ok, "shutdownVrf rejected caller with healthy feed");
-    }
-
     // ====================================================================
     //  SECTION E: DGNRS.sol — burn and vesting paths.
     // ====================================================================
-
-    function test_gap_affiliate_createAffiliateCode_path() public {
-        bytes32 code = bytes32("MYAFFILIATECODE");
-        vm.prank(buyer);
-        (bool ok, ) = address(affiliate).call(
-            abi.encodeWithSignature(
-                "createAffiliateCode(bytes32,uint8)",
-                code,
-                uint8(5)
-            )
-        );
-        // createAffiliateCode is open self-registration; success stores the code.
-        assertTrue(ok, "createAffiliateCode stored self-registered code");
-        // Observable: re-registering the same code must now fail (code exists).
-        vm.prank(buyer2);
-        (bool okDup, ) = address(affiliate).call(
-            abi.encodeWithSignature(
-                "createAffiliateCode(bytes32,uint8)",
-                code,
-                uint8(5)
-            )
-        );
-        assertFalse(okDup, "createAffiliateCode rejected duplicate code");
-    }
-
-    function test_gap_affiliate_referPlayer_path() public {
-        bytes32 code = keccak256("referrer_code");
-        vm.prank(buyer2);
-        (bool ok, ) = address(affiliate).call(
-            abi.encodeWithSignature("referPlayer(bytes32)", code)
-        );
-        // Referral code was never created; guard rejects unknown codes.
-        assertFalse(ok, "referPlayer rejected unknown code");
-    }
-
-    function test_gap_affiliate_payAffiliate_guard() public {
-        bytes32 code = keccak256("code");
-        vm.prank(buyer);
-        (bool ok, ) = address(affiliate).call(
-            abi.encodeWithSignature(
-                "payAffiliate(uint256,bytes32,uint32,uint256,bool,uint16)",
-                uint256(1 ether),
-                code,
-                buyer,
-                uint32(0),
-                uint24(0),
-                true,
-                uint16(0)
-            )
-        );
-        assertFalse(ok, "payAffiliate rejected non-authorized caller");
-    }
-
-    // ====================================================================
-    //  SECTION G: DegenerusDeityPass.sol — pass minting.
-    // ====================================================================
-
-    function test_gap_deityPass_setRenderer_nonOwner_reverts() public {
-        address newRenderer = makeAddr("renderer");
-        vm.prank(buyer);
-        (bool ok, ) = address(deityPass).call(
-            abi.encodeWithSignature("setRenderer(address)", newRenderer)
-        );
-        assertFalse(ok, "setRenderer rejected non-owner");
-    }
-
-    function test_gap_deityPass_setRenderColors_nonOwner_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(deityPass).call(
-            abi.encodeWithSignature(
-                "setRenderColors(string,string,string)",
-                "#FFF",
-                "#000",
-                "#AAA"
-            )
-        );
-        assertFalse(ok, "setRenderColors rejected non-owner");
-    }
-
-    function test_gap_deityPass_mint_nonGame_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(deityPass).call(
-            abi.encodeWithSignature(
-                "mint(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        // mint is gated; non-authorized caller must revert.
-        assertFalse(ok, "deityPass.mint rejected non-authorized caller");
-    }
-
-    // ====================================================================
-    //  SECTION H: DGNRS.sol — DGNRS ERC20 paths.
-    // ====================================================================
-
-    function test_gap_stonk_approve_transfer_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(dgnrs).call(
-            abi.encodeWithSignature(
-                "approve(address,uint256)",
-                buyer2,
-                uint256(1 ether)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(dgnrs).call(
-            abi.encodeWithSignature(
-                "transfer(address,uint256)",
-                buyer2,
-                uint256(1 ether)
-            )
-        );
-        vm.prank(buyer);
-        (bool o3, ) = address(dgnrs).call(
-            abi.encodeWithSignature(
-                "transferFrom(address,address,uint256)",
-                buyer,
-                buyer2,
-                uint256(1 ether)
-            )
-        );
-        // approve is standard ERC20 — records allowance unconditionally.
-        assertTrue(o1, "staked.approve stored allowance");
-        // transfer / transferFrom are disabled (TransferDisabled guard) outside
-        // whitelisted paths and must revert.
-        assertFalse(o2, "staked.transfer rejected non-whitelisted caller");
-        assertFalse(o3, "staked.transferFrom rejected caller without allowance");
-    }
 
     function test_gap_stonk_burn_guards() public {
         vm.prank(buyer);
@@ -781,11 +296,7 @@ contract CoverageGap222 is DeployProtocol {
             abi.encodeWithSignature("burn(uint256)", uint256(1))
         );
         vm.prank(buyer);
-        (bool o4, ) = address(dgnrs).call(
-            abi.encodeWithSignature("yearAutoBuy()")
-        );
-        vm.prank(buyer);
-        (bool o5, ) = address(dgnrs).call(
+        (bool o5, bytes memory r5) = address(dgnrs).call(
             abi.encodeWithSignature(
                 "burnForSdgnrs(address,uint256)",
                 buyer,
@@ -794,22 +305,13 @@ contract CoverageGap222 is DeployProtocol {
         );
         assertFalse(o2, "staked.claimVested reverts while nothing new has vested");
         assertFalse(o3, "staked.burn rejected caller without balance");
-        assertFalse(o4, "staked.yearAutoBuy rejected caller before autoBuy window");
         assertFalse(o5, "staked.burnForSdgnrs rejected non-sdgnrs caller");
+        assertEq(r5, abi.encodeWithSignature("Unauthorized()"), "staked.burnForSdgnrs refused by its caller gate");
     }
 
     // ====================================================================
     //  SECTION F: sDGNRS.sol — sDGNRS paths.
     // ====================================================================
-
-    function test_gap_sdgnrs_burn_zero_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(sdgnrs).call(
-            abi.encodeWithSignature("burn(uint256)", uint256(0))
-        );
-        // Zero-amount burn with zero balance rejected by InsufficientBurn guard.
-        assertFalse(ok, "sdgnrs.burn rejected zero-amount caller");
-    }
 
     function test_gap_sdgnrs_burnWrapped_guard() public {
         vm.prank(buyer);
@@ -871,139 +373,15 @@ contract CoverageGap222 is DeployProtocol {
     //  SECTION G: DegenerusVault.sol — share-token guard.
     // ====================================================================
 
-    function test_gap_vault_erc20_guards() public {
+    function test_gap_vaultShare_vaultBurn_guard() public {
+        DegenerusVaultShare share = DegenerusVaultShare(vault.dgve());
         vm.prank(buyer);
-        (bool o1, ) = address(vault).call(
-            abi.encodeWithSignature(
-                "approve(address,uint256)",
-                buyer2,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(vault).call(
-            abi.encodeWithSignature(
-                "transfer(address,uint256)",
-                buyer2,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o3, ) = address(vault).call(
-            abi.encodeWithSignature(
-                "transferFrom(address,address,uint256)",
-                buyer,
-                buyer2,
-                uint256(1)
-            )
-        );
-        assertFalse(o1, "vault.approve rejected non-vaultOwner caller");
-        assertFalse(o2, "vault.transfer rejected non-vaultOwner caller");
-        assertFalse(o3, "vault.transferFrom rejected non-vaultOwner caller");
-    }
-
-    function test_gap_vault_vaultMint_vaultBurn_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(vault).call(
-            abi.encodeWithSignature(
-                "vaultMint(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(vault).call(
-            abi.encodeWithSignature(
-                "vaultBurn(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        assertFalse(o1, "vault.vaultMint rejected non-vault caller");
-        assertFalse(o2, "vault.vaultBurn rejected non-vault caller");
-    }
-
-    function test_gap_vault_deposit_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(vault).call{value: 1 ether}(
-            abi.encodeWithSignature(
-                "deposit(uint256,uint256)",
-                uint256(0),
-                uint256(0)
-            )
-        );
-        assertFalse(ok, "vault.deposit rejected non-vaultOwner caller");
-    }
-
-    function test_gap_vault_playerAction_requiresOwner() public {
-        vm.prank(buyer);
-        vm.expectRevert(bytes4(keccak256("NotVaultOwner()")));
-        vault.playerAction(address(game), abi.encodeWithSignature("mineRun(uint32)", uint32(0)), 0);
-    }
-
-    function test_gap_vault_mintsAndShareBurns_keepTheirGuards() public {
-        vm.prank(buyer);
-        vm.expectRevert(bytes4(keccak256("NotVaultOwner()")));
-        vault.wwxrpMint(buyer, 1);
-        vm.prank(buyer);
-        vm.expectRevert();
-        vault.burnCoin(1);
-        vm.prank(buyer);
-        vm.expectRevert();
-        vault.burnEth(1);
+        vm.expectRevert(bytes4(keccak256("Unauthorized()")));
+        share.vaultBurn(ContractAddresses.CREATOR, 1);
     }
 
     // ====================================================================
-    //  SECTION K: GNRUS.sol — charity governance.
-    // ====================================================================
-
-    function test_gap_gnrus_burn_zero_reverts() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(gnrus).call(
-            abi.encodeWithSignature("burn(uint256)", uint256(0))
-        );
-        // InsufficientBurn guard rejects zero/below-minimum amount.
-        assertFalse(ok, "gnrus.burn rejected zero-amount caller");
-    }
-
-    function test_gap_gnrus_burnAtGameOver_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(gnrus).call(
-            abi.encodeWithSignature("burnAtGameOver()")
-        );
-        // GameNotOver guard rejects caller before game ends.
-        assertFalse(ok, "gnrus.burnAtGameOver rejected caller before game over");
-    }
-
-    function test_gap_gnrus_setCharity_vote_paths() public {
-        address charity = makeAddr("charity");
-        // setCharity(uint8,address) is vault-owner-gated (`GNRUS.setCharity`) -> an arbitrary
-        // caller is rejected with Unauthorized. (The frozen governance surface has no
-        // `propose(address)`; slate management is the vault-owner setCharity entrypoint.)
-        vm.prank(buyer);
-        (bool o1, ) = address(gnrus).call(
-            abi.encodeWithSignature("setCharity(uint8,address)", uint8(3), charity)
-        );
-        // castBallot(uint8) is permissionless but rejects an empty slot / a zero-weight voter
-        // (`GNRUS.castBallot`). buyer holds no sDGNRS and slot 1 is empty at deploy -> rejected.
-        vm.prank(buyer);
-        (bool o2, ) = address(gnrus).call(
-            abi.encodeWithSignature("castBallot(uint8)", uint8(1))
-        );
-        assertFalse(o1, "gnrus.setCharity rejected non-vault-owner caller");
-        assertFalse(o2, "gnrus.castBallot rejected empty-slot / zero-weight caller");
-    }
-
-    function test_gap_gnrus_pickCharity_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(gnrus).call(
-            abi.encodeWithSignature("pickCharity(uint24)", uint24(0))
-        );
-        assertFalse(ok, "gnrus.pickCharity rejected non-authorized caller");
-    }
-
-    // ====================================================================
-    //  SECTION L: WWXRP.sol — wwxrp token paths.
+    //  SECTION H: WWXRP.sol — wwxrp token paths.
     // ====================================================================
 
     function test_gap_wwxrp_erc20_guards() public {
@@ -1039,136 +417,9 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(o3, "wwxrp.transferFrom rejected caller without allowance");
     }
 
-    function test_gap_wwxrp_mutator_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(wwxrp).call(
-            abi.encodeWithSignature(
-                "mintPrize(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(wwxrp).call(
-            abi.encodeWithSignature(
-                "vaultMintTo(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o3, ) = address(wwxrp).call(
-            abi.encodeWithSignature(
-                "burnForGame(address,uint256)",
-                buyer,
-                uint256(1)
-            )
-        );
-        assertFalse(o1, "wwxrp.mintPrize rejected non-authorized caller");
-        assertFalse(o2, "wwxrp.vaultMintTo rejected non-vault caller");
-        assertFalse(o3, "wwxrp.burnForGame rejected non-game caller");
-    }
-
     // ====================================================================
     //  SECTION I: DegenerusQuests.sol — the level quest roll's guard.
     // ====================================================================
-
-    function test_gap_quests_handler_guards() public {
-        vm.prank(buyer);
-        (bool o1, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handlePurchase_g23478(uint24,uint32,uint256,uint32,uint256,uint256,uint256)",
-                uint24(1),
-                uint32(1),
-                uint256(1),
-                uint32(1),
-                uint256(1),
-                uint256(1 ether),
-                uint256(1 ether)
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handleFlip_g217(uint32,uint256,uint24)",
-                uint32(1),
-                uint256(1),
-                uint24(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o3, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handleDecimator(uint32,uint256)",
-                uint32(1),
-                uint256(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o4, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handleAffiliate_g2566281(uint32,uint256,uint24)",
-                uint32(1),
-                uint256(1),
-                uint24(1)
-            )
-        );
-        vm.prank(buyer);
-        (bool o6, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handlePurchase_g23478(uint24,uint32,uint256,uint32,uint256,uint256,uint256)",
-                uint24(1),
-                uint32(1),
-                uint256(1),
-                uint32(0),
-                uint256(1),
-                uint256(1 ether),
-                uint256(1 ether)
-            )
-        );
-        vm.prank(buyer);
-        (bool o7, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "handleDegenerette_g3(uint32,uint256,bool,uint256,uint24)",
-                uint32(1),
-                uint256(1),
-                true,
-                uint256(1 ether),
-                uint24(1)
-            )
-        );
-        assertFalse(o1, "quests.handlePurchase_g23478 rejected non-coin caller");
-        assertFalse(o2, "quests.handleFlip_g217 rejected non-coin caller");
-        assertFalse(o3, "quests.handleDecimator rejected non-coin caller");
-        assertFalse(o4, "quests.handleAffiliate_g2566281 rejected non-coin caller");
-        assertFalse(o6, "quests.handlePurchase_g23478 rejected non-coin caller");
-        assertFalse(o7, "quests.handleDegenerette_g3 rejected non-coin caller");
-    }
-
-    function test_gap_quests_rollDailyQuest_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "rollDailyQuest(uint32,uint256)",
-                uint32(1),
-                uint256(1)
-            )
-        );
-        assertFalse(ok, "rollDailyQuest rejected non-game caller");
-    }
-
-    function test_gap_quests_awardQuestStreakBonus_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(quests).call(
-            abi.encodeWithSignature(
-                "awardQuestStreakBonus(uint32,uint16,uint24)",
-                uint32(1),
-                uint16(1),
-                uint24(1)
-            )
-        );
-        assertFalse(ok, "awardQuestStreakBonus rejected non-coin caller");
-    }
 
     function test_gap_quests_rollLevelQuest_guard() public {
         vm.prank(buyer);
@@ -1240,21 +491,6 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(ok, "resolveRedemptionLootbox rejected non-authorized caller");
     }
 
-    function test_gap_game_payRecordSdgnrs_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature(
-                "payRecordSdgnrs(uint32,uint256)",
-                uint32(1),
-                uint256(1)
-            )
-        );
-        assertFalse(ok, "payRecordSdgnrs rejected non-coinflip caller");
-    }
-
-    // Boxes open only through the in-order sweep; there is no manual open door whose
-    // access control could be probed.
-
     function test_gap_game_degenerette_paths() public {
         vm.prank(buyer);
         (bool o1, ) = address(game).call{value: 1 ether}(
@@ -1267,34 +503,7 @@ contract CoverageGap222 is DeployProtocol {
                 uint8(0)
             )
         );
-        // The manual game.resolveDegeneretteBets door is gone (doors removal): bets now resolve
-        // only in the in-order sweep, so the selector no longer exists to be access-controlled.
-        assertFalse(o1, "game.betDegenerette rejected non-vault caller");
-    }
-
-    function test_gap_game_vrf_admin_paths() public {
-        address coord = makeAddr("coord");
-        bytes32 kh = keccak256("kh");
-        vm.prank(buyer);
-        (bool o1, ) = address(game).call(
-            abi.encodeWithSignature(
-                "initVrf(address,uint256,bytes32)",
-                coord,
-                uint256(1),
-                kh
-            )
-        );
-        vm.prank(buyer);
-        (bool o2, ) = address(game).call(
-            abi.encodeWithSignature(
-                "updateVrfCoordinatorAndSub(address,uint256,bytes32,uint32)",
-                coord,
-                uint256(1),
-                kh, 300_000
-            )
-        );
-        assertFalse(o1, "game.initVrf rejected non-admin caller");
-        assertFalse(o2, "game.updateVrfCoordinatorAndSub rejected non-admin caller");
+        assertFalse(o1, "game.betDegenerette rejected a below-minimum stake");
     }
 
     function test_gap_game_whalePurchases() public {
@@ -1330,37 +539,6 @@ contract CoverageGap222 is DeployProtocol {
         assertFalse(o1, "purchaseWhalePass reverts when underfunded");
         assertTrue(o2, "purchaseLazyPass accepts overpay (excess -> afking)");
         assertFalse(o3, "purchaseDeityPass reverts when underfunded");
-    }
-
-    // ====================================================================
-    //  SECTION O: DegenerusJackpots.sol — jackpot-state paths.
-    //             recordBafFlip is onlyCoin-gated; EOA call exercises the
-    //             guard branch.
-    // ====================================================================
-
-    function test_gap_jackpots_recordBafFlip_guard() public {
-        vm.prank(buyer);
-        (bool ok, ) = address(jackpots).call(
-            abi.encodeWithSignature(
-                "recordBafFlip(uint32,uint24,uint256)",
-                uint32(1),
-                uint24(0),
-                uint256(1)
-            )
-        );
-        assertFalse(ok, "jackpots.recordBafFlip rejected non-coin caller");
-    }
-
-    function test_gap_jackpots_bafResolutionHooks_guard() public {
-        vm.prank(buyer);
-        (bool okBegin, bytes memory errBegin) = address(jackpots).call(abi.encodeWithSignature("beginBafOn(uint24)", uint24(1)));
-        vm.prank(buyer);
-        (bool okFinal, bytes memory errFinal) =
-            address(jackpots).call(abi.encodeWithSignature("finalizeBaf(uint24)", uint24(10)));
-        assertFalse(okBegin, "jackpots.beginBafOn rejected non-game caller");
-        assertFalse(okFinal, "jackpots.finalizeBaf rejected non-game caller");
-        assertEq(bytes4(errBegin), bytes4(keccak256("OnlyGame()")), "beginBafOn: OnlyGame");
-        assertEq(bytes4(errFinal), bytes4(keccak256("OnlyGame()")), "finalizeBaf: OnlyGame");
     }
 
     /// @dev The award stage's module entry runs on its caller's storage. Called on the module

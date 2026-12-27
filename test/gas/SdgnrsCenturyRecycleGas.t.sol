@@ -6,51 +6,23 @@ import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {IDegenerusGameAdvanceModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {NewSlotCensus} from "../helpers/NewSlotCensus.sol";
+import {DailyPhaseProbe, NewSlotCensusLogger, SeatDrawSeeder} from "../helpers/DailyPhaseProbe.sol";
 
 /// @dev The seeded transition day is the daily phase of a delivered, published request: the
 ///      engine selects DailyPhase only for an active, published, not-yet-complete session.
-contract RecycleSessionSeeder is DegenerusGame, WalletSeed {
+contract RecycleSessionSeeder is DegenerusGame, WalletSeed, DailyPhaseProbe, SeatDrawSeeder {
     function openDailyPhase() external {
         rngRequestDay = _wallDay();
         _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
         _setRngSessionPublished(true);
         _setRngComplete(false);
-    }
-
-    /// @dev Gross gas of one production daily-phase checkpoint (the century close) in isolation.
-    function measuredDailyPhase(uint256 allowance) external returns (bool done, uint256 grossGas) {
-        bytes memory data = abi.encodeWithSelector(IDegenerusGameAdvanceModule.runDailyPhase_g2582.selector, allowance);
-        uint256 beforeGas = gasleft();
-        (bool ok, bytes memory returned) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(data);
-        grossGas = beforeGas - gasleft();
-        if (!ok) assembly ("memory-safe") { revert(add(returned, 32), mload(returned)) }
-        (, done,) = abi.decode(returned, (bool, bool, uint256));
-    }
-
-    /// @dev The day's subscriber seat draw pays a wallet with no coinflip stake: its credit
-    ///      creates a slot.
-    function forceSeatDraw() external {
-        while (_subscribers.length < 2) {
-            _seedSubscriber(_seedWallet(address(uint160(0x5EA70000 + _subscribers.length))), false);
-        }
-        uint256 len = _subscribers.length;
-        uint256 boxes = _subBoxCount;
-        uint256 idx = 1 + EntropyLib.hash2(RngTags.SUBSCRIBER_DRAW, _recordedDailyWord(rngRequestDay)) % (len - 1);
-        uint256 position = idx < boxes ? idx : SUBSCRIBER_CAP - (idx - boxes);
-        uint32 winner = _seedWallet(address(uint160(0x5EA7F000)));
-        _setSubLaneAt(position, uint256(winner));
-        _setSubMetaLane(winner, (position + 1) | (uint256(1) << SUB_META_RUN_START_SHIFT));
-        if (_afkingEndpointDay < 2) _afkingEndpointDay = 200;
     }
 
     /// @dev Every deity's lanes for levels 97-100, drained. Any pass grant or perpetual
@@ -62,7 +34,7 @@ contract RecycleSessionSeeder is DegenerusGame, WalletSeed {
     }
 }
 
-abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
+abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture, NewSlotCensusLogger {
     uint256 private constant RNG_WORD = uint256(keccak256("century-recycle-cold-close")) | 1;
     uint256 private constant REFILL_PERCENT = 25 + uint256(keccak256(abi.encode(
         uint256(26), RNG_WORD
@@ -93,20 +65,6 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         // At the level-100 close every queue through level 100 has drained; the recycled far-future
         // roots (e.g. root 100 for the level-200 perpetual grants) are free to bind.
         TQ.retireCompleted(address(game), LVL);
-    }
-
-    /// @dev Per-chunk: the century close (transition close + refill + 32 deity grants) is one daily-phase checkpoint; cold, in isolation, it stays inside the 10M
-    ///      realistic chunk limit. Its declared admission bound is logged beside the measurement.
-    function _checkColdCloseChunk() internal {
-        bytes memory realCode = address(game).code;
-        vm.etch(address(game), type(RecycleSessionSeeder).runtimeCode);
-        (bool done, uint256 chunk) = RecycleSessionSeeder(payable(address(game))).measuredDailyPhase(10_000_000);
-        vm.etch(address(game), realCode);
-        emit log_named_uint("century close checkpoint, cold gross gas", chunk);
-        emit log_named_uint("declared TRANSITION_CLOSE + DAILY_PHASE_TAIL", GasBounds.TRANSITION_CLOSE + GasBounds.DAILY_PHASE_TAIL);
-        assertTrue(done, "the close completed in one checkpoint");
-        assertEq(sdgnrs.lastRecycledCentury(), 1, "the refill ran inside the measured checkpoint");
-        assertLe(chunk, 10_000_000, "century close checkpoint inside the realistic chunk limit");
     }
 
     /// @dev Every account the close can touch, re-colded between snapshot measurements.
@@ -140,6 +98,8 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         _coolProtocol();
         (bool done, uint256 full) = host.measuredDailyPhase(10_000_000);
         assertTrue(done, "the close completed in one checkpoint");
+        assertEq(sdgnrs.lastRecycledCentury(), 1, "the refill ran inside the measured checkpoint");
+        assertLe(full, 10_000_000, "century close checkpoint inside the realistic chunk limit");
         uint256 branch = full - declined;
 
         uint256 lo = 1_000_000;
@@ -260,16 +220,6 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
         m.w = PessimalRaise.raise(m.osaka, acc, address(game));
     }
 
-    function _logCensus(NewSlotCensus.Census memory c) private {
-        for (uint256 k; k < c.n; ++k) {
-            bool seen;
-            for (uint256 j; j < k; ++j) if (c.account[j] == c.account[k]) seen = true;
-            if (seen) continue;
-            emit log_named_address("  new slots in", c.account[k]);
-            emit log_named_uint("    count", NewSlotCensus.countOf(c, c.account[k]));
-        }
-    }
-
     function _checkColdClose() internal {
         // setUp was a separate transaction. No production storage is read before measurement.
         // A realistic 10M allowance must succeed and complete the close; the engine keeps admitting
@@ -314,7 +264,6 @@ abstract contract SdgnrsRecycleGasFixture is BoundaryGasFixture {
 contract SdgnrsRecycleNonemptyPoolsGasTest is SdgnrsRecycleGasFixture {
     function setUp() public { _setupRecycle(false); }
     function testColdCloseWithNonemptyPools() public { _checkColdClose(); }
-    function testColdCloseChunkWithNonemptyPools() public { _checkColdCloseChunk(); }
     function testColdCloseBranchWithNonemptyPools() public { _checkColdCloseBranch(); }
     function testColdCloseBranchGlamsterdamWithNonemptyPools() public { _checkColdCloseBranchGlamsterdam(false); }
 }
@@ -322,7 +271,6 @@ contract SdgnrsRecycleNonemptyPoolsGasTest is SdgnrsRecycleGasFixture {
 contract SdgnrsRecycleEmptyPoolsGasTest is SdgnrsRecycleGasFixture {
     function setUp() public { _setupRecycle(true); }
     function testColdCloseWithEmptyPoolsAndInventory() public { _checkColdClose(); }
-    function testColdCloseChunkWithEmptyPoolsAndInventory() public { _checkColdCloseChunk(); }
     function testColdCloseBranchWithEmptyPoolsAndInventory() public { _checkColdCloseBranch(); }
     function testColdCloseBranchGlamsterdamWithEmptyPoolsAndInventory() public { _checkColdCloseBranchGlamsterdam(false); }
     function testColdCloseBranchGlamsterdamDrainedLanesWithEmptyPoolsAndInventory() public {

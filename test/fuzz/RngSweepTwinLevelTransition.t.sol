@@ -21,20 +21,7 @@ contract RngSweepTwinLevelTransition is RngSweepTwin {
     ///      request promotes the level. Leaves that request pending.
     function _toTransitionRequest() internal {
         for (uint256 d; d < 30; ++d) {
-            (,,, bool locked, uint256 priceWei) = game.purchaseInfo_g1027();
-            if (!locked && !game.jackpotPhase()) {
-                uint256 spend = game.prizePoolTargetView() * 2;
-                if (spend > 20_000 ether) spend = 20_000 ether;
-                uint256 qty = spend * 400 / priceWei;
-                vm.prank(TWIN_BUYER);
-                (bool ok,) = address(game).call{value: priceWei * qty / 400}(
-                    abi.encodeWithSignature(
-                        "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-                        uint32(0), qty, uint256(0), bytes32(0), uint8(0), false
-                    )
-                );
-                ok;
-            }
+            _twinBuyPastTarget();
             _twinBox(1 ether);
             _twinBet();
             levelBefore = game.currentLvl();
@@ -44,10 +31,6 @@ contract RngSweepTwinLevelTransition is RngSweepTwin {
             _twinSettle(2000 + d);
         }
         revert("fixture: no level-transition request");
-    }
-
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
     }
 
     function _kinds() internal pure override returns (string[][] memory k) {
@@ -67,8 +50,7 @@ contract RngSweepTwinLevelTransition is RngSweepTwin {
     ///      promoted level opens the vested DGNRS and the FLIP window, so those doors land; the
     ///      affiliate DGNRS claim has nothing for this account; the growth market opens with the
     ///      new round.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
         _levelGuards(e);
@@ -88,7 +70,7 @@ contract RngSweepTwinLevelTransition is RngSweepTwin {
             0x2b3c_4d5e_6f70_8192_a3b4_c5d6_e7f8_0912_2334_4556_6778_899a_abbc_cdde
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

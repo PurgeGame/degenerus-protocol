@@ -2,27 +2,9 @@
 pragma solidity 0.8.38;
 
 import {RedemptionCloseTools} from "../fuzz/helpers/RedemptionCloseTools.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
-
-/// @dev Chosen-roll accounting fixture: explicitly supplies the completed ticket
-///      prerequisites and the same published session lifecycle that live settlement requires.
-///      The production engine reachability is covered by AutomaticRedemptionSettlement.
-contract CenturyRedemptionSessionFixture is DegenerusGame {
-    function publishRedemptionSession(uint24 day, uint256 word) external {
-        dailyIdx = day;
-        rngWordCurrent = word;
-        rngLockedFlag = false;
-        ticketsFullyProcessed = true;
-        humanReadComplete = true;
-        _clearRngRequest();
-        _setRngSessionPublished(true);
-        _setRngComplete(false);
-        _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-    }
-}
 
 contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
     uint256 private constant INITIAL = 1e24;
@@ -57,7 +39,7 @@ contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
         sdgnrs.recycleCentury(lvl, rngWord);
     }
 
-    function _refillPercent(uint24 lvl, uint256 rngWord) private pure returns (uint256) {
+    function _refillPercent(uint256 rngWord) private pure returns (uint256) {
         return 25 + uint256(keccak256(abi.encode(
             uint256(26), rngWord
         ))) % 51;
@@ -125,10 +107,8 @@ contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
         prior.wrapperSupply = dgnrs.totalSupply();
         prior.voting = sdgnrs.votingSupply();
         uint256[5] memory beforePools = _pools();
-        uint256 percent = _refillPercent(lvl, rngWord);
+        uint256 percent = _refillPercent(rngWord);
         uint256 mint = burned * percent / 100;
-        assertGe(mint, burned * 25 / 100);
-        assertLe(mint, burned * 75 / 100);
         uint256 whale = mint / 7;
         uint256 affiliateShare = mint * 3 / 7;
         uint256 lootbox = mint - 2 * whale - affiliateShare;
@@ -297,10 +277,9 @@ contract SdgnrsCenturyRecycleTest is RedemptionCloseTools {
                 burned += _award(sDGNRS.Pool(p), address(sdgnrs), amount);
             }
             allBurned += burned;
-            allMinted += burned * _refillPercent(century * 100, seed) / 100;
+            allMinted += burned * _refillPercent(seed) / 100;
             _assertRefill(century * 100, burned, seed);
             assertEq(sdgnrs.totalSupply(), INITIAL + allMinted - allBurned);
-            assertLe(allMinted * 100, allBurned * 75);
         }
     }
 

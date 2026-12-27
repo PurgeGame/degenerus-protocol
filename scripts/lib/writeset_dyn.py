@@ -19,10 +19,7 @@ from __future__ import annotations
 
 import bisect
 import collections
-import gzip
 import json
-import re
-from pathlib import Path
 
 from writeset import keccak
 from writeset_layout import Layout, Types
@@ -43,8 +40,6 @@ class Decoder:
         self.elems = {}             # exact element base -> (type, label)
         self.regions = []           # sorted [(start, type or None, label, element slots)]
         self._starts = None
-        self.keys_done = set()
-        self.nested = []            # (slot, type, label) of mapping / dyn objects to expand
 
     # -- field parts in one slot of an object ------------------------------------------------
     def parts(self, tid, label, rel, depth=0):
@@ -72,8 +67,6 @@ class Decoder:
             if t.is_struct(b) or t.is_static_array(b):
                 bn = t.nslots(b)
                 return self.parts(b, label + "[]", rel % bn, depth + 1)
-            if t.enc(b) != "inplace":
-                return [(label + "[]", 0, 31)]
             return [(label + "[]", 0, 31)]
         return [(label, 0, int(t[tid]["numberOfBytes"]) - 1)]
 
@@ -214,13 +207,11 @@ class Decoder:
             self.regions.sort(key=lambda r: r[0])
             self._starts = [r[0] for r in self.regions]
         i = bisect.bisect_right(self._starts, slot) - 1
-        while i >= 0 and slot - self.regions[i][0] < ARRAY_BOUND:
+        if i >= 0 and slot - self.regions[i][0] < ARRAY_BOUND:
             start, tid, label, bn = self.regions[i]
-            if slot - start < ARRAY_BOUND:
-                if tid is None:
-                    return [(label, 0, 31)]
-                return self.parts(tid, label, (slot - start) % bn)
-            i -= 1
+            if tid is None:
+                return [(label, 0, 31)]
+            return self.parts(tid, label, (slot - start) % bn)
         return None
 
 
@@ -349,7 +340,6 @@ def frames(res, protocol, addr2key, expected=None, foreign_log=None):
     whose code address holds code the test etched (vm.etch with other bytes, until it etches the
     protocol's code back) is the test's code: it is not a protocol frame, and calls it makes into
     the protocol are entries."""
-    import hashlib
     code_state = {}                       # address -> True while it holds foreign code
     for phase, body in res.get("traces") or []:
         arena = (body or {}).get("arena") or []
@@ -562,6 +552,9 @@ def check(log_paths, table, prog_types, layouts, addresses, reduced_lines, log=l
                     stats["violation"] += 1
                     missing = sorted((labels if not same else slot_labels) - allowed)
                     violations[(name, c, ",".join(missing))].append(f"{suite}::{tname} slot {hex(slot)}")
+    if not stats["sstore"]:
+        raise SystemExit(f"nothing was checked: no protocol SSTORE in {len(tests_seen)} test results "
+                         f"from {len(log_paths)} log files")
     return {"tests": len(tests_seen), "stats": dict(stats), "entries_observed": len(entries_seen),
             "entries": dict(entries_seen.most_common()),
             "violations": {"|".join(k): v[:5] + ([f"... {len(v)} total"] if len(v) > 5 else []) for k, v in violations.items()},

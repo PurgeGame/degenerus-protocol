@@ -9,7 +9,6 @@ export const PROFILE_FILES = [
   'contracts/profiles/Selected.sol', 'contracts/Coinflip.sol',
   'contracts/DegenerusGame.sol', 'contracts/CrapsBattle.sol',
   'test/helpers/CoinflipStakeSetter.sol', 'test/fuzz/helpers/DeployProtocol.sol',
-  'test/helpers/BoundedDeployProtocol.sol', 'test/fork/ForkDeployProtocol.sol',
   'test/helpers/ProfileModules.sol',
 ];
 
@@ -74,8 +73,6 @@ export function selectProfile({ check = false } = {}) {
     .replace(/constructor\(\) Coinflip\([^\n]*\) \{\}/, `constructor() Coinflip(${args}) {}`));
   for (const [profile, deployments] of Object.entries(PROFILES)) {
     write(`deployments/${profile}.json`, JSON.stringify({ profile, deployments }, null, 2) + '\n');
-    write(`scripts/deploy-${profile}.js`,
-      `// Generated profile entry point.\nprocess.env.PROFILE = '${profile}';\nawait import('./deploy.js');\n`);
   }
   execFileSync(process.execPath, ['scripts/consolidation/generate-fixtures.js', ...(check ? ['--check'] : [])],
     { cwd: root, env: { ...process.env, PROFILE }, stdio: 'pipe' });

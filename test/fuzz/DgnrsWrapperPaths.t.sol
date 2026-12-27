@@ -41,8 +41,7 @@ contract DgnrsWrapperPaths is DeployProtocol {
 
     /// @notice Post-game-over `DGNRS.burn` routes through `sDGNRS._deterministicBurnFrom`, the
     ///         deterministic-payout path the redemption fuzz never reaches (its handler
-    ///         early-returns once `gameOver` is set). Asserts the supply/balance decrements
-    ///         and a nonzero ETH payout basis in sDGNRS's deterministic burn.
+    ///         early-returns once `gameOver` is set). Asserts the supply and backing decrements.
     function test_postGameOverDeterministicBurnDecrement() public {
         _reachGameOver();
 
@@ -53,10 +52,8 @@ contract DgnrsWrapperPaths is DeployProtocol {
         uint256 sdgnrsSupplyBefore = sdgnrs.totalSupply();
         uint256 backingBefore = sdgnrs.balanceOf(ContractAddresses.DGNRS);
 
-        // Unfunded burn: the deterministic path still runs its full body (basis calc at
-        // the payout-basis calc and the supply/balance decrements). No ETH moves, so no receiver
-        // dependency. The basis mutation `- pending` → `/ pending` reverts on the zero
-        // divisor and is caught as an unexpected revert; the decrement mutations are caught by the deltas below.
+        // The deterministic path runs its full body (payout basis, then the supply and balance
+        // decrements); the deltas below check the decrements.
         vm.prank(owner);
         dgnrs.burn(amount);
 

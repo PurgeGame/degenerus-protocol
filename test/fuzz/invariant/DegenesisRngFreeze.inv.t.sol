@@ -8,6 +8,7 @@ import {DegenesisRngFreezeHandler} from "../handlers/DegenesisRngFreezeHandler.s
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title DegenesisRngFreeze -- the RNG-freeze invariant on the Degenesis timeline
 /// @notice Deploys on day index 1 with the sale ahead. The fuzzer interleaves Degenesis buys,
@@ -28,7 +29,7 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 ///         while a request was open. A run that settles a cohort must match every cohort-1 order.
 ///         test_handlerSequenceExercisesTheProperty pins the same on a deterministic action
 ///         sequence, and the two falsifiability tests show the detectors fire.
-contract DegenesisRngFreeze is DegenesisDeployProtocol {
+contract DegenesisRngFreeze is DegenesisDeployProtocol, RunTally {
     DegenesisRngFreezeHandler public handler;
     address[] internal actors;
 
@@ -37,11 +38,6 @@ contract DegenesisRngFreeze is DegenesisDeployProtocol {
     ///      deep depth). The floors are therefore accumulated over the process (DRF_ keys) and
     ///      asserted once MIN_RUNS runs have completed; the default profile's 256 runs reach it.
     uint256 private constant MIN_RUNS = 16;
-
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
 
     function setUp() public {
         _deployProtocol();

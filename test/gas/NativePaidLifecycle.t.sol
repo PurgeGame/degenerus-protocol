@@ -112,7 +112,6 @@ contract NativePaidLifecycleTest is StorageCensusLongRunTest {
         vm.pauseGasMetering();
         censusCreates += creates;
         ++censusTxs;
-        if (!ok) ++censusFailedTxs;
         for (uint256 i; i < logs.length; ++i) {
             Vm.Log memory entry = logs[i];
             if (entry.emitter == address(coin) && entry.topics.length == 3 && entry.topics[0] == TRANSFER) {

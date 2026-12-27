@@ -38,6 +38,7 @@ build, then this script with --write, and commit docs/audit/rng-gate-baseline.js
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import hashlib
 import importlib.util
@@ -56,6 +57,7 @@ FORMAT = "rng-gate-baseline/1"
 SHOW = 50
 
 
+@functools.cache
 def _gate_module():
     spec = importlib.util.spec_from_file_location("check_rng_inputs", ROOT / "scripts" / "check-rng-inputs.py")
     mod = importlib.util.module_from_spec(spec)
@@ -63,15 +65,9 @@ def _gate_module():
     return mod
 
 
-_GATE = None
-
-
 def rendered_inputs(d):
     """The gate's own rendering of a decision's inputs (sides and mixing marks)."""
-    global _GATE
-    if _GATE is None:
-        _GATE = _gate_module()
-    return _GATE.rendered_inputs(d)
+    return _gate_module().rendered_inputs(d)
 
 
 def h64(s: str) -> str:

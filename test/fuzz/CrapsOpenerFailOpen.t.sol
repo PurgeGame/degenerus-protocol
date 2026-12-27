@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {CrapsBattleCore} from "../../contracts/modules/CrapsBattleCore.sol";
-
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -126,8 +124,6 @@ contract CrapsOpenerFailOpen is DeployProtocol {
         assertEq(crapsBattle.daySeatNumberOf(today, ContractAddresses.VAULT), 0, "an unfunded vault is skipped, not reverted");
         (uint256 hn, uint256 hh) = crapsBattle.passCreditsOf(ContractAddresses.SDGNRS);
         assertEq(hn + hh, 0, "no pass was conjured for the house");
-
-        vm.clearMockedCalls();
     }
 
     /// @notice The banked-pass branch: with one normal pass each, both bodies seat by pass and
@@ -145,8 +141,6 @@ contract CrapsOpenerFailOpen is DeployProtocol {
         (uint256 vn,) = crapsBattle.passCreditsOf(ContractAddresses.VAULT);
         assertEq(hn, 0, "the house pass was spent");
         assertEq(vn, 0, "the vault pass was spent");
-
-        vm.clearMockedCalls();
     }
 
     /// @notice Two consecutive days with the burn gate dead the whole time: the crank never
@@ -162,7 +156,5 @@ contract CrapsOpenerFailOpen is DeployProtocol {
         uint24 d2 = crapsBattle.currentDayIndex();
         assertEq(d2, d1 + 1, "the crank advanced a full day");
         assertGt(crapsBattle.daySeatNumberOf(d2, ContractAddresses.SDGNRS), 0, "the house is seated on day two");
-
-        vm.clearMockedCalls();
     }
 }

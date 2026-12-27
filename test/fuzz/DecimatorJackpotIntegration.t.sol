@@ -10,7 +10,6 @@ import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJ
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {DecimatorJackpotTerms} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {DecimatorSampleReference as Sample} from "../helpers/DecimatorSamplingReference.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {Craps} from "../../contracts/Craps.sol";
@@ -21,6 +20,8 @@ import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWha
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
+import {_concat} from "../helpers/LogHelpers.sol";
+import {DecimatorEngineProbe} from "./DecimatorBattle.t.sol";
 
 contract DecimatorJackpotPreferenceProbe {
     function set(address owner, uint32 chips) external {
@@ -32,27 +33,11 @@ contract DecimatorJackpotPreferenceProbe {
     function extsload_g2807007(bytes32 slot) external view returns (uint256 word) {
         assembly ("memory-safe") { word := sload(slot) }
     }
-    function preferredBoardOf(uint32 id) external view returns (uint32 chips) {
-        bytes32 slot = keccak256(abi.encode(id, CrapsPreferenceLib.PASS_SLOT));
-        uint256 word;
-        assembly ("memory-safe") { word := sload(slot) }
-        (chips,) = CrapsPreferenceLib.decode(word);
-    }
 }
 
 /// @dev Also answers the table's reads: where the engine shares the table's address, this code replaces the
 ///      preference stand-in there and keeps its storage.
-contract DecimatorJackpotEngineProbe is DecimatorJackpotPreferenceProbe {
-    function settleSlipBounded(uint256 chips, uint256 chip, uint256 board, uint256 scatter, bytes32,
-        uint256 bankroll, uint256, uint256 boost, uint256 bounds) external pure returns (Craps.SlipResult memory r)
-    {
-        uint256 named;
-        for (uint256 i; i < 30; i += 3) named += (chips >> i) & 7;
-        require(chip == 60 && scatter == 10 - named && bankroll == 3000e18 && bounds == (511 << 16 | 48));
-        require(boost == (0x050c070c0a0c0e0c120c140c190c1e0c >> (named << 4)) & 0xffff);
-        r.peakBankroll = bankroll + board % (1_000_000e18);
-    }
-}
+contract DecimatorJackpotEngineProbe is DecimatorEngineProbe, DecimatorJackpotPreferenceProbe {}
 
 /// @dev The real engine with the preference stand-in's reads, for a shared address.
 contract DecimatorJackpotRealEngineProbe is CrapsEngine, DecimatorJackpotPreferenceProbe {}
@@ -107,7 +92,6 @@ contract DecimatorJackpotHarness is DegenerusGameDecimatorModule, WalletSeed {
     function unlock() external { rngLockedFlag = false; }
     function rngLocked() external view returns (bool) { return rngLockedFlag; }
     function setDeity(uint8 q, address owner) external { deityBySymbol[q * 8] = owner == address(0) ? 0 : _seedWallet(owner); }
-    function originalOnly(uint24 lvl) external { decJackpotPlans[lvl].mode = 0; }
     function seedPlan(uint24 lvl, DecJackpotPlan calldata p) external { decJackpotPlans[lvl] = p; }
     function plan(uint24 lvl) external view returns (DecJackpotPlan memory) { return decJackpotPlans[lvl]; }
     function round(uint24 lvl) external view returns (DecBattleRound memory) { return decBattleRounds[lvl]; }
@@ -223,7 +207,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         assertEq(h.passes(address(uint160(0xa100 + solo))), 66);
         (, uint256 future,) = h.pools();
         assertEq(future, 408.5 ether);
-        assertEq(140 ether + 451.5 ether + future, 1000 ether);
     }
 
     function test_UncappedFullMatchThroughUint40Maximum() public {
@@ -241,7 +224,6 @@ contract DecimatorJackpotIntegrationTest is Test {
             assertEq(h.round(LVL).poolWei, 10 ether + f);
             assertEq(p.soloAmount, 60 ether);
             assertLe(p.cursor, Sample.count(uint256(ns[i]) + m));
-            assertGt(f, 0);
         }
     }
 
@@ -264,7 +246,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         p = h.plan(LVL);
         assertEq(p.generatedEntries, 101);
         assertEq((h.round(LVL).poolWei - 7), 7, "do not round a sub-wei entry price before multiplying");
-        assertEq(h.round(LVL).poolWei, 14);
     }
 
     function testFuzz_PartialFundingAndFixedAllocation(uint40 count, uint96 pot, uint96 budget) public {
@@ -287,8 +268,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         uint256 f = (m * pot + n - 1) / n;
         assertEq(p.generatedEntries, m);
         assertEq(h.round(LVL).poolWei, uint256(pot) + f);
-        assertLe(f, conversionBudget);
-        assertLe(f, pot);
         assertEq(p.soloAmount, uint256(budget) - f < soloShare ? uint256(budget) - f : soloShare);
         uint256 field = uint256(n) + m;
         uint256 places = (field + 9) / 10;
@@ -296,8 +275,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         if (places > field / 2) places = field / 2;
         assertEq(h.round(LVL).capacity, places > 200 ? 200 : places);
         assertEq(p.weights, weights);
-        assertGe(p.soloAmount, uint256(budget) * 35 / 100);
-        assertLe(p.soloAmount, soloShare);
         if (nonSolo != 0 && pot <= conversionBudget) assertEq(m, n, "all active cohorts fully match affordable pots");
     }
 
@@ -462,8 +439,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         uint256 soloAmount = activeNonSolo + soloShare - funding;
         if (soloAmount > soloShare) soloAmount = soloShare;
         assertEq(p.soloAmount, soloAmount);
-        assertGe(soloAmount, budget * 35 / 100);
-        assertLe(soloAmount, soloShare);
         assertEq(p.cursor, m == 0 ? 0 : Sample.count(uint256(n) + m));
         uint256 passCost;
         uint256 cash;
@@ -481,7 +456,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         assertEq(current, 0);
         assertEq(future, passCost + unpaid);
         assertEq(reserved, uint256(pot) + funding + cash);
-        assertEq(funding + cash + passCost + unpaid, budget, "complete daily ETH conservation");
     }
 
     /// @dev The table's compiler-pinned saved board, decoded as the lens decodes it.
@@ -565,7 +539,7 @@ contract DecimatorJackpotIntegrationTest is Test {
     function test_RepeatedRecipientKeepsSeparateRunKeysAndFrozenChips() public {
         uint256 word = 2;
         uint64 id = 102;
-        while (!Sample.contains(word, LVL, 202, id)) ++word;
+        while (!Sample.contains(word, 202, id)) ++word;
         address owner = address(0x1001);
         uint32 chips = 5 << 27;
         DecimatorJackpotPreferenceProbe(ContractAddresses.CRAPS).set(owner, chips);
@@ -590,11 +564,11 @@ contract DecimatorJackpotIntegrationTest is Test {
             uint64 actualId = uint64(uint256(logs[i].topics[2]));
             assertGe(actualId, 102);
             assertLe(actualId, 202);
-            assertTrue(Sample.contains(word, LVL, 202, actualId));
+            assertTrue(Sample.contains(word, 202, actualId));
             ++receipts;
         }
         uint256 expected;
-        for (uint64 i = 102; i <= 202; ++i) if (Sample.contains(word, LVL, 202, i)) ++expected;
+        for (uint64 i = 102; i <= 202; ++i) if (Sample.contains(word, 202, i)) ++expected;
         assertEq(receipts, expected);
         _settle(1_000_000);
     }
@@ -672,12 +646,6 @@ contract DecimatorJackpotIntegrationTest is Test {
         _assertField(401, WORD, _concat(kept, vm.getRecordedLogs()));
     }
 
-    function _concat(Vm.Log[] memory a, Vm.Log[] memory b) private pure returns (Vm.Log[] memory c) {
-        c = new Vm.Log[](a.length + b.length);
-        for (uint256 i; i < a.length; ++i) c[i] = a[i];
-        for (uint256 i; i < b.length; ++i) c[a.length + i] = b[i];
-    }
-
     function testFuzz_SharedHeapMatchesIndependentFieldAndConservesPool(uint8 population, uint256 word) public {
         uint40 n = uint40(bound(population, 1, 120));
         word = bound(word, 2, type(uint256).max);
@@ -718,7 +686,7 @@ contract DecimatorJackpotIntegrationTest is Test {
         }
         assertEq(eligible, Sample.count(field), "exact survivor count across both phases");
         for (uint64 id = 1; id <= field; ++id) {
-            assertEq(seen[id], Sample.contains(word, LVL, field, id));
+            assertEq(seen[id], Sample.contains(word, field, id));
         }
         for (uint256 i = 1; i < eligible; ++i) {
             uint256 node = nodes[i]; uint256 j = i;

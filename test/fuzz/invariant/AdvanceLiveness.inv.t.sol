@@ -11,37 +11,9 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 
 /// @dev Self-check double for a stalled drain: forwards everything to the production code, but
 ///      after a mineRun that lowered one watched owed lane (the 32 bits at `shift` in `lane`),
-///      writes the pre-call word back.
-contract StalledDrainGame {
-    address private immutable impl;
-    bytes32 private immutable lane;
-    uint256 private immutable shift;
-
-    constructor(address impl_, bytes32 lane_, uint256 shift_) {
-        impl = impl_;
-        lane = lane_;
-        shift = shift_;
-    }
-
-    fallback() external payable {
-        bool mine = msg.sig == bytes4(keccak256("mineRun(uint32)"));
-        bytes32 slot = lane;
-        uint256 prior;
-        assembly ("memory-safe") { prior := sload(slot) }
-        (bool ok, bytes memory ret) = impl.delegatecall(msg.data);
-        if (mine && ok) {
-            uint256 next;
-            assembly ("memory-safe") { next := sload(slot) }
-            if (uint32(next >> shift) < uint32(prior >> shift)) assembly ("memory-safe") { sstore(slot, prior) }
-        }
-        if (!ok) assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
-        assembly ("memory-safe") { return(add(ret, 32), mload(ret)) }
-    }
-}
-
-/// @dev Self-check double for a late stall: as StalledDrainGame, but the first `honest` mineRuns
-///      that lower the lane keep their progress (counted in a scratch slot of the Game's storage);
-///      only later ones are put back, so the drain stalls with most of its tail already worked.
+///      writes the pre-call word back. The first `honest` lowering calls keep their progress
+///      (counted in a scratch slot of the Game's storage); a large `honest` stalls the drain with
+///      most of its tail already worked.
 contract LateStalledDrainGame {
     bytes32 private constant COUNT = keccak256("late-stall double: lowering calls");
     address private immutable impl;
@@ -353,13 +325,6 @@ contract AdvanceLiveness is DeployProtocol {
         shift = (position & 7) * 32;
     }
 
-    function _etchStalledDrain(address buyer) internal {
-        (bytes32 lane, uint256 shift) = _orderLane(buyer);
-        address impl = address(uint160(0x5A11ED));
-        vm.etch(impl, address(game).code);
-        vm.etch(address(game), address(new StalledDrainGame(impl, lane, shift)).code);
-    }
-
     function _etchLateStall(address buyer, uint256 honest) internal {
         (bytes32 lane, uint256 shift) = _orderLane(buyer);
         address impl = address(uint160(0x5A11ED));
@@ -403,7 +368,7 @@ contract AdvanceLiveness is DeployProtocol {
     ///      quiet). The ranked window must reject its first call instead of compressing.
     function test_OracleFlagsStalledBacklogDrain() public {
         AdvanceLivenessHandler h = handler;
-        _etchStalledDrain(_customOrder(100));
+        _etchLateStall(_customOrder(100), 0);
         h.actNextDay(0, 1);
         assertEq(h.ghost_violations(), 1, "a drain that never lowers owed must be flagged");
         assertEq(h.firstViolation().code, h.V_NO_QUIESCENCE());
@@ -483,11 +448,9 @@ contract AdvanceLiveness is DeployProtocol {
             handler.actNextDay(1 hours, 0);
             handler.actRunToIdle(0);
         }
-        console.log("biasedReachedLpd", handler.ghost_biasedReachedLpd());
-        console.log("middayLatchOnLpdFrozenPool", handler.ghost_middayLatchOnLpdFrozenPool());
-        console.log("probeOnLpdFrozenPool", handler.ghost_probeOnLpdFrozenPool());
         if (handler.ghost_violations() != 0) _logViolation(handler.firstViolation());
         assertEq(handler.ghost_violations(), 0, "liveness violation in the biased scenario");
+        assertGt(handler.ghost_biasedReachedLpd(), 0, "non-vacuity: the replay reached a last purchase day");
     }
 
     /// @dev Oracle self-check: a mining call that latches terminal state with no ending due is

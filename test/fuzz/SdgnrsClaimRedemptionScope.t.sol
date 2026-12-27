@@ -3,9 +3,8 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {MiddaySwapHarness} from "../repro/MiddaySwapJackpotCohort.t.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title SdgnrsClaimRedemptionScope -- the post-game-over redemption claim writes no game state.
 /// @notice `sDGNRS.claimRedemption` is refused while the game is live. After game over it pays the
@@ -81,7 +80,7 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
         }
         // Both parities of the live level and the two levels after it: the terminal payout queues and
         // every near key the ending can touch.
-        uint24 live = _level();
+        uint24 live = GameSlotKeys.level(address(game));
         for (uint24 k; k < 3; ++k) {
             out[n++] = keccak256(abi.encode(uint256(live + k), GameSlots.TICKET_QUEUE));
             out[n++] = keccak256(abi.encode(uint256(live + k | TICKET_SLOT_BIT), GameSlots.TICKET_QUEUE));
@@ -138,6 +137,7 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32[] memory after_ = _read(slots);
         _assertSame(before_, after_, "a claim wrote a watched Game word");
+        uint256 seen;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(sdgnrs) || logs[i].topics[0] != CLAIMED) continue;
             (uint16 roll, uint256 eth, uint256 lootbox, uint256 flipPaid) =
@@ -145,7 +145,9 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
             rollSeen[slot] = roll;
             require(lootbox == 0 && flipPaid == 0, "the post-game-over claim has no lootbox or FLIP leg");
             require(eth > 0 && who.balance > ethBefore, "the claim paid the claimant");
+            ++seen;
         }
+        require(seen == 1, "one claim event");
         ++claimsMade;
     }
 
@@ -263,7 +265,6 @@ contract SdgnrsClaimRedemptionScope is MiddaySwapHarness {
 
     /// @notice A closed batch claimed after game over pays a direct push of its pro-rata share and calls
     ///         none of the live legs: no lootbox resolution, no direct credit to the Game, no FLIP credit.
-    ///         sDGNRS `claimRedemption` to `_claimRedemptionFor(..., true, 0)` returning before the lootbox leg.
     function test_PostGameOverClaimRedemptionSkipsLiveLegs() public {
         _deadSetup();
         _drive(false, true);

@@ -3,19 +3,14 @@
 // level walk and handoff of the daily future jackpot battle.
 import { expect } from "chai";
 import fs from "node:fs";
+import { extractBody } from "../helpers/sourceBody.js";
 
 const source = fs.readFileSync("contracts/modules/DegenerusGameJackpotDrawModule.sol", "utf8");
 
 function body(signature) {
-  const start = source.indexOf(signature);
-  expect(start, `${signature} missing`).to.be.greaterThan(-1);
-  const open = source.indexOf("{", start);
-  let depth = 0;
-  for (let i = open; i < source.length; i++) {
-    if (source[i] === "{") depth++;
-    else if (source[i] === "}" && --depth === 0) return source.slice(open, i + 1);
-  }
-  throw new Error(`unclosed ${signature}`);
+  const result = extractBody(source, signature);
+  expect(result, `${signature} body not found`).to.not.equal(null);
+  return result;
 }
 
 describe("JackpotFarFutureCoinUnits — the daily jackpot battle's award draw", function () {

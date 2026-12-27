@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {ActivityCurveLib} from "../../contracts/libraries/ActivityCurveLib.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
@@ -12,6 +11,7 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
+import {SealTailSpillSeed} from "./PurchaseSealTailGas.t.sol";
 
 /// @dev Three sealed 100-box orders ensure work exceeds the unpaid million-gas floor.
 ///      Removed before execution/export: the benchmark runs only production bytecode.
@@ -82,16 +82,6 @@ contract EngineStubWorker {
 
     function runTicketWork_g1150(uint24, uint256) external pure returns (bool, bool, uint256) {
         return (true, true, 0);
-    }
-}
-
-/// @dev Occupies a wallet's ring word for the next credit's page with a live later page, so the
-///      next credit spills into a fresh overflow word and re-flags the ring word.
-contract XaStakeSpillSeed is CoinflipStakeSetter {
-    function occupy(uint32 id) external returns (uint256 index) {
-        uint24 page = (requestedDailyIdx + 1) / 7;
-        index = page % 15;
-        coinflipStakeRing[id][index] = (uint256(page + 16) << 224) | 1;
     }
 }
 
@@ -201,9 +191,9 @@ contract XaNativeMinerTest is DeployProtocol {
         vm.etch(ContractAddresses.GAME_AFKING_MODULE, address(new EngineStubWorker(STUB_BURN)).code);
         if (spill) {
             bytes memory code = address(coinflip).code;
-            vm.etch(address(coinflip), type(XaStakeSpillSeed).runtimeCode);
+            vm.etch(address(coinflip), type(SealTailSpillSeed).runtimeCode);
             uint32 minerId = game.walletIdOf_g3120(MINER);
-            uint256 index = XaStakeSpillSeed(address(coinflip)).occupy(minerId);
+            uint256 index = SealTailSpillSeed(address(coinflip)).occupy(minerId);
             vm.etch(address(coinflip), code);
             // B: the spill flags the ring word only when it holds another page's live stake
             // (word != 0 and not reusable, _addFlipStake); an empty ring word takes the credit

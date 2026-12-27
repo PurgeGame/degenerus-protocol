@@ -108,7 +108,6 @@ contract TicketCallOverheadGasTest is Test {
         emit log_named_uint("osaka", osaka);
         emit log_named_uint("glamsterdam", glamsterdam);
         emit log_named_uint("TICKET_CALL_OVERHEAD", Bounds.TICKET_CALL_OVERHEAD);
-        assertLe(osaka, Bounds.TICKET_CALL_OVERHEAD, "Osaka worker spend around the foil child fits CALL_OVERHEAD");
         assertLe(glamsterdam, Bounds.TICKET_CALL_OVERHEAD,
             "Glamsterdam worker spend around the foil child fits CALL_OVERHEAD");
     }

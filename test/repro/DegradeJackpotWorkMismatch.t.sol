@@ -40,9 +40,9 @@ contract DegradeWorkMismatchHarness is DegenerusGameJackpotModule {
 }
 
 /// @notice Daily-spine degrade: a jackpotWork of another kind or level is retired and
-///         the requested draw is priced fresh instead of reverting `JackpotWorkMismatch` on every
-///         call. The seeded work is unreachable (each kind is created only inside the stage that
-///         re-selects it), so it is written straight into the harness's storage.
+///         the requested draw is priced fresh. The seeded work is unreachable (each kind is created
+///         only inside the stage that re-selects it), so it is written straight into the harness's
+///         storage.
 /// @dev Pools are empty, so the restarted draws price to zero and complete in one call; the
 ///      assertions are about control flow, retired fields and untouched accounting.
 ///      Run: forge test --match-path test/repro/DegradeJackpotWorkMismatch.t.sol -vv

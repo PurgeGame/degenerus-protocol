@@ -12,7 +12,6 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
@@ -139,17 +138,6 @@ contract StateEngineIntegrationTest is RedemptionCloseTools {
         }
     }
 
-    function test_AppendedModulesHavePinnedCodeAndRealEngineBootstraps() public view {
-        assertEq(address(ticketModule), ContractAddresses.GAME_TICKET_MODULE);
-        assertEq(address(minerModule), ContractAddresses.GAME_MINER_MODULE);
-        assertEq(address(rngModule), ContractAddresses.GAME_RNG_MODULE);
-        assertEq(address(jackpotDrawModule), ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
-        assertGt(address(ticketModule).code.length, 0);
-        assertGt(address(minerModule).code.length, 0);
-        assertGt(address(rngModule).code.length, 0);
-        assertTrue(game.rngComplete());
-    }
-
     function test_GasPartitionsPreservePlayerOutcomesAndRewardMeasuredWork() public {
         uint32 burnDay = _queueMixedWork();
         uint256 snap = vm.snapshotState();
@@ -185,9 +173,6 @@ contract StateEngineIntegrationTest is RedemptionCloseTools {
             uint8 stage = game.rngConsumerStage_g379();
             if (stage >= 1 && stage <= 6) {
                 observed = true;
-                uint256 request = mockVRF.lastRequestId();
-                uint48 read = RecyclingState.readBuffer(address(game));
-                uint256 word = RecyclingState.word(address(game), read);
                 // mineFlip selects a fresh daily or mid-day request only after the read
                 // cohort completes: no caller can reach one here.
                 uint8 creditless = game.nextMinerAction();
@@ -196,8 +181,6 @@ contract StateEngineIntegrationTest is RedemptionCloseTools {
                 vm.prank(MINER);
                 uint8 asMiner = game.minerAction();
                 assertEq(asMiner, creditless, "the miner selects the same consumer stage");
-                assertEq(mockVRF.lastRequestId(), request);
-                assertEq(RecyclingState.word(address(game), read), word);
                 break;
             }
             _step(LOW_GAS);
@@ -292,7 +275,7 @@ contract StateEngineIntegrationTest is RedemptionCloseTools {
         _driveCycle(false);
         assertEq(jackpotTranscript, expectedTranscript, "partitions changed ordered ETH/ticket winners");
         assertEq(_cycleBalances(), expectedBalances, "partitions changed balances, pools or request sequence");
-        assertGt(largestCall - 21_192, 10_000_000, "real composed execution exceeds the removed transaction cap");
+        assertGt(largestCall - 21_192, 10_000_000, "real composed execution exceeds 10M gas");
         emit log_named_uint("full_cycle_maximum_cold_engine_gas_with_intrinsic", largestCall);
     }
 

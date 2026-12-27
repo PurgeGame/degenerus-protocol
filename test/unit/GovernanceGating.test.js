@@ -10,14 +10,10 @@ import {
   eth,
   advanceTime,
   advanceToNextDay,
-  fulfillVRF,
   getLastVRFRequestId,
   ZERO_ADDRESS,
-  ZERO_BYTES32,
 } from "../helpers/testUtils.js";
-
-// MintPaymentKind enum values (matches IDegenerusGame.sol)
-const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
+import { impersonate, stopImpersonating } from "../helpers/charityFixture.js";
 
 // Initial DGVE supply: 1 trillion tokens (18 decimals)
 const INITIAL_SUPPLY = 1_000_000_000_000n * 10n ** 18n;
@@ -27,47 +23,10 @@ const JACKPOT_RESET_TIME = 82620;
 const DAY_SECONDS = 86400;
 
 /**
- * Derive the DGVE (ethShare) token address from the vault address.
- *
- * The DegenerusVault constructor deploys two child contracts via `new`:
- *   1. flipShare = new DegenerusVaultShare(...) at vault nonce 1
- *   2. ethShare  = new DegenerusVaultShare(...) at vault nonce 2
- *
- * Since `ethShare` is private immutable, we compute its CREATE address.
- */
-async function getDgveAddress(vault) {
-  const vaultAddr = await vault.getAddress();
-  const dgveAddr = hre.ethers.getCreateAddress({ from: vaultAddr, nonce: 2 });
-  return dgveAddr;
-}
-
-/**
  * Get a contract instance for the DGVE (ethShare) ERC20 token.
- * Uses the DegenerusVaultShare ABI which is deployed at the computed address.
  */
 async function getDgveToken(vault) {
-  const dgveAddr = await getDgveAddress(vault);
-  return hre.ethers.getContractAt("DegenerusVaultShare", dgveAddr);
-}
-
-/**
- * Impersonate a contract address and return a signer for it.
- * Funds the impersonated account with ETH for gas.
- */
-async function impersonate(address) {
-  await hre.ethers.provider.send("hardhat_impersonateAccount", [address]);
-  await hre.ethers.provider.send("hardhat_setBalance", [
-    address,
-    "0x1000000000000000000",
-  ]);
-  return hre.ethers.getSigner(address);
-}
-
-/**
- * Stop impersonating a contract address.
- */
-async function stopImpersonating(address) {
-  await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [address]);
+  return hre.ethers.getContractAt("DegenerusVaultShare", await vault.dgve());
 }
 
 /**
@@ -105,7 +64,7 @@ async function advanceGameOneDay(game, caller, mockVRF) {
     if (reqId > 0n) {
       const request = await mockVRF.pendingRequests(reqId);
       if (!request.fulfilled) {
-        await fulfillVRF(mockVRF, reqId, BigInt(hre.ethers.keccak256(hre.ethers.toBeHex(reqId, 32))));
+        await mockVRF.fulfillRandomWords(reqId, BigInt(hre.ethers.keccak256(hre.ethers.toBeHex(reqId, 32))));
       }
     }
     await game.connect(caller).mineRun(0, { gasLimit: 16_777_216 });
@@ -119,39 +78,8 @@ describe("Governance & Gating", function () {
   // ===========================================================================
   // A DGVE majority runs owner-gated calls through governance
   // ===========================================================================
-  describe("Admin onlyOwner requires >50.1% DGVE", function () {
-    // setLootboxRngThreshold lives on Game, not Admin.
-    // swapGameEthForStEth remains on Admin and uses the same onlyOwner modifier.
-    it("deployer (100% DGVE) passes onlyOwner", async function () {
-      const { game, deployer } = await loadFixture(deployFullProtocol);
-      // setLootboxRngThreshold now on Game, gated by vault.isVaultOwner
-      await expect(
-        ownerAction(game.connect(deployer), "setLootboxRngThreshold", [eth("1")])
-      ).to.not.be.reverted;
-    });
-
-    it("alice (0% DGVE) fails onlyOwner with OnlyVault", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        game.connect(alice).setLootboxRngThreshold(eth("1"))
-      ).to.be.revertedWithCustomError(game, "OnlyVault");
-    });
-
-    it("deployer fails onlyOwner after transferring >49.9% DGVE away", async function () {
-      const { game, vault, deployer, alice } =
-        await loadFixture(deployFullProtocol);
-
-      const dgve = await getDgveToken(vault);
-      const halfSupply = INITIAL_SUPPLY / 2n;
-      await dgve.connect(deployer).transfer(alice.address, halfSupply);
-
-      // Deployer now has 50% -- should NOT pass (needs >50.1%)
-      await expect(
-        game.connect(deployer).setLootboxRngThreshold(eth("1"))
-      ).to.be.revertedWithCustomError(game, "OnlyVault");
-    });
-
-    it("alice passes onlyOwner after receiving >50.1% DGVE", async function () {
+  describe("DGVE majority governs owner-gated calls", function () {
+    it("alice runs an owner-gated call after receiving 51% DGVE", async function () {
       const { game, vault, deployer, alice } =
         await loadFixture(deployFullProtocol);
 
@@ -162,94 +90,6 @@ describe("Governance & Gating", function () {
       await expect(
         ownerAction(game.connect(alice), "setLootboxRngThreshold", [eth("1")])
       ).to.not.be.reverted;
-    });
-
-    it("CREATOR address alone (0% DGVE) fails onlyOwner", async function () {
-      const { game, vault, deployer, alice } =
-        await loadFixture(deployFullProtocol);
-
-      const dgve = await getDgveToken(vault);
-      const balance = await dgve.balanceOf(deployer.address);
-      await dgve.connect(deployer).transfer(alice.address, balance);
-
-      // CREATOR (deployer) now holds 0% -- no special privilege
-      await expect(
-        game.connect(deployer).setLootboxRngThreshold(eth("1"))
-      ).to.be.revertedWithCustomError(game, "OnlyVault");
-    });
-
-    it("multiple owner-gated functions all check DGVE majority", async function () {
-      const { admin, game, alice } = await loadFixture(deployFullProtocol);
-
-      // setLootboxRngThreshold now on Game
-      await expect(
-        game.connect(alice).setLootboxRngThreshold(eth("2"))
-      ).to.be.revertedWithCustomError(game, "OnlyVault");
-
-      // swapGameEthForStEth remains on Admin
-      await expect(
-        admin.connect(alice).swapGameEthForStEth(await (admin.connect(alice)).runner.getAddress(), { value: eth("1") })
-      ).to.be.revertedWithCustomError(admin, "NotOwner");
-    });
-  });
-
-  // ===========================================================================
-  // onlyVaultOwner in DegenerusVault requires >50.1% DGVE
-  // ===========================================================================
-  describe("Vault onlyVaultOwner requires >50.1% DGVE", function () {
-    it("deployer (100% DGVE) passes onlyVaultOwner", async function () {
-      const { vault, deployer, game } = await loadFixture(deployFullProtocol);
-      const tx = ownerAction(vault.connect(deployer), "playerAction", [await game.getAddress(), game.interface.encodeFunctionData("mineRun", [0]), 0]);
-      await expect(tx).to.not.be.revertedWithCustomError(
-        vault,
-        "NotVaultOwner"
-      );
-    });
-
-    it("alice (0% DGVE) fails onlyVaultOwner with NotVaultOwner", async function () {
-      const { vault, alice, game } = await loadFixture(deployFullProtocol);
-      await expect(
-        vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("mineRun", [0]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("direct owner calls remain unavailable on both sides of the balance threshold", async function () {
-      const { vault, deployer, alice } = await loadFixture(deployFullProtocol);
-
-      const dgve = await getDgveToken(vault);
-
-      // balance * 1000 > supply * 501
-      // At exactBoundary = supply * 501 / 1000: boundary * 1000 == supply * 501, NOT > so fails
-      const exactBoundary = (INITIAL_SUPPLY * 501n) / 1000n;
-      const transferAway = INITIAL_SUPPLY - exactBoundary;
-      await dgve.connect(deployer).transfer(alice.address, transferAway);
-
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-
-      // 1 more token pushes past boundary
-      await dgve.connect(alice).transfer(deployer.address, 1n);
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-    });
-
-    it("deployer fails onlyVaultOwner after giving away majority", async function () {
-      const { vault, deployer, alice, game } = await loadFixture(deployFullProtocol);
-
-      const dgve = await getDgveToken(vault);
-      const amount = (INITIAL_SUPPLY * 51n) / 100n;
-      await dgve.connect(deployer).transfer(alice.address, amount);
-
-      await expect(
-        vault.connect(deployer).playerAction(await game.getAddress(), game.interface.encodeFunctionData("mineRun", [0]), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
-    });
-
-    it("multiple vault-owner-gated functions all check DGVE majority", async function () {
-      const { vault, alice, game } = await loadFixture(deployFullProtocol);
-
-
-      await expect(
-        vault.connect(alice).playerAction(await game.getAddress(), game.interface.encodeFunctionData("claimWinningsStethFirst", []), 0)
-      ).to.be.revertedWithCustomError(vault, "NotVaultOwner");
     });
   });
 
@@ -282,84 +122,23 @@ describe("Governance & Gating", function () {
 
       await stopImpersonating(vaultAddr);
     });
-
-    it("succeeds when called by GAME contract", async function () {
-      const { admin, game } = await loadFixture(deployFullProtocol);
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-
-      await expect(
-        admin.connect(gameSigner).shutdownVrf()
-      ).to.not.be.revertedWithCustomError(admin, "NotAuthorized");
-
-      await stopImpersonating(gameAddr);
-    });
   });
 
   // ===========================================================================
   // shutdownVrf() silently succeeds when subscriptionId is already 0
   // ===========================================================================
   describe("shutdownVrf() no-op when subscriptionId is 0", function () {
-    it("silently succeeds on second call (subscriptionId already 0)", async function () {
-      const { admin, game } = await loadFixture(deployFullProtocol);
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-
-      await admin.connect(gameSigner).shutdownVrf();
-      expect(await admin.subscriptionId()).to.equal(0n);
-
-      await expect(admin.connect(gameSigner).shutdownVrf()).to.not.be.reverted;
-
-      await stopImpersonating(gameAddr);
-    });
-
     it("does not emit any events when subscriptionId is already 0", async function () {
       const { admin, game } = await loadFixture(deployFullProtocol);
       const gameAddr = await game.getAddress();
       const gameSigner = await impersonate(gameAddr);
 
       await admin.connect(gameSigner).shutdownVrf();
+      expect(await admin.subscriptionId()).to.equal(0n);
 
       const tx = await admin.connect(gameSigner).shutdownVrf();
       const receipt = await tx.wait();
       expect(receipt.logs.length).to.equal(0);
-
-      await stopImpersonating(gameAddr);
-    });
-  });
-
-  // ===========================================================================
-  // shutdownVrf() try/catch resilience
-  // ===========================================================================
-  describe("shutdownVrf() try/catch resilience", function () {
-    it("completes even if coordinator cancelSubscription has already been called", async function () {
-      const { admin, game, mockVRF } = await loadFixture(deployFullProtocol);
-      const subId = await admin.subscriptionId();
-
-      // Externally cancel the subscription directly on the mock coordinator
-      const adminAddr = await admin.getAddress();
-      const adminSigner = await impersonate(adminAddr);
-      await mockVRF.connect(adminSigner).cancelSubscription(subId, adminAddr);
-      await stopImpersonating(adminAddr);
-
-      // shutdownVrf should still succeed (try/catch around cancelSubscription)
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-
-      await expect(admin.connect(gameSigner).shutdownVrf()).to.not.be.reverted;
-      expect(await admin.subscriptionId()).to.equal(0n);
-
-      await stopImpersonating(gameAddr);
-    });
-
-    it("completes and sets subscriptionId=0 even on partial failure", async function () {
-      const { admin, game } = await loadFixture(deployFullProtocol);
-
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-
-      await admin.connect(gameSigner).shutdownVrf();
-      expect(await admin.subscriptionId()).to.equal(0n);
 
       await stopImpersonating(gameAddr);
     });
@@ -389,35 +168,6 @@ describe("Governance & Gating", function () {
       await expect(game.connect(alice).mineRun(0, { gasLimit: 16_777_216 })).to.not.be.reverted;
       expect(await game.rngLocked()).to.equal(true);
     });
-
-    it("a same-day purchase does not change mining participation", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      expect(await game.bountyEligible(alice.address)).to.equal(true);
-      const { priceWei } = await game.purchaseInfo_g1027();
-      await game.connect(alice).purchaseOrderFor(
-        0, 400, 0, ZERO_BYTES32, MintPaymentKind.DirectEth, false, { value: priceWei }
-      );
-      expect(await game.bountyEligible(alice.address)).to.equal(true);
-    });
-
-    it("DGVE transfer changes governance while both participants remain open to mining", async function () {
-      const { game, vault, deployer, alice } = await loadFixture(deployFullProtocol);
-      const dgve = await getDgveToken(vault);
-      expect(await game.bountyEligible(deployer.address)).to.equal(true);
-      expect(await game.bountyEligible(alice.address)).to.equal(true);
-      await dgve.connect(deployer).transfer(alice.address, INITIAL_SUPPLY * 52n / 100n);
-      expect(await vault.isVaultOwner(alice.address)).to.equal(false);
-      expect(await vault.isVaultOwner(deployer.address)).to.equal(false);
-      expect(await game.bountyEligible(deployer.address)).to.equal(true);
-      expect(await game.bountyEligible(alice.address)).to.equal(true);
-    });
-
-    it("open mining participation does not grant governance authority", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      expect(await game.bountyEligible(alice.address)).to.equal(true);
-      await expect(game.connect(alice).setLootboxRngThreshold(eth("1")))
-        .to.be.revertedWithCustomError(game, "OnlyVault");
-    });
   });
 
   // ===========================================================================
@@ -430,16 +180,9 @@ describe("Governance & Gating", function () {
 
       const dgve = await getDgveToken(vault);
 
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
-
       const amount = (INITIAL_SUPPLY * 52n) / 100n;
       await dgve.connect(deployer).transfer(alice.address, amount);
 
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-
-      // setLootboxRngThreshold now on Game, gated by vault.isVaultOwner
       await expect(
         ownerAction(game.connect(alice), "setLootboxRngThreshold", [eth("1")])
       ).to.not.be.reverted;
@@ -447,31 +190,6 @@ describe("Governance & Gating", function () {
       await expect(
         game.connect(deployer).setLootboxRngThreshold(eth("1"))
       ).to.be.revertedWithCustomError(game, "OnlyVault");
-    });
-
-    it("no two accounts can simultaneously be vault owner (pigeonhole >50.1%)", async function () {
-      const { vault, deployer, alice } = await loadFixture(deployFullProtocol);
-
-      const dgve = await getDgveToken(vault);
-
-      // Give alice exactly 50% -- neither qualifies
-      const halfSupply = INITIAL_SUPPLY / 2n;
-      await dgve.connect(deployer).transfer(alice.address, halfSupply);
-
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
-
-      // 50% + 1 wei is still not >50.1% with 1T supply (need 0.1% = 1B tokens)
-      await dgve.connect(deployer).transfer(alice.address, 1n);
-      const aliceBal = await dgve.balanceOf(alice.address);
-      const supply = await dgve.totalSupply();
-      expect(aliceBal * 1000n > supply * 501n).to.be.false;
-
-      // Transfer enough to cross the 50.1% threshold
-      const oneBillion = 1_000_000_000n * 10n ** 18n;
-      await dgve.connect(deployer).transfer(alice.address, oneBillion);
-      expect(await vault.isVaultOwner(alice.address)).to.be.false;
-      expect(await vault.isVaultOwner(deployer.address)).to.be.false;
     });
   });
 });

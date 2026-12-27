@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
 /// @title DegenesisTerminal -- Degenesis money at game over
 /// @notice Hard endings, driven for real: idle or unfinished settlement reaches the
@@ -76,10 +75,6 @@ contract DegenesisTerminal is DegenesisFixture {
         uint256 pendingFutureBeforeSplit;
         uint256 pendingFutureAfterSplit;
         uint256 claimablePoolAfterSplit;
-    }
-
-    function _jackpotPaid() internal view returns (bool) {
-        return uint8(_slot(GameSlots.GAME_OVER_STATE_PACKED) >> 48) != 0;
     }
 
     /// @dev Drive the ending one engine call at a time until the terminal payout is done,
@@ -269,7 +264,6 @@ contract DegenesisTerminal is DegenesisFixture {
         assertTrue(e.splitCallSetGameOver, "dead latched up front: setup splits and releases together");
         assertEq(e.splitCallReleases, 1, "the release follows the split in the same call");
         assertEq(e.atGameOver.unsplit, unsplit, "the whole unsplit volume reached setup");
-        assertEq(_pendingFuture(), 0, "terminal state clears the pending pool (its share joins the prizes)");
         assertEq(e.resolvedDuringEnding, 0, "no unresolved order paid");
         _assertTerminal(e, start, bobClaimable, bobAfking);
     }

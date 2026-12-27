@@ -20,10 +20,6 @@ contract FlipCoinInvariantsTest is DeployProtocol {
         coin.mintForGame_g152734(to, amount);
     }
 
-    function _fundVault(uint256 amount) private {
-        _mint(address(vault), amount);
-    }
-
     function testFuzz_supplyInvariant_afterMint(uint128 raw, bool toVault) public {
         uint256 amount = bound(raw, 1, MAX_AMOUNT);
         uint256 supplyBefore = coin.totalSupply();
@@ -63,7 +59,7 @@ contract FlipCoinInvariantsTest is DeployProtocol {
     function testFuzz_vaultMintTo(uint128 rawReserve, uint128 rawAmount) public {
         uint256 reserve = bound(rawReserve, 1, MAX_AMOUNT);
         uint256 amount = bound(rawAmount, 1, reserve);
-        _fundVault(reserve);
+        _mint(address(vault), reserve);
         uint256 supplyBefore = coin.totalSupply();
         uint256 allowanceBefore = coin.vaultMintAllowance();
         vm.prank(address(vault));
@@ -76,7 +72,7 @@ contract FlipCoinInvariantsTest is DeployProtocol {
     function testFuzz_vaultMintTo_revertOnExceed(uint128 rawReserve, uint128 rawExtra) public {
         uint256 reserve = bound(rawReserve, 0, MAX_AMOUNT);
         uint256 extra = bound(rawExtra, 1, MAX_AMOUNT);
-        _fundVault(reserve);
+        _mint(address(vault), reserve);
         uint256 allowanceBefore = coin.vaultMintAllowance();
         vm.prank(address(vault));
         vm.expectRevert(FLIP.Insufficient.selector);

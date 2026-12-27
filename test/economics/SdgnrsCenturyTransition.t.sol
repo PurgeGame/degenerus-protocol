@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
-import {TicketQueueStorage as RingStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
 import {BoundaryGasFixture, PhaseEndSeeder} from "../gas/Lvl100PhaseEndAdvanceGas.t.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -100,7 +99,7 @@ contract SdgnrsCenturyTransitionTest is BoundaryGasFixture {
         vm.etch(address(game), realCode);
         uint256 beforeSupply = sdgnrs.totalSupply();
         uint24 ffKey = (uint24(1) << 22) | (game.currentLvl() + 2);
-        bytes32 ffLenSlot = keccak256(abi.encode(uint256(RingStorage.queueKey(uint24(ffKey))), GameSlots.TICKET_QUEUE));
+        bytes32 ffLenSlot = keccak256(abi.encode(uint256(TQ.queueKey(uint24(ffKey))), GameSlots.TICKET_QUEUE));
         assertEq(uint32(uint256(vm.load(address(game), ffLenSlot))), 150, "fixture: unminted queue seeded");
 
         game.mineRun(0);

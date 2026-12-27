@@ -2,62 +2,29 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DecimatorPurchaseSeeder} from "./DecimatorAdvanceFlow.t.sol";
+import {DecimatorCloseRequestFixture} from "./DecimatorBurnAfterCloseRequest.t.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title DeityPurchaseDuringDecimatorStage -- a deity pass bought while the Decimator round settles.
 /// @notice The x5 Decimator round draws its generated entries under the daily lock; the originals and the
 ///         payments run after the lock lifts, in the consumer stage that follows. The deity table is not
-///         locked then, so deity passes are bought for the symbols of the day's winning traits between the
-///         stage's mining calls (a winning symbol of 0 or 6 belongs to the Vault or sDGNRS: its purchase
-///         is refused with `SymbolTaken`, and another symbol is bought in its place). At least one
-///         winning trait's symbol is bought. The round's events, winners, stored generated owners, heap
-///         and payouts equal a twin that buys nothing.
-contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
-    DegenerusGameLens private lens;
-    uint256 private constant WORD = 777;
-    uint24 private constant DAY = 20;
+///         locked then, so deity passes are bought for the symbols of the day's winning traits (all unowned
+///         in this fixture) between the stage's mining calls. At least one winning trait's symbol is
+///         bought. The round's events, winners, stored generated owners, heap and payouts equal a twin
+///         that buys nothing.
+contract DeityPurchaseDuringDecimatorStage is DecimatorCloseRequestFixture {
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant WINNING_TRAITS = keccak256("DailyWinningTraits(uint24,uint32)");
 
     uint32 internal packedTraits;
-    uint256 internal bought;
     uint256 internal boughtInPhase1;
     uint256 internal boughtInPhase2;
     uint256 internal stageCalls;
     uint256 internal boughtWinning;
-    uint256 internal refusedReserved;
 
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 1000e18);
-        vm.warp(uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY + DAY - 1) * 1 days + 82_621);
-        lens = new DegenerusGameLens();
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(DecimatorPurchaseSeeder).runtimeCode);
-        DecimatorPurchaseSeeder(address(game)).seed(true);
-        vm.etch(address(game), code);
-        _syncCoinflipFixtureDay(DAY - 1);
-        _seedCrapsFixtureCursor(DAY - 1);
-        vm.deal(address(game), 600 ether);
-        vm.prank(address(0xA100));
-        crapsBattle.setPreferredBoard(0, 3);
-        for (uint160 i = 1; i <= 40; ++i) {
-            address player = address(0xD000 + i);
-            vm.prank(address(game));
-            coin.mintForGame_g152734(player, 2000);
-            vm.prank(player);
-            coin.decimatorBurn(0, 2000, 0);
-        }
-        // The closing request, answered; mine until the daily lock lifts and the stage opens.
-        uint256 beforeRequest = mockVRF.lastRequestId();
-        for (uint256 calls; mockVRF.lastRequestId() == beforeRequest; ++calls) {
-            require(calls < 1000, "harness: public request stalled");
-            game.mineRun{gas: 10_000_000}(0);
-        }
+    function setUp() public override {
+        super.setUp();
+        // Answer the closing request; mine until the daily lock lifts and the stage opens.
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), WORD);
         for (uint256 calls; calls < 1000; ++calls) {
             vm.recordLogs();
@@ -107,26 +74,19 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
     function _settle(bool buy) internal returns (bytes32 logs, bytes32[4] memory state) {
         digest = 0;
         logCount = 0;
-        bought = 0;
         boughtInPhase1 = 0;
         boughtInPhase2 = 0;
         stageCalls = 0;
         boughtWinning = 0;
-        refusedReserved = 0;
         uint256 q;
         for (uint256 calls; calls < 2000; ++calls) {
             uint8 phase = lens.decBattleRoundOf(address(game), 5).phase;
             if (phase == 3) break;
-            if (!buy) emit log_named_uint(string.concat("call ", vm.toString(calls), " starts in phase"), phase);
             // Two purchases while the originals run (phase 1) and two while payments run (phase 2).
             // The winning traits' symbols come first, then other unowned symbols.
             if (buy && ((phase == 1 && boughtInPhase1 < 2) || (phase == 2 && boughtInPhase2 < 2))) {
                 uint8 symbol = q < 4 ? _symbolOf(q) : uint8(9 + q);
-                if (symbol == 0 || symbol == 6) {
-                    _reservedRefused(symbol);
-                    symbol = uint8(9 + q);
-                }
-                if (q < 4 && symbol == _symbolOf(q)) ++boughtWinning;
+                if (q < 4) ++boughtWinning;
                 ++q;
                 _buyDeity(symbol, phase);
             }
@@ -140,19 +100,6 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         state = _stateParts();
     }
 
-    /// @dev The Vault's and sDGNRS's symbols are taken: the purchase is refused and writes nothing.
-    function _reservedRefused(uint8 symbol) internal {
-        address buyer = address(uint160(0xDE1700 + symbol));
-        vm.deal(buyer, 2_000 ether);
-        vm.prank(buyer);
-        (bool ok, bytes memory err) = address(game).call{value: 100 ether}(
-            abi.encodeCall(game.purchaseDeityPass, (uint32(0), symbol, bytes32(0)))
-        );
-        assertFalse(ok, "a reserved symbol's purchase is refused");
-        assertEq(bytes4(err), bytes4(keccak256("SymbolTaken()")), "refused with SymbolTaken");
-        ++refusedReserved;
-    }
-
     function _buyDeity(uint8 symbol, uint8 phase) internal {
         address buyer = address(uint160(0xDE1700 + symbol));
         vm.deal(buyer, 2_000 ether);
@@ -160,7 +107,6 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         assertFalse(game.rngLocked(), "the daily lock is lifted");
         vm.prank(buyer);
         game.purchaseDeityPass{value: 100 ether}(0, symbol, bytes32(0));
-        ++bought;
         if (phase == 1) ++boughtInPhase1;
         if (phase == 2) ++boughtInPhase2;
     }
@@ -184,12 +130,7 @@ contract DeityPurchaseDuringDecimatorStage is DeployProtocol {
         (bytes32 acted, bytes32[4] memory actedState) = _settle(true);
         assertGt(boughtInPhase1, 0, "a deity pass was bought while the originals ran");
         assertGt(boughtInPhase2, 0, "a deity pass was bought while the payments ran");
-        emit log_named_uint("passes bought", bought);
-        emit log_named_uint("winning traits' symbols bought", boughtWinning);
-        emit log_named_uint("reserved winning symbols refused", refusedReserved);
         assertGt(boughtWinning, 0, "a winning trait's symbol was bought");
-        emit log_named_uint("bought in phase 1", boughtInPhase1);
-        emit log_named_uint("bought in phase 2", boughtInPhase2);
         assertEq(logCount, quietLogs, "the stage logs the same events");
         assertEq(acted, quiet, "DecimatorRun, DecimatorRanked and DecimatorClaimed events equal the twin");
         assertEq(actedState[0], quietState[0], "the round and the plan equal the twin");

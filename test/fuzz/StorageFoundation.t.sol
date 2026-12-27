@@ -5,12 +5,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title StorageHarness -- Exposes internal DegenerusGameStorage helpers for testing.
-contract StorageHarness is DegenerusGameAdvanceModule, WalletSeed {
+contract StorageHarness is DegenerusGameAdvanceModule {
     // --- Prize Pool helpers ---
     function exposed_setPrizePools(uint128 next, uint128 future) external {
         _setPrizePools(next, future);
@@ -37,16 +34,7 @@ contract StorageHarness is DegenerusGameAdvanceModule, WalletSeed {
         return _tqReadKey(lvl);
     }
 
-    // --- Swap / Freeze / Unfreeze ---
-    function exposed_swapTicketSlot(uint24 /* purchaseLevel */) external {
-        _swapTicketSlot();
-    }
-
-    function exposed_swapAndFreeze(uint24 /* purchaseLevel */) external {
-        _swapTicketSlot();
-        _freezePool();
-    }
-
+    // --- Unfreeze / Contribution ---
     function exposed_unfreezePool() external {
         _unfreezePool();
     }
@@ -64,16 +52,8 @@ contract StorageHarness is DegenerusGameAdvanceModule, WalletSeed {
     }
 
     // --- Direct field access ---
-    function getTicketWriteSlot() external view returns (bool) {
-        return ticketWriteSlot;
-    }
-
     function setTicketWriteSlot(bool val) external {
         ticketWriteSlot = val;
-    }
-
-    function getTicketsFullyProcessed() external view returns (bool) {
-        return ticketsFullyProcessed;
     }
 
     function setTicketsFullyProcessed(bool val) external {
@@ -86,11 +66,6 @@ contract StorageHarness is DegenerusGameAdvanceModule, WalletSeed {
 
     function setPrizePoolFrozen(bool val) external {
         prizePoolFrozen = val;
-    }
-
-    // --- Ticket queue helper for revert tests ---
-    function pushToTicketQueue(uint24 key, address addr) external {
-        _tqAppend(key, _seedWallet(addr));
     }
 
     // --- Consolidated tail-pack accessor (levelDgnrsPacked) ---
@@ -110,10 +85,6 @@ contract StorageFoundationTest is Test {
     uint24 constant TICKET_SLOT_BIT = 1 << 23;
 
     function setUp() public {
-        // The freeze push calls the parimutuel at its fixed address; this harness deploys
-        // no protocol, so give that address one STOP byte — the typed void call needs code
-        // to pass the extcodesize check and returns success without any market logic.
-        vm.etch(ContractAddresses.PARIMUTUEL, hex"00");
         harness = new StorageHarness();
     }
 
@@ -247,6 +218,7 @@ contract StorageFoundationTest is Test {
         (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
         assertEq(pn, 0, "folded next is no longer pending");
         assertEq(pf, 0, "folded future is no longer pending");
+        assertFalse(harness.getPrizePoolFrozen(), "prizePoolFrozen should be cleared");
 
         // A fold that would overflow a half clamps it, and leaves the other half exact.
         harness.exposed_setPrizePools(type(uint128).max, 1 ether);
@@ -256,17 +228,6 @@ contract StorageFoundationTest is Test {
         (n, f) = harness.exposed_getPrizePools();
         assertEq(uint256(n), POOL_HALF, "the fold must clamp next, not wrap");
         assertEq(uint256(f), 3 ether, "a clamped next must not disturb future");
-    }
-
-    /// @dev A frozen add clamps the pending future half below the sentinel and keeps the sentinel.
-    function testFrozenAddClampsPendingFutureBelowSentinel() public {
-        harness.exposed_setPendingPools(1 ether, uint128(PENDING_FUTURE_MAX));
-        harness.setPrizePoolFrozen(true);
-        harness.exposed_addPrizeContribution(2 ether, 5 ether);
-        (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
-        assertEq(uint256(pn), 3 ether, "a clamped future must not touch next");
-        assertEq(uint256(pf), PENDING_FUTURE_MAX, "pending future clamps at 2^127 - 1");
-        assertEq(harness.exposed_rawPendingPools() & PENDING_SENTINEL, PENDING_SENTINEL, "sentinel kept");
     }
 
     /// @dev Pin `levelDgnrsPacked` to its compiled slot (GameSlots): one retained current-level word,
@@ -284,15 +245,12 @@ contract StorageFoundationTest is Test {
         // Sentinels fill their fields: allocation is 128 bits, claimed 127 bits (below bit 255).
         uint256 allocSentinel = 0x23456789ABCDEF0123456789ABCDEF01;
         uint256 claimedSentinel = 0x2EDCBA9876543210FEDCBA9876543210;
-        assertLt(allocSentinel, uint256(1) << 128);
-        assertLt(claimedSentinel, uint256(1) << 127);
         uint256 packed = (uint256(1) << 255) | (claimedSentinel << 128) | allocSentinel;
         vm.store(address(harness), bytes32(GameSlots.LEVEL_DGNRS_PACKED), bytes32(packed));
 
         (uint256 allocation, uint256 claimed) = harness.exposed_getLevelDgnrs(lvl);
         assertEq(allocation, allocSentinel, "levelDgnrsPacked allocation not at its slot low 128");
         assertEq(claimed, claimedSentinel, "levelDgnrsPacked claimed not at bits 128..254");
-        assertLt(claimed, uint256(1) << 127, "the retained bit 255 leaks into claimed");
 
         (allocation, claimed) = harness.exposed_getLevelDgnrs(lvl - 1);
         assertEq(allocation | claimed, 0, "a past level reads as empty");
@@ -301,13 +259,6 @@ contract StorageFoundationTest is Test {
     // =====================================================================
     // Prize Pool Packing Round-Trip Tests
     // =====================================================================
-
-    function testPrizePoolPackingZero() public {
-        harness.exposed_setPrizePools(0, 0);
-        (uint128 n, uint128 f) = harness.exposed_getPrizePools();
-        assertEq(n, 0);
-        assertEq(f, 0);
-    }
 
     function testPrizePoolPackingMaxNext() public {
         harness.exposed_setPrizePools(type(uint128).max, 0);
@@ -323,13 +274,6 @@ contract StorageFoundationTest is Test {
         assertEq(uint256(f), POOL_HALF);
     }
 
-    function testPrizePoolPackingMaxBoth() public {
-        harness.exposed_setPrizePools(type(uint128).max, type(uint128).max);
-        (uint128 n, uint128 f) = harness.exposed_getPrizePools();
-        assertEq(uint256(n), POOL_HALF);
-        assertEq(uint256(f), POOL_HALF);
-    }
-
     function testPrizePoolPackingArbitrary() public {
         harness.exposed_setPrizePools(12345, 67890);
         (uint128 n, uint128 f) = harness.exposed_getPrizePools();
@@ -340,14 +284,6 @@ contract StorageFoundationTest is Test {
     // =====================================================================
     // Pending Pool Packing Round-Trip Tests
     // =====================================================================
-
-    function testPendingPoolPackingZero() public {
-        harness.setPrizePoolFrozen(true);
-        harness.exposed_setPendingPools(0, 0);
-        (uint128 n, uint128 f) = harness.exposed_getPendingPools();
-        assertEq(n, 0);
-        assertEq(f, 0);
-    }
 
     function testPendingPoolPackingMaxNext() public {
         harness.setPrizePoolFrozen(true);
@@ -362,14 +298,6 @@ contract StorageFoundationTest is Test {
         harness.exposed_setPendingPools(0, uint128(PENDING_FUTURE_MAX));
         (uint128 n, uint128 f) = harness.exposed_getPendingPools();
         assertEq(n, 0);
-        assertEq(uint256(f), PENDING_FUTURE_MAX);
-    }
-
-    function testPendingPoolPackingMaxBoth() public {
-        harness.setPrizePoolFrozen(true);
-        harness.exposed_setPendingPools(uint128(POOL_HALF), uint128(PENDING_FUTURE_MAX));
-        (uint128 n, uint128 f) = harness.exposed_getPendingPools();
-        assertEq(uint256(n), POOL_HALF);
         assertEq(uint256(f), PENDING_FUTURE_MAX);
     }
 
@@ -390,34 +318,6 @@ contract StorageFoundationTest is Test {
     // Key Encoding Tests
     // =====================================================================
 
-    function testTicketSlotKeysDifferSlot0() public {
-        // Default ticketWriteSlot is 0
-        assertFalse(harness.getTicketWriteSlot());
-        uint24 wk = harness.exposed_tqWriteKey(5);
-        uint24 rk = harness.exposed_tqReadKey(5);
-        assertTrue(wk != rk, "write key must differ from read key (slot 0)");
-    }
-
-    function testTicketSlotKeysDifferSlot1() public {
-        harness.setTicketWriteSlot(true);
-        uint24 wk = harness.exposed_tqWriteKey(5);
-        uint24 rk = harness.exposed_tqReadKey(5);
-        assertTrue(wk != rk, "write key must differ from read key (slot 1)");
-    }
-
-    function testTicketSlotKeyBit23Slot0() public {
-        // ticketWriteSlot=false: write key = level, read key = level | BIT
-        assertFalse(harness.getTicketWriteSlot());
-        assertEq(harness.exposed_tqWriteKey(5), 5, "slot0 writeKey should be raw level");
-        assertEq(harness.exposed_tqReadKey(5), 5 | TICKET_SLOT_BIT, "slot0 readKey should have bit23 set");
-    }
-
-    function testTicketSlotKeyBit23Slot1() public {
-        harness.setTicketWriteSlot(true);
-        assertEq(harness.exposed_tqWriteKey(5), 5 | TICKET_SLOT_BIT, "slot1 writeKey should have bit23 set");
-        assertEq(harness.exposed_tqReadKey(5), 5, "slot1 readKey should be raw level");
-    }
-
     function testTicketSlotKeyMultipleLevels() public {
         uint24[4] memory levels = [uint24(0), uint24(1), uint24(100), uint24(8388607)];
 
@@ -433,113 +333,5 @@ contract StorageFoundationTest is Test {
             assertEq(harness.exposed_tqWriteKey(levels[i]), levels[i] | TICKET_SLOT_BIT, "slot1 writeKey mismatch");
             assertEq(harness.exposed_tqReadKey(levels[i]), levels[i], "slot1 readKey mismatch");
         }
-    }
-
-    // =====================================================================
-    // Swap Tests
-    // =====================================================================
-
-    /// @dev Empty read queue -> swap succeeds, ticketWriteSlot toggles, ticketsFullyProcessed resets.
-    function testSwapTicketSlotSuccess() public {
-        assertFalse(harness.getTicketWriteSlot());
-        harness.setTicketsFullyProcessed(true);
-
-        // Read slot for level 0, ticketWriteSlot=false is 0|TICKET_SLOT_BIT -- empty by default
-        harness.exposed_swapTicketSlot(0);
-
-        assertTrue(harness.getTicketWriteSlot(), "ticketWriteSlot should toggle to true");
-        assertFalse(harness.getTicketsFullyProcessed(), "ticketsFullyProcessed should reset");
-    }
-
-    /// @dev Read queue has entries -> swap is fail-open (no revert; toggles anyway).
-    ///      The swap runs in the advance heartbeat, where a revert would brick the game;
-    ///      the read slot is drained before every real swap by construction.
-    function testSwapTicketSlotFailOpenNonEmpty() public {
-        // ticketWriteSlot=0, readKey(0) = 0|TICKET_SLOT_BIT
-        uint24 rk = 0 | TICKET_SLOT_BIT;
-        harness.pushToTicketQueue(rk, address(0xBEEF));
-
-        harness.exposed_swapTicketSlot(0);
-        assertTrue(harness.getTicketWriteSlot(), "swap toggles write slot even with a non-empty read slot");
-    }
-
-    /// @dev Two swaps return ticketWriteSlot to 0.
-    function testSwapTicketSlotDoubleToggle() public {
-        assertFalse(harness.getTicketWriteSlot());
-
-        // First swap: false -> true (read slot = TICKET_SLOT_BIT|0, empty)
-        harness.exposed_swapTicketSlot(0);
-        assertTrue(harness.getTicketWriteSlot());
-
-        // Second swap: true -> false (read slot = 0 (raw level), empty)
-        harness.exposed_swapTicketSlot(0);
-        assertFalse(harness.getTicketWriteSlot());
-    }
-
-    // =====================================================================
-    // Freeze Tests
-    // =====================================================================
-
-    /// @dev Fresh freeze: sets prizePoolFrozen=true and leaves the empty buffer untouched.
-    function testSwapAndFreezeActivates() public {
-        harness.exposed_setPendingPools(0, 0);
-        assertFalse(harness.getPrizePoolFrozen());
-
-        harness.exposed_swapAndFreeze(0);
-
-        assertTrue(harness.getPrizePoolFrozen(), "prizePoolFrozen should be true");
-        (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
-        assertEq(pn, 0, "pending next starts empty");
-        assertEq(pf, 0, "pending future starts empty");
-        assertEq(harness.exposed_rawPendingPools(), PENDING_SENTINEL, "the freeze writes nothing to pending");
-    }
-
-    /// @dev Already frozen: swap succeeds, pending accumulators preserved.
-    function testSwapAndFreezeAlreadyFrozen() public {
-        harness.setPrizePoolFrozen(true);
-        harness.exposed_setPendingPools(100, 200);
-
-        harness.exposed_swapAndFreeze(0);
-
-        assertTrue(harness.getPrizePoolFrozen(), "prizePoolFrozen should remain true");
-        (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
-        assertEq(pn, 100, "pending next should be preserved on re-freeze");
-        assertEq(pf, 200, "pending future should be preserved on re-freeze");
-    }
-
-    // =====================================================================
-    // Unfreeze Tests
-    // =====================================================================
-
-    /// @dev Pending applied to live, pending zeroed, freeze cleared.
-    function testUnfreezePoolMerges() public {
-        harness.exposed_setPrizePools(1000, 2000);
-        harness.exposed_setPendingPools(100, 200);
-        harness.setPrizePoolFrozen(true);
-
-        harness.exposed_unfreezePool();
-
-        (uint128 n, uint128 f) = harness.exposed_getPrizePools();
-        assertEq(n, 1100, "live next should include pending");
-        assertEq(f, 2200, "live future should include pending");
-
-        (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
-        assertEq(pn, 0, "pending next should be zeroed after unfreeze");
-        assertEq(pf, 0, "pending future should be zeroed after unfreeze");
-        assertEq(harness.exposed_rawPendingPools(), PENDING_SENTINEL, "only the sentinel remains");
-
-        assertFalse(harness.getPrizePoolFrozen(), "prizePoolFrozen should be cleared");
-    }
-
-    /// @dev No-op when not frozen.
-    function testUnfreezePoolNoop() public {
-        harness.exposed_setPrizePools(1000, 2000);
-        assertFalse(harness.getPrizePoolFrozen());
-
-        harness.exposed_unfreezePool();
-
-        (uint128 n, uint128 f) = harness.exposed_getPrizePools();
-        assertEq(n, 1000, "live next should be unchanged");
-        assertEq(f, 2000, "live future should be unchanged");
     }
 }

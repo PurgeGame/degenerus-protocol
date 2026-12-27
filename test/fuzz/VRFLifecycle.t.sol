@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {VRFHandler} from "./helpers/VRFHandler.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
@@ -16,28 +15,6 @@ contract VRFLifecycle is DeployProtocol {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
         vrfHandler = new VRFHandler(mockVRF, game);
-    }
-
-    /// @notice Verify VRF fulfillment mechanism works with the mock
-    function test_vrfFulfillmentWorks() public {
-        // Initially no VRF requests
-        assertEq(mockVRF.lastRequestId(), 0, "Should have no requests initially");
-
-        // Trigger a VRF request by calling mineFlip
-        // At deploy time (timestamp=86400), dayIndex=1 > dailyIdx=0, so mineFlip proceeds
-        game.mineRun(0);
-
-        // VRF request should have been sent
-        assertTrue(game.rngLocked(), "rngLocked should be true after mineFlip");
-        uint256 reqId = mockVRF.lastRequestId();
-        assertTrue(reqId > 0, "Should have a VRF request");
-
-        // Fulfill the VRF request
-        mockVRF.fulfillRandomWords(reqId, 12345);
-
-        // RNG word is stored but game still locked until mineFlip processes it
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        assertTrue(fulfilled, "VRF request should be fulfilled");
     }
 
     /// @notice Full VRF daily cycle: purchase -> warp day -> mineFlip -> VRF fulfill -> unlock
@@ -114,7 +91,6 @@ contract VRFLifecycle is DeployProtocol {
         //   4. Complete phase transition -> level increments
         uint24 initialLevel = game.currentLvl();
         uint256 ts = block.timestamp;
-        uint256 lastFulfilledId;
 
         // Warm-up: drain pending work on the CURRENT day to establish dailyIdx.
         // Without this, the first loop iteration creates a multi-day gap that
@@ -123,25 +99,9 @@ contract VRFLifecycle is DeployProtocol {
         {
             (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             if (ok) {
-                uint256 reqId = mockVRF.lastRequestId();
-                if (reqId > 0) {
-                    (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                    if (!fulfilled) {
-                        try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(uint256(999))))) {
-                            lastFulfilledId = reqId;
-                        } catch {}
-                    }
-                }
+                vrfHandler.fulfillVrf(uint256(keccak256(abi.encode(uint256(999)))));
                 for (uint256 w = 0; w < 20; w++) {
-                    reqId = mockVRF.lastRequestId();
-                    if (reqId > lastFulfilledId && reqId > 0) {
-                        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                        if (!fulfilled) {
-                            try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(uint256(998), w)))) {
-                                lastFulfilledId = reqId;
-                            } catch {}
-                        }
-                    }
+                    vrfHandler.fulfillVrf(uint256(keccak256(abi.encode(uint256(998), w))));
                     (ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
                     if (!ok) break;
                 }
@@ -153,42 +113,18 @@ contract VRFLifecycle is DeployProtocol {
             vm.warp(ts);
 
             // Fulfill pending VRF BEFORE advancing
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId > lastFulfilledId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(day)))) {
-                        lastFulfilledId = reqId;
-                    } catch {}
-                }
-            }
+            vrfHandler.fulfillVrf(uint256(keccak256(abi.encode(day))));
 
             // Try mineFlip -- may revert if not ready
             try game.mineRun(0) {} catch { continue; }
 
             // Fulfill VRF if a new request was fired
-            reqId = mockVRF.lastRequestId();
-            if (reqId > lastFulfilledId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(day, uint256(1))))) {
-                        lastFulfilledId = reqId;
-                    } catch {}
-                }
-            }
+            vrfHandler.fulfillVrf(uint256(keccak256(abi.encode(day, uint256(1)))));
 
             // Process until unlocked (may take multiple calls as tickets are batched)
             for (uint256 j = 0; j < 50; j++) {
                 // Fulfill any new VRF requests mid-loop
-                reqId = mockVRF.lastRequestId();
-                if (reqId > lastFulfilledId && reqId > 0) {
-                    (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                    if (!fulfilled) {
-                        try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(day, j + 2)))) {
-                            lastFulfilledId = reqId;
-                        } catch {}
-                    }
-                }
+                vrfHandler.fulfillVrf(uint256(keccak256(abi.encode(day, j + 2))));
                 (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
                 if (!ok) break;
             }

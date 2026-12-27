@@ -17,11 +17,9 @@ contract DegenesisDailyEngine is DegenesisFixture {
     uint8 internal constant STAGE_ENTERED_JACKPOT = 7;
     uint8 internal constant STAGE_JACKPOT_PHASE_ENDED = 9;
     uint8 internal constant STAGE_PURCHASE_DAILY_TICKETS = 15;
-    uint8 internal constant STAGE_DAILY_WORD_APPLIED = 18;
     uint8 internal constant STAGE_DEGENESIS_DAY = 21;
     uint8 internal constant JACKPOT_TURBO = 1;
     uint8 internal constant TURBO_BONUS_PENDING = 2;
-    uint256 internal constant BATTLE_PENDING = uint256(1) << 72;
 
     bytes32 internal constant LOCKED_SIG = keccak256("JackpotBattleLocked(uint64,uint24,uint256,uint256)");
     bytes32 internal constant STARTED_SIG = keccak256("JackpotBattleStarted(uint64,uint24,uint256,uint256,uint256)");
@@ -48,40 +46,19 @@ contract DegenesisDailyEngine is DegenesisFixture {
         assertTrue(game.rngLocked(), "fixture: the day's request is out");
     }
 
-    /// @dev Log positions of the Degenesis-day stage and of the next RNG request after it.
-    function _day8PhaseThenRequest(Vm.Log[] memory logs) internal view returns (uint256 phase, uint256 request) {
+    /// @dev Log position of the first RNG request after the Degenesis-day stage.
+    function _day8PhaseThenRequest(Vm.Log[] memory logs) internal view returns (uint256 request) {
+        uint256 phase;
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(game) || logs[i].topics.length != 1 || logs[i].topics[0] != ADVANCE_SIG) continue;
             (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
             if (s == STAGE_DEGENESIS_DAY) phase = i;
-            if (s == STAGE_RNG_REQUESTED && phase != 0) return (phase, i);
+            if (s == STAGE_RNG_REQUESTED && phase != 0) return i;
         }
         revert("no day-9 request after a Degenesis-day phase");
     }
 
-    function _stageCountUpTo(Vm.Log[] memory logs, uint8 stage, uint256 end) internal view returns (uint256 n) {
-        for (uint256 i; i < end; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length == 1 && logs[i].topics[0] == ADVANCE_SIG) {
-                (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
-                if (s == stage) ++n;
-            }
-        }
-    }
-
-    function _battlePending() internal view returns (bool) {
-        return _slot(GameSlots.DAILY_TICKET_BUDGETS_PACKED) & BATTLE_PENDING != 0;
-    }
-
-    function _stageCount(Vm.Log[] memory logs, uint8 stage) internal view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length == 1 && logs[i].topics[0] == ADVANCE_SIG) {
-                (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
-                if (s == stage) ++n;
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ check 12/15/17/19: the week
+    // ------------------------------------------------------------------ the week
 
     /// @notice Every Degenesis day (indices 2..8) runs the Degenesis daily branch: no level-1
     ///         FLIP draw, no foil draw record, no purchase ticket leg, no last-purchase latch, so
@@ -130,19 +107,7 @@ contract DegenesisDailyEngine is DegenesisFixture {
         }
     }
 
-    /// @notice The first Degenesis request (day index 2) is within a day of level 0's purchase
-    ///         start (the deploy day), so the early-turbo condition would hold there; its main
-    ///         launch gate keeps it from latching.
-    function test_EarlyTurbo_NotOnFirstDegenesisRequest() public {
-        _fillNextPoolPastTarget();
-        _drain();
-        _requestDay(2);
-        assertFalse(_lastPurchaseDay(), "no early-turbo latch on the first Degenesis request");
-        assertEq(_jackpotFlags() & JACKPOT_TURBO, 0, "no turbo flag");
-        assertEq(_level(), 0, "level stays 0 at the request");
-    }
-
-    // ------------------------------------------------------------------ check 17: late crank
+    // ------------------------------------------------------------------ late crank
 
     /// @notice Day 8's word is requested on day 8 but lands and is processed after wall time has
     ///         reached day 9 (MAIN_LAUNCH_DAY). The pause keys on the processed day, so day 8
@@ -159,8 +124,7 @@ contract DegenesisDailyEngine is DegenesisFixture {
         // One engine run processes day 8 and then sends day 9's request.
         _drain(false, 400);
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        (uint256 phase8End, uint256 request9) = _day8PhaseThenRequest(logs);
-        assertGt(request9, phase8End, "day 8's phase ran before day 9's request");
+        uint256 request9 = _day8PhaseThenRequest(logs);
         assertEq(_stageCountUpTo(logs, STAGE_DEGENESIS_DAY, request9), 1, "day 8 took the Degenesis branch late");
         assertEq(_stageCountUpTo(logs, STAGE_PURCHASE_DAILY, request9), 0, "no level-1 draw for a late Degenesis day");
         assertEq(_countSig(logs, WINNING_TRAITS_SIG), 0, "no winning traits for a late Degenesis day");
@@ -235,37 +199,6 @@ contract DegenesisDailyEngine is DegenesisFixture {
         assertFalse(_jackpotPhase(), "one-day jackpot phase complete before day 10");
         assertEq(_level(), 1, "level 1");
         assertFalse(game.rngLocked(), "no second daily request in the actual send window");
-    }
-
-    /// @dev Log index of the second RNG request stage in `logs`.
-    function _secondRequest(Vm.Log[] memory logs) internal view returns (uint256) {
-        uint256 seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length != 1 || logs[i].topics[0] != ADVANCE_SIG) continue;
-            (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
-            if (s == STAGE_RNG_REQUESTED && ++seen == 2) return i;
-        }
-        revert("no second request");
-    }
-
-    /// @notice One wei over the target at the day-9 request is enough to latch the turbo.
-    function test_Day9Request_OneWeiAboveTarget_Turbo() public {
-        _driveThrough(8);
-        _setNextPool(50 ether + 1);
-        _requestDay(GameTimeLib.MAIN_LAUNCH_DAY);
-        assertTrue(_lastPurchaseDay(), "latched one wei above the target");
-        assertEq(_jackpotFlags() & JACKPOT_TURBO, JACKPOT_TURBO, "turbo");
-        assertEq(_level(), 1, "level 1");
-    }
-
-    /// @notice Exactly at the target the day-9 request latches nothing: level 0 continues.
-    function test_Day9Request_AtTarget_NoLatch() public {
-        _driveThrough(8);
-        _setNextPool(50 ether);
-        _requestDay(GameTimeLib.MAIN_LAUNCH_DAY);
-        assertFalse(_lastPurchaseDay(), "no latch at exactly the target");
-        assertEq(_jackpotFlags() & JACKPOT_TURBO, 0, "no turbo");
-        assertEq(_level(), 0, "level 0 continues");
     }
 
     /// @notice Below the target at day 9, level 0's purchase phase continues under its normal

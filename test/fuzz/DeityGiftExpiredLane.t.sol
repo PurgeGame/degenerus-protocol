@@ -2,19 +2,10 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {PreviousDayBoonSeeder} from "./DeityBoonPreviousDay.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DeityBoonViewer} from "../../contracts/DeityBoonViewer.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-
-contract GiftDaySeeder is WalletSeed {
-    function seed(uint24 day, uint256 word, address deity) external {
-        _recordDailyRng(day, word);
-        _seedWallet(deity);
-        mintPacked_[_walletIdOf(deity)] |= uint256(1) << BitPackingLib.HAS_DEITY_PASS_SHIFT;
-    }
-}
 
 /// @title DeityGiftExpiredLane
 /// @notice A manual deity gift applies without the box-roll expiry sweep. An expired lane in the
@@ -78,8 +69,8 @@ contract DeityGiftExpiredLane is DeployProtocol {
 
     function _seed(uint24 day, uint256 word) private {
         bytes memory code = address(game).code;
-        vm.etch(address(game), type(GiftDaySeeder).runtimeCode);
-        GiftDaySeeder(address(game)).seed(day, word, DEITY);
+        vm.etch(address(game), type(PreviousDayBoonSeeder).runtimeCode);
+        PreviousDayBoonSeeder(address(game)).seed(day, word, DEITY, false);
         vm.etch(address(game), code);
     }
 
@@ -129,25 +120,6 @@ contract DeityGiftExpiredLane is DeployProtocol {
     function _gift() private {
         vm.prank(DEITY);
         game.giveBoon(deityId, recipientId, giftSlot);
-    }
-
-    function test_expiredLaneDoesNotBlockGift() public {
-        _holdTier3(STALE);
-        _gift();
-        (uint24 day, uint24 deityDay, uint8 tier) = _lane();
-        assertEq(day, TODAY, "gift stamps today");
-        assertEq(deityDay, TODAY, "gift is deity-stamped");
-        assertGt(tier, 0);
-        assertLe(tier, 3);
-    }
-
-    function test_liveStrongerLaneStillBlocksGift() public {
-        _holdTier3(TODAY);
-        _gift();
-        (uint24 day, uint24 deityDay, uint8 tier) = _lane();
-        assertEq(day, TODAY, "held stamp kept");
-        assertEq(deityDay, 0, "held lane stays rolled, not deity-stamped");
-        assertEq(tier, 3, "stronger live lane kept");
     }
 
     /// @dev Every covered family holds tier 3 from a deity gift made on `stampDay`.

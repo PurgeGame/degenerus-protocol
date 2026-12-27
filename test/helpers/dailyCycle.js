@@ -1,4 +1,4 @@
-import { getEvents, getLastVRFRequestId } from "./testUtils.js";
+import { advanceTime, getEvents, getLastVRFRequestId } from "./testUtils.js";
 
 // DegenerusGameStorage.MinerAction ordinals.
 export const ACTION_IDLE = 0n;
@@ -33,4 +33,30 @@ export async function driveDailyCycle(game, signer, mockVRF, advanceModule, word
     if (events.length > 0) lastStage = events[events.length - 1].args.stage;
   }
   throw new Error(`driveDailyCycle: engine did not settle within ${maxCalls} calls`);
+}
+
+/**
+ * Warp past the level-0 idle timeout and drive the multi-transaction terminal drain (entropy
+ * round, ticket drain, then the terminal drain), answering each VRF request, until gameOver
+ * latches. Returns the mineRun transactions that did not revert.
+ */
+export async function triggerGameOver(game, caller, mockVRF) {
+  await advanceTime(913 * 86400);
+  const txs = [];
+  for (let i = 0; i < 12; i++) {
+    const reqBefore = await getLastVRFRequestId(mockVRF);
+    try {
+      txs.push(await game.connect(caller).mineRun(0, { gasLimit: 16_777_216 }));
+    } catch {
+      /* may revert mid-sequence; keep driving */
+    }
+    const reqAfter = await getLastVRFRequestId(mockVRF);
+    if (reqAfter > reqBefore) {
+      try {
+        await mockVRF.fulfillRandomWords(reqAfter, 42n);
+      } catch {}
+    }
+    if (await game.gameOver()) break;
+  }
+  return txs;
 }

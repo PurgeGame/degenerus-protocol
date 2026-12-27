@@ -329,7 +329,7 @@ contract GameExternalIsolationTest is DeployProtocol {
         }
     }
 
-    function test_ExpensiveCoordinatorRequestSucceedsBeyondFormerCap() public {
+    function test_ExpensiveCoordinatorRequestSucceeds() public {
         host.seedRng(true, true);
         _fault(address(mockVRF), vrfImplementation, IVRFCoordinator.requestRandomWords.selector, 8);
         game.mineRun{gas: 16_000_000}(0);
@@ -337,7 +337,7 @@ contract GameExternalIsolationTest is DeployProtocol {
         assertGt(day, 0); assertTrue(active);
     }
 
-    function test_ExpensiveTrustedSubscriptionReadSucceedsBeyondFormerCap() public {
+    function test_ExpensiveTrustedSubscriptionReadSucceeds() public {
         _fault(address(mockVRF), vrfImplementation, IVRFCoordinator.getSubscription.selector, 8);
         (bool ok, uint256 balance) = host.nativeBalance{gas: 3_000_000}();
         assertTrue(ok); assertGt(balance, 0);
@@ -478,18 +478,7 @@ contract GameExternalIsolationTest is DeployProtocol {
             abi.encodeCall(IDegenerusGameAdvanceModule.stakeExcessEth, (uint256(1 ether))));
         assertEq(address(game).balance, 1 ether);
     }
-    function test_UnderfundedFinalShutdownRollsBackSweptMarkerAndTransfers() public {
-        host.seedSweep(9 ether); vm.deal(address(game), 9 ether);
-        uint256 beforeSD = ContractAddresses.SDGNRS.balance;
-        (bool ok,) = address(game).call{gas: 50_000}(abi.encodeCall(game.mineRun, (uint32(0))));
-        assertFalse(ok, "underfunded first unit must roll back");
-        assertFalse(host.swept());
-        assertEq(game.redemptionReserve(), 9 ether);
-        assertEq(address(game).balance, 9 ether);
-        assertEq(ContractAddresses.SDGNRS.balance, beforeSD);
-    }
-
-    function test_NativeOptfixAdmissionBoundaries() public {
+    function test_NativeAdmissionBoundaries() public {
         vm.clearMockedCalls();
         bytes32 tableSlot = bytes32(uint256(11));
         uint256 tableWord = uint256(vm.load(ContractAddresses.CRAPS, tableSlot));

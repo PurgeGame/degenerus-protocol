@@ -2,15 +2,14 @@
 pragma solidity 0.8.38;
 
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
-import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {V61AfkingSpendHandler} from "../handlers/V61AfkingSpendHandler.sol";
 import {SolvencyActionHandler} from "../handlers/SolvencyActionHandler.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
-import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
+import {ClaimablePoolIdentity} from "../helpers/ClaimablePoolIdentity.sol";
+import {RunFloors, EnvCounters} from "../helpers/RunFloors.sol";
 
 /// @title V61SolvencyAfpay — solvency proof: the claimablePool identity holds across the afking spend paths.
 ///
@@ -58,32 +57,13 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///   intact and that curse/smite are pool-neutral (move claimablePool by exactly zero); a falsifiability test
 ///   (testSolvencyIdentityIsFalsifiable_droppedPairing) and a non-vacuity check (the wider handler's
 ///   pass/box/claim success counters end > 0) prove the widened identity is neither vacuous nor unbreakable.
-///
-/// @dev Test-only: ZERO contracts/*.sol mutation.
-contract V61SolvencyAfpay is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
+contract V61SolvencyAfpay is DeployProtocol, EnvCounters {
     V61AfkingSpendHandler public handler;
     SolvencyActionHandler public solvencyHandler;
 
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
     uint256 private constant PRICE_COIN_UNIT = 1000;
     uint256 private constant SMITE_BURN = PRICE_COIN_UNIT / 5;
-
-    uint8 private _nextDeityId;
 
     /// @dev Whether the solvency handler may warp days (the Degenesis-timeline variant).
     function _dayWarps() internal pure virtual returns (bool) {
@@ -96,14 +76,11 @@ contract V61SolvencyAfpay is DeployProtocol {
         vm.deal(address(game), 5_000_000 ether);
 
         handler = new V61AfkingSpendHandler(game, coin, deityPass, mockVRF, 5);
-        // The handler mints its own deity pass at nonce 0 in its constructor; keep the focused-test deity ids
-        // disjoint from it.
-        _nextDeityId = 1;
 
         // The wider buyer-surface handler: pass buys + Degenesis box + claim over a DISJOINT actor band
         // (0x5A000) so the two handlers' actor sets never collide. Both are targeted in the same campaign; the
         // invariants below sum the halves over the UNION of the two tracked sets.
-        solvencyHandler = new SolvencyActionHandler(game, deityPass, mockVRF, 5, _dayWarps());
+        solvencyHandler = new SolvencyActionHandler(game, mockVRF, 5, _dayWarps());
         // Seats enable real subscription calls without seeding either half of balancesPacked.
         for (uint256 i; i < solvencyHandler.actorCount(); ++i) {
             _grantSeat(solvencyHandler.actors(i));
@@ -132,19 +109,9 @@ contract V61SolvencyAfpay is DeployProtocol {
     }
 
     function invariant_v61PoolEqualsSumOfHalves() public view {
-        address[] memory addrs = _unionTrackedAddrs();
-        uint256 sum;
-        for (uint256 i; i < addrs.length; i++) {
-            uint32 id = game.walletIdOf_g3120(addrs[i]);
-            if (id == 0) continue;
-            uint256 packed = uint256(vm.load(address(game), keccak256(abi.encode(uint256(id), BALANCES_PACKED_SLOT))));
-            // Claimable low half above the unpooled registration sentinel, plus the afking high half.
-            sum += uint128(packed) - 1 + (packed >> 128);
-        }
-        sum += _degenesisObligations();
         assertEq(
             game.claimablePoolView(),
-            sum,
+            _sumUnionHalves(),
             "solvency: claimablePool == Sigma (claimable - sentinel + afking) across all tracked addresses + Degenesis budget + unsplit volume"
         );
     }
@@ -168,7 +135,7 @@ contract V61SolvencyAfpay is DeployProtocol {
     function invariant_degenesisVolumeAndBudget() public view {
         (uint256 total, uint256 splitVolume) = _degenesisVolumes();
         assertEq(total, solvencyHandler.ghost_degenesisVolume(), "cohort headers carry exactly the bought volume");
-        assertLe(_vaultBudget(), splitVolume / 4, "Vault budget never exceeds a quarter of the split volume");
+        assertLe(ClaimablePoolIdentity.vaultBudget(address(game)), splitVolume / 4, "Vault budget never exceeds a quarter of the split volume");
     }
 
     /// @notice Diagnostic: afking deposited via the real entrypoint >= afking drawn by the waterfall (no spend
@@ -185,23 +152,14 @@ contract V61SolvencyAfpay is DeployProtocol {
     // NON-VACUITY: the wider buyer surfaces actually fired during the campaign
     // =========================================================================
 
-    /// @notice afterInvariant runs once at the END of the campaign. The widened identity is only meaningful if
-    ///         SolvencyActionHandler's pass-buy / box / Degenesis / claim surfaces actually succeeded at least once
-    ///         across the 256/128 run — otherwise the Σ would hold vacuously (no extra balance was ever moved
-    ///         through the new paths). Asserting the success counters > 0 here makes a "passes because nothing
-    ///         happened" green impossible: if every widened action reverted, this campaign FAILS.
+    /// @notice afterInvariant runs at the END of each run. The widened identity is only meaningful if
+    ///         SolvencyActionHandler's pass-buy / box / Degenesis / claim surfaces actually succeed; otherwise
+    ///         the Σ would hold vacuously (no extra balance ever moved through those paths). Pass buys, box buys
+    ///         and the afking deposit are floored through `RunFloors`; the rarer legs accumulate across runs.
     function afterInvariant() public {
         ChainCallTally.tally("V61SolvencyAfpay", handler);
         ChainStallProbe.check("V61SolvencyAfpay", address(game), mockVRF);
         ChainCallTally.tally("V61SolvencyAfpay", solvencyHandler);
-        uint256 widenedSuccesses = solvencyHandler.ghost_passBuys() +
-            solvencyHandler.ghost_boxBuys() +
-            solvencyHandler.ghost_claims();
-        RunFloors.check(
-            "widened",
-            widenedSuccesses > 0,
-            "NON-VACUITY: SolvencyActionHandler pass/box/claim surfaces must succeed > 0 times (else the widened identity is vacuous)"
-        );
         // Each leg separately, judged over the campaign (`RunFloors`). Measured over 1,028 default-profile
         // runs: at least 5 pass buys, 4 box buys and a non-zero afking deposit per run; afking draws, smites
         // and foil buys can be absent from one run (334, 49, 31 runs had none); AFKing stETH pulls need a day
@@ -226,7 +184,7 @@ contract V61SolvencyAfpay is DeployProtocol {
         assertGt(foils, 0, "NON-VACUITY: no foil buy ever succeeded");
         if (_dayWarps()) assertGt(steth, 0, "NON-VACUITY: no AFKing delivery ever pulled stETH");
         if (runs < 512) return;
-        assertGt(claims, 0, "NON-VACUITY: no claimWinnings ever paid out");
+        assertGt(claims, 0, "NON-VACUITY: no claimClaimable ever paid out");
     }
 
     /// @dev Env-key prefix: the variants of this suite share a process, so each accumulates on its own keys.
@@ -237,21 +195,15 @@ contract V61SolvencyAfpay is DeployProtocol {
     /// @dev Hook for the Degenesis-timeline variant's extra non-vacuity gates.
     function _degenesisNonVacuity() internal virtual {}
 
-    function _acc(string memory k, uint256 v) internal returns (uint256 total) {
-        k = string.concat(_keyPrefix(), k);
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
+    function _acc(string memory k, uint256 v) internal returns (uint256) {
+        return _bump(string.concat(_keyPrefix(), k), v);
     }
 
     /// @dev Degenesis obligations inside claimablePool that no tracked balance word owns: the Vault's budget
     ///      (slot 15) plus the ETH of every cohort whose split flag is still clear.
     function _degenesisObligations() internal view returns (uint256) {
         (uint256 total, uint256 splitVolume) = _degenesisVolumes();
-        return _vaultBudget() + (total - splitVolume);
-    }
-
-    function _vaultBudget() internal view returns (uint256) {
-        return uint128(uint256(vm.load(address(game), bytes32(GameSlots.DEGENESIS_VAULT_BUDGET))));
+        return ClaimablePoolIdentity.vaultBudget(address(game)) + (total - splitVolume);
     }
 
     /// @dev Σ cohort volume and the part of it already split, from the real per-cohort headers
@@ -310,10 +262,10 @@ contract V61SolvencyAfpay is DeployProtocol {
     ///         afking drawn (pool-neutral relative to the contract balance — the afking was already inside).
     function testScenarioAfkingFundedBuyPreservesIdentity() public {
         address p = makeAddr("scen_afbuy");
-        _grantDeityScoreBit(p);
+        uint32 aid_ = _aid(p);
+        GameSlotKeys.grantDeityBit(address(game), aid_);
         uint256 afk = 50 ether;
         vm.deal(p, afk);
-        uint32 aid_ = _aid(p);
         vm.prank(p);
         game.depositAfkingFunding{value: afk}(aid_); // real paired afking credit
 
@@ -342,11 +294,11 @@ contract V61SolvencyAfpay is DeployProtocol {
     ///         pairs -=, the claimable low half and afking high half stay correctly isolated.
     function testScenarioPackedCreditDebitKeepsIdentity() public {
         address p = makeAddr("scen_pack");
-        _grantDeityScoreBit(p);
+        uint32 aid_ = _aid(p);
+        GameSlotKeys.grantDeityBit(address(game), aid_);
 
         // Credit: deposit afking (pairs claimablePool +=).
         vm.deal(p, 30 ether);
-        uint32 aid_ = _aid(p);
         vm.prank(p);
         game.depositAfkingFunding{value: 30 ether}(aid_);
         _assertIdentityHolds(_singleton3(p));
@@ -403,15 +355,15 @@ contract V61SolvencyAfpay is DeployProtocol {
     ///         zero-delta is meaningful.
     function testScenarioSmiteIsPoolNeutral() public {
         address funded = makeAddr("scen_smite_funded");
-        _grantDeityScoreBit(funded);
-        vm.deal(funded, 40 ether);
         uint32 aid_ = _aid(funded);
+        GameSlotKeys.grantDeityBit(address(game), aid_);
+        vm.deal(funded, 40 ether);
         vm.prank(funded);
         game.depositAfkingFunding{value: 40 ether}(aid_); // non-zero pool
 
         (address d, uint256 dId) = _mintDeity("scen_smite_deity");
         address smitee = makeAddr("scen_smitee");
-        _fundFlip(d, SMITE_BURN);
+        _mintFlipAsGame(d, SMITE_BURN);
 
         uint256 poolBefore = game.claimablePoolView();
         uint32 smiteeId = _aid(smitee);
@@ -424,9 +376,8 @@ contract V61SolvencyAfpay is DeployProtocol {
 
         // decurse is likewise pool-neutral.
         address curer = makeAddr("scen_curer");
-        _fundFlip(curer, PRICE_COIN_UNIT / 10);
+        _mintFlipAsGame(curer, PRICE_COIN_UNIT / 10);
         uint256 poolBeforeDecurse = game.claimablePoolView();
-        _aid(smitee);
         vm.prank(curer);
         game.decurse(_aid(smitee));
         assertEq(game.curseCountOf(smitee), 0, "decurse cleared the curse (non-vacuity)");
@@ -488,14 +439,20 @@ contract V61SolvencyAfpay is DeployProtocol {
         for (uint256 i; i < bActors; i++) union[a.length + i] = b[i];
     }
 
-    /// @dev Σ of (claimable low half + afking high half) over the de-duplicated union — the LHS the invariant
+    /// @dev Claimable above the unpooled registration sentinel plus the afking half of `who`'s balance word;
+    ///      zero for a wallet with no ID. Underflows if a registered wallet lost its sentinel.
+    function _halves(address who) internal view returns (uint256) {
+        uint32 id = game.walletIdOf_g3120(who);
+        if (id == 0) return 0;
+        uint256 packed = uint256(vm.load(address(game), keccak256(abi.encode(uint256(id), BALANCES_PACKED_SLOT))));
+        return uint128(packed) - 1 + (packed >> 128);
+    }
+
+    /// @dev The half-sum over the de-duplicated union plus the Degenesis obligations: what the invariant
     ///      compares to claimablePool.
     function _sumUnionHalves() internal view returns (uint256 sum) {
         address[] memory addrs = _unionTrackedAddrs();
-        for (uint256 i; i < addrs.length; i++) {
-            uint256 packed = uint256(vm.load(address(game), keccak256(abi.encode(uint256(game.walletIdOf_g3120(addrs[i])), BALANCES_PACKED_SLOT))));
-            sum += (uint128(packed) > 1 ? uint128(packed) - 1 : 0) + (packed >> 128);
-        }
+        for (uint256 i; i < addrs.length; i++) sum += _halves(addrs[i]);
         sum += _degenesisObligations();
     }
 
@@ -510,8 +467,7 @@ contract V61SolvencyAfpay is DeployProtocol {
         uint256 sum;
         for (uint256 i; i < extra.length; i++) {
             if (extra[i] == address(0)) continue;
-            uint256 packed = uint256(vm.load(address(game), keccak256(abi.encode(uint256(game.walletIdOf_g3120(extra[i])), BALANCES_PACKED_SLOT))));
-            sum += (uint128(packed) > 1 ? uint128(packed) - 1 : 0) + (packed >> 128);
+            sum += _halves(extra[i]);
         }
         address[3] memory infra = [ContractAddresses.VAULT, ContractAddresses.SDGNRS, ContractAddresses.GNRUS];
         for (uint256 i; i < 3; i++) {
@@ -519,8 +475,7 @@ contract V61SolvencyAfpay is DeployProtocol {
             bool dup;
             for (uint256 j; j < extra.length; j++) if (extra[j] == infra[i]) dup = true;
             if (dup) continue;
-            uint256 packed = uint256(vm.load(address(game), keccak256(abi.encode(uint256(game.walletIdOf_g3120(infra[i])), BALANCES_PACKED_SLOT))));
-            sum += (uint128(packed) > 1 ? uint128(packed) - 1 : 0) + (packed >> 128);
+            sum += _halves(infra[i]);
         }
         sum += _degenesisObligations();
         assertEq(game.claimablePoolView(), sum, "focused: claimablePool == Sigma (claimable + afking halves)");
@@ -537,18 +492,6 @@ contract V61SolvencyAfpay is DeployProtocol {
         s[1] = b;
         s[2] = c;
         s[3] = d;
-    }
-
-    function _oneTicketCost() internal view returns (uint256) {
-        uint24 targetLevel = game.jackpotPhase() ? game.currentLvl() : game.currentLvl() + 1;
-        return PriceLookupLib.priceForLevel(targetLevel);
-    }
-
-    function _grantDeityScoreBit(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
     }
 
     /// @dev Seed `who`'s claimable (the low half) to `amount` AND bump claimablePool by the same delta, so the
@@ -578,15 +521,9 @@ contract V61SolvencyAfpay is DeployProtocol {
 
     function _mintDeity(string memory name) internal returns (address holder, uint256 dId) {
         holder = makeAddr(name);
-        dId = _nextDeityId++;
-        if (dId == 6) dId = _nextDeityId++; // symbol 6 is the sDGNRS genesis deity
+        dId = 1; // disjoint from the genesis deities (0, 6) and the handler's own pass (31)
         vm.prank(address(game));
         deityPass.mint(holder, dId);
-    }
-
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
     }
 }
 
@@ -617,14 +554,14 @@ contract V61SolvencyAfpayDegenesis is V61SolvencyAfpay {
         for (uint256 mode; mode < 4; ++mode) solvencyHandler.buyDegenesis(1, 1 ether, 1 ether, mode);
         uint256 volume = solvencyHandler.ghost_degenesisVolume();
         assertGt(volume, 0, "fixture: a Degenesis box was bought");
-        assertEq(_vaultBudget(), 0, "nothing has split before the cohort seals");
+        assertEq(ClaimablePoolIdentity.vaultBudget(address(game)), 0, "nothing has split before the cohort seals");
         assertEq(_degenesisObligations(), volume, "unsplit volume is the whole obligation");
         assertEq(game.claimablePoolView(), _sumUnionHalves() - _degenesisObligations() + volume, "pool = halves + unsplit volume");
         assertTrue(_identityHoldsOverUnion());
 
         solvencyHandler.warpDay();
         _driveToLogicalDay(3);
-        uint256 budget = _vaultBudget();
+        uint256 budget = ClaimablePoolIdentity.vaultBudget(address(game));
         assertGt(budget, 0, "the daily request split the cohort");
         assertEq(budget, volume / 4, "the Vault budget is a quarter of the split volume");
         assertEq(_degenesisObligations(), budget, "only the budget remains outside the balance words");
@@ -640,7 +577,7 @@ contract V61SolvencyAfpayDegenesis is V61SolvencyAfpay {
     }
 
     function _degenesisNonVacuity() internal override {
-        uint256 split = _acc("V61_degSplitRuns", _vaultBudget() > 0 || solvencyHandler.ghost_vaultSpends() > 0 ? 1 : 0);
+        uint256 split = _acc("V61_degSplitRuns", ClaimablePoolIdentity.vaultBudget(address(game)) > 0 || solvencyHandler.ghost_vaultSpends() > 0 ? 1 : 0);
         uint256 buys = _acc("V61_degBuys", solvencyHandler.ghost_degenesisBuys());
         uint256 drawn = _acc("V61_degClaimableFunded", solvencyHandler.ghost_degenesisClaimableFunded());
         uint256 spends = _acc("V61_vaultSpends", solvencyHandler.ghost_vaultSpends());

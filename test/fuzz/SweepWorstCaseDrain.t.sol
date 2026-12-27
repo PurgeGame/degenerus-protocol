@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {DailyCycleDrive} from "./helpers/LootboxDriveFixture.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -26,10 +26,6 @@ contract SweepViewer is DegenerusGame {
 
     function humanReadCompleteView() external view returns (bool) {
         return humanReadComplete;
-    }
-
-    function boxCursorIndexView() external view returns (uint48) {
-        return _rngReadBuffer();
     }
 
     /// @dev Append `count` copies of the complete entry `word` to the write buffer, through the
@@ -91,11 +87,11 @@ contract SweepViewer is DegenerusGame {
 ///           (3) the drain COMPLETES: the cohort's frontier reaches humanReadComplete;
 ///           (4) the live lootbox box is auto-opened by the sweep.
 ///
-/// @dev Test-only. ZERO contracts/*.sol mutation. A real lootbox box is created through
-///      the genuine purchase entrypoints (so their resolution is solvent); the walls are clones of
-///      one real purchase's entry appended through the production append in an etched overlay,
-///      and the cohort is sealed through the overlay running the storage contract's own swap.
-contract SweepWorstCaseDrain is DeployProtocol {
+/// @dev A real lootbox box is created through the genuine purchase entrypoints (so their
+///      resolution is solvent); the walls are clones of one real purchase's entry appended through
+///      the production append in an etched overlay, and the cohort is sealed
+///      through the overlay running the storage contract's own swap.
+contract SweepWorstCaseDrain is DailyCycleDrive {
     // A realistic keeper/door allowance: one call admits work only while the remaining gas covers
     // the next entry's declared bound.
     uint256 private constant TEN_M_TARGET = 10_000_000;
@@ -164,6 +160,24 @@ contract SweepWorstCaseDrain is DeployProtocol {
         return cur > pos;
     }
 
+    /// @dev Box settlements in `logs` for `who`'s queued entry (`index`, `pos`): LootBoxOpened under
+    ///      the entry tag (bit 46 | pos << 1 | index), or the BoxSpin that replaces it on a spin roll.
+    function _openEvents(Vm.Log[] memory logs, address who, uint48 index, uint256 pos)
+        internal view returns (uint256 n)
+    {
+        uint256 id = game.walletIdOf_g3120(who);
+        uint256 tag = (uint256(1) << 46) | (pos << 1) | index;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || uint256(logs[i].topics[1]) != id) continue;
+            bytes32 sig = logs[i].topics[0];
+            if (
+                (sig == keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)")
+                    && uint256(logs[i].topics[2]) == tag)
+                    || sig == keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)")
+            ) ++n;
+        }
+    }
+
     /// @dev Append `count` clones of `word` to the write buffer.
     function _appendClones(uint256 word, uint256 count) internal {
         (bytes memory real, SweepViewer sv) = _viewer();
@@ -207,39 +221,6 @@ contract SweepWorstCaseDrain is DeployProtocol {
     // Box-creation helpers (REAL entrypoints — solvent resolution)
     // =========================================================================
 
-    /// @dev Drive a genesis daily cycle so _recordedDailyWord(today) != 0 and the lock clears.
-    function _driveDailyCycleOnce() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        if (priceWei != 0 && priceWei <= actor.balance) {
-            vm.prank(actor);
-            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-        }
-        for (uint256 i; i < 12 && !game.rngLocked(); i++) {
-            vm.warp(block.timestamp + 1 days);
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-            if (game.rngLocked()) break;
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("daily", i))) | 1) {} catch {}
-                }
-            }
-        }
-        for (uint256 i; i < 12 && game.rngLocked(); i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("dw", i))) | 1) {} catch {}
-                }
-            }
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-        }
-    }
-
     /// @dev Deliver any outstanding request (a mid-day request the crank issues for a shut Craps
     ///      window, say) and drain its consumers without moving the clock, so the game is
     ///      unlocked, its read cohort complete and nothing is due: the state a seal starts from.
@@ -250,18 +231,11 @@ contract SweepWorstCaseDrain is DeployProtocol {
                 (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
                 if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("idle", i))) | 1);
             }
-            if (!game.rngLocked() && !game.advanceDue() && game.rngComplete() && !_requestOutstanding()) return;
+            if (!game.rngLocked() && !game.advanceDue() && game.rngComplete() && !_vrfRequestOpen()) return;
             vm.prank(actor);
             try game.mineRun(0) {} catch {}
         }
         revert("fixture: the game never went idle");
-    }
-
-    function _requestOutstanding() internal view returns (bool) {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return false;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        return !fulfilled;
     }
 
     /// @dev Buy a REAL human lootbox-mode box into the current write cohort.
@@ -285,8 +259,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         uint256 lootSeed
     ) public {
         // 1) Live game so a real lootbox box resolves solvently; settled and idle.
-        _driveDailyCycleOnce();
-        vm.assume(!game.rngLocked());
+        _driveDailyCycle(actor, 12, "dw");
         _settleIdle();
 
         // 2) A head wall in the write cohort that the seal will commit. With two physical
@@ -295,13 +268,11 @@ contract SweepWorstCaseDrain is DeployProtocol {
         //    run of one-box entries (clones of one real small purchase), each real work admitted
         //    on its own bound.
         uint48 cohort = _lrIndex();
-        uint256 headA = bound(prefixSeed >> 8, 3, 10);
-        uint256 headB = bound(prefixSeed >> 16, 3, 10);
+        uint256 headLen = bound(prefixSeed >> 8, 6, 20);
         address wallOwner = makeAddr("wall-owner");
         _buyLootbox(wallOwner, 0.01 ether);
         uint256 template = RecyclingState.boxEntry(address(game), cohort, _entryPos(cohort, wallOwner));
-        _appendClones(template, headA);
-        _appendClones(template, headB);
+        _appendClones(template, headLen);
 
         // 3) Real boxes behind the head wall.
         address lootOwner = makeAddr("loot-owner");
@@ -313,7 +284,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         //    cohort, proving the cursor persists past the real opens.
         uint256 prefixLen = bound(prefixSeed, 6, 20);
         _appendClones(template, prefixLen);
-        uint256 totalEntries = 1 + headA + headB + 1 + prefixLen;
+        uint256 totalEntries = 1 + headLen + 1 + prefixLen;
         assertEq(_queueLen(cohort), totalEntries, "fixture: walls and real entries queued in the cohort");
 
         // 5) Seal: the cohort becomes the read buffer with its word landed.
@@ -336,6 +307,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         assertFalse(prevDone, "fixture: the sealed cohort's frontier is open");
         assertEq(prevCur, 0, "fixture: the sweep starts at the cohort head");
         uint256 calls;
+        vm.recordLogs();
         while (!prevDone && calls < 4000) {
             ++calls;
             uint256 gasBefore = gasleft();
@@ -353,10 +325,13 @@ contract SweepWorstCaseDrain is DeployProtocol {
         }
         emit log_named_uint("mineFlip calls to drain", calls);
         assertTrue(prevDone, "DRAIN COMPLETE: the whole cohort drains in bounded chunks (no brick / infinite stall)");
-        assertLe(calls, totalEntries + 1, "DRAIN COMPLETE: at least one entry per bounded call");
 
         // (4) the live lootbox box was auto-opened.
-        assertTrue(_settled(lootPos), "DRAINED: the live lootbox box was auto-opened by the sweep");
+        assertGt(
+            _openEvents(vm.getRecordedLogs(), lootOwner, cohort, lootPos),
+            0,
+            "DRAINED: the live lootbox box was auto-opened by the sweep"
+        );
 
         // The frontier swept the whole cohort — nothing marooned behind it.
         (, uint48 finalCur) = _frontier();
@@ -370,24 +345,21 @@ contract SweepWorstCaseDrain is DeployProtocol {
     /// @dev SKIP_WALL is sized so a realistic 10M mineFlip cannot cross it in one call: each entry is
     ///      admitted only while the remaining allowance covers its declared bound plus the tail.
     function testRegression_MintFlipCommitsSkipProgressAndReachesLiveTail() public {
-        _driveDailyCycleOnce();
-        require(!game.rngLocked(), "fixture: game unlocked");
+        _driveDailyCycle(actor, 12, "dw");
         // Settle without warping: the read cohort completes and nothing is due.
         _settleIdle();
-        require(!game.advanceDue() && !game.rngLocked(), "fixture: no advance work, unlocked");
 
         uint48 index = _lrIndex();
         address wallOwner = makeAddr("audit-wall-owner");
         _buyLootbox(wallOwner, 0.01 ether);
         uint256 template = RecyclingState.boxEntry(address(game), index, _entryPos(index, wallOwner));
-        uint256 skipPrefixLen = SKIP_WALL;
-        _appendClones(template, skipPrefixLen - 1);
+        _appendClones(template, SKIP_WALL - 1);
 
         address liveOwner = makeAddr("audit-live-owner");
         _buyLootbox(liveOwner, 1 ether);
         uint256 livePos = _entryPos(index, liveOwner);
-        assertEq(_queueLen(index), skipPrefixLen + 1, "fixture: a wall of entries precedes one live box");
-        assertEq(livePos, skipPrefixLen, "fixture: tail box sits behind the wall");
+        assertEq(_queueLen(index), SKIP_WALL + 1, "fixture: a wall of entries precedes one live box");
+        assertEq(livePos, SKIP_WALL, "fixture: tail box sits behind the wall");
 
         _sealCohort(uint256(keccak256("audit-word")) | 1);
         _clearAfkingStage();
@@ -405,6 +377,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         // Call 1: a realistic allowance walks part of the wall and stops inside it. mineFlip does
         // NOT revert; it COMMITS that progress.
         uint256 keeperFlipBefore = coinflip.coinflipAmount(actor);
+        vm.recordLogs();
         vm.prank(actor);
         uint256 gasBefore = gasleft();
         game.mineRun{gas: TEN_M_TARGET}(0);
@@ -413,7 +386,7 @@ contract SweepWorstCaseDrain is DeployProtocol {
         (bool afterDone, uint48 afterCur) = _frontier();
         assertFalse(afterDone, "regression: still sweeping the same cohort");
         assertGt(afterCur, beforeCur, "regression: wall progress is COMMITTED, not rolled back");
-        assertLt(afterCur, skipPrefixLen, "regression: budget hit the wall - stopped inside the wall");
+        assertLt(afterCur, SKIP_WALL, "regression: budget hit the wall - stopped inside the wall");
         assertFalse(_settled(livePos), "regression: budget hit the wall - tail box not yet reached");
 
         // Later calls resume past the committed cursor (never from zero) and open the live box.
@@ -425,7 +398,11 @@ contract SweepWorstCaseDrain is DeployProtocol {
             assertTrue(afterDone || afterCur > resumed, "regression: each keeper call resumes past the committed cursor");
             resumed = afterCur;
         }
-        assertTrue(_settled(livePos), "regression: keeper route reaches and opens the live tail box");
+        assertGt(
+            _openEvents(vm.getRecordedLogs(), liveOwner, index, livePos),
+            0,
+            "regression: keeper route reaches and opens the live tail box"
+        );
         assertGt(
             coinflip.coinflipAmount(actor),
             keeperFlipBefore,

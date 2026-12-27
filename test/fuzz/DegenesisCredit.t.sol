@@ -8,7 +8,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {PlayerQuestView} from "../../contracts/interfaces/IDegenerusQuests.sol";
 
 /// @title DegenesisCredit -- where Degenesis credit is earned, and where it is not
 /// @notice Runs on the Degenesis timeline, every purchase through the real
@@ -210,7 +209,6 @@ contract DegenesisCredit is DegenesisFixture {
     /// @notice Vault purchases and sDGNRS's AFKing deliveries earn no credit.
     function test_VaultAndSdgnrs_EarnNone() public {
         vm.deal(ContractAddresses.OWNER_GOVERNANCE, 1 ether);
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature(
@@ -268,7 +266,7 @@ contract DegenesisCredit is DegenesisFixture {
         assertEq(_credit(alice), credit - 0.2 ether, "consumed 1:1, nothing earned back");
         vm.deal(alice, 1 ether);
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: 1 ether}(0, credit - 0.2 ether + UNIT);
     }
 
@@ -279,7 +277,7 @@ contract DegenesisCredit is DegenesisFixture {
         _seedCredit(VAULT_ID, 10 ether);
         vm.deal(ContractAddresses.VAULT, 1 ether);
         vm.prank(ContractAddresses.VAULT);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: 0.1 ether}(0, 0.1 ether);
     }
 
@@ -289,14 +287,13 @@ contract DegenesisCredit is DegenesisFixture {
         _driveDay(2);
         _seedCredit(VAULT_ID, 10 ether);
         address op = _player("operator", 2 ether);
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, true),
             0
         )), 0), (bytes));
         vm.prank(op);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: 0.1 ether}(VAULT_ID, 0.1 ether);
 
         // Positive control: an operator for a player buys within the player's credit.

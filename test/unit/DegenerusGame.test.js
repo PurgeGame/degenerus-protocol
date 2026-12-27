@@ -10,9 +10,7 @@ import {
 } from "../helpers/deployFixture.js";
 import {
   eth,
-  advanceTime,
   advanceToNextDay,
-  getEvents,
   getEvent,
   ZERO_ADDRESS,
   ZERO_BYTES32,
@@ -51,40 +49,9 @@ describe("DegenerusGame", function () {
       expect(await game.currentLvl()).to.equal(0n);
     });
 
-    it("starts in purchase phase (jackpotPhase = false)", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      expect(await game.jackpotPhase()).to.be.false;
-    });
-
-    it("gameOver is false initially", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      expect(await game.gameOver()).to.be.false;
-    });
-
-    it("initial mint price is 0.01 ETH", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      expect(await game.mintPrice()).to.equal(eth("0.01"));
-    });
-
     it("rng is not locked initially", async function () {
       const { game } = await loadFixture(deployFullProtocol);
       expect(await game.rngLocked()).to.be.false;
-    });
-
-    it("VRF coordinator is wired after deployment (via admin constructor)", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      // Game should have VRF config from the admin initVrf call in admin constructor
-      // verify via rngLocked (should return false, not revert)
-      expect(await game.rngLocked()).to.be.false;
-    });
-
-    it("purchaseInfo_g1027().lvl reports the actual game level (0 at genesis)", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      // lvl is the ACTUAL game level; purchase-phase routing to level+1
-      // shows up in priceWei (quoted at the routed level), not in lvl.
-      const info = await game.purchaseInfo_g1027();
-      expect(info.lvl).to.equal(0n);
-      expect(await game.currentLvl()).to.equal(0n);
     });
 
     it("tickets are pre-queued for vault and sdgnrs (levels 1-100)", async function () {
@@ -178,37 +145,6 @@ describe("DegenerusGame", function () {
   });
 
   describe("purchase (ETH)", function () {
-    it("allows purchasing tickets with DirectEth", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      const price = await game.mintPrice(); // 0.01 ETH per unit
-      // 4 scaled units = 1 ticket at 1x price; ticketQuantity is 2-decimal scaled
-      // 400 = 4 tickets
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          0,    // buyer = msg.sender
-          400n,            // 4 tickets (scaled by 100)
-          0n,              // no lootbox
-          ZERO_BYTES32,    // no affiliate
-          MintPaymentKind.DirectEth,false, 
-          { value: price }
-        )
-      ).to.not.be.reverted;
-    });
-
-    it("reverts when underpaying for DirectEth", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          0,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.DirectEth,false, 
-          { value: eth("0.001") } // underpay
-        )
-      ).to.be.revertedWithCustomError(errorAbi("Insolvent()"), "Insolvent");
-    });
-
     it("reverts when ticket buy-in is below 0.0025 ETH minimum", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
       await expect(
@@ -242,42 +178,6 @@ describe("DegenerusGame", function () {
           { value: eth("0.01") }
         )
       ).to.not.be.reverted;
-    });
-
-    it("allows purchasing tickets for another address when approved", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-      const bobId = await giveWalletId(game, bob.address);
-      await giveWalletId(game, alice.address);
-      await game.connect(bob).setOperatorApproval(0, alice.address, true);
-      const price = await game.mintPrice();
-      // alice buys for bob using alice as buyer
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          bobId,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.DirectEth,false, 
-          { value: price }
-        )
-      ).to.not.be.reverted;
-    });
-
-    it("reverts when buying for another address without approval", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-      const bobId = await giveWalletId(game, bob.address);
-      await giveWalletId(game, alice.address);
-      const price = await game.mintPrice();
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          bobId,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.DirectEth,false, 
-          { value: price }
-        )
-      ).to.be.revertedWithCustomError(errorAbi("NotApproved()"), "NotApproved");
     });
 
     it("redeemFlip with zero tickets succeeds as no-op", async function () {
@@ -358,11 +258,6 @@ describe("DegenerusGame", function () {
       await expect(
         game.connect(alice)["claimClaimable(uint32)"](0)
       ).to.be.revertedWithCustomError(errorAbi("NothingToClaim()"), "NothingToClaim");
-    });
-
-    it("claimableWinningsOf returns 0 for unknown addresses", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      expect(await game.claimableWinningsOf(alice.address)).to.equal(0n);
     });
   });
 

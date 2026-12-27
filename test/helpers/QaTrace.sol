@@ -2,13 +2,14 @@
 pragma solidity 0.8.38;
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {QaSlots} from "./QaSlots.sol";
 
 /// @dev Observe the storage effects of internalized QA calls, including their order.
 ///      Independent mapping preimages and the published seven-lane codec are used.
 library QaTrace {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
-    uint256 internal constant QUESTS = 0x04343aaa474371a66bb47cad27e6432f6ed56b02c7b23c6e11e4d1818f7af200;
-    uint256 internal constant AFFILIATE = 0x93b2738aa52d403a1d6cd7cad14e72a7cda308b6a92d312ff0746cbfb7eec800;
+    uint256 internal constant QUESTS = QaSlots.QUESTS;
+    uint256 internal constant AFFILIATE = QaSlots.AFFILIATE;
 
     function questKey(address host, bytes32 slot) internal view returns (bool found, uint32 id) {
         bytes32 key; bytes32 parent;
@@ -53,10 +54,8 @@ library QaTrace {
                 // attribute those by StorageAccess.account rather than AccountAccess.account.
                 // Credit calls from the deployed Affiliate and Quests count as affiliate-path credits.
                 bytes4 sel=bytes4(acc[i].data);
-                if (acc[i].accessor == ContractAddresses.AFFILIATE || acc[i].accessor == ContractAddresses.QUESTS) {
-                    // Separately deployed Affiliate and Quests: their own credit calls are
-                    // the affiliate-path credits (the merged host wrote them internally).
-                } else if (sel==bytes4(keccak256("creditFlip_g317(uint32,uint256)")) || sel==bytes4(keccak256("creditFlipPair_g578(uint32,uint256,uint32,uint256)")) || sel==bytes4(keccak256("creditFlipBatch(uint32[],uint256[])"))) continue;
+                if (acc[i].accessor != ContractAddresses.AFFILIATE && acc[i].accessor != ContractAddresses.QUESTS
+                    && (sel==bytes4(keccak256("creditFlip_g317(uint32,uint256)")) || sel==bytes4(keccak256("creditFlipPair_g578(uint32,uint256,uint32,uint256)")) || sel==bytes4(keccak256("creditFlipBatch(uint32[],uint256[])")))) continue;
             }
             for (uint256 j; j < acc[i].storageAccesses.length; ++j) _recordCredit(acc[i].storageAccesses[j],host,sink);
         }

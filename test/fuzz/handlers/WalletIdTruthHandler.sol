@@ -12,7 +12,7 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
-import {GameSlots, GameSlotKeys, CrapsSlots} from "../../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 
 interface IWidWwxrp {
     function bucketInfo(uint24 day, uint8 bucket) external view returns (uint256, uint256, uint32);
@@ -88,21 +88,12 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     address internal constant STETH = ContractAddresses.STETH_TOKEN;
 
     // ------------------------------------------------------------------ storage roots (goldens)
-    uint256 internal constant CF_PLAYER_STATE = 2; // Coinflip.playerState
-    uint256 internal constant CF_ID_SHIFT = 184; // PlayerCoinflipState.id: slot 0, byte offset 23
-    uint256 internal constant CR_ID_SHIFT = 86; // CrapsPreferenceLib.ID_SHIFT
-    uint256 internal constant CR_BOARD_MASK = uint256(0x1FFFFF) << 64;
-    uint256 internal constant CR_INITIALIZED = uint256(1) << 85;
     uint256 internal constant AFF_CODE = QaSlots.CODE; // DegenerusAffiliate._affiliateCode
     uint256 internal constant AFF_EARNED = QaSlots.EARNED; // affiliateCoinEarned[ownerId]
     uint256 internal constant AFF_REFERRAL = QaSlots.REFERRAL; // playerReferralCode
-    uint256 internal constant AFF_LEVEL_SCORE = PeripheralSlots.AFF_LEVEL_SCORE; // _levelScore
     uint256 internal constant SD_BATCH_PLAYERS = PeripheralSlots.SD_BATCH_PLAYERS; // sDGNRS._batchPlayers (packed-word mappings at 9, 10)
-    uint256 internal constant SD_DAY_VALUE = 11; // sDGNRS._redemptionDayValue
-    uint256 internal constant SD_ID_SHIFT = 152;
     uint256 internal constant PM_COUNTS = 0; // DegenerusParimutuel.growthCounts
     uint256 internal constant PM_LANES = 2; // DegenerusParimutuel.growthSideLanes
-    uint256 internal constant JP_BAF_TOP = PeripheralSlots.JP_BAF_TOP; // DegenerusJackpots.bafTop
     uint256 internal constant DEC_WINDOW_BIT = (GameSlots.DECIMATOR_FLAGS_OFFSET * 8); // DEC_WINDOW_OPEN = 1
 
     // ------------------------------------------------------------------ accounts
@@ -401,8 +392,7 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     }
 
     function _crapsDay() internal view returns (uint24 day) {
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("currentBonusSlot()"));
-        if (ok && r.length >= 96) (day,,) = abi.decode(r, (uint24, uint256, uint256));
+        (day,,) = IWidCraps(CRAPS).currentBonusSlot();
     }
 
     function _validChips(uint256 seed) internal pure returns (uint32) {
@@ -415,8 +405,7 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
 
     function _multiple(uint256 seed) internal view returns (uint16) {
         if (seed % 3 != 0) return 1;
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("highMultForDay(uint24)", _crapsDay()));
-        return ok && r.length >= 32 ? uint16(abi.decode(r, (uint256))) : 1;
+        return uint16(IWidCraps(CRAPS).highMultForDay(_crapsDay()));
     }
 
     function _price() internal view returns (uint256 priceWei) {
@@ -936,31 +925,27 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     }
 
     function prog_driveDay(uint256 a, uint256 word) external {
-        address keeper = _actor(a);
-        uint24 lvl = game.currentLvl();
-        vm.warp(block.timestamp + 1 days);
-        vm.fee(1 gwei);
-        for (uint256 i; i < 40; ++i) {
-            _fulfill(39, uint256(keccak256(abi.encode(word, i))));
-            bool ok = _mineCall(39, keeper);
-            if (!ok && !_fulfill(39, uint256(keccak256(abi.encode(word, i, "r"))))) break;
-        }
-        vm.fee(0);
-        if (game.currentLvl() > lvl) ghost_levels += game.currentLvl() - lvl;
+        _driveDay(39, a, word, block.timestamp + 1 days);
     }
 
     /// @notice Drive the next day from its first minute, so the period-0 craps window (the only
     ///         time a whole-day ticket sells) is open afterwards.
     function prog_driveDayAligned(uint256 a, uint256 word) external {
+        uint256 ts = block.timestamp;
+        _driveDay(42, a, word, ts - ((ts - 82_620) % 1 days) + 1 days + 60);
+    }
+
+    /// @dev Warp to `target`, then mine and fulfill for action `id` (39 plain, 42 aligned).
+    function _driveDay(uint256 id, uint256 a, uint256 word, uint256 target) private {
         address keeper = _actor(a);
         uint24 lvl = game.currentLvl();
-        uint256 ts = block.timestamp;
-        vm.warp(ts - ((ts - 82_620) % 1 days) + 1 days + 60);
+        bool aligned = id == 42;
+        vm.warp(target);
         vm.fee(1 gwei);
         for (uint256 i; i < 40; ++i) {
-            _fulfill(42, uint256(keccak256(abi.encode(word, i, "aligned"))));
-            bool ok = _mineCall(42, keeper);
-            if (!ok && !_fulfill(42, uint256(keccak256(abi.encode(word, i, "aligned-r"))))) break;
+            _fulfill(id, uint256(aligned ? keccak256(abi.encode(word, i, "aligned")) : keccak256(abi.encode(word, i))));
+            bool ok = _mineCall(id, keeper);
+            if (!ok && !_fulfill(id, uint256(aligned ? keccak256(abi.encode(word, i, "aligned-r")) : keccak256(abi.encode(word, i, "r"))))) break;
         }
         vm.fee(0);
         if (game.currentLvl() > lvl) ghost_levels += game.currentLvl() - lvl;
@@ -1373,8 +1358,6 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
             : (owner == VAULT_ID || owner == SDGNRS_ID) && address(uint160(el)) != address(0);
     }
 
-    function _referral(address k) internal view returns (uint256) { return _referralId(_fwd(k)); }
-
     function _referralId(uint32 id) internal view returns (uint256) {
         return uint256(vm.load(AFFILIATE, keccak256(abi.encode(id, AFF_REFERRAL))));
     }
@@ -1406,21 +1389,20 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     /// @dev Canonical pair, one registration per ID, contiguous IDs, protocol constants.
     function _checkRegistry() internal view {
         uint256 n = regIds.length;
-        uint256 count = n;
-        if (_tableLength() != count + 1) _fail("REGISTRY", "table length != all allocations + 1", address(0), _tableLength(), count + 1);
+        if (_tableLength() != n + 1) _fail("REGISTRY", "table length != all allocations + 1", address(0), _tableLength(), n + 1);
         if (_element(0) != 0 || _fwd(address(0)) != 0) revert("REGISTRY: zero identity assigned");
         if (n < 3 || regOwners[0] != VAULT || regOwners[1] != SDGNRS || regOwners[2] != GNRUS) revert("REGISTRY: protocol IDs changed");
-        bool[] memory seen = new bool[](count + 1);
+        bool[] memory seen = new bool[](n + 1);
         for (uint256 i; i < n; ++i) {
             uint32 id = regIds[i]; address owner = regOwners[i];
-            if (id == 0 || id > count || seen[id]) revert("REGISTRY: duplicate or invalid ordinary allocation");
+            if (id == 0 || id > n || seen[id]) revert("REGISTRY: duplicate or invalid ordinary allocation");
             seen[id] = true;
             if (owner == address(0) || _keyOf(id) != owner) revert("REGISTRY: table address mismatch");
             if (uint32(_element(id) >> 160) == 0 && _fwd(owner) != id) {
                 _fail("REGISTRY", "forward registry disagrees with table", owner, _fwd(owner), id);
             }
         }
-        for (uint256 id = 1; id <= count; ++id) if (!seen[id]) revert("REGISTRY: allocation gap");
+        for (uint256 id = 1; id <= n; ++id) if (!seen[id]) revert("REGISTRY: allocation gap");
     }
 
     /// @dev Every ordinary wallet: canonical reverse direction and ID-keyed referral/quest state.
@@ -1556,16 +1538,15 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
     /// @dev Earnings-word upline caches, then the leader of every level the run can have touched.
     function _checkEarnings() internal view {
         uint256 len = _tableLength();
+        for (uint32 id = 1; id < len; ++id) {
+            uint256 w = uint256(vm.load(AFFILIATE, keccak256(abi.encode(uint256(id), AFF_EARNED))));
+            uint256 cache = w >> 189;
+            if (cache == 0) continue;
+            if (cache >> 66 != 0) _fail("AFFEARN", "earnings word spills past bit 255", _keyOf(id), cache >> 66, 0);
+            _checkUplines("AFFEARN", id, cache);
+        }
         uint256 maxLvl = uint256(game.currentLvl()) + 2;
         for (uint256 lvl; lvl <= maxLvl; ++lvl) {
-
-            for (uint32 id = 1; id < len; ++id) {
-                uint256 w = uint256(vm.load(AFFILIATE, keccak256(abi.encode(uint256(id), AFF_EARNED))));
-                uint256 cache = w >> 189;
-                if (cache == 0) continue;
-                if (cache >> 66 != 0) _fail("AFFEARN", "earnings word spills past bit 255", _keyOf(id), cache >> 66, 0);
-                _checkUplines("AFFEARN", id, cache);
-            }
             uint256 scoreWord = uint256(vm.load(AFFILIATE, bytes32(PeripheralSlots.AFF_LEVEL_SCORE + uint256(lvl & 3))));
             uint32 leader = uint24(scoreWord >> 232) == lvl ? uint32(scoreWord >> 163) : 0;
             if (leader != 0 && !_registered(leader)) _fail("AFFLEAD", "level leader is not a registered ID", address(0), leader, lvl);
@@ -1691,32 +1672,12 @@ contract WalletIdTruthHandler is Test, ChainCallJudge {
         return regIds.length;
     }
 
-    function keyCount() external view returns (uint256) {
-        return keys.length;
-    }
-
-    function slipCount() external view returns (uint256) {
-        return _slips.length;
-    }
-
-    function pmBetCount() external view returns (uint256) {
-        return _pm.length;
-    }
-
-    function wxEntryCount() external view returns (uint256) {
-        return _wx.length;
-    }
-
     function decEntryCount() external view returns (uint256) {
         return _dec.length;
     }
 
     function codeCount() external view returns (uint256) {
         return codes.length;
-    }
-
-    function seatCount() external view returns (uint256) {
-        return _seats.length;
     }
 
     function actionName(uint256 id) external view returns (string memory) {

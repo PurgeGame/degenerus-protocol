@@ -7,6 +7,7 @@ import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 
 /// @title PoolFlowHandler — invariant handler driving the four-pool value flow (pool conservation)
 /// @notice Exercises the operations that MOVE value between the four prize pools so the conservation oracle in
@@ -29,7 +30,6 @@ contract PoolFlowHandler is Test, ChainCallJudge {
     // The conservation oracle asserts sum(4 pools) <= startingBacking + ghost_realInflow: the obligation the
     // contract recognizes can never exceed the real ETH that funded it, so an unbacked-credit mint is caught.
     uint256 public ghost_realInflow;
-    uint256 public ghost_realOutflow;
 
     // --- Non-vacuity witness: pool-to-pool transfers actually occurred -------------------------------------
     // Each successful mineFlip runs the consolidation/skim/jackpot transfer machinery. If this stays 0 the
@@ -37,9 +37,6 @@ contract PoolFlowHandler is Test, ChainCallJudge {
     uint256 public ghost_advances;
 
     // --- Call counters (coverage visibility) --------------------------------------------------------------
-    uint256 public calls_buy;
-    uint256 public calls_advance;
-    uint256 public calls_claim;
     uint256 public success_buy;
     uint256 public success_claim;
 
@@ -89,13 +86,11 @@ contract PoolFlowHandler is Test, ChainCallJudge {
     ///         ghost_realInflow — the conservation bound treats every entering wei as backing for the pools, so
     ///         the pool obligation can only be a SUBSET of inflow, never exceed it.
     function buy(uint256 actorSeed, uint256 qtySeed, uint256 boxSeed) external useActor(actorSeed) {
-        calls_buy++;
         if (game.gameOver()) return;
 
         uint256 qty = bound(qtySeed, 400, 4000); // whole-ticket multiples (1 ticket = 4 entries = 1 price)
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
         uint256 ticketCost = (priceWei * qty) / 400;
-        if (ticketCost == 0) return;
 
         // A small optional lootbox top-up so the future/next split is exercised under varied inflow shapes.
         uint256 boxAmt = bound(boxSeed, 0, 0.5 ether);
@@ -120,15 +115,14 @@ contract PoolFlowHandler is Test, ChainCallJudge {
     ///         conservation oracle watches. Each successful mineFlip bumps ghost_advances (the non-vacuity
     ///         witness). The gate buy's msg.value is also real inflow and is tracked.
     function advance(uint256 actorSeed, uint256 wordSeed) external useActor(actorSeed) {
-        calls_advance++;
         if (game.gameOver()) return;
 
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 gate = (priceWei * 400) / 400; // one whole ticket to satisfy the daily purchase gate
-        if (gate != 0 && gate <= currentActor.balance) {
+        // One whole ticket (priceWei) satisfies the daily purchase gate.
+        if (priceWei <= currentActor.balance) {
             vm.prank(currentActor);
-            try game.purchaseOrderFor{value: gate}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {
-                ghost_realInflow += gate;
+            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {
+                ghost_realInflow += priceWei;
             } catch {}
         }
 
@@ -137,14 +131,8 @@ contract PoolFlowHandler is Test, ChainCallJudge {
             (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
             // a consolidation/skim/jackpot transfer pass ran — non-vacuity witness
             if (mrOk) ghost_advances++;
-            uint256 reqId = vrf.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                if (!fulfilled) {
-                    // Odd word (| 1) so a zero-word guard never rejects the fulfillment.
-                    try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(wordSeed, i))) | 1) {} catch {}
-                }
-            }
+            // Odd word (| 1) so a zero-word guard never rejects the fulfillment.
+            OpenVrfRequest.tryAnswer(vrf, uint256(keccak256(abi.encode(wordSeed, i))) | 1);
         }
     }
 
@@ -152,21 +140,13 @@ contract PoolFlowHandler is Test, ChainCallJudge {
     // Action 3: claim — real ETH outflow (the claimable pool is debited)
     // =========================================================================
 
-    /// @notice Claim `currentActor`'s winnings via the public claimWinnings. This debits the claimable pool and
-    ///         pays ETH out of the game to the actor — a real outflow. The realized balance delta is added to
-    ///         ghost_realOutflow so the ledger reflects ETH that left the backing. (The conservation bound stays
-    ///         directionally safe even without subtracting outflow: outflow only shrinks the obligation, so
-    ///         sum(4 pools) <= startingBacking + inflow continues to hold; ghost_realOutflow is tracked for the
-    ///         diagnostic / completeness of the in-vs-out ledger.)
+    /// @notice Claim `currentActor`'s winnings via the public claimClaimable. This debits the claimable pool and
+    ///         pays ETH out of the game to the actor — a real outflow. An outflow only shrinks the obligation,
+    ///         so the conservation bound does not track it.
     function claim(uint256 actorSeed) external useActor(actorSeed) {
-        calls_claim++;
-        uint256 balBefore = currentActor.balance;
         vm.prank(currentActor);
         try game.claimClaimable(0) {
             success_claim++;
-            if (currentActor.balance > balBefore) {
-                ghost_realOutflow += currentActor.balance - balBefore;
-            }
         } catch {}
     }
 
@@ -195,13 +175,7 @@ contract PoolFlowHandler is Test, ChainCallJudge {
                 } catch {}
             }
             for (uint256 j; j < 80; ++j) {
-                uint256 reqId = vrf.lastRequestId();
-                if (reqId != 0) {
-                    (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                    if (!fulfilled) {
-                        try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(wordSeed, d, j))) | 1) {} catch {}
-                    }
-                }
+                OpenVrfRequest.tryAnswer(vrf, uint256(keccak256(abi.encode(wordSeed, d, j))) | 1);
                 vm.prank(driver);
                 (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 2);
                 if (mrOk) { ghost_advances++; } else { break; }

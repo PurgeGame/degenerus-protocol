@@ -5,7 +5,6 @@ import {
   readFileSync,
   writeFileSync,
   mkdirSync,
-  existsSync,
   copyFileSync,
   readdirSync,
   realpathSync,
@@ -20,10 +19,7 @@ import {
   expandAliases,
   KEY_TO_CONTRACT,
 } from "./lib/predictAddresses.js";
-import {
-  patchContractAddresses,
-  cleanupBackup,
-} from "./lib/patchContractAddresses.js";
+import { patchContractAddresses } from "./lib/patchContractAddresses.js";
 import {
   settledNonce,
   verifyAddresses,
@@ -279,7 +275,6 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       const contractName = KEY_TO_CONTRACT[key];
       const args = getConstructorArgs(
         key,
-        predicted,
         affiliateBootstrap,
         affiliatePreReferrals,
         finalizeIcons
@@ -467,9 +462,6 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
       contracts: Object.fromEntries(deployed),
     };
 
-    if (!existsSync(deploymentsDir)) {
-      mkdirSync(deploymentsDir, { recursive: true });
-    }
     const stamp = Date.now();
     const manifestPath = resolve(deploymentsDir, `${network}-${stamp}.json`);
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
@@ -477,12 +469,9 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
 
     // 10. Archive everything Etherscan verification needs, RIGHT NOW.
     //
-    //     ContractAddresses.sol is generated: this run patched it with the real
-    //     predicted addresses, and it is the only source that compiles to the
-    //     deployed bytecode. It is also destroyed by the next `make test-foundry`
-    //     (that target ends with `git checkout -- contracts/ContractAddresses.sol`)
-    //     and re-patched by any hardhat run. Copy it, plus the solc build-info
-    //     (full standard-json input + output), before anything can touch them.
+    //     ContractAddresses.sol is generated: it is the only source that compiles
+    //     to the deployed bytecode, and later runs re-patch it. Copy it, plus the
+    //     solc build-info (standard-json input + output), before anything does.
     const archiveDir = resolve(deploymentsDir, `${network}-${stamp}`);
     mkdirSync(archiveDir, { recursive: true });
     writeFileSync(
@@ -493,11 +482,9 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
 
     const buildInfoDir = resolve(__dirname, "../artifacts/build-info");
     let buildInfoCount = 0;
-    if (existsSync(buildInfoDir)) {
-      for (const f of readdirSync(buildInfoDir).filter((n) => n.endsWith(".json"))) {
-        copyFileSync(resolve(buildInfoDir, f), resolve(archiveDir, f));
-        buildInfoCount++;
-      }
+    for (const f of readdirSync(buildInfoDir).filter((n) => n.endsWith(".json"))) {
+      copyFileSync(resolve(buildInfoDir, f), resolve(archiveDir, f));
+      buildInfoCount++;
     }
 
     // ABIs for the frontend and other clients.
@@ -530,12 +517,6 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
     console.log(
       `  ContractAddresses.sol + ${buildInfoCount} build-info + ${abiCount} ABIs`
     );
-    if (buildInfoCount === 0) {
-      console.log(
-        "  WARN: no build-info found — Etherscan verification will need a rebuild " +
-          "from the archived ContractAddresses.sol."
-      );
-    }
     progress.finished = archiveDir;
     save();
     return { manifestPath, archiveDir, manifest };
@@ -545,10 +526,6 @@ export async function main({ deploymentsDir = resolve(__dirname, "../deployments
         "Run the same command with RESUME=1: it checks the chain and finishes the launch, or says why it cannot."
     );
     throw error;
-  } finally {
-    // ContractAddresses.sol is generated on demand — leave it as-patched and
-    // just purge any stale backup so it can't resurrect a removed constant.
-    cleanupBackup();
   }
 }
 
@@ -567,11 +544,10 @@ async function assertNoDailyRequestDue(deployer, predicted, key) {
 
 /**
  * Return constructor arguments for contracts that need them.
- * DegenerusAffiliate takes constructor args.
+ * ICONS_32 and the affiliate contract take constructor args.
  */
-function getConstructorArgs(
+export function getConstructorArgs(
   key,
-  predicted,
   affiliateBootstrap,
   affiliatePreReferrals,
   finalizeIcons
@@ -589,41 +565,58 @@ function getConstructorArgs(
   return [];
 }
 
+/** The entries of an optional JSON-array env variable; unset or blank is an empty list. */
+function readJsonArray(name) {
+  const raw = process.env[name];
+  if (!raw || raw.trim() === "") return [];
+
+  let entries;
+  try {
+    entries = JSON.parse(raw);
+  } catch {
+    throw new Error(`${name} must be valid JSON`);
+  }
+  if (!Array.isArray(entries)) {
+    throw new Error(`${name} must be a JSON array`);
+  }
+  return entries;
+}
+
+/** A 0x-prefixed bytes32 hex is kept as it is; anything else is encoded as a short string. */
+function bytes32Code(codeInput, label) {
+  if (typeof codeInput !== "string" || codeInput.length === 0) {
+    throw new Error(`${label} has invalid code`);
+  }
+  if (/^0x[0-9a-fA-F]{64}$/.test(codeInput)) return codeInput;
+  try {
+    return hre.ethers.encodeBytes32String(codeInput);
+  } catch {
+    throw new Error(`${label} code must fit bytes32 (<=31 chars)`);
+  }
+}
+
 /**
  * Parse optional affiliate bootstrap config from env:
  * AFFILIATE_BOOTSTRAP_JSON='[{"owner":"0x...","code":"ALICE","kickbackPct":10}]'
  * `code` may be either a 0x-prefixed bytes32 hex or a short ASCII label.
  */
 export function parseAffiliateBootstrap() {
-  const raw = process.env.AFFILIATE_BOOTSTRAP_JSON;
-  if (!raw || raw.trim() === "") {
-    return { owners: [], codes: [], kickbacks: [] };
-  }
-
-  let entries;
-  try {
-    entries = JSON.parse(raw);
-  } catch {
-    throw new Error("AFFILIATE_BOOTSTRAP_JSON must be valid JSON");
-  }
-  if (!Array.isArray(entries)) {
-    throw new Error("AFFILIATE_BOOTSTRAP_JSON must be a JSON array");
-  }
-
+  const entries = readJsonArray("AFFILIATE_BOOTSTRAP_JSON");
   const owners = [];
   const codes = [];
   const kickbacks = [];
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
+    const label = `Affiliate bootstrap entry ${i}`;
     if (!entry || typeof entry !== "object") {
-      throw new Error(`Affiliate bootstrap entry ${i} must be an object`);
+      throw new Error(`${label} must be an object`);
     }
 
-    assertKnownFields(entry, ["owner", "code", "kickbackPct"], `Affiliate bootstrap entry ${i}`);
+    assertKnownFields(entry, ["owner", "code", "kickbackPct"], label);
     const owner = entry.owner;
     if (!hre.ethers.isAddress(owner)) {
-      throw new Error(`Affiliate bootstrap entry ${i} has invalid owner`);
+      throw new Error(`${label} has invalid owner`);
     }
 
     const kickbackRaw = entry.kickbackPct ?? 0;
@@ -632,29 +625,10 @@ export function parseAffiliateBootstrap() {
       kickbackRaw < 0 ||
       kickbackRaw > 25
     ) {
-      throw new Error(
-        `Affiliate bootstrap entry ${i} has invalid kickbackPct (0-25)`
-      );
+      throw new Error(`${label} has invalid kickbackPct (0-25)`);
     }
 
-    const codeInput = entry.code;
-    if (typeof codeInput !== "string" || codeInput.length === 0) {
-      throw new Error(`Affiliate bootstrap entry ${i} has invalid code`);
-    }
-
-    let code;
-    if (/^0x[0-9a-fA-F]{64}$/.test(codeInput)) {
-      code = codeInput;
-    } else {
-      try {
-        code = hre.ethers.encodeBytes32String(codeInput);
-      } catch {
-        throw new Error(
-          `Affiliate bootstrap entry ${i} code must fit bytes32 (<=31 chars)`
-        );
-      }
-    }
-
+    const code = bytes32Code(entry.code, label);
     owners.push(owner);
     codes.push(code);
     kickbacks.push(kickbackRaw);
@@ -669,54 +643,24 @@ export function parseAffiliateBootstrap() {
  * `code` may be either a 0x-prefixed bytes32 hex or a short ASCII label.
  */
 export function parseAffiliatePreReferrals() {
-  const raw = process.env.AFFILIATE_PREFERRALS_JSON;
-  if (!raw || raw.trim() === "") {
-    return { players: [], codes: [] };
-  }
-
-  let entries;
-  try {
-    entries = JSON.parse(raw);
-  } catch {
-    throw new Error("AFFILIATE_PREFERRALS_JSON must be valid JSON");
-  }
-  if (!Array.isArray(entries)) {
-    throw new Error("AFFILIATE_PREFERRALS_JSON must be a JSON array");
-  }
-
+  const entries = readJsonArray("AFFILIATE_PREFERRALS_JSON");
   const players = [];
   const codes = [];
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
+    const label = `Affiliate pre-referral entry ${i}`;
     if (!entry || typeof entry !== "object") {
-      throw new Error(`Affiliate pre-referral entry ${i} must be an object`);
+      throw new Error(`${label} must be an object`);
     }
 
-    assertKnownFields(entry, ["player", "code"], `Affiliate pre-referral entry ${i}`);
+    assertKnownFields(entry, ["player", "code"], label);
     const player = entry.player;
     if (!hre.ethers.isAddress(player)) {
-      throw new Error(`Affiliate pre-referral entry ${i} has invalid player`);
+      throw new Error(`${label} has invalid player`);
     }
 
-    const codeInput = entry.code;
-    if (typeof codeInput !== "string" || codeInput.length === 0) {
-      throw new Error(`Affiliate pre-referral entry ${i} has invalid code`);
-    }
-
-    let code;
-    if (/^0x[0-9a-fA-F]{64}$/.test(codeInput)) {
-      code = codeInput;
-    } else {
-      try {
-        code = hre.ethers.encodeBytes32String(codeInput);
-      } catch {
-        throw new Error(
-          `Affiliate pre-referral entry ${i} code must fit bytes32 (<=31 chars)`
-        );
-      }
-    }
-
+    const code = bytes32Code(entry.code, label);
     players.push(player);
     codes.push(code);
   }
@@ -788,9 +732,6 @@ const invokedAsScript =
 if (invokedAsScript) {
   main().catch((err) => {
     console.error(err);
-    try {
-      cleanupBackup();
-    } catch {}
     process.exit(1);
   });
 }

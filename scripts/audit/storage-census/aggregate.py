@@ -16,8 +16,8 @@ scenario CLEARED.
 Usage:
   python3 scripts/audit/storage-census/aggregate.py [LOG ...] [--log-dir DIR] [--out FILE.md]
           [--json FILE.json] [--forge-out forge-out]
-With no LOG arguments, every *.log under the newest run of each census suite in --log-dir
-(default .audit-test-logs/storage-census) is read; a scenario logged by several runs keeps the
+With no LOG arguments, every *.log in every run folder under --log-dir (default
+.audit-test-logs/foundry, the runner's default) is read; a scenario logged by several runs keeps the
 newest run's lines.
 """
 
@@ -39,7 +39,8 @@ ACCOUNT_ARTIFACT = {
     "OwnerGovernance": "DegenerusOwnerGovernance", "Admin": "DegenerusAdmin", "Icons32": "Icons32Data",
     "MockStETH": "MockStETH", "MockVRF": "MockVRFCoordinator",
 }
-GOLDEN_FALLBACK = {}
+# Delegates with no golden of their own share their host's layout.
+GOLDEN_FALLBACK = {"JackpotBattle": "CrapsBattle"}
 WORD = 32
 
 
@@ -70,9 +71,6 @@ class Layout:
                     roots[kind].add(slot)
         return roots
 
-    def type_of(self, var):
-        return var.get("type")
-
     def slots_of(self, type_id):
         t = self.types.get(type_id, {})
         return max(1, (int(t.get("numberOfBytes", 32)) + WORD - 1) // WORD)
@@ -83,9 +81,6 @@ class Layout:
         if t is None:
             return type_id, label + (f"+{word}" if word else "")
         if t.get("members"):
-            members = [m for m in t["members"] if int(m["slot"]) <= word]
-            if not members:
-                return type_id, label + f"+{word}"
             # Latest member starting at or before the word that still covers it.
             best = None
             for m in t["members"]:
@@ -113,7 +108,8 @@ class Layout:
             return f"slot{root_slot}", f"slot{root_slot}", False
         if len(vars_) > 1 and all(self.slots_of(v["type"]) == 1 for v in vars_):
             root_label = "{" + ",".join(v["label"] for v in vars_) + "}"
-            type_id = vars_[0]["type"] if len(vars_) == 1 else None
+            type_id = None
+            label = root_label
         else:
             var = vars_[0]
             root_label = var["label"]
@@ -124,8 +120,6 @@ class Layout:
                 type_id, label = self.descend_word(type_id, word, root_label)
             else:
                 label = root_label
-        if len(vars_) > 1 and all(self.slots_of(v["type"]) == 1 for v in vars_):
-            label = root_label
         ok = True
         for hop in hops:
             kind, n = hop[0], int(hop[1:])
@@ -253,7 +247,8 @@ LINE = re.compile(r"(CENSUS(?:TX|META|REV|NOTE)?\|[^\s]*)")
 
 def find_logs(log_dir):
     """Newest run first, so the first scenario occurrence kept is the newest."""
-    runs = sorted((p for p in Path(log_dir).iterdir() if p.is_dir()), reverse=True)
+    root = Path(log_dir)
+    runs = sorted((p for p in root.iterdir() if p.is_dir()), reverse=True) if root.is_dir() else []
     for run in runs:
         yield from sorted(run.glob("*.log"))
 
@@ -330,7 +325,7 @@ def aggregate(scenarios, layouts):
         cleared = {}  # (address, slot) -> seq of last clear
         for e in sorted(data["events"], key=lambda e: e["seq"]):
             key = (e["address"], e["slot"])
-            if "U" in e["path"].split("/") and e["account"] in layouts and e["path"] == "U":
+            if e["path"] == "U" and e["account"] in layouts:
                 hit = resolve_unattributed(layouts[e["account"]], e["slot"])
                 if hit:
                     SECOND_CHANCE[(e["account"], hit[0])] = SECOND_CHANCE.get((e["account"], hit[0]), 0) + 1
@@ -473,7 +468,7 @@ def render(rows, unattributed, per_scenario, seen_in, errors=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("logs", nargs="*")
-    ap.add_argument("--log-dir", default=str(ROOT / ".audit-test-logs/storage-census"))
+    ap.add_argument("--log-dir", default=str(ROOT / ".audit-test-logs/foundry"))
     ap.add_argument("--forge-out", default=str(ROOT / "forge-out"))
     ap.add_argument("--out")
     ap.add_argument("--json")

@@ -8,12 +8,13 @@ import {
 } from "../helpers/deployFixture.js";
 import {
   eth,
-  advanceTime,
   advanceToNextDay,
   getLastVRFRequestId,
   getEvents,
   ZERO_BYTES32,
 } from "../helpers/testUtils.js";
+import { giveSDGNRS } from "../helpers/charityFixture.js";
+import { triggerGameOver } from "../helpers/dailyCycle.js";
 
 /**
  * Charity Game Hooks integration tests.
@@ -29,9 +30,6 @@ describe("CharityGameHooks", function () {
     restoreAddresses();
   });
 
-  const ZERO_ADDRESS = hre.ethers.ZeroAddress;
-  const SECONDS_912_DAYS = 912 * 86400;
-
   /**
    * Get the GNRUS contract instance at the deployed GNRUS address.
    * The contract is deployed as part of DEPLOY_ORDER but not returned by name.
@@ -45,9 +43,8 @@ describe("CharityGameHooks", function () {
    * Purchase a large number of tickets to fill the prize pool past the 50 ETH
    * bootstrap target, triggering a level transition on the next mineFlip cycle.
    *
-   * At 0.01 ETH per ticket unit (TICKET_SCALE=100), and ~30% flowing to the
-   * next prize pool, we need ~170 ETH of purchases. We buy in bulk from
-   * multiple accounts to avoid per-account limits.
+   * At price 0.01 ETH one ticket is 400 quantity units, and 90% of a purchase's prize
+   * contribution goes to the next pool. We buy in bulk from multiple accounts.
    */
   async function fillPrizePoolForLevelTransition(game, signers) {
     // At price=0.01 ETH, ticketCost = (price * qty) / (4 * TICKET_SCALE)
@@ -77,29 +74,12 @@ describe("CharityGameHooks", function () {
    *   1. mineFlip -> triggers VRF request
    *   2. fulfill VRF
    *   3. mineFlip repeatedly until RNG unlocked
+   *
+   * The protocol deities' tickets for levels 1-100 are queued at deploy, so the first cycle
+   * needs many batch-processing calls. Returns every mineFlip tx so callers can extract
+   * events (and their block numbers) emitted during ticket processing.
    */
   async function driveVRFCycle(game, deployer, mockVRF) {
-    await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-    const requestId = await getLastVRFRequestId(mockVRF);
-    if (requestId > 0n) {
-      await mockVRF.fulfillRandomWords(requestId, 12345678901234567890n);
-    }
-    // Drive ticket processing until RNG unlocks.
-    // The game pre-queues ~1600 vault+DGNRS perpetual tickets (16 per level * 100 levels)
-    // so the first advance cycle needs many batch-processing calls.
-    for (let i = 0; i < 200; i++) {
-      if (!(await game.rngLocked())) break;
-      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-    }
-  }
-
-  /**
-   * driveVRFCycle variant that returns every mineFlip tx receipt so callers
-   * can extract events (and their block numbers) emitted during ticket processing.
-   * Used by the conservation it-block to pin blockTag-based supply snapshots
-   * around the exact tx that emitted LevelResolved.
-   */
-  async function driveVRFCycleCapturing(game, deployer, mockVRF) {
     const txs = [];
     txs.push(await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }));
     const requestId = await getLastVRFRequestId(mockVRF);
@@ -111,35 +91,6 @@ describe("CharityGameHooks", function () {
       txs.push(await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }));
     }
     return txs;
-  }
-
-  /**
-   * Trigger game over at level 0 via the 912-day timeout:
-   *   1. Advance time past 912 days
-   *   2. mineFlip -> issues VRF request
-   *   3. Fulfill VRF
-   *   4. mineFlip -> processes word, runs the terminal drain
-   */
-  async function triggerGameOver(game, deployer, mockVRF) {
-    await advanceTime(SECONDS_912_DAYS + 86400);
-    // The terminal drain is multi-tx (entropy round, ticket drain, then
-    // the terminal drain), so loop mineFlip — fulfilling any VRF request —
-    // until gameOver latches.
-    for (let i = 0; i < 12; i++) {
-      const reqBefore = await getLastVRFRequestId(mockVRF);
-      try {
-        await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      } catch {
-        /* may revert mid-sequence; keep driving */
-      }
-      const reqAfter = await getLastVRFRequestId(mockVRF);
-      if (reqAfter > reqBefore) {
-        try {
-          await mockVRF.fulfillRandomWords(reqAfter, 42n);
-        } catch {}
-      }
-      if (await game.gameOver()) return;
-    }
   }
 
   // =========================================================================
@@ -177,43 +128,6 @@ describe("CharityGameHooks", function () {
         "Charity currentLevel should be 1 after pickCharity(0) called");
     });
 
-    it("emits LevelSkipped(0) when no active slots in slate (skip-path A)", async function () {
-      const fixture = await loadFixture(deployFullProtocol);
-      const { game, deployer, mockVRF, alice, bob, carol, dan, eve, others, deployedAddrs } = fixture;
-      const charity = await getCharity(deployedAddrs);
-
-      // Fill prize pool
-      const buyers = [alice, bob, carol, dan, eve, ...others.slice(0, 5)];
-      await fillPrizePoolForLevelTransition(game, buyers);
-
-      // Day 1: Process first VRF cycle (drains pre-queued tickets)
-      await advanceToNextDay();
-      await driveVRFCycle(game, deployer, mockVRF);
-
-      // Day 2: Level transition day -- capture LevelSkipped event.
-      // No setCharity() calls before transition -> currentActiveBitmap == 0 -> skip-path A.
-      await advanceToNextDay();
-      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      const requestId = await getLastVRFRequestId(mockVRF);
-      await mockVRF.fulfillRandomWords(requestId, 12345678901234567890n);
-
-      // Collect events during ticket processing (level transition fires pickCharity)
-      let levelSkippedFound = false;
-      for (let i = 0; i < 200; i++) {
-        if (!(await game.rngLocked())) break;
-        const tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-        const events = await getEvents(tx, charity, "LevelSkipped");
-        if (events.length > 0) {
-          expect(events[0].args.level).to.equal(0);
-          levelSkippedFound = true;
-        }
-      }
-
-      // Verify charity state advanced (pickCharity was called)
-      expect(await charity.currentLevel()).to.equal(1,
-        "Charity currentLevel should be 1 (pickCharity was called)");
-    });
-
     it("conservation: 2% distribution preserves totalSupplies and soulbound enforcement", async function () {
       const fixture = await loadFixture(deployFullProtocol);
       const {
@@ -231,31 +145,10 @@ describe("CharityGameHooks", function () {
       await ownerAction(charity.connect(deployer), "setCharity", [slot, dan.address]);
 
       // Fund alice with 100 sDGNRS so vote weight = 100 -> winner phase finds non-zero weight.
-      const POOL_REWARD = 3;
-      const gameAddress = await game.getAddress();
-      await hre.network.provider.request({
-        method: "hardhat_impersonateAccount",
-        params: [gameAddress],
-      });
-      await hre.ethers.provider.send("hardhat_setBalance", [
-        gameAddress,
-        "0x56BC75E2D63100000", // 100 ETH
-      ]);
-      const gameSigner = await hre.ethers.getSigner(gameAddress);
-      await sdgnrs.connect(gameSigner).transferFromPool_g106128(
-        POOL_REWARD,
-        alice.address,
-        hre.ethers.parseUnits("100", 12)
-      );
-      await hre.network.provider.request({
-        method: "hardhat_stopImpersonatingAccount",
-        params: [gameAddress],
-      });
+      await giveSDGNRS(sdgnrs, await game.getAddress(), alice.address, hre.ethers.parseUnits("100", 12));
       await charity.connect(alice).castBallot(slot);
 
       // DRIVE: REAL game flow -> DegenerusGameAdvanceModule (level-transition charity hook) -> charityResolve.pickCharity(0).
-      // Tight deterministic driver mirrors the existing `charity.currentLevel increments from 0 to 1`
-      // it-block above (Warning #6 resolution: NO 200-iteration polling loop in this test).
       const buyers = [alice, bob, carol, dan, eve, ...others.slice(0, 5)];
       await fillPrizePoolForLevelTransition(game, buyers);
 
@@ -265,7 +158,7 @@ describe("CharityGameHooks", function () {
       // game.level: 0 -> 1, which calls charityResolve.pickCharity(0) from
       // the advance module).
       await advanceToNextDay();
-      const day1Txs = await driveVRFCycleCapturing(game, deployer, mockVRF);
+      const day1Txs = await driveVRFCycle(game, deployer, mockVRF);
 
       // Find the tx that emitted LevelResolved.
       let resolvedEvent = null;
@@ -325,9 +218,7 @@ describe("CharityGameHooks", function () {
       expect(sdgnrsVotingAfter).to.equal(sdgnrsVotingBefore);
       expect(dgnrsTotalAfter).to.equal(dgnrsTotalBefore);
 
-      // Day 2: Second VRF cycle drives any remaining ticket processing. Re-asserts
-      // mirror the deterministic shape of the existing `charity.currentLevel
-      // increments from 0 to 1` it-block.
+      // Day 2: A further VRF cycle finishes any remaining ticket processing.
       await advanceToNextDay();
       await driveVRFCycle(game, deployer, mockVRF);
 
@@ -395,31 +286,11 @@ describe("CharityGameHooks", function () {
       const { game, deployer, mockVRF, deployedAddrs } = fixture;
       const charity = await getCharity(deployedAddrs);
 
-      await advanceTime(SECONDS_912_DAYS + 86400);
-
-      // Drive the multi-tx terminal drain until gameOver latches, capturing the
-      // GameOverFinalized event from whichever mineFlip tx emits it
-      // (the terminal drain -> burnAtGameOver runs in its own tx now).
-      let events = [];
-      for (let i = 0; i < 12; i++) {
-        const reqBefore = await getLastVRFRequestId(mockVRF);
-        let tx = null;
-        try {
-          tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-        } catch {
-          /* may revert mid-sequence */
-        }
-        if (tx) {
-          const evs = await getEvents(tx, charity, "GameOverFinalized");
-          if (evs.length > 0) events = evs;
-        }
-        const reqAfter = await getLastVRFRequestId(mockVRF);
-        if (reqAfter > reqBefore) {
-          try {
-            await mockVRF.fulfillRandomWords(reqAfter, 42n);
-          } catch {}
-        }
-        if (await game.gameOver()) break;
+      // The terminal drain is multi-tx and burnAtGameOver runs in its own tx, so collect
+      // GameOverFinalized from every mineFlip tx.
+      const events = [];
+      for (const tx of await triggerGameOver(game, deployer, mockVRF)) {
+        events.push(...(await getEvents(tx, charity, "GameOverFinalized")));
       }
 
       expect(events.length).to.equal(1, "GameOverFinalized event should be emitted");

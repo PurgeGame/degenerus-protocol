@@ -73,7 +73,7 @@ class RngShapeGateTests(unittest.TestCase):
                     '((rngWord & 1) == 1) || ((rngWord & 1) == 1)')
         self.assertTrue(any('raw coin-bit expression' in e for e in self.errors()))
 
-    def test_other_consumer_cannot_use_raw_coin_bit(self):
+    def test_removed_hash_leaves_a_stale_review(self):
         self.change('modules/DegenerusGameAdvanceModule.sol',
                     'EntropyLib.hash2(RngTags.POOL_SKIM, rngWord)', 'rngWord')
         self.assertTrue(any('Stale reviewed hash' in e for e in self.errors()))

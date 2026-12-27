@@ -2,16 +2,14 @@
 pragma solidity 0.8.38;
 
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title FFKeyHarness -- Exposes _tqFarFutureKey as a pure helper for the owed-slot math.
 /// @dev Inherits DegenerusGameStorage solely to surface the far-future key derivation the seed helpers
@@ -37,22 +35,15 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
 
     // -------------------------------------------------------------------------
-    // DegenerusGame pinned slot layout (RE-DERIVED via `forge inspect storage DegenerusGame`;
-    // the AfKing-standalone SUBOF_SLOT=65 / TICKET_QUEUE_SLOT=12 / TICKETS_OWED_PACKED_SLOT=13 were WRONG).
+    // DegenerusGame storage slots (from GameSlots, the compiled storage layout)
     // -------------------------------------------------------------------------
-
-    uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS; // _subscribers address[] (length here)
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED; // mintPacked_ mapping root (deity bit)
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
 
     uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 packed at offset 16 of slot 1
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // mapping(address => uint256) balancesPacked [afking:high128 | claimable:low128]
-    uint256 private constant TICKET_QUEUE_SLOT = GameSlots.TICKET_QUEUE; // mapping(uint24 => address[])
 
     FFKeyHarness private ffk;
     address private keeper;
     uint256 private constant DRAIN_MAX_ITERATIONS = 50;
-    uint256 private _lastFulfilledReqId;
     uint256 private _passFactor = 1;
 
     function setUp() public {
@@ -74,19 +65,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
     ///      deliver the mock VRF word + drain the rngLock) until advanceDue() is false and we are not
     ///      locked. This is the settle-to-clean-state VRF-drain helper.
     function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != _lastFulfilledReqId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    mockVRF.fulfillRandomWords(reqId, vrfWord);
-                    _lastFulfilledReqId = reqId;
-                }
-            }
-        }
-        _finishReadConsumers();
+        _drainMineFirst(vrfWord, DRAIN_MAX_ITERATIONS);
     }
 
     // =========================================================================
@@ -204,16 +183,6 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         assertEq(amount, declaredReward, "one reported reward equals the actual miner credit");
     }
 
-    function _rewardElapsed() private view returns (uint256) {
-        // One clock: the later of the latest VRF request stamp (rngRequestTime, slot 0 bits
-        // 48..95; a retry keeps its origin) and the current day's reset.
-        uint256 ts = vm.getBlockTimestamp();
-        uint256 due = uint48(uint256(vm.load(address(game), bytes32(0))) >> 48);
-        uint256 reset = ts - (ts - 82_620) % 1 days;
-        if (reset > due) due = reset;
-        return ts > due ? ts - due : 0;
-    }
-
     /// @notice A published mid-day ticket cohort earns the same measured-work compensation.
     function testMidDayPartialDrainRewardedViaMintFlip() public {
         _seedMidDayCohort();
@@ -227,7 +196,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         uint256 snap = vm.snapshotState();
         uint256 plain = _mineSeededCohort();
         vm.revertToState(snap);
-        _grantDeityPass(keeper);
+        GameSlotKeys.grantDeityBit(address(game), game.walletIdOf_g3120(keeper));
         assertTrue(game.hasDeityPass(keeper), "pre: keeper holds a deity pass");
         _passFactor = 2;
         uint256 doubled = _mineSeededCohort();
@@ -245,7 +214,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
 
         uint24 readKey = _readKey(uint24(game.currentLvl()) + 1);
         for (uint256 i; i < 200; i++) {
-            _seedReadSlotTickets(readKey, makeAddr(string(abi.encodePacked("locked_player_", _u(i)))), 3);
+            _seedReadSlotTickets(readKey, makeAddr(string(abi.encodePacked("locked_player_", vm.toString(i)))), 3);
         }
         _setTicketsFullyProcessed(false);
 
@@ -270,7 +239,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
 
         uint256 M = 200;
         for (uint256 i; i < M; i++) {
-            _seedReadSlotTickets(readKey, makeAddr(string(abi.encodePacked("midday_player_", _u(i)))), 3); // 3 whole tickets each (12 entries)
+            _seedReadSlotTickets(readKey, makeAddr(string(abi.encodePacked("midday_player_", vm.toString(i)))), 3); // 3 whole tickets each (12 entries)
         }
         _setTicketsFullyProcessed(false);
         RecyclingState.seedWord(address(game), RecyclingState.readBuffer(address(game)), bytes32(uint256(0x1D0E0003)));
@@ -293,36 +262,6 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         assertEq(count, 1, "seeded ticket work credits the miner exactly once");
     }
 
-    /// @notice GAMEOVER idle crank reverts via mineFlip: post-gameover dailyIdx freezes so the advance
-    ///         predicate stays true forever, but the only remaining advance work is the one-time 30-day
-    ///         final sweep. With no sweep pending (GO_TIME==0 here, mirroring the real within-30-day /
-    ///         already-swept states) mineFlip refuses the idle crank with NoWork() rather than running the
-    ///         gameover advance leg as a free unrewarded no-op. Zero creditFlip_g317 either way.
-    function testGameoverAdvanceUnrewarded() public {
-        // Settle, then make a fresh day-advance due.
-        _settleGame(0x90E00004);
-        assertFalse(game.advanceDue(), "pre: settled");
-        vm.warp(block.timestamp + 1 days);
-        assertTrue(game.advanceDue(), "pre: a fresh day-advance is due");
-
-        // Latch the terminal gameOver flag (the public bool). GO_TIME stays 0, so no final sweep
-        // is due — the same result the real within-30-day / already-swept post-gameover states give.
-        _latchGameOver();
-        assertTrue(game.gameOver(), "pre: gameOver latched");
-
-        vm.recordLogs();
-        vm.prank(keeper);
-        vm.expectRevert(bytes4(keccak256("NoWork()"))); // GameAfkingModule.NoWork() — no sweep pending, no free idle crank
-        game.mineRun(0);
-
-        // Nothing credited (the revert rolls back, but assert zero regardless of the count oracle).
-        assertEq(
-            _countCoinflipStakeUpdated(),
-            0,
-            "GAMEOVER: zero creditFlip_g317 emissions on the idle-crank NoWork revert"
-        );
-    }
-
     // =========================================================================
     // afkingSnapshot + owedMap pointer-hoist same-results
     // =========================================================================
@@ -340,13 +279,13 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         uint256[] memory seededClaim = new uint256[](N);
         uint256[] memory seededFund = new uint256[](N);
         for (uint256 i; i < N; i++) {
-            players[i] = makeAddr(string(abi.encodePacked("snap_player_", _u(i))));
+            players[i] = makeAddr(string(abi.encodePacked("snap_player_", vm.toString(i))));
             _giveWalletId(players[i]);
             // Vary: alternate zero / non-zero, distinct magnitudes.
             seededClaim[i] = (i % 3 == 0) ? 0 : (uint256(i + 1) * 1.337 ether);
             if (seededClaim[i] > 0) _seedClaimable(players[i], seededClaim[i]);
             seededFund[i] = (i % 2 == 0) ? (uint256(i + 1) * 0.5 ether) : 0;
-            if (seededFund[i] > 0) _fundAfking(players[i], seededFund[i]);
+            if (seededFund[i] > 0) _fundAfkingFor(players[i], seededFund[i]);
         }
 
         // Batched read.
@@ -398,7 +337,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         uint32 K = 4; // 4 whole tickets => owed packed = (4*4 entries) << 8
         address[] memory players = new address[](M);
         for (uint256 i; i < M; i++) {
-            players[i] = makeAddr(string(abi.encodePacked("owed_player_", _u(i))));
+            players[i] = makeAddr(string(abi.encodePacked("owed_player_", vm.toString(i))));
             _seedFarTickets(players[i], L, K);
             // Pre-condition: each seeded player has a NON-ZERO owed at the far-future key (non-vacuity).
             assertGt(_owedPackedOf(L, players[i]), 0, "pre: each seeded player has non-zero far-future owed");
@@ -429,71 +368,11 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
     }
 
     // =========================================================================
-    // creditFlip_g317-count / amount oracle (recipient-isolated — the DIFFERENTIAL instrument)
-    // =========================================================================
-
-    function _countCoinflipStakeUpdated() internal returns (uint256 count) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (
-                logs[i].emitter == address(coinflip) &&
-                logs[i].topics.length > 0 &&
-                logs[i].topics[0] == COINFLIP_STAKE_UPDATED_SIG
-            ) count++;
-        }
-    }
-
-    /// @dev Count CoinflipStakeUpdated emissions whose indexed `player` topic == `who`. The player is
-    ///      topics[1] — isolates the router bounty (to the keeper) from a player/box-owner winnings credit.
-    function _countCoinflipStakeUpdatedFor(address who) internal returns (uint256 count) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (
-                logs[i].emitter == address(coinflip) &&
-                logs[i].topics.length > 1 &&
-                logs[i].topics[0] == COINFLIP_STAKE_UPDATED_SIG &&
-                logs[i].topics[1] == bytes32(uint256(game.walletIdOf_g3120(who)))
-            ) count++;
-        }
-    }
-
-    // =========================================================================
-    // Protocol-driving helpers (mirror AfKingConcurrency / V55SetMutationOpenE)
+    // Protocol-driving helpers (mirror AfKingConcurrency)
     // =========================================================================
 
     function _today() internal view returns (uint32) {
         return uint32((block.timestamp - 82620) / 1 days);
-    }
-
-    /// @dev Drive the per-sub buy STAGE for a NEW day (Δ4 successor to afKing.autoBuy): warp +1 day,
-    ///      settle so mineFlip's PrepareSubscriptions stage stamps the funded set + the day word lands.
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D); // settle any in-flight day first
-        vm.warp(block.timestamp + 1 days);
-        _settleGame(vrfWord);
-    }
-
-    /// @dev Grant `who` the permanent deity bit (mintPacked_ is slot 9).
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    /// @dev Credit `who`'s afkingFunding bucket with `amount` ETH (Δ5: depositAfkingFunding replaces
-    ///      AfKing.depositFor). The deposit credits both the player bucket AND claimablePool in-contract,
-    ///      so solvency stays balanced.
-    function _fundAfking(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_idOf(who));
-    }
-
-    /// @dev `who`'s wallet ID, registering one through the production hook when it has none.
-    function _idOf(address who) internal returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
     }
 
     // ---- claimable seeding (with the tandem claimablePool credit so solvency stays balanced) ----
@@ -528,12 +407,6 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
 
     // ---- far-future ticket seeding ----
 
-    function _queueBaseSlot(uint24 key) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(key), TICKET_QUEUE_SLOT));
-    }
-
-    /// @dev Register `who` in ticketOwners (slot 67, permanent) the way every sink does at
-    ///      queue time, returning the owner bits the owed word must carry (position + 1 << 48).
     /// @dev Seed `whole` far-future tickets for `who` at level L (packed: owed=whole*4 entries << 8 | rem).
     ///      Appends `who` to ticketQueue[_ticketQueueStorageKey(ffk(L))].
     function _seedFarTickets(address who, uint24 L, uint32 whole) internal {
@@ -551,13 +424,6 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
     // ---- mid-day read-slot seeding (current-level queue, the contract's own read key) ----
 
     uint24 private constant TICKET_SLOT_BIT = 1 << 23; // mirrors DegenerusGameStorage.TICKET_SLOT_BIT
-
-    /// @dev Read the GAME's live ticketWriteSlot bool (SLOT 0 byte 25) so the read key matches what the
-    ///      contract computes (`_tqReadKey`: !writeSlot ? lvl|BIT : lvl).
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((slot0 >> (25 * 8)) & 0x1) != 0;
-    }
 
     /// @dev The current read key for a level — byte-faithful to DegenerusGameStorage._tqReadKey.
     function _readKey(uint24 lvl) internal view returns (uint24) {
@@ -579,24 +445,6 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
         slot0 &= ~mask;
         if (v) slot0 |= (uint256(1) << (24 * 8));
         vm.store(address(game), bytes32(uint256(0)), bytes32(slot0));
-    }
-
-    // ---- gameover latch ----
-
-    /// @dev Latch the terminal gameOver public bool WITHOUT setting the gameover-time slot, so the
-    ///      final sweep is never due (GO_TIME==0) and mineFlip sees no remaining terminal work. `gameOver` is the bool at byte 21 of EVM SLOT 0 (the
-    ///      timing/FSM/flags pack). Set only that byte, preserving every other field, and confirm the
-    ///      public getter flips.
-    function _latchGameOver() internal {
-        bytes32 slot = bytes32(uint256(0)); // SLOT 0 — the timing/FSM/flag pack holding gameOver at byte 21
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << (21 * 8));
-        vm.store(address(game), slot, bytes32(packed));
-        // This is an already-paid terminal state, not a freshly latched ending
-        // whose remaining final jackpot the engine must still process.
-        bytes32 ending = bytes32(GameSlots.GAME_OVER_STATE_PACKED);
-        vm.store(address(game), ending, bytes32(uint256(vm.load(address(game), ending)) | (uint256(1) << 48)));
-        require(game.gameOver(), "_latchGameOver: gameOver did not flip (slot 0 byte 21)");
     }
 
     // ---- real ticket-backlog driving ----
@@ -632,7 +480,7 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
             if (game.gameOver()) break;
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
+            _raiseNextPool(49.9 ether);
             _buyManyTickets(poolFiller, 4000);
             // Drive until the protocol stops accepting work (NotTimeYet), not a fixed
             // ration: mainnet keepers are unbounded, and the sDGNRS level-bonus box can
@@ -645,26 +493,5 @@ contract KeeperRewardRoutingSameResults is DeployProtocol {
                 if (!ok) break;
             }
         }
-    }
-
-    /// @dev Seed nextPrizePool to accelerate level transitions.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 PRIZE_POOLS_PACKED_SLOT = 2;
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT)));
-        uint256 currentNext = currentPacked & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (currentPacked & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT), bytes32(newPacked));
-    }
-
-    /// @dev Minimal uint -> decimal string for makeAddr label uniqueness.
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
     }
 }

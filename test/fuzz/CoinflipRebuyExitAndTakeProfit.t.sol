@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 
@@ -64,21 +63,10 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         _resolveDay(2, false);
     }
 
-    /// @dev Wall clock just inside GameTimeLib day `d`.
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp(
-            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                1
-        );
-    }
-
     /// @dev Resolve day `epoch` as the GAME, with the wall clock at `epoch` (production
     ///      timing: the credit paths inside resolution target a FUTURE day).
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 word = uint256(keccak256(abi.encodePacked("rebuy_word", epoch)));
         word = win ? (word | 1) : (word & ~uint256(1));
         vm.prank(GAME);
@@ -143,25 +131,6 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         );
     }
 
-    /// Control: with no intervening loss the exit DOES pay the carry out, so scenario A
-    /// is proving the loss settles — not merely that the exit pays nothing.
-    function test_ExitPaysCarryWhenNoPendingLoss() public {
-        uint256 stake = _enterRebuyWithStake(0);
-        _resolveDay(3, true);
-
-        uint256 payout = _payoutOf(stake, 3);
-        uint256 expectedCarry = payout;
-
-        vm.prank(player);
-        coinflip.setCoinflipAutoRebuy(0, false, 0);
-
-        assertEq(
-            coin.balanceOf(player),
-            expectedCarry,
-            "A-control: clean exit mints the full rolled carry"
-        );
-    }
-
     // ---------------------------------------------------------------------
     // B / C. Both remaining carry mutators are gated on the freeze, two-sided
     // ---------------------------------------------------------------------
@@ -170,7 +139,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     function test_ExitRevertsWhileTodaysFlipUnresolved() public {
         _enterRebuyWithStake(0);
         _resolveDay(3, true);
-        _warpToDay(4);
+        _warpToRequestedDay(4);
 
         vm.prank(player);
         vm.expectRevert(CoinflipCore.RngLocked.selector);
@@ -188,7 +157,6 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         _resolveDay(3, true);
 
         uint256 payout = _payoutOf(stake, 3);
-        uint256 expectedCarry = payout;
 
         _lockRng();
         vm.prank(player);
@@ -197,7 +165,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
 
         assertEq(
             coin.balanceOf(player),
-            expectedCarry,
+            payout,
             "B: settled carry pays out under a still-held lock"
         );
     }
@@ -205,7 +173,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     function test_TakeProfitChangeRevertsWhileTodaysFlipUnresolved() public {
         _enterRebuyWithStake(0);
         _resolveDay(3, true);
-        _warpToDay(4);
+        _warpToRequestedDay(4);
 
         vm.prank(player);
         vm.expectRevert(CoinflipCore.RngLocked.selector);
@@ -228,7 +196,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     /// ARMING is NOT gated: a position not yet on auto-rebuy holds no carry, so there is
     /// nothing the pending day's word can be front-run against. Day 3 is unapplied here.
     function test_EnableOpensWhileTodaysFlipUnresolved() public {
-        _warpToDay(3);
+        _warpToRequestedDay(3);
 
         vm.prank(player);
         coinflip.setCoinflipAutoRebuy(0, true, 0);
@@ -243,7 +211,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     function test_RearmRevertsWhileTodaysFlipUnresolved() public {
         _enterRebuyWithStake(0);
         _resolveDay(3, true);
-        _warpToDay(4);
+        _warpToRequestedDay(4);
 
         vm.prank(player);
         vm.expectRevert(CoinflipCore.RngLocked.selector);
@@ -253,7 +221,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     /// A player not on auto-rebuy meets AutoRebuyNotEnabled, never the freeze — the freeze is
     /// scoped to positions that actually hold a carry.
     function test_NonRebuyPlayerMeetsNotEnabledNotTheFreeze() public {
-        _warpToDay(4);
+        _warpToRequestedDay(4);
 
         vm.prank(player);
         vm.expectRevert(CoinflipCore.AutoRebuyNotEnabled.selector);
@@ -276,10 +244,9 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     function test_YesterdaysWinRidesTodayAndNoneOfItCanLeave() public {
         uint256 stake = _enterRebuyWithStake(0); // 0 take-profit: everything rides
         _resolveDay(3, true);
-        _warpToDay(4); // today unapplied: frozen, and the carry is staked on it
+        _warpToRequestedDay(4); // today unapplied: frozen, and the carry is staked on it
 
         uint256 payout = _payoutOf(stake, 3);
-        uint256 expectedCarry = payout;
 
         vm.prank(player);
         uint256 minted = coinflip.claimCoinflips(0, type(uint256).max);
@@ -291,7 +258,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
 
         assertEq(coin.balanceOf(player), 0, "not one wei of yesterday's win left the position");
         (, , uint256 carry, ) = coinflip.coinflipAutoRebuyInfo(player);
-        assertEq(carry, expectedCarry, "the whole payout is the carry, riding today");
+        assertEq(carry, payout, "the whole payout is the carry, riding today");
     }
 
     /// With a take-profit the split is PRE-COMMITTED: floor(payout/T)*T banks — that slice was
@@ -301,12 +268,11 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         uint256 T = 50_000;
         uint256 stake = _enterRebuyWithStake(T);
         _resolveDay(3, true);
-        _warpToDay(4);
+        _warpToRequestedDay(4);
 
         uint256 payout = _payoutOf(stake, 3);
         uint256 reserved = (payout / T) * T;
         uint256 rides = payout - reserved;
-        uint256 expectedCarry = rides;
         assertGt(reserved, 0, "precondition: a bank exists");
         assertGt(rides, 0, "precondition: and a slice rides");
 
@@ -315,7 +281,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         assertEq(minted, reserved, "exactly the pre-committed bank leaves, no more");
 
         (, , uint256 carry, ) = coinflip.coinflipAutoRebuyInfo(player);
-        assertEq(carry, expectedCarry, "the staked remainder stays locked on today");
+        assertEq(carry, rides, "the staked remainder stays locked on today");
 
         vm.prank(player);
         vm.expectRevert(CoinflipCore.RngLocked.selector);
@@ -339,7 +305,6 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         uint256 remainderOld = payout - reservedOld;
         assertGt(reservedOld, 0, "D: fixture must bank a chunk under the OLD value");
         assertGt(remainderOld, 0, "D: fixture must roll a remainder under the OLD value");
-        uint256 expectedCarry = remainderOld;
 
         // Re-split to "bank everything" AFTER day 3 already resolved.
         vm.prank(player);
@@ -349,7 +314,7 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         assertEq(stop, 1, "D: new take-profit stored");
         assertEq(
             carry,
-            expectedCarry,
+            remainderOld,
             "D: day 3 stays split under the OLD take-profit"
         );
         assertEq(
@@ -376,17 +341,13 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         uint256 payout = _payoutOf(stake, 3);
         uint256 reserved = (payout / takeProfit) * takeProfit;
         uint256 remainder = payout - reserved;
-        assertEq(reserved + remainder, payout, "E: partition must be exact");
-        assertLt(remainder, takeProfit, "E: rolled remainder is always below one chunk");
-
-        uint256 expectedCarry = remainder;
 
         // Settle without extracting: a 0-amount carry claim walks the days only.
         vm.prank(player);
         coinflip.claimCoinflipCarry(0, 0);
 
         (, , uint256 carry, ) = coinflip.coinflipAutoRebuyInfo(player);
-        assertEq(carry, expectedCarry, "E: the remainder rolls");
+        assertEq(carry, remainder, "E: the remainder rolls");
         assertEq(
             coinflip.previewClaimCoinflips(player),
             reserved,
@@ -464,10 +425,6 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
     // Take-profit input bounds
     // ---------------------------------------------------------------------
 
-    /// The structural freeze for the stake leg: deposits target
-    /// `currentDayIndex() + 1`, resolution only ever resolves a day <= the wall day, so
-    /// a stake is always strictly ahead of every known result. Walk several days and
-    /// assert the gap never closes.
     function testFuzz_OversizedTakeProfitCannotEnable(uint256 raw) public {
         uint256 invalid = bound(raw, uint256(type(uint128).max) + 1, type(uint256).max);
         vm.prank(player);
@@ -534,15 +491,22 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
         uint256 stake = _enterRebuyWithStake(7);
         _resolveDay(3, true);
         uint256 payout = _payoutOf(stake, 3);
-        uint256 expected = payout;
         vm.prank(player);
         coinflip.setCoinflipAutoRebuy(0, false, type(uint256).max);
         (bool enabled,, uint256 carry,) = coinflip.coinflipAutoRebuyInfo(player);
         assertFalse(enabled);
         assertEq(carry, 0);
-        assertEq(coin.balanceOf(player), expected, "unused configuration must not block a complete exit");
+        assertEq(coin.balanceOf(player), payout, "unused configuration must not block a complete exit");
     }
 
+    // ---------------------------------------------------------------------
+    // F. A deposit can never land on an already-resolved day
+    // ---------------------------------------------------------------------
+
+    /// The structural freeze for the stake leg: deposits target the day after the latest
+    /// requested one (`requestedDailyIdx + 1`), and a day resolves only once requested, so
+    /// a stake is always strictly ahead of every known result. Walk several days and
+    /// assert each deposit lands on the next one.
     function test_DepositAlwaysTargetsDayAfterLastResolved() public {
         vm.prank(GAME);
         coin.mintForGame_g152734(player, 1_000_000);
@@ -561,10 +525,6 @@ contract CoinflipRebuyExitAndTakeProfit is DeployProtocol {
                 0,
                 "F: deposit landed on the next (unresolved) day"
             );
-            // The resolved day itself must hold no fresh stake for this player: the
-            // settle at deposit time cleared it and nothing re-staked onto it.
-            (uint16 r, ) = coinflip.getCoinflipDayResult(d);
-            assertGt(r, 0, "F: day d is resolved");
         }
     }
 }

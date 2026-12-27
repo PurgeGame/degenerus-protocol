@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
-
-import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
-
 import {Vm} from "forge-std/Vm.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {VaultBafRig} from "./VaultBafSettlement.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
+import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 /// @title TurboBafTicketFloor — BAF award tickets rolled onto the floor level under turbo.
 ///
@@ -33,21 +30,16 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         level 10's collapsed chain run its BAF. Reachability is asserted (turbo flag, the award
 ///         stage drained = epoch bump by `finalizeBaf`, award calls and BAF rolls observed, every
 ///         roll from the turbo floor), then: no entries may remain at level 10's queue keys.
-contract TurboBafTicketFloor is DeployProtocol {
-    address private buyer = address(0xB4A1);
+contract TurboBafTicketFloor is VaultBafRig {
     address private crank = address(0xC4A9);
     address private lateBuyer = address(0x1A7E);
 
-    uint256 private simTime;
-
     bytes32 private constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
-    bytes32 private constant ETH_WIN_SIG = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
     bytes32 private constant TICKET_WIN_SIG =
         keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
     uint8 private constant STAGE_JACKPOT_BAF_AWARDS = 19;
     uint256 private constant BAF_TRAIT_SENTINEL = 420;
     uint256 private bafAwardCalls;
-    uint256 private bafEthWins;
     uint256 private bafRolls;
     uint256 private bafRollsOffFloor;
 
@@ -58,12 +50,7 @@ contract TurboBafTicketFloor is DeployProtocol {
     ///      the epoch reachability assertion guards the floor path's non-vacuity.
     uint256 private constant WORD_NUDGE = 1;
 
-    /// @dev Calls per driven day. Each call takes the smallest admitting allowance and runs only the
-    ///      units its bounds admit, so a day needs many calls; a truncated day would spill its work
-    ///      into the next and disarm turbo.
-    uint256 private constant MAX_MINE_CALLS = 10_000;
-
-    function setUp() public {
+    function setUp() public override {
         _deployProtocol();
         // Derive simTime arithmetically from ONE pre-warp timestamp read: a second
         // block.timestamp read after vm.warp can be CSE'd to the pre-warp value,
@@ -85,7 +72,7 @@ contract TurboBafTicketFloor is DeployProtocol {
 
         // Reachability: the level-10 phase collapsed under turbo and its BAF resolved.
         assertGe(
-            _jackpotFlags(),
+            GameSlotKeys.jackpotFlags(address(game)),
             2,
             "harness: level 10 must have collapsed under turbo (flag preserved as bonus latch)"
         );
@@ -130,7 +117,7 @@ contract TurboBafTicketFloor is DeployProtocol {
         vm.pauseGasMetering();
         _driveToLevelTenLatchDay();
 
-        _buyTickets();
+        _buy4000Entries(buyer);
         uint24 currentWriteKey = _ticketWriteSlot() ? 10 | TICKET_SLOT_BIT : 10;
         uint256 currentOwed = _owedOf(currentWriteKey, buyer);
         assertGt(_queueLen(11 | (uint24(1) << 22)), 0, "the ordinary daily left next-level tickets unminted");
@@ -147,13 +134,13 @@ contract TurboBafTicketFloor is DeployProtocol {
             "only the future pool is committed by this mid-day request");
         assertEq(_owedOf(currentWriteKey, buyer), currentOwed,
             "current-level tickets stay in the write buffer for the final daily request");
-        _buyTicketsFor(lateBuyer);
+        _buy4000Entries(lateBuyer);
 
         // Cross without fulfilling: the stalled request resolves via promotion or
         // orphan backfill, and the transition collapses the whole phase.
         _runPromotedCrossingDay();
         require(
-            _level() >= 10,
+            GameSlotKeys.level(address(game)) >= 10,
             "harness: the level-10 transition must have run"
         );
 
@@ -187,13 +174,13 @@ contract TurboBafTicketFloor is DeployProtocol {
         _settleToday();
         for (uint256 i = 0; i < 120; i++) {
             require(!game.gameOver(), "harness: gameOver before level 10");
-            if (_level() >= 10 && !game.jackpotPhase()) return;
+            if (GameSlotKeys.level(address(game)) >= 10 && !game.jackpotPhase()) return;
             if (!game.jackpotPhase()) {
                 // Seed just over the ratcheting target (target(L+1) = _levelPrizePool(L))
                 // so every level arms turbo while the pools stay small enough that BAF
                 // winner slices remain below the whale-pass threshold (ticket rolls).
-                _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
-                _buyTickets();
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
+                _buy4000Entries(buyer);
                 _tryCoinflipDeposit();
             }
             vm.recordLogs();
@@ -211,8 +198,6 @@ contract TurboBafTicketFloor is DeployProtocol {
             if (sig == ADVANCE_SIG) {
                 (uint8 stage, uint24 lvl) = abi.decode(logs[j].data, (uint8, uint24));
                 if (stage == STAGE_JACKPOT_BAF_AWARDS && lvl == 10) ++bafAwardCalls;
-            } else if (sig == ETH_WIN_SIG && uint256(logs[j].topics[3]) == BAF_TRAIT_SENTINEL) {
-                ++bafEthWins;
             } else if (sig == TICKET_WIN_SIG && uint256(logs[j].topics[3]) == BAF_TRAIT_SENTINEL) {
                 ++bafRolls;
                 (, uint24 source,,) = abi.decode(logs[j].data, (uint32, uint24, uint256, bool));
@@ -235,14 +220,14 @@ contract TurboBafTicketFloor is DeployProtocol {
             (uint24 lvl, , bool lastPurchaseDay_, , ) = game.purchaseInfo_g1027();
             if (lastPurchaseDay_ && lvl == 9) {
                 require(
-                    _jackpotFlags() == 1,
+                    GameSlotKeys.jackpotFlags(address(game)) == 1,
                     "harness: the x0 latch must be tier 2"
                 );
                 return;
             }
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
-                _buyTickets();
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
+                _buy4000Entries(buyer);
                 _tryCoinflipDeposit();
             }
             _runFullDayUntilX0Latch();
@@ -261,96 +246,17 @@ contract TurboBafTicketFloor is DeployProtocol {
             _fulfillPending();
             if (!_mine()) break;
             (uint24 lvl, , bool lastPurchaseDay_, bool locked, ) = game.purchaseInfo_g1027();
-            if (lastPurchaseDay_ && lvl == 9 && (!locked || (_jackpotFlags() == 1 && _requestInFlight()))) break;
+            if (lastPurchaseDay_ && lvl == 9 && (!locked || (GameSlotKeys.jackpotFlags(address(game)) == 1 && _vrfRequestOpen()))) break;
         }
-    }
-
-    /// @dev True while the VRF coordinator holds an unanswered request.
-    function _requestInFlight() internal view returns (bool) {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return false;
-        (, , bool fulfilled) = mockVRF.pendingRequests(id);
-        return !fulfilled;
-    }
-
-    /// @dev Run the advance chain to exhaustion on the current (already-warped) day.
-    function _settleToday() internal {
-        for (uint256 i = 0; ; i++) {
-            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            _fulfillPending();
-            if (!_mine()) break;
-        }
-    }
-
-    /// @dev _levelPrizePool(lvl) — the mapping sits at slot 23. _levelPrizePool(L) is the
-    ///      target the NEXT level's pool must exceed; 0 until first recorded.
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    function _tryCoinflipDeposit() internal {
-        vm.prank(buyer);
-        try coinflip.playCoinflip(0, 500) {} catch {}
     }
 
     // ---------------------------------------------------------------------
     // Helpers (shared shape with MiddaySwapJackpotCohort)
     // ---------------------------------------------------------------------
 
-    /// @dev One driver step. The engine composes every admitted checkpoint into a call and the
-    ///      miner now sends its own mid-day request whenever one is eligible (a shut Craps window
-    ///      on the write buffer). The driver models the original keeper flow: each call gets the
-    ///      smallest admitting allowance from a realistic ladder, and an optional mid-day request
-    ///      is left to the test (treated as idle). Returns false when no work was done.
-    function _mine() internal returns (bool) {
-        if (game.nextMinerAction() == uint8(DegenerusGameStorage.MinerAction.RequestMidday)) return false;
-        uint256[6] memory ladder = [uint256(1_500_000), 2_500_000, 3_500_000, 5_000_000, 9_000_000, 16_777_216];
-        for (uint256 r; r < ladder.length; ++r) {
-            (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-            if (bytes4(err) != MineFlipGas.InsufficientExecutionGas.selector) return false;
-        }
-        return false;
-    }
-
-    function _fulfillPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
+    function _fulfillPending() internal override {
         // An odd word wins the daily flip, so the BAF floor path cannot be skipped.
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 3;
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
-    }
-
-    function _buyTickets() internal {
-        _buyTicketsFor(buyer);
-    }
-
-    function _buyTicketsFor(address player) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(player);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-    }
-
-    /// @dev Cross the day boundary and run the whole advance chain to the day seal.
-    function _runFullDay() internal {
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        for (uint256 i = 0; ; i++) {
-            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            _fulfillPending();
-            if (!_mine()) break;
-        }
+        OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(simTime, mockVRF.lastRequestId()))) | 3);
     }
 
     /// @dev Buy a lootbox and fire a mid-day lootbox request; report whether the
@@ -360,7 +266,7 @@ contract TurboBafTicketFloor is DeployProtocol {
         // as one is eligible (craps windows ride the normal RNG round), possibly while the
         // previous session's reads finish. Otherwise the crank sends it, funded by a lootbox.
         bool before = _ticketWriteSlot();
-        if (_requestInFlight()) return false;
+        if (_vrfRequestOpen()) return false;
         if (_settleReadsUntilRequest()) return _ticketWriteSlot() != before;
         vm.prank(buyer);
         game.purchaseOrderFor{value: 2 ether}(
@@ -433,18 +339,6 @@ contract TurboBafTicketFloor is DeployProtocol {
         assertEq(materialized, 40, "every post-request ticket must materialize before the collapse completes");
     }
 
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
     // ---- storage probes ----
 
     /// @dev _ticketQueueLength(key): queue roots recycle physical slots under an absolute-level
@@ -453,52 +347,11 @@ contract TurboBafTicketFloor is DeployProtocol {
         return TicketQueueStorage.length(address(game), key);
     }
 
-    /// @dev _owedOf(key, player) >> 8 — the mapping sits at slot 13.
+    /// @dev Whole owed entries of `player` at `key` (the pending lane above its remainder byte).
     function _owedOf(
         uint24 key,
         address player
     ) internal view returns (uint256) {
         return uint32(TicketQueueStorage.owed(address(game), key, player) >> 8);
-    }
-
-    /// @dev level — slot 0, bytes [12:15).
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
-    }
-
-    /// @dev jackpotCounter — slot 0, byte 16.
-    function _jackpotCounter() internal view returns (uint8) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint8(s0 >> 128);
-    }
-
-    /// @dev jackpotFlags — slot 0, byte 23.
-    function _jackpotFlags() internal view returns (uint8) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint8(s0 >> 184);
-    }
-
-    /// @dev ticketsFullyProcessed — slot 0, byte 24 bit 0.
-    function _ticketsFullyProcessed() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 192) & 1) != 0;
-    }
-
-    /// @dev Ticket write-slot parity bit — slot 0, byte 25 bit 0.
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 200) & 1) != 0;
-    }
-
-    /// @dev jackpots.bafLevel[lvl].epoch — the mapping sits at Jackpots slot 2; epoch is
-    ///      the low uint64 of the packed struct slot.
-    function _bafEpoch(uint24 lvl) internal view returns (uint64) {
-        return
-            uint64(
-                uint256(
-                    vm.load(address(jackpots), keccak256(abi.encode(uint256(lvl), PeripheralSlots.JP_BAF_LEVEL)))
-                )
-            );
     }
 }

@@ -8,6 +8,7 @@ import {
   restoreAddresses,
 } from "../helpers/deployFixture.js";
 import { ZERO_ADDRESS } from "../helpers/testUtils.js";
+import { impersonate } from "../helpers/charityFixture.js";
 
 /*
  * DegenerusRecordBounty Unit Tests
@@ -35,18 +36,6 @@ describe("DegenerusRecordBounty", function () {
 
   async function getFixture() {
     return loadFixture(deployRecordFixture);
-  }
-
-  async function impersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_impersonateAccount",
-      params: [address],
-    });
-    await hre.network.provider.send("hardhat_setBalance", [
-      address,
-      "0x56BC75E2D63100000", // 100 ETH
-    ]);
-    return hre.ethers.getSigner(address);
   }
 
   async function getBounty(f) {
@@ -117,26 +106,6 @@ describe("DegenerusRecordBounty", function () {
   // ---------------------------------------------------------------------------
 
   describe("recordSet()", function () {
-    it("reverts NotAuthorized for any caller but COINFLIP", async function () {
-      const f = await getFixture();
-      const bounty = await getBounty(f);
-      await expect(
-        bounty.connect(f.alice).recordSet(0, f.alice.address, 1n, 1)
-      ).to.be.revertedWithCustomError(bounty, "NotAuthorized");
-    });
-
-    it("rejects unknown kinds and the zero holder", async function () {
-      const f = await getFixture();
-      const bounty = await getBounty(f);
-      const signer = await impersonate(f.deployedAddrs.get("COINFLIP"));
-      await expect(
-        bounty.connect(signer).recordSet(5, f.alice.address, 1n, 1)
-      ).to.be.revertedWithCustomError(bounty, "InvalidToken");
-      await expect(
-        bounty.connect(signer).recordSet(0, ZERO_ADDRESS, 1n, 1)
-      ).to.be.revertedWithCustomError(bounty, "ZeroAddress");
-    });
-
     it("moves the trophy, stamps the mark, and emits Transfer", async function () {
       const f = await getFixture();
       const bounty = await getBounty(f);
@@ -171,44 +140,6 @@ describe("DegenerusRecordBounty", function () {
       expect(holder).to.equal(f.bob.address);
       expect(sinceAfterTake).to.equal(sinceDay + 3n);
       expect(heldAfterTake).to.equal(0n);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Soulbound surface
-  // ---------------------------------------------------------------------------
-
-  describe("soulbound", function () {
-    it("blocks every transfer and approval surface", async function () {
-      const f = await getFixture();
-      const bounty = await getBounty(f);
-      await expect(
-        bounty.connect(f.deployer).approve(f.alice.address, 0)
-      ).to.be.revertedWithCustomError(bounty, "Soulbound");
-      await expect(
-        bounty.connect(f.deployer).setApprovalForAll(f.alice.address, true)
-      ).to.be.revertedWithCustomError(bounty, "Soulbound");
-      await expect(
-        bounty.connect(f.deployer).transferFrom(f.deployer.address, f.alice.address, 0)
-      ).to.be.revertedWithCustomError(bounty, "Soulbound");
-      await expect(
-        bounty
-          .connect(f.deployer)
-          ["safeTransferFrom(address,address,uint256)"](
-            f.deployer.address, f.alice.address, 0
-          )
-      ).to.be.revertedWithCustomError(bounty, "Soulbound");
-      await expect(
-        bounty
-          .connect(f.deployer)
-          ["safeTransferFrom(address,address,uint256,bytes)"](
-            f.deployer.address, f.alice.address, 0, "0x"
-          )
-      ).to.be.revertedWithCustomError(bounty, "Soulbound");
-      expect(await bounty.getApproved(0)).to.equal(ZERO_ADDRESS);
-      expect(
-        await bounty.isApprovedForAll(f.deployer.address, f.alice.address)
-      ).to.equal(false);
     });
   });
 

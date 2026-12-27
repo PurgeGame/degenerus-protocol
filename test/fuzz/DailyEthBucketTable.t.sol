@@ -2,16 +2,12 @@
 pragma solidity 0.8.38;
 
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
-
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
-import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
-import {GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
+import {goldFreeBoard, GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
 
 /// @title DailyEthBucketTable -- the daily ETH leg's winner targets and 0.1 ETH awards
 /// @notice The purchase-phase daily jackpot sizes four trait buckets from the 32 / 16 / 4 / 1
@@ -49,15 +45,7 @@ contract DailyEthBucketTable is Test {
 
     /// @dev A mixed-colour board whose four trait buckets are seeded deep enough for any count.
     function _board(uint24 lvl, uint256 salt) internal returns (uint256 word, uint8[4] memory traits) {
-        word = salt;
-
-        while (true) {
-            traits = JackpotBucketLib.getRandomTraits(word);
-            bool hasGold;
-            for (uint8 q; q < 4; ++q) if (((traits[q] >> 3) & 7) == 7) hasGold = true;
-            if (!hasGold) break;
-            ++word;
-        }
+        (word, traits) = goldFreeBoard(salt);
         for (uint8 i; i < 4; ++i) {
             h.seedBucket(lvl, traits[i], SEATS, uint160(0x3000) + uint160(i) * 1000);
         }

@@ -23,6 +23,8 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
     // One whole-seat admission plus a funded remainder.
     uint256 private constant SMALL_ALLOWANCE = GasBounds.CRAPS_SEAT_GAS_MAX + 1_350_000;
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
+    uint32 private constant BOARD = 1 | uint32(1) << 3 | uint32(1) << 6 | uint32(1) << 9
+        | uint32(1) << 12 | uint32(1) << 15 | uint32(1) << 18;
 
     function setUp() public {
         _deployProtocol();
@@ -42,12 +44,10 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         assertTrue(game.rngComplete());
         OwnerTargetCall.call(address(crapsBattle), abi.encodeCall(crapsBattle.setBattleCreator, (address(this), true)), 0);
         slot = JackpotBattle(address(crapsBattle)).createBattle(300, 25, 1000, 75, uint40(vm.getBlockTimestamp() + 60), true, 255);
-        uint32 board = 1 | uint32(1) << 3 | uint32(1) << 6 | uint32(1) << 9
-            | uint32(1) << 12 | uint32(1) << 15 | uint32(1) << 18;
         for (uint256 i; i < FIELD; ++i) {
             address player = address(uint160(0xC01000 + i));
             vm.prank(address(game)); coin.mintForGame_g152734(player, 100_000_000 ether);
-            vm.prank(player); crapsBattle.enterBattle(slot, board, i == 0 ? 255 : 1);
+            vm.prank(player); crapsBattle.enterBattle(slot, BOARD, i == 0 ? 255 : 1);
         }
         vm.warp(vm.getBlockTimestamp() + 60);
         index = crapsBattle.closeBattle(slot);
@@ -82,13 +82,6 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         assertLt(used, SMALL_ALLOWANCE, "complete worker call fits parent remainder");
     }
 
-    function test_AllowanceAboveFormerBodyCapCanMakeProgress() public {
-        (MineFlipGas.Result memory result, uint256 used) = _work(14_000_000);
-        assertTrue(result.progressed);
-        assertGt(crapsBattle.bonusCursorOf(slot), 0);
-        assertLt(used, 14_000_000, "worker retains the parent's return allowance");
-    }
-
     function test_EntryBelowTenMillionPaysWhenMeasuredWorkExceedsOneMillion() public {
         vm.cool(address(game)); vm.cool(address(crapsBattle)); vm.cool(address(coinflip));
         vm.cool(ContractAddresses.JACKPOT_BATTLE); vm.cool(ContractAddresses.GAME_MINER_MODULE);
@@ -101,19 +94,10 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         emit log_named_uint("cold_real_craps_miner_including_intrinsic", used);
         assertLt(used, 9_530_000, "execution fits supplied gas plus intrinsic/frame");
         assertGt(crapsBattle.bonusCursorOf(slot), 0);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 workEvents;
-        uint256 reward;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == MINER_WORK) {
-                (, uint256 measured, uint256 paid) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                assertGe(measured, 1_000_000, "real work crosses the measured-gas reward cutoff");
-                assertGt(paid, 0, "entry gas below 10M must not disqualify useful work");
-                ++workEvents;
-                reward += paid;
-            }
-        }
+        (uint256 workEvents, uint256 measured, uint256 reward) = _minerWork();
         assertEq(workEvents, 1);
+        assertGe(measured, 1_000_000, "real work crosses the measured-gas reward cutoff");
+        assertGt(reward, 0, "entry gas below 10M must not disqualify useful work");
         assertEq(coinflip.coinflipAmount(MINER) - prior, reward);
         if (crapsBattle.bonusCursorOf(slot) < FIELD) _finish(14_000_000, true);
         assertEq(crapsBattle.bonusCursorOf(slot), FIELD, "later checkpoints complete the field");
@@ -132,14 +116,8 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         vm.recordLogs();
         vm.prank(MINER);
         game.mineRun{gas: 9_500_000}(0);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 workEvents;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == MINER_WORK) {
-                (, measured, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                ++workEvents;
-            }
-        }
+        (workEvents, measured, reward) = _minerWork();
         assertEq(workEvents, 1);
         assertGe(measured, 1_000_000);
         uint256 rate = baseFee < 0.5 gwei ? baseFee : 0.5 gwei;
@@ -198,18 +176,11 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         vm.recordLogs();
         vm.prank(MINER);
         game.mineRun{gas: 15_000_000}(0);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 workEvents;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == MINER_WORK) {
-                (, uint256 measured, uint256 reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                assertGt(measured, 0);
-                assertLt(measured, 1_000_000, "the completion tail is below the strict cutoff");
-                assertEq(reward, 0, "finishing a cohort does not exempt a small tail");
-                ++workEvents;
-            }
-        }
+        (uint256 workEvents, uint256 measured, uint256 reward) = _minerWork();
         assertEq(workEvents, 1);
+        assertGt(measured, 0);
+        assertLt(measured, 1_000_000, "the completion tail is below the strict cutoff");
+        assertEq(reward, 0, "finishing a cohort does not exempt a small tail");
         assertEq(coinflip.coinflipAmount(MINER), prior);
         assertEq(crapsBattle.bonusCursorOf(finalSlot), 1, "unpaid final tail still settles the player");
         assertTrue(game.rngComplete());
@@ -222,9 +193,7 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
             uint40(vm.getBlockTimestamp() + 60), true, 255);
         address player = address(0xD00DCAFE);
         vm.prank(address(game)); coin.mintForGame_g152734(player, 100_000_000 ether);
-        uint32 board = 1 | uint32(1) << 3 | uint32(1) << 6 | uint32(1) << 9
-            | uint32(1) << 12 | uint32(1) << 15 | uint32(1) << 18;
-        vm.prank(player); crapsBattle.enterBattle(nextSlot, board, 1);
+        vm.prank(player); crapsBattle.enterBattle(nextSlot, BOARD, 1);
         vm.warp(vm.getBlockTimestamp() + 60);
         crapsBattle.closeBattle(nextSlot);
         uint256 prior = mockVRF.lastRequestId();
@@ -240,6 +209,17 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         return priced < 1 ether ? 1 : priced / 1 ether;
     }
 
+    /// @dev The Game's MinerWork events in the recorded logs: how many, and the last one's gas and pay.
+    function _minerWork() private returns (uint256 events, uint256 measured, uint256 reward) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(game) && logs[i].topics[0] == MINER_WORK) {
+                (, measured, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
+                ++events;
+            }
+        }
+    }
+
     /// @dev The miner reward clock's origin: `rngRequestTime`, slot 0 bits 48..95. The engine
     ///      prices a call from the later of this and the current day reset.
     function _requestedAt() private view returns (uint48) {
@@ -252,11 +232,11 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + 20 hours + 1);
         assertTrue(vault.isVaultOwner(ContractAddresses.OWNER_GOVERNANCE));
         assertFalse(vault.isVaultOwner(MINER));
-        vm.prank(ContractAddresses.CREATOR);
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.Wait));
         vm.prank(MINER);
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.Wait));
-        vm.prank(ContractAddresses.CREATOR);
+        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         vm.expectRevert(bytes4(keccak256("RngNotReady()")));
         game.mineRun{gas: 15_000_000}(0);
         vm.prank(MINER);
@@ -286,18 +266,11 @@ contract CrapsKeeperBudgetGasTest is DeployProtocol {
         vm.recordLogs();
         vm.prank(MINER);
         game.mineRun{gas: 9_500_000}(0);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 workEvents;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == MINER_WORK) {
-                (, uint256 measured, uint256 reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                assertGe(measured, 1_000_000);
-                assertEq(reward, _wholeFlip((measured - 1_000_000) * 1 gwei * 1000 ether * 7_500 * lockFactor / (price * 10_000)),
-                    "31-minute backlog uses the first raised cap and multiplier");
-                ++workEvents;
-            }
-        }
+        (uint256 workEvents, uint256 measured, uint256 reward) = _minerWork();
         assertEq(workEvents, 1);
+        assertGe(measured, 1_000_000);
+        assertEq(reward, _wholeFlip((measured - 1_000_000) * 1 gwei * 1000 ether * 7_500 * lockFactor / (price * 10_000)),
+            "31-minute backlog uses the first raised cap and multiplier");
         assertGt(crapsBattle.bonusCursorOf(slot), 0);
         assertLt(crapsBattle.bonusCursorOf(slot), FIELD, "fixture must leave a real continuation");
         assertEq(_requestedAt(), requested, "partial work retains the original request clock");

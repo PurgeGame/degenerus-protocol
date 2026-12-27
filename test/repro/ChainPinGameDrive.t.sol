@@ -8,7 +8,6 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MineFlipAdmission} from "../fuzz/helpers/MineFlipAdmission.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
@@ -29,10 +28,7 @@ contract ChainPinProbe is DegenerusGameStorage {
         uint256 ffStale;
         uint256 decQueue;
         uint24 decEntries;
-        uint8 decMode;
-        uint8 decPhase;
         bool decGenerationDone;
-        uint40 decGenerated;
         uint256 vaultPos;
         uint256 sdgnrsPos;
         bool complete;
@@ -65,9 +61,6 @@ contract ChainPinProbe is DegenerusGameStorage {
         uint24 head = uint24(decBattleQueue);
         if (head != 0) {
             DecJackpotPlan storage plan = decJackpotPlans[head];
-            s.decMode = plan.mode;
-            s.decPhase = decBattleRounds[head].phase;
-            s.decGenerated = plan.generatedEntries;
             uint256 total = uint256(decBattleRounds[head].count) + plan.generatedEntries;
             uint256 survivors = (total + 1) / 2;
             if (survivors > 1000) survivors = 1000;
@@ -148,9 +141,7 @@ contract ChainPinGameDrive is DeployProtocol {
     uint256 private constant PLAYERS = 10;
 
     uint8 private constant A_TICKETS = 4;
-    uint8 private constant A_AFKING = 8;
     uint8 private constant A_BOXES = 9;
-    uint8 private constant A_DEGEN = 10;
     uint8 private constant A_DEC = 11;
     uint8 private constant A_PREPARE = 14;
     uint8 private constant A_DAILY_PHASE = 6;
@@ -227,7 +218,6 @@ contract ChainPinGameDrive is DeployProtocol {
             vm.deal(p, 5_000_000 ether);
         }
         _fundSdgnrs();
-        vm.recordLogs();
     }
 
     function _fundSdgnrs() private {
@@ -247,7 +237,7 @@ contract ChainPinGameDrive is DeployProtocol {
             if (game.currentLvl() >= TARGET_LEVEL && !game.jackpotPhase()) break;
             if (haltCountdown != 0 && --haltCountdown == 0) break;
             try this.playDay(d) {} catch (bytes memory why) {
-                revert(string.concat("playDay ", vm.toString(d), " reverted: ", vm.toString(why), " at ", vm.envOr("PIN_WHERE", string(""))));
+                revert(string.concat("playDay ", vm.toString(d), " reverted: ", vm.toString(why)));
             }
         }
         cDays = d;
@@ -363,12 +353,7 @@ contract ChainPinGameDrive is DeployProtocol {
         if (haltCountdown == 0) haltCountdown = 40;
     }
 
-    function _at(string memory w) private {
-        vm.setEnv("PIN_WHERE", w);
-    }
-
     function _step(uint8 a) private {
-        _at("step start");
         ++cSteps;
         vm.getRecordedLogs();
         ChainPinProbe.Snap memory pre = _snap();
@@ -380,9 +365,8 @@ contract ChainPinGameDrive is DeployProtocol {
         }
         if (a >= 8 && a <= 12 && (pre.locked || pre.frozen || pre.complete || !pre.published)) _violate(V_B1, a, pre);
         if (a == A_DEC && pre.decQueue == 0) _violate(V_C7, a, pre);
-        if (a == A_PREPARE && pre.active != (pre.level + (_isJackpot() ? 0 : 1))) _violate(V_A8, a, pre);
+        if (a == A_PREPARE && pre.active != (pre.level + (game.jackpotPhase() ? 0 : 1))) _violate(V_A8, a, pre);
 
-        _at("pre checks done");
         uint256 min = MineFlipAdmission.minGas(a, false);
         uint256 r = _rand();
         uint256 g = r % 4 == 0 ? FULL : (r % 4 == 1 ? min : min + (r >> 8) % 1_500_000);
@@ -392,9 +376,7 @@ contract ChainPinGameDrive is DeployProtocol {
         // generated-entry work is cut into the most calls the engine allows.
         bool minimal = a == A_DAILY_PHASE && (pre.level % 10 == 4 || pre.level % 10 == 5);
         if (minimal) {
-            _at("minimal");
             (ok, ret) = _mineMinimal();
-            _at("minimal done");
         } else if (g < FULL) {
             (ok, ret) = _mine(g);
         }
@@ -414,21 +396,14 @@ contract ChainPinGameDrive is DeployProtocol {
         // Stage coverage by request kind: a mid-day request carries day 0.
         ++cStage[pre.requestDay == 0 ? 1 : 0][a];
 
-        _at("scan");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         _scanLogs(a, pre, logs);
-        _at("post snap");
         ChainPinProbe.Snap memory post = _snap();
-        _at("post checks");
         _checkState(a, post);
         if (a == A_TICKETS && pre.marker != 0 && post.marker != pre.marker && _qlen(pre.marker) != 0) {
             _violate(V_T5, a, post);
         }
         _windowSample(post, a);
-    }
-
-    function _isJackpot() private view returns (bool) {
-        return game.jackpotPhase();
     }
 
     /// @dev State pins that hold at every sample, before and after a step.
@@ -577,7 +552,7 @@ contract ChainPinGameDrive is DeployProtocol {
             vm.etch(address(game), realCode);
             uint256 units = (entry >> 32) & 0x1FFFFF;
             ChainPinProbe.Snap memory s = _snap();
-            if (units != 1_920_000 || units > 2_000_000 || ((entry >> 77) & 0x7F) != 1 || entry >> 85 != 0) {
+            if (units != 1_920_000 || ((entry >> 77) & 0x7F) != 1 || entry >> 85 != 0) {
                 _violate(V_BOX, 0, s);
             }
             ++cDeityMax;

@@ -22,9 +22,6 @@ pragma solidity 0.8.38;
 ///         the drift-detection test fails first and the math test becomes informative
 ///         only after that drift is reconciled. The tester substitutes `seed` for the
 ///         production `entropy` local — same predicate, same slice offset `>> 96`.
-///         This is the jackpot-surface analog of `LootboxBernoulliTester` with the
-///         slice offset adapted `224 -> 96` (the jackpot inline Bernoulli reads
-///         bits[96..127]; the lootbox manual/auto-resolve path reads bits[224..255]).
 ///         The round-up reads a uint32 window so the `% QTY_SCALE` modulo bias is
 ///         negligible (~2e-8).
 contract JackpotBernoulliTester {
@@ -32,18 +29,10 @@ contract JackpotBernoulliTester {
     uint256 public constant QTY_SCALE = 100;
 
     /// @notice Bernoulli whole-ticket collapse on bits[96..127] of `seed`.
-    /// @dev Exact instruction-sequence parity with the inline Bernoulli block of
-    ///      `_jackpotTicketRoll` (contracts/modules/DegenerusGameJackpotDrawModule.sol):
-    ///        uint32 scaledTickets = uint32(quantityScaled);
-    ///        uint32 whole = scaledTickets / uint32(QTY_SCALE);
-    ///        uint32 frac  = scaledTickets % uint32(QTY_SCALE);
-    ///        if (frac != 0 && (uint32(entropy >> 96) % uint32(QTY_SCALE)) < frac) {
-    ///            unchecked { whole += 1; }
-    ///        }
-    ///      The tester substitutes `seed` for the production `entropy` local; the
-    ///      predicate and slice offset (`>> 96`) are otherwise byte-identical.
-    /// @param scaledTickets Pre-Bernoulli scaled ticket count (== `uint32(quantityScaled)`
-    ///                      at the inline-Bernoulli-block entry).
+    /// @dev Same predicate and slice offset (`>> 96`) as the inline Bernoulli block of
+    ///      `_jackpotTicketRoll`, with `seed` in place of the production `entropy` local.
+    /// @param scaledTickets Pre-Bernoulli scaled ticket count (production's
+    ///                      saturated `scaledWholeTickets`).
     /// @param seed Per-roll 256-bit entropy word (the production `entropy` local,
     ///             already evolved via `EntropyLib.hash2(RngTags.JACKPOT_TICKET_ROLL, entropy)` on
     ///             `_jackpotTicketRoll` entry).

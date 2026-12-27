@@ -9,7 +9,6 @@ import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
-import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
@@ -17,6 +16,7 @@ import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {TicketChunkRepricer} from "../gas/RoundDrainChunkGas.t.sol";
 
 abstract contract DirectTicketFixture is BucketSeed {
     function seed(uint256 word, uint256 tickets, uint256 holders, bool repeated, bool prepared) external {
@@ -82,14 +82,7 @@ abstract contract DirectTicketFixture is BucketSeed {
         owners = new address[](_bucketLength(lvl, trait));
         for (uint256 i; i < owners.length; ++i) owners[i] = _bucketOwnerAt(lvl, trait, i);
     }
-    function digest(uint24 lvl) external view returns (bytes32 out, uint256 count) {
-        for (uint256 t; t < 256; ++t) {
-            uint256 n = _bucketLength(lvl, t);
-            count += n;
-            out = keccak256(abi.encode(out, t, n));
-            for (uint256 i; i < n; ++i) out = keccak256(abi.encode(out, _bucketOwnerAt(lvl, uint8(t), i)));
-        }
-    }
+    function digest(uint24 lvl) external view returns (bytes32 out, uint256 count) { return _bucketsDigest(lvl); }
 }
 contract DirectJackpotHarness is DegenerusGameJackpotModule, DirectTicketFixture {}
 
@@ -343,7 +336,7 @@ contract DirectRoundGasHarness is DegenerusGameTicketModule, WalletSeed {
         traitBucketLive[lvl & 1] = type(uint256).max;
         traitBucketStale &= ~uint8(1 << (lvl & 1));
         _seedWallet(address(1));
-        for (uint256 i; i < owners; ++i) (uint80(_seedWallet(address(uint160(0x10000 + i + 1)))) << OWNER_IDX_SHIFT);
+        for (uint256 i; i < owners; ++i) _seedWallet(address(uint160(0x10000 + i + 1)));
         uint256 base = _traitBufferBase(lvl);
         uint256 head = 7 | (uint256(0x00000001000000010000000100000001000000010000000100000001) << 32);
         for (uint256 t; t < 256; ++t) {
@@ -359,14 +352,6 @@ contract DirectRoundGasHarness is DegenerusGameTicketModule, WalletSeed {
     function groupGas() external pure returns (uint256) { return DIRECT_GROUP_GAS; }
 }
 
-contract DirectRoundRepricer {
-    function quote(uint256 measured, VmSafe.AccountAccess[] calldata accesses, address target)
-        external pure returns (GlamsterdamReprice.Result memory)
-    {
-        return GlamsterdamReprice.reprice(measured, accesses, target);
-    }
-}
-
 /// @dev Cold cost of one full direct round (32 winners, 16 eight-lane groups).
 ///      Common seed: all sixteen groups common with distinct traits per quadrant, each a fresh
 ///      header plus a fresh word. Rare seed: five rare groups, two quadrants with both rare
@@ -379,7 +364,7 @@ contract DirectRoundGasTest is Test {
     uint256 private constant NO_RESERVOIR_GAS_LIMIT = 1 << 24;
 
     DirectRoundGasHarness private h;
-    DirectRoundRepricer private repricer;
+    TicketChunkRepricer private repricer;
     uint24 private constant TARGET = 42;
     uint256 private constant COMMON_SEED = 1;
     uint256 private constant RARE_SEED = 2_510_510;
@@ -391,7 +376,7 @@ contract DirectRoundGasTest is Test {
         ProfileModules.installGame(vm);
         ProfileModules.installCraps(vm);
         h = new DirectRoundGasHarness();
-        repricer = new DirectRoundRepricer();
+        repricer = new TicketChunkRepricer();
         h.prepare(TARGET, ROUND_WINNERS);
     }
 

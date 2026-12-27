@@ -402,7 +402,7 @@ statistical independence.
 
 - `test/fuzz/JackpotEightWinnerGroups.t.sol`: ticket winners under different award budgets.
 - `test/fuzz/RandomnessSeedInputs.t.sol`: box resolutions after changing only the amount.
-- `test/fuzz/DegeneretteFreezeResolution.t.sol`: shared boards across owners, currencies, stakes and
+- `test/fuzz/DegeneretteSingleSymbol.t.sol`: shared boards across owners, currencies, stakes and
   bet ids; `test/fuzz/DegeneretteFlipRoundAntiGrind.t.sol`: payout invariance under batch changes.
 - `test/fuzz/DecimatorBattle.t.sol`: replay from the shared dice seed, exact-sample exclusion,
   payout conservation and settlement invariance across batch sizes;

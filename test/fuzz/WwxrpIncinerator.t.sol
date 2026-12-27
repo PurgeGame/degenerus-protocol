@@ -4,10 +4,9 @@ pragma solidity 0.8.38;
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {WwxrpDrawFixture} from "./helpers/WwxrpDrawFixture.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
@@ -28,12 +27,9 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///      2. Driven e2e: force level 98, then run the game organically across
 ///         the 99 -> 100 transition with VRF words parity-forced, covering
 ///         both the skip (payout) and fire (entries die) branches.
-contract WwxrpIncineratorTest is DeployProtocol {
+contract WwxrpIncineratorTest is WwxrpDrawFixture {
     uint256 private constant SLOT_0 = 0;
-    uint256 private constant LEVEL_SHIFT = 96; // slot 0 bytes [12:15): level (uint24)
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED; // [future:128][next:128]
 
-    bytes32 private constant DOM_INCIN_WINNER = "WWXRP_INCIN_WINNER";
     uint256 private constant BPS = 10_000;
 
     event IncineratorEntered(
@@ -76,13 +72,6 @@ contract WwxrpIncineratorTest is DeployProtocol {
 
     // ==================== Helpers ====================
 
-    function _setLevel(uint24 lvl) internal {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(SLOT_0)));
-        s0 &= ~(uint256(0xFFFFFF) << LEVEL_SHIFT);
-        s0 |= uint256(lvl) << LEVEL_SHIFT;
-        vm.store(address(game), bytes32(SLOT_0), bytes32(s0));
-    }
-
     /// @dev The driven test's teleport from a live early level to `lvl` (the same fixture as
     ///      test/repro/IncineratorStallAwardGuard.t.sol). Besides the level it moves the two retained
     ///      trait-buffer level stamps (slot 5 bits 112..159) and retires every skipped level's queues:
@@ -90,7 +79,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     ///      unretired bootstrap cohort would refuse level 99's binding with E() and freeze every
     ///      purchase and keeper call after the jump. The century cohorts already queued are kept.
     function _jumpLevel(uint24 lvl) internal {
-        _setLevel(lvl);
+        _writeLevel(lvl);
         uint256 s5 = uint256(vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY)));
         uint48 stamps = uint48(uint256(lvl) << ((lvl & 1) * 24) | uint256(lvl + 1) << (((lvl + 1) & 1) * 24));
         vm.store(address(game), bytes32(GameSlots.RNG_REQUEST_DAY), bytes32((s5 & ~(uint256(type(uint48).max) << 80)) | (uint256(stamps) << 80)));
@@ -102,17 +91,8 @@ contract WwxrpIncineratorTest is DeployProtocol {
         assertEq(TicketQueueStorage.length(address(game), (lvl + 3) | ff), kept101, "preserve next-century cohort");
     }
 
-    /// @dev Mint WWXRP to `player` and enter the daily draw (which piggybacks
-    ///      the incinerator entry when the level is an x99).
-    function _enterAs(address player, uint256 amount) internal {
-        vm.prank(address(game));
-        wwxrp.mintPrize(player, amount);
-        vm.prank(player);
-        wwxrp.enterDraw(0, amount);
-    }
-
     /// @dev Mirror of the contract's winner-roll derivation.
-    function _roll(uint24 bracket, uint256 word, uint256 total) internal view returns (uint256) {
+    function _roll(uint256 word, uint256 total) internal pure returns (uint256) {
         return
             uint256(
                 keccak256(
@@ -121,12 +101,24 @@ contract WwxrpIncineratorTest is DeployProtocol {
             ) % total;
     }
 
+    /// @dev `id`'s bucket of the current day holds exactly its own burn of `amount` at 1.0x.
+    function _assertSoleDailyEntry(uint32 id, uint256 amount) internal view {
+        uint24 day = uint24(uint256(vm.load(address(game), bytes32(SLOT_0))) >> 24);
+        uint8 bucket = wwxrp.bucketOf(day, id);
+        (uint256 rawBurned, uint256 score, uint32 entries) = wwxrp.bucketInfo(day, bucket);
+        assertEq(rawBurned, amount, "daily draw burn");
+        assertEq(score, amount, "daily draw score");
+        assertEq(entries, 1, "one daily entry");
+        (uint32 entrant, ) = wwxrp.entryAt(day, bucket, 0);
+        assertEq(entrant, id, "daily entry player");
+    }
+
     // ==================== Unit: entry recording ====================
 
     function testEnterOutsideX99RecordsNoIncineratorEntry() public {
         // Default level (not an x99) and an explicit x00.
         _enterAs(alice, 100);
-        _setLevel(100);
+        _writeLevel(100);
         _enterAs(alice, 100);
 
         (uint256 total100, uint32 count100) = wwxrp.incineratorInfo(100);
@@ -137,7 +129,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testEnterAtX99RecordsDualEntryFullPrecision() public {
-        _setLevel(99);
+        _writeLevel(99);
 
         // Both draws record the same integer amount at 1x activity.
         uint256 amt = 26;
@@ -156,6 +148,8 @@ contract WwxrpIncineratorTest is DeployProtocol {
         assertEq(p0, aliceId, "entry player");
         assertEq(cum0, amt, "entry endpoint");
 
+        _assertSoleDailyEntry(aliceId, amt);
+
         // Second entrant appends a cumulative interval.
         _enterAs(bob, 100);
         (total, count) = wwxrp.incineratorInfo(100);
@@ -167,7 +161,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testEnterAtLaterCenturyUsesItsBracket() public {
-        _setLevel(199);
+        _writeLevel(199);
         _enterAs(alice, 50);
 
         (uint256 total, uint32 count) = wwxrp.incineratorInfo(200);
@@ -178,7 +172,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testActivityMultiplierWeighsIncineratorScore() public {
-        _setLevel(99);
+        _writeLevel(99);
 
         uint256 score = 500;
         vm.mockCall(
@@ -197,7 +191,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testScoreSaturatesInsteadOfReverting() public {
-        _setLevel(99);
+        _writeLevel(99);
 
         // First burn saturates the uint192 bracket accumulator (and the daily
         // draw's uint96 bucket accumulator) without reverting.
@@ -237,12 +231,12 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testResolveWinnerMatchesIntervalRoll() public {
-        _setLevel(99);
-        _enterAs(alice, 100); // interval [0, 100e18)
-        _enterAs(bob, 300); // interval [100e18, 400e18)
+        _writeLevel(99);
+        _enterAs(alice, 100); // interval [0, 100)
+        _enterAs(bob, 300); // interval [100, 400)
 
         uint256 word = uint256(keccak256("incin_resolve_word"));
-        uint256 roll = _roll(100, word, 400);
+        uint256 roll = _roll(word, 400);
         uint32 expected = roll < 100 ? aliceId : bobId;
 
         vm.expectEmit(true, true, false, true, address(wwxrp));
@@ -253,7 +247,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     function testResolveBothIntervalsReachable() public {
-        _setLevel(99);
+        _writeLevel(99);
         _enterAs(alice, 100);
         _enterAs(bob, 300);
 
@@ -261,7 +255,7 @@ contract WwxrpIncineratorTest is DeployProtocol {
         uint256 wordAlice;
         uint256 wordBob;
         for (uint256 w = 1; wordAlice == 0 || wordBob == 0; w++) {
-            uint256 roll = _roll(100, w, 400);
+            uint256 roll = _roll(w, 400);
             if (roll < 100) {
                 if (wordAlice == 0) wordAlice = w;
             } else if (wordBob == 0) {
@@ -297,9 +291,9 @@ contract WwxrpIncineratorTest is DeployProtocol {
             if (reversed) RecyclingState.seedNudges(address(game), 1);
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(49.9 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
             for (uint256 j = 0; j < 80; j++) {
                 _fulfillVrf(wins);
                 (bool ok, ) = address(game).call(
@@ -341,9 +335,9 @@ contract WwxrpIncineratorTest is DeployProtocol {
 
             // Growing seed: the forced century records a ~116 ETH pool for
             // level 100, so the next level's target needs an outgrowing seed.
-            _seedNextPrizePool(49.9 ether + day * 10 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(49.9 ether + day * 10 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
 
             for (uint256 j = 0; j < 80; j++) {
                 _fulfillVrf(wins);
@@ -449,44 +443,6 @@ contract WwxrpIncineratorTest is DeployProtocol {
     }
 
     // ==================== Driven-loop internals ====================
-
-    /// @dev Mint wallet FLIP and self-deposit it (direct: burns from the wallet and
-    ///      carries BAF draw weight on an armed day).
-    function _selfDeposit(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (packed & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
 
     /// @dev Fulfill any pending VRF request with a parity-forced word: an odd coin word (the raw
     ///      word plus its reverse flips) wins the day's coinflip and its BAF, an even one loses both.

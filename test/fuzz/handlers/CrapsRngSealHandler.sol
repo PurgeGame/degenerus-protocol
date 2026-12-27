@@ -10,12 +10,12 @@ import {Coinflip} from "../../../contracts/Coinflip.sol";
 import {DegenerusVault} from "../../../contracts/DegenerusVault.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
-import {Craps} from "../../../contracts/Craps.sol";
 import {CrapsBattle} from "../../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {JackpotBattle} from "../../../contracts/JackpotBattle.sol";
 import {MineFlipGas} from "../../../contracts/libraries/MineFlipGas.sol";
 import {CrapsViews} from "../../craps/CrapsViews.sol";
+import {CrapsWindowInputs} from "../helpers/CrapsWindowInputs.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 
@@ -34,9 +34,8 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 ///
 /// @dev THE PROPERTIES (each counter must stay 0):
 ///        (1) ghost_armsOnWordedIndex        — a field shut onto an index whose word already existed.
-///        (2) ghost_armsBelowCursor          — a field shut onto an index at or below the reserved
-///                                             region (`index < LR_INDEX` at arm: a leaf some request
-///                                             has already claimed).
+///        (2) ghost_armsBelowCursor          — a field shut onto a leaf other than the write buffer
+///                                             at the arm (a leaf some request has already claimed).
 ///        (3) ghost_inFlightLandedOnArmedIndex — a request that was in flight when a field shut later
 ///                                             fulfilled INTO that field's index (the dice would have
 ///                                             been requested before the field was frozen).
@@ -61,37 +60,27 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 ///
 ///      Test-only: NO contracts/*.sol is mutated. The only vm.store lives in the falsifiability
 ///      seam, which the campaign excludes.
-contract CrapsRngSealHandler is Test, ChainCallJudge {
+contract CrapsRngSealHandler is Test, ChainCallJudge, CrapsWindowInputs {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
     FLIP public coin;
-    CrapsViews public craps;
     Coinflip public coinflip;
     DegenerusVault public vault;
 
     // -------------------------------------------------------------------------
     // Game storage layout (GameSlots)
     // -------------------------------------------------------------------------
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY;
     uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-    uint256 private constant LR_INDEX_MASK = 0xFFFFFFFFFFFF;
     uint256 private constant LR_MID_DAY_SHIFT = 224;
     uint256 private constant LR_MID_DAY_MASK = 0xFF;
-    uint256 private constant DAILY_IDX_BYTE_OFF = 3;
-    uint256 private constant RNG_REQUEST_TIME_BYTE_OFF = 6;
     uint256 private constant RNG_REQUEST_TIME_MASK = 0xFFFFFFFFFFFF;
-    uint256 private constant RNG_LOCKED_FLAG_BYTE_OFF = 19;
-    uint256 private constant TICKET_WRITE_SLOT_BYTE_OFF = 26;
 
     // -------------------------------------------------------------------------
     // Craps schedule shape
     // -------------------------------------------------------------------------
-    uint256 internal constant PERIODS = 7;
     /// @dev The table opens its first scheduled windows on logical day DEGENESIS_START_DAY + 1; the
     ///      opened-day latch is born one day below it as a consumed sentinel, not an opened day.
     uint24 internal constant FIRST_WINDOW_DAY = GameTimeLib.DEGENESIS_START_DAY + 1;
-    uint256 internal constant SLOTS_PER_DAY = 8;
     uint256 internal constant CUSTOM_SLOT_BASE = 1 << 40;
     uint256 internal constant FLIP_TOP_UP = 1_000_000;
     uint256 internal constant FLIP_FLOOR = 50_000;
@@ -155,7 +144,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     uint256 public ghost_postArmAmendAttempts;
     uint256 public ghost_postArmAmendsAccepted;
     uint256 public ghost_settlesWithWord;
-    uint256 public ghost_settleAttemptsWithoutWord;
     uint256 public ghost_inWindowCrapsActions;
     uint256 public ghost_midDayInWindowCrapsActions;
     uint256 public ghost_fulfilments;
@@ -163,7 +151,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     /// @dev Craps steps that REVERTED. mineFlip re-raises a Craps worker's revert, so a revert
     ///      here at unbounded gas is a revert the crank would take down with it.
     uint256 public ghost_keepReverts;
-    uint256 public ghost_wordsLandedOnArmedIndices;
 
     // -------------------------------------------------------------------------
     // Ghost surface — the FLIP ledger through the REAL ring (CrapsRealWiringConservation)
@@ -173,9 +160,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     /// @notice Protocol money each opened day made spendable: the ladder budget, the progressive
     ///         contribution and the high-lane budget, read at the open.
     uint256 public ghost_subsidies;
-    /// @notice The value of every protocol seat that was paid with a banked pass rather than a
-    ///         burn: seats x that day's bill (each window's bankroll + bounty).
-    uint256 public ghost_passSeatValue;
     /// @notice Coinflip stake credited by settlements and keeper cranks (measured in isolation
     ///         around each settling call, so the coinflip's own daily resolution never pollutes it).
     uint256 public ghost_creditedOut;
@@ -226,22 +210,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         measureTableSettlement = on;
     }
 
-    function actorCount() external view returns (uint256) {
-        return actors.length;
-    }
-
-    function trackedSlotCount() external view returns (uint256) {
-        return trackedSlots.length;
-    }
-
-    function armedSlotCount() external view returns (uint256) {
-        return armedSlots.length;
-    }
-
-    function betCount() external view returns (uint256) {
-        return betIds.length;
-    }
-
     // =========================================================================
     // Exempt machinery: the day rollover (daily request → fulfil → apply → openBonusDay)
     // =========================================================================
@@ -260,12 +228,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
             _fulfilPending(seed + 100 + i);
             _crank(false);
         }
-        // Both lanes: the house banks its level cut as HIGH passes and the seat spends those first.
-        (uint256 hbn, uint256 hbh) = craps.passCreditsOf(ContractAddresses.SDGNRS);
-        (uint256 vbn, uint256 vbh) = craps.passCreditsOf(ContractAddresses.VAULT);
-        uint256 hb = hbn + hbh;
-        uint256 vb = vbn + vbh;
-        uint256 bodiesFlip = coin.balanceOf(ContractAddresses.SDGNRS) + coin.balanceOf(ContractAddresses.VAULT);
+        uint256 bodiesFlip = _bodiesFlip();
         // Early in the new day: period 0 (the twenty-minute opener) is still taking bets.
         vm.warp(_dayStart() + 1 days + 5 minutes);
         _buyTicket();
@@ -286,17 +249,17 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
                 // What the protocol put on the table for this day, read at the open.
                 ghost_subsidies += craps.boostBudgetOf(today) + craps.progressiveContributionFor(today)
                     + craps.highBudgetOf(today);
-                // Protocol seats: a spent pass is value the bodies did not burn.
-                (uint256 han, uint256 hah) = craps.passCreditsOf(ContractAddresses.SDGNRS);
-                (uint256 van, uint256 vah) = craps.passCreditsOf(ContractAddresses.VAULT);
-                uint256 passSeats = (hb - (han + hah)) + (vb - (van + vah));
-                if (passSeats != 0) ghost_passSeatValue += passSeats * _dayBill(today);
             }
         }
-        uint256 bodiesAfter = coin.balanceOf(ContractAddresses.SDGNRS) + coin.balanceOf(ContractAddresses.VAULT);
+        uint256 bodiesAfter = _bodiesFlip();
         if (bodiesAfter < bodiesFlip) ghost_flipBurnedIn += bodiesFlip - bodiesAfter;
         _noteOpenedDay();
         _checkSealedHeaders();
+    }
+
+    /// @dev FLIP held by the two protocol bodies.
+    function _bodiesFlip() internal view returns (uint256) {
+        return coin.balanceOf(ContractAddresses.SDGNRS) + coin.balanceOf(ContractAddresses.VAULT);
     }
 
     /// @dev Record the table's own opened-day latch: the crank can open a day on any advance the
@@ -306,15 +269,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         if (od < FIRST_WINDOW_DAY) return;
         if (firstOpenedDay == 0 || od < firstOpenedDay) firstOpenedDay = od;
         if (od > lastOpenedDay) lastOpenedDay = od;
-    }
-
-    /// @dev One body's day bill: every window's bankroll and bounty — what `_seatBody` burns when
-    ///      FLIP pays for the seat.
-    function _dayBill(uint24 day) internal view returns (uint256 bill) {
-        for (uint256 p; p < PERIODS; p++) {
-            (uint128 bankroll,,, uint256 bounty,,) = craps.bonusTermsFor(day, p);
-            bill += uint256(bankroll) + bounty;
-        }
     }
 
     /// @notice Deliver the pending VRF word (daily or lootbox lane) and let the heartbeat consume
@@ -350,7 +304,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
             if (inFlightReqAtArm[slot] != reqId) continue;
             if (_lootboxRngWord(armedIndexOf[slot]) != 0) ghost_inFlightLandedOnArmedIndex++;
         }
-        _countLandedWords();
     }
 
     /// @dev One keeper crank through the state engine. The engine settles read-bound Craps fields
@@ -368,28 +321,17 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         bool midDayBefore = !lockedBefore && _requestActive();
         // A window armed outside any measured path (e.g. inside an entry) is recorded unmeasured
         // first, so the post-crank scan below only measures arms made by this crank.
-        for (uint256 i; i < trackedSlots.length; i++) {
-            uint64 shut = trackedSlots[i];
-            uint48 rawShut = craps.slotIndexOf(shut);
-            if (armedSeen[shut] || rawShut == 0) continue;
-            _recordArm(shut, rawShut - 1, 0, 0, false, false, false);
-        }
-        uint256 n = armedSlots.length;
-        uint256[] memory resolvedBefore = new uint256[](n);
-        bool[] memory wordedBefore = new bool[](n);
-        for (uint256 i; i < n; i++) {
-            uint64 slot = armedSlots[i];
-            resolvedBefore[i] = craps.battleOf(craps.keyOfSlot(slot)).resolved;
-            wordedBefore[i] = _lootboxRngWord(armedIndexOf[slot]) != 0;
-        }
+        _recordNewlyShut(0, 0, false, false, false);
+        _armedSettleSnapshot();
+        uint256 n = keepResolvedBefore.length;
         vm.recordLogs();
         if (asActor) vm.prank(currentActor);
         _mine(address(game), 0, OK_IDLE_WAIT, 1);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < n; i++) {
             uint64 slot = armedSlots[i];
-            if (craps.battleOf(craps.keyOfSlot(slot)).resolved <= resolvedBefore[i]) continue;
-            bool worded = wordedBefore[i];
+            if (craps.battleOf(craps.keyOfSlot(slot)).resolved <= keepResolvedBefore[i]) continue;
+            bool worded = keepWordedBefore[i];
             for (uint256 k; k < logs.length && !worded; k++) {
                 if (logs[k].emitter != address(game) || logs[k].topics.length == 0
                     || logs[k].topics[0] != keccak256("LootboxRngApplied(uint48,uint256,uint256)")) continue;
@@ -410,15 +352,21 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         // keeper hop, record those arms for the slip freeze and coverage only: the crank brackets
         // several actions, so its arm-time cursor is not observed. Properties (1)/(2) stay
         // measured on the handler's own arm paths.
-        uint256 t = trackedSlots.length;
-        for (uint256 i; i < t; i++) {
+        _recordNewlyShut(cursorBefore, reqBefore, lockedBefore, midDayBefore, false);
+        _noteBoundDay();
+    }
+
+    /// @dev Record every tracked slot found shut and not yet recorded; `measured` as in `_recordArm`.
+    function _recordNewlyShut(uint256 cursorBefore, uint256 reqBefore, bool open, bool midDay, bool measured)
+        internal
+    {
+        for (uint256 i; i < trackedSlots.length; i++) {
             uint64 slot = trackedSlots[i];
             if (armedSeen[slot]) continue;
             uint48 raw = craps.slotIndexOf(slot);
             if (raw == 0) continue;
-            _recordArm(slot, raw - 1, cursorBefore, reqBefore, lockedBefore, midDayBefore, false);
+            _recordArm(slot, raw - 1, cursorBefore, reqBefore, open, midDay, measured);
         }
-        _noteBoundDay();
     }
 
     /// @dev Keeper-door snapshot per armed field: seats resolved so far, and whether its leaf is
@@ -508,11 +456,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
             _crank(true);
         }
         return game.rngLocked();
-    }
-
-    /// @dev Diagnostic read for the focused pins: the slot primeLockedArm would shut right now.
-    function armTargetFor(uint256 seed) external view returns (uint64) {
-        return _armTarget(seed);
     }
 
     /// @notice SELF-PRIMING: shut a field while the DAILY window is held. Seats one entrant on
@@ -753,16 +696,12 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         _sealRequest();
     }
 
-    function _sealRequest() internal returns (bool ok) {
-        if (game.gameOver()) return false;
-        ok = _tryRequest();
-    }
-
     /// @dev Only mineFlip requests mid-day RNG, after everything it orders ahead of the request
     ///      (the read cohort's consumers, maintenance) is done; a craps window pending on the write
     ///      buffer makes the request free. Crank it until a new request goes out or the engine has
     ///      nothing it would do.
-    function _tryRequest() internal returns (bool ok) {
+    function _sealRequest() internal returns (bool ok) {
+        if (game.gameOver()) return false;
         uint256 packed = uint256(vm.load(address(game), bytes32(LOOTBOX_RNG_PACKED_SLOT)));
         bool pending = packed & (uint256(1) << (250 + _cursor())) != 0;
         uint256 before = vrf.lastRequestId();
@@ -861,30 +800,25 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         // leave the handler itself as the (unauthorized) creator.
         uint16 goalMult = uint16(craps.MIN_BATTLE_GOAL_MULT());
         vm.prank(ContractAddresses.CREATOR);
-        uint64 slot;
-        try craps.createBattle(600, 10, goalMult, 0, closeTime, true, 0) returns (
-            uint64 s
-        ) {
-            slot = s;
-        } catch {
-            return;
-        }
-        ghost_customBattles++;
-        customCloseOf[slot] = closeTime;
-        uint256 n = 1 + (seed % actors.length);
-        for (uint256 i; i < n; i++) {
-            address who = actors[(seed + i) % actors.length];
-            _fund(who);
-            uint256 flip0 = coin.balanceOf(who);
-            (bool open, bool midDay, bytes32 h0) = _before();
-            vm.prank(who);
-            try craps.enterBattle(slot, _board(boardSeed + i), 1) returns (uint256 betId) {
-                _trackBet(betId);
-                ghost_entries++;
-            } catch {}
-            _after(open, midDay, h0);
-            ghost_flipBurnedIn += flip0 - coin.balanceOf(who);
-        }
+        try craps.createBattle(600, 10, goalMult, 0, closeTime, true, 0) returns (uint64 slot) {
+            ghost_customBattles++;
+            customCloseOf[slot] = closeTime;
+            uint256 n = 1 + (seed % actors.length);
+            for (uint256 i; i < n; i++) _enterCustom(slot, actors[(seed + i) % actors.length], boardSeed + i);
+        } catch {}
+    }
+
+    function _enterCustom(uint64 slot, address who, uint256 boardSeed) private {
+        _fund(who);
+        uint256 flip0 = coin.balanceOf(who);
+        (bool open, bool midDay, bytes32 h0) = _before();
+        vm.prank(who);
+        try craps.enterBattle(slot, _board(boardSeed), 1) returns (uint256 betId) {
+            _trackBet(betId);
+            ghost_entries++;
+        } catch {}
+        _after(open, midDay, h0);
+        ghost_flipBurnedIn += flip0 - coin.balanceOf(who);
     }
 
     /// @notice Settle a shut field. Property (5): the resolution cursor may only advance on a
@@ -893,7 +827,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     ///         request lands the last-bound leaf) before the settle is measured; a field with no
     ///         word is still tried when that fails, which exercises the zero-word refusal.
     function settle(uint256 pickSeed) external useActor(pickSeed) {
-        uint64 slot = _wordedSettleTarget(pickSeed);
+        uint64 slot = _settleTarget(pickSeed, true);
         if (slot == 0) {
             _fulfilPending(pickSeed);
             // Let an open daily window finish: its word seals whatever window waits on the buffer.
@@ -901,13 +835,13 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
                 _crank(false);
                 _fulfilPending(pickSeed + 4 + i);
             }
-            slot = _wordedSettleTarget(pickSeed);
-            if (slot == 0 && _settleTargetAny(pickSeed) == 0) {
+            slot = _settleTarget(pickSeed, true);
+            if (slot == 0 && _settleTarget(pickSeed, false) == 0) {
                 // Nothing shut yet: build a field, shut it, and let the next request land its word.
                 _primeInFlightArms(pickSeed, pickSeed >> 8);
                 _fulfilPending(pickSeed + 1);
             }
-            if (slot == 0 && _settleTargetAny(pickSeed) != 0) {
+            if (slot == 0 && _settleTarget(pickSeed, false) != 0) {
                 // A shut window waits for the next request to seal it: land what is in flight,
                 // send an ordinary one, and land that.
                 _fulfilPending(pickSeed + 2);
@@ -915,24 +849,23 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
                     _crank(false);
                     _fulfilPending(pickSeed + 4 + i);
                 }
-                slot = _wordedSettleTarget(pickSeed);
+                slot = _settleTarget(pickSeed, true);
                 if (slot == 0) {
                     _sealRequest();
                     _fulfilPending(pickSeed + 3);
-                    slot = _wordedSettleTarget(pickSeed);
+                    slot = _settleTarget(pickSeed, true);
                 }
             }
-            if (slot == 0 && _settleTargetAny(pickSeed) != 0) {
+            if (slot == 0 && _settleTarget(pickSeed, false) != 0) {
                 _driveDay(pickSeed);
-                slot = _wordedSettleTarget(pickSeed);
+                slot = _settleTarget(pickSeed, true);
             }
-            if (slot == 0) slot = _settleTargetAny(pickSeed);
+            if (slot == 0) slot = _settleTarget(pickSeed, false);
             if (slot == 0) return;
         }
         uint48 index = armedIndexOf[slot];
         bool hasWord = _lootboxRngWord(index) != 0;
         CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(slot));
-        if (!hasWord) ghost_settleAttemptsWithoutWord++;
         uint256 stake0 = _stakeLedger();
         uint256 bound = _liabilityBound(slot);
         (bool open, bool midDay, bytes32 h0) = _before();
@@ -940,7 +873,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         // `slot` may be a scheduled window's or a custom battle's — `armedSlots` tracks both —
         // so this settles through the unrestricted test door. Production settles every armed
         // field only through mineFlip's read stage, in cohort order, which `keep` drives.
-        try craps.settleSlot(slot, type(uint64).max) {} catch {}
+        try craps.settleSlot(slot) {} catch {}
         _after(open, midDay, h0);
         uint256 credited = _stakeLedger() - stake0;
         ghost_creditedOut += credited;
@@ -957,24 +890,13 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         _checkSealedHeaders();
     }
 
-    /// @dev A shut field whose word has landed and whose scoreboard still owes seats.
-    function _wordedSettleTarget(uint256 pickSeed) internal view returns (uint64) {
+    /// @dev A shut field whose scoreboard still owes seats; with `needWord`, only one whose word
+    ///      has landed.
+    function _settleTarget(uint256 pickSeed, bool needWord) internal view returns (uint64) {
         uint256 n = armedSlots.length;
         for (uint256 i; i < n; i++) {
             uint64 slot = armedSlots[(pickSeed + i) % n];
-            if (_lootboxRngWord(armedIndexOf[slot]) == 0) continue;
-            CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(slot));
-            if (b.entrants == 0 || b.resolved == b.entrants) continue;
-            return slot;
-        }
-        return 0;
-    }
-
-    /// @dev Any shut field whose scoreboard still owes seats, worded or not.
-    function _settleTargetAny(uint256 pickSeed) internal view returns (uint64) {
-        uint256 n = armedSlots.length;
-        for (uint256 i; i < n; i++) {
-            uint64 slot = armedSlots[(pickSeed + i) % n];
+            if (needWord && _lootboxRngWord(armedIndexOf[slot]) == 0) continue;
             CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(slot));
             if (b.entrants == 0 || b.resolved == b.entrants) continue;
             return slot;
@@ -999,24 +921,12 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         uint256 stake0 = _stakeLedger();
         uint256 bound = _keeperBound();
         (bool open, bool midDay, bytes32 h0) = _before();
-        for (uint256 i; i < trackedSlots.length; i++) {
-            uint64 shut = trackedSlots[i];
-            uint48 rawShut = craps.slotIndexOf(shut);
-            if (armedSeen[shut] || rawShut == 0) continue;
-            _recordArm(shut, rawShut - 1, 0, 0, false, false, false);
-        }
+        _recordNewlyShut(0, 0, false, false, false);
         progressed = _crapsStepCounted();
         _after(open, midDay, h0);
         _checkKeeperCredit(stake0, bound);
         // Anything newly armed among the tracked windows was armed by this crank.
-        uint256 n = trackedSlots.length;
-        for (uint256 i; i < n; i++) {
-            uint64 slot = trackedSlots[i];
-            if (armedSeen[slot]) continue;
-            uint48 raw = craps.slotIndexOf(slot);
-            if (raw == 0) continue;
-            _recordArm(slot, raw - 1, cursorBefore, reqBefore, open, midDay);
-        }
+        _recordNewlyShut(cursorBefore, reqBefore, open, midDay, true);
         _checkSealedHeaders();
     }
 
@@ -1101,13 +1011,18 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
                 (uint256 now_,) = craps.passCreditsOf(tos[i]);
                 if (_distinct(reqs)) banked += now_ - before[i];
             }
-            uint256 spent = laneBefore - coin.crapsCompAllowance();
+            uint256 laneAfter = coin.crapsCompAllowance();
+            // A grant never raises the lane.
+            if (laneAfter > laneBefore) {
+                ghost_compGrantsRefused = type(uint256).max;
+                return;
+            }
+            uint256 spent = laneBefore - laneAfter;
             ghost_compsGranted += banked;
             ghost_compLaneSpent += spent;
             // Distinct recipients bank exactly what the lane was charged for; a repeated
             // recipient's before/after spans both grants, so only the charge is checked.
             if (_distinct(reqs) && spent != banked * value) ghost_compGrantsRefused = type(uint256).max;
-            if (spent > laneBefore) ghost_compGrantsRefused = type(uint256).max;
         } catch {
             ghost_compGrantsRefused++;
             if (coin.crapsCompAllowance() != laneBefore) ghost_compGrantsRefused = type(uint256).max;
@@ -1186,7 +1101,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
             if (hmc > 1) bound += bt.battleStake * (bt.entrants == 0 ? 1 : bt.entrants) * (hmc - 1);
         }
         bound += bt.battleStake * (bt.entrants == 0 ? 1 : bt.entrants);
-        bound += craps.progressiveOf();
+        bound += craps.progressivePool();
         // A scheduled field whose winning run sets the biggest-dice-run record is credited a
         // share of the coinflip's record pool in the same call (at most the ceiling share, so
         // the whole pool bounds it).
@@ -1231,7 +1146,7 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
     /// @dev A lapsed window's refund ceiling. Its terms read the day's word, which the two-day ring
     ///      retires: a window whose terms are gone contributes nothing here.
     function _lapseBound(uint24 d, uint256 p, uint64 slot, uint256 hm) internal view returns (uint256) {
-        try craps.bonusTermsFor(d, p) returns (uint128 bankroll, uint128, uint256, uint256 bounty, uint256, uint256) {
+        try craps.bonusTermsFor(d, p) returns (uint128 bankroll, uint128, uint256, uint256 bounty, uint256) {
             try craps.keyOfSlot(slot) returns (bytes32 key) {
                 uint256 seats = craps.battleOf(key).entrants + craps.dayTicketsOf(d) + 2;
                 return seats * (uint256(bankroll) + bounty) * hm;
@@ -1314,15 +1229,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         }
     }
 
-    function _countLandedWords() internal {
-        uint256 n = armedSlots.length;
-        uint256 landed;
-        for (uint256 i; i < n; i++) {
-            if (_lootboxRngWord(armedIndexOf[armedSlots[i]]) != 0) landed++;
-        }
-        if (landed > ghost_wordsLandedOnArmedIndices) ghost_wordsLandedOnArmedIndices = landed;
-    }
-
     function _crapsDayOpen() internal view returns (bool) {
         (uint24 opened,) = craps.bonusDayOf();
         return opened >= FIRST_WINDOW_DAY && opened == craps.currentDayIndex() && craps.dailyWordAt(opened) != 0;
@@ -1340,49 +1246,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
         vm.prank(currentActor);
         try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {}
             catch {}
-    }
-
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
-    }
-
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period + 1 == PERIODS) return 1 days - craps.EVENT_LEAD();
-        uint256 base = period == 0 ? craps.BONUS_EVENT_CLOSE() : period * craps.BONUS_PERIOD();
-        return base + craps.BONUS_CLOCK_ALIGN();
-    }
-
-    function _windowSlot(uint24 day, uint256 period) internal pure returns (uint64) {
-        return uint64(uint256(day) * SLOTS_PER_DAY + period + 1);
-    }
-
-    function _board(uint256 seed) internal pure returns (Craps.Bets memory b) {
-        uint24 count = uint24(seed % 8);
-        uint24 first = count > 3 ? 3 : count;
-        uint24 rest = count - first;
-        uint24 second = rest > 3 ? 3 : rest;
-        uint24 third = rest - second;
-        uint256 shape = (seed >> 3) % 5;
-        if (shape == 0) {
-            b.place4 = first;
-            b.place10 = second;
-            b.place5 = third;
-        } else if (shape == 1) {
-            b.passLine = first;
-            b.place4 = second;
-            b.place10 = third;
-        } else if (shape == 2) {
-            b.dontPass = first;
-            b.place4 = second;
-            b.place10 = third;
-        } else if (shape == 4) {
-            b.dontPass = count > 5 ? 5 : count;
-            b.place6 = count - b.dontPass;
-        } else {
-            b.place6 = first;
-            b.hard8 = second;
-            b.place8 = third;
-        }
     }
 
     // --- isolation discipline -------------------------------------------------
@@ -1412,12 +1275,10 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
                 _rngWordByDay(day),
                 cursor,
                 reserved,
-                _lootboxRngWord(uint48(cursor)),
-                _lootboxRngWord(uint48(cursor ^ 1)),
-                (raw0 >> (DAILY_IDX_BYTE_OFF * 8)) & 0xFFFFFF,
-                (raw0 >> (RNG_REQUEST_TIME_BYTE_OFF * 8)) & RNG_REQUEST_TIME_MASK,
-                (raw0 >> (RNG_LOCKED_FLAG_BYTE_OFF * 8)) & 0xFF,
-                (raw0 >> (TICKET_WRITE_SLOT_BYTE_OFF * 8)) & 0xFF,
+                (raw0 >> (GameSlots.DAILY_IDX_OFFSET * 8)) & 0xFFFFFF,
+                (raw0 >> (GameSlots.RNG_REQUEST_TIME_OFFSET * 8)) & RNG_REQUEST_TIME_MASK,
+                (raw0 >> (GameSlots.RNG_LOCKED_FLAG_OFFSET * 8)) & 0xFF,
+                (raw0 >> (GameSlots.TICKET_WRITE_SLOT_OFFSET * 8)) & 0xFF,
                 uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET)),
                 (uint256(vm.load(address(game), bytes32(LOOTBOX_RNG_PACKED_SLOT))) >> LR_MID_DAY_SHIFT) & LR_MID_DAY_MASK
             )
@@ -1454,11 +1315,6 @@ contract CrapsRngSealHandler is Test, ChainCallJudge {
 
     function _requestActive() internal view returns (bool) {
         return uint256(vm.load(address(game), bytes32(0))) & (uint256(1) << 254) != 0;
-    }
-
-    function _rngRequestTime() internal view returns (uint256) {
-        uint256 raw = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return (raw >> (RNG_REQUEST_TIME_BYTE_OFF * 8)) & RNG_REQUEST_TIME_MASK;
     }
 
     function _unfulfilledRequestId() internal view returns (uint256) {

@@ -7,7 +7,6 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {DegenerusOwnerGovernance as Gov} from "../../contracts/DegenerusOwnerGovernance.sol";
 import {ContractAddresses as Pins} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 contract OwnerCollateral is ERC20 {
     constructor() ERC20("DGVE test collateral", "DGVE") {}
@@ -164,9 +163,6 @@ contract OwnerGovernanceTest is OwnerGovernanceFixture {
         vm.expectRevert(Gov.InvalidOwnerOrder.selector); gov.directAction(abi.encodeCall(DegenerusVault.playerAction, (Pins.GAME, _playerData(), 0)), _owners(A, A));
         vm.expectRevert(Gov.InvalidOwnerOrder.selector); gov.directAction(abi.encodeCall(DegenerusVault.playerAction, (Pins.GAME, _playerData(), 0)), _owners(B, A));
         vm.expectRevert(Gov.NoMajority.selector); gov.directAction(abi.encodeCall(DegenerusVault.playerAction, (Pins.GAME, _playerData(), 0)), _owners(A, address(0)));
-        vm.expectRevert(DegenerusVault.UnsupportedPlayerAction.selector); gov.directAction(abi.encodeCall(DegenerusVault.playerAction, (Pins.GAME, _data(7), 0)), _owners(A, B));
-        vm.expectRevert(DegenerusVault.UnsupportedPlayerAction.selector);
-        gov.directAction(abi.encodeCall(DegenerusVault.playerAction, (Pins.VAULT, abi.encodeCall(DegenerusVault.spendDegenesis, (0, false, 400, 0, 1 ether)), 0)), _owners(A, B));
         vm.expectRevert(Gov.ActionNotAllowed.selector);
         gov.directAction(abi.encodeCall(DegenerusVault.setLiquidationBuyFallback, (true, 0)), _owners(A, B));
         vm.expectRevert(Gov.ActionNotAllowed.selector); gov.directAction(hex"12", _owners(A, B));

@@ -3,27 +3,8 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
-
-/// @dev The production Game with a bucket seeder for a bingo row.
-contract BingoSeedGame is DegenerusGame {
-    function x_seedWallet(address a) external returns (uint32 id) {
-        (id, ) = _registerWallet(a, type(uint256).max);
-    }
-
-    function x_bucketAppend(uint24 lvl, uint8 trait, uint32 id, uint256 n) external {
-        _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, id, n, lvl);
-    }
-}
-
-/// @dev The production Coinflip with a read of one stake lane.
-contract BingoStakeProbe is CoinflipStakeSetter {
-    function lane(uint24 day, uint32 id) external view returns (uint256) {
-        return _flipStake(day, id);
-    }
-}
+import {WalletIdGameExt} from "./helpers/WalletIdHarness.sol";
+import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 
 /// @title FlipCreditDuringDailyLockLandsOnNextDay -- a bingo claim under the daily lock.
 /// @notice A bingo row claimed between a daily request and its word credits its FLIP to the stake
@@ -33,32 +14,29 @@ contract FlipCreditDuringDailyLock is DeployProtocol {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     address private player = address(0xB146);
     uint32 private playerId;
-    BingoSeedGame private ext;
+    WalletIdGameExt private ext;
 
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
-        vm.etch(address(game), address(new BingoSeedGame()).code);
-        ext = BingoSeedGame(payable(address(game)));
+        vm.etch(address(game), address(new WalletIdGameExt()).code);
+        ext = WalletIdGameExt(payable(address(game)));
         vm.deal(address(game), 1_000 ether);
         playerId = ext.x_seedWallet(player);
-        _complete();
+        _mineToIdle();
         // One entry of the player in each of the eight trait columns of level 1.
         for (uint256 c; c < 8; ++c) ext.x_bucketAppend(1, uint8(c << 3), playerId, 1);
     }
 
-    function _lane(uint24 day) private returns (uint256 v) {
-        bytes memory code = address(coinflip).code;
-        vm.etch(address(coinflip), type(BingoStakeProbe).runtimeCode);
-        v = BingoStakeProbe(address(coinflip)).lane(day, playerId);
-        vm.etch(address(coinflip), code);
+    function _lane(uint24 day) private view returns (uint256) {
+        return CoinflipStorage.read(address(coinflip), playerId, day);
     }
 
     function test_FlipCreditDuringDailyLockLandsOnNextDay() public {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
-            _answerStale();
+            _answerUnlockedRequest(777);
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
             if (!ok) break;
         }
@@ -88,16 +66,14 @@ contract FlipCreditDuringDailyLock is DeployProtocol {
 
     function _claim() private {
         uint32[8] memory slots;
-        vm.recordLogs();
         game.claimBingo(playerId, 1, 0, slots);
-        vm.getRecordedLogs();
     }
 
     function _finish() private returns (bytes32 digest, uint256 count) {
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 0xB146);
         for (uint256 i; i < 300; ++i) {
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) break;
-            _answerStale();
+            _answerUnlockedRequest(777);
             vm.recordLogs();
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -114,25 +90,5 @@ contract FlipCreditDuringDailyLock is DeployProtocol {
         assertTrue(
             game.rngComplete() && !game.advanceDue() && !game.rngLocked(), "the day's chain completed"
         );
-    }
-
-    function _answerStale() private {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, 777);
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

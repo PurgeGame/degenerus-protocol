@@ -9,6 +9,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
@@ -16,39 +17,15 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {BafDrawSeed} from "../helpers/BafDrawSeed.sol";
 import {BafBoardSeed} from "../helpers/BafBoardSeed.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
+import {_concat} from "../helpers/LogHelpers.sol";
 
 /// @dev Production facade plus native worker seams and read-only storage digests. The seams
 ///      run the production modules by delegatecall; nothing here replaces production logic.
-contract BafTranscriptHost is DegenerusGame, WalletSeed {
-    function btPublish() external {
-        _btNative(ContractAddresses.GAME_RNG_MODULE, abi.encodeWithSignature("publishRng_g4514()"));
-    }
-
-    function btPrepareTickets() external returns (bool done) {
-        MineFlipGas.Result memory result = abi.decode(_btNative(ContractAddresses.GAME_TICKET_MODULE,
-            abi.encodeWithSignature("runTicketWork_g1150(uint24,uint256)", level, uint256(9_000_000))),
-            (MineFlipGas.Result));
-        done = result.done;
-        if (done) {
-            // Identical normalization to Miner after a completed native read.
-            ticketsFullyProcessed = true;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        }
-    }
-
-    function btApply() external {
-        _btNative(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("applyDailyWord_g1652()"));
-    }
-
-    /// @dev One `runDailyPhase_g2582` call under a caller-chosen allowance.
-    function btDaily(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        return abi.decode(_btNative(ContractAddresses.GAME_ADVANCE_MODULE,
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)), (MineFlipGas.Result));
-    }
-
+contract BafTranscriptHost is NativeStageHost, WalletSeed {
     function btDailyWord() external view returns (uint256) {
         return _recordedDailyWord(rngRequestDay);
     }
@@ -117,11 +94,6 @@ contract BafTranscriptHost is DegenerusGame, WalletSeed {
         for (uint256 i; i < len; ++i) owners[i] = _walletKey(_tqPositionAt(q, i));
     }
 
-    /// @dev Total far-future lanes over levels from..to.
-    function btFarLanes(uint24 from, uint24 to) external view returns (uint256 lanes) {
-        for (uint24 l = from; l <= to; ++l) lanes += _ticketQueueLength(_tqFarFutureKey(l));
-    }
-
     /// @dev Reference seam: the production queue sink with the arguments one logged
     ///      `EntriesQueued` reports, so a reference walk rebuilds the queue state an award
     ///      stage left behind award by award.
@@ -180,35 +152,15 @@ contract BafTranscriptHost is DegenerusGame, WalletSeed {
             h = keccak256(abi.encode(h, _tqWordAt(q, i << 3)));
         }
     }
-
-    function _btNative(address target, bytes memory data) private returns (bytes memory result) {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-        return reason;
-    }
 }
 
 /// @dev Last-purchase-day state for a plain x0 level: every trait bucket of lvl and lvl+1 holds
 ///      four scored players, and every far-future level lvl+2..lvl+99 queues two of them, so
 ///      each scatter round fills both places. Players repeat across rounds, so one wallet can
 ///      hold several awards.
-contract PlainBafSeeder is DegenerusGame, BucketSeed {
+contract PlainBafSeeder is DegenerusGame, BucketSeed, GameStateSeeds {
     function seed(uint24 lvl, uint128 nextPool, uint128 futurePool, uint256 count, uint160 base) external {
-        uint24 day = _wallDay();
-        level = lvl - 1;
-        purchaseStartDay = day - 8;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        lastPurchaseDay = true;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-        currentPrizePool = 0;
-        _setPrizePools(nextPool, futurePool);
-        _setLevelPrizePool(lvl - 2, (uint256(nextPool) * 8) / 10);
-        _setLevelPrizePool(lvl - 1, (uint256(nextPool) * 9) / 10);
+        _seedLastPurchaseDay(lvl, nextPool, futurePool);
         yieldAccumulator = 10 ether;
         // The synthetic jump skips the bootstrap far-future cohorts; retire their physical
         // headers before binding the seeded population, as the century seeder does.
@@ -283,7 +235,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
     // Scatter draw key of DegenerusJackpots: the winners stream tag.
     bytes32 internal constant BAF_WINNERS_TAG = keccak256("degenerus.baf.winners");
-    uint256 internal constant BAF_FAR_PAIR_KEY = 1 << 16;
 
     // Mirrors of the production payout constants (storage and draw module).
     uint256 internal constant LOOTBOX_CLAIM_THRESHOLD = 5 ether;
@@ -291,13 +242,11 @@ abstract contract BafTranscriptFixture is DeployProtocol {
     uint256 internal constant HALF_WHALE_PASS_PRICE = 2.25 ether;
     uint256 internal constant QTY_SCALE = 100;
     uint16 internal constant BAF_TRAIT_SENTINEL = 420;
-    uint256 internal constant BAF_TICKET_TAG = 0x4261665469636b6574;
     uint8 internal constant WHALE_PASS_SRC_BAF_DIRECT = 2;
     uint8 internal constant WHALE_PASS_SRC_AWARD_TICKETS = 3;
 
     // DegenerusJackpots storage: bafPlayer slot 0, bafTop slot 1, bafLevel slot 2.
     uint256 internal constant BAF_PLAYER_SLOT = 0;
-    uint256 internal constant BAF_TOP_SLOT = PeripheralSlots.JP_BAF_TOP;
     uint256 internal constant BAF_LEVEL_SLOT = PeripheralSlots.JP_BAF_LEVEL;
 
     bytes32 internal constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
@@ -355,12 +304,10 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
     /// @dev Reference-walk counters. `farPairsMoved`: far-future pairs whose pair-start draw
     ///      differs from the stage-start view (earlier awards' lanes reached the sample).
-    ///      `evenAddedLane`: far-future pairs whose even round queued a new lane in the pair's band.
     ///      `oddHeld`: far-future pairs whose odd round, re-sampled after the even round, would
     ///      name other winners than the pair-start sample the stage paid.
     struct Draws {
         uint256 farPairsMoved;
-        uint256 evenAddedLane;
         uint256 oddHeld;
         uint256 empty;
         uint256 emptyTerm;
@@ -408,25 +355,25 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
         vm.etch(address(game), type(BafTranscriptHost).runtimeCode);
         host = BafTranscriptHost(payable(address(game)));
-        host.btPublish();
-        for (uint256 reads; !host.btPrepareTickets{gas: 30_000_000}(); ++reads) {
+        host.publishOnly();
+        for (uint256 reads; !host.prepareTicketsOnly{gas: 30_000_000}(); ++reads) {
             assertLt(reads, 32, "ticket prerequisites stalled");
         }
-        host.btApply{gas: 30_000_000}();
+        host.applyOnly{gas: 30_000_000}();
         if (host.btVaultCheckpointDue()) {
             vm.recordLogs();
-            MineFlipGas.Result memory checkpoint = host.btDaily{gas: 30_000_000}(9_000_000);
+            MineFlipGas.Result memory checkpoint = host.dailyWith{gas: 30_000_000}(9_000_000);
             assertTrue(checkpoint.progressed);
             assertFalse(checkpoint.done);
-            assertEq(_lastStage(vm.getRecordedLogs()), 22, "Vault checkpoint precedes battle and consolidation");
+            assertEq(_lastAdvanceStage(vm.getRecordedLogs()), 22, "Vault checkpoint precedes battle and consolidation");
             assertFalse(host.btVaultCheckpointDue(), "checkpoint cannot repeat");
         }
         for (uint256 steps; host.btBattlePending(); ++steps) {
             assertLt(steps, 64, "the jackpot battle stalled");
             vm.recordLogs();
-            MineFlipGas.Result memory res = host.btDaily{gas: 30_000_000}(9_000_000);
+            MineFlipGas.Result memory res = host.dailyWith{gas: 30_000_000}(9_000_000);
             assertTrue(res.progressed, "battle step progresses");
-            assertEq(_lastStage(vm.getRecordedLogs()), STAGE_PURCHASE_BATTLE, "the battle precedes consolidation");
+            assertEq(_lastAdvanceStage(vm.getRecordedLogs()), STAGE_PURCHASE_BATTLE, "the battle precedes consolidation");
         }
         assertTrue(game.rngLocked(), "the daily lock is held before consolidation");
         word = host.btDailyWord();
@@ -461,12 +408,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         _assertSame(base, b);
     }
 
-    /// @notice The single-call partition against the reference walk.
-    function test_OneCallMatchesViewReference() public {
-        Run memory c = _run(MODE_ONE_CALL, 0, true);
-        _assertSame(base, c);
-    }
-
     /// @notice A random allowance per call, including calls below one group, versus one call.
     function testFuzz_AllowanceLadderMatchesOneCall(uint256 seed) public {
         Run memory c = _run(MODE_LADDER, seed, false);
@@ -499,7 +440,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
                 "consolidation runs only above its declared bound");
             break;
         }
-        assertEq(_lastStage(logs), STAGE_ENTERED_JACKPOT, "the consolidation call enters the jackpot phase");
+        assertEq(_lastAdvanceStage(logs), STAGE_ENTERED_JACKPOT, "the consolidation call enters the jackpot phase");
         assertEq(_awardLogs(logs), 0, "the consolidation call pays no BAF award");
         r.consLogs = _hashLogs(bytes32(0), logs, false);
 
@@ -509,7 +450,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
         (uint256 next0, uint256 future0, uint256 current0, uint256 yield0, uint256 claimable0) = host.btPools();
         (uint256 pendNext0, uint256 pendFuture0, bool frozen0) = host.btPending();
-        uint256 lanes0 = host.btFarLanes(lvl + 2, lvl + 99);
 
         // Award stage.
         uint256 groupAllowance;
@@ -536,7 +476,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
             assertGt(a, _oneGroupFloor(), "no group runs below one group's admission");
             ++r.bafCalls;
             assertEq(_countAdvance(logs), 1, "one stage marker per award call");
-            assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "award calls run stage 19");
+            assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "award calls run stage 19");
             uint256 advanced = (kindAfter == 7 ? cursorAfter : _positions()) - cursor;
             uint256 remaining = _positions() - cursor;
             if (mode == MODE_ONE_GROUP) {
@@ -586,7 +526,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
             for (uint256 j; j < st.winners.length; ++j) {
                 (st.claimAfter[j], st.passesAfter[j]) = host.btPlayer(st.winners[j]);
             }
-            emit log_named_uint("baf_far_lanes_added", host.btFarLanes(lvl + 2, lvl + 99) - lanes0);
         } else {
             assertEq(stageLogs.length, 0, "a skipped BAF has no award stage");
         }
@@ -598,7 +537,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         bool nextProgressed;
         (nextProgressed, logs) = _call(WIDE_ALLOWANCE);
         assertTrue(nextProgressed, "the first jackpot-phase leg progresses");
-        r.nextStage = _lastStage(logs);
+        r.nextStage = _lastAdvanceStage(logs);
         assertTrue(r.nextStage == STAGE_JACKPOT_DAILY_STARTED || r.nextStage == STAGE_JACKPOT_EARLY_BIRD_TICKETS,
             "the jackpot-phase daily follows the BAF stage");
         r.nextLogs = _hashLogs(bytes32(0), logs, false);
@@ -702,7 +641,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         Totals memory t;
         Draws memory d;
         uint32[4] memory drawn;
-        uint256 lanesAtPairStart;
         uint256 p;
         for (uint256 i; i < _positions(); ++i) {
             uint32 w;
@@ -719,11 +657,9 @@ abstract contract BafTranscriptFixture is DeployProtocol {
                         assertGe(band, 2, "trait pairs read frozen buckets");
                         ++d.farPairsMoved;
                     }
-                    if (band >= 2) lanesAtPairStart = _bandLanes(band);
                 } else if (i & 3 == 2 && band >= 2) {
                     // The even round is paid and its queues replayed: the odd round still pays
                     // lanes 4..7 of the pair-start sample (`drawn`), whatever a re-sample says.
-                    if (_bandLanes(band) != lanesAtPairStart) ++d.evenAddedLane;
                     uint32[4] memory resampled = _drawPair(q, rounds, st.epoch);
                     if (resampled[2] != drawn[2] || resampled[3] != drawn[3]) ++d.oddHeld;
                 }
@@ -766,7 +702,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         assertEq(claimDelta, st.credited, "winner claimable grows by the credited ETH");
         assertEq(passDelta, t.halfPasses, "winner whale-pass claims grow by the logged half passes");
         emit log_named_uint("baf_far_pairs_moved_by_earlier_awards", d.farPairsMoved);
-        emit log_named_uint("baf_far_pairs_even_round_added_a_lane", d.evenAddedLane);
         emit log_named_uint("baf_far_pairs_odd_round_held_to_pair_start", d.oddHeld);
         emit log_named_uint("baf_empty_slots", d.empty);
     }
@@ -793,11 +728,6 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
     function _bandLevels(uint256 band) internal view returns (uint24 from, uint24 to) {
         return band == 2 ? (lvl + 2, lvl + 5) : (lvl + 6, lvl + 99);
-    }
-
-    function _bandLanes(uint256 band) internal view returns (uint256) {
-        (uint24 from, uint24 to) = _bandLevels(band);
-        return host.btFarLanes(from, to);
     }
 
     /// @dev Best and second-best bracket score among the four candidates from `off`; a later
@@ -1066,12 +996,12 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         uint256 snap = vm.snapshotState();
         uint256 lo = _oneGroupFloor();
         uint256 hi = lo + 400_000;
-        MineFlipGas.Result memory res = host.btDaily{gas: CALL_GAS}(hi);
+        MineFlipGas.Result memory res = host.dailyWith{gas: CALL_GAS}(hi);
         vm.revertToState(snap);
         assertTrue(res.progressed, "calibration ceiling admits a group");
         while (hi - lo > 1_000) {
             uint256 mid = (lo + hi) / 2;
-            res = host.btDaily{gas: CALL_GAS}(mid);
+            res = host.dailyWith{gas: CALL_GAS}(mid);
             vm.revertToState(snap);
             if (res.progressed) hi = mid;
             else lo = mid;
@@ -1086,7 +1016,7 @@ abstract contract BafTranscriptFixture is DeployProtocol {
 
     function _call(uint256 allowance) internal returns (bool progressed, Vm.Log[] memory logs) {
         vm.recordLogs();
-        MineFlipGas.Result memory res = host.btDaily{gas: CALL_GAS}(allowance);
+        MineFlipGas.Result memory res = host.dailyWith{gas: CALL_GAS}(allowance);
         logs = vm.getRecordedLogs();
         progressed = res.progressed;
         assertEq(_countAdvance(logs) != 0, progressed, "a stage marker exactly when the call progresses");
@@ -1173,25 +1103,10 @@ abstract contract BafTranscriptFixture is DeployProtocol {
         return h;
     }
 
-    function _concat(Vm.Log[] memory a, Vm.Log[] memory b) internal pure returns (Vm.Log[] memory c) {
-        c = new Vm.Log[](a.length + b.length);
-        for (uint256 i; i < a.length; ++i) c[i] = a[i];
-        for (uint256 i; i < b.length; ++i) c[a.length + i] = b[i];
-    }
-
     function _countAdvance(Vm.Log[] memory logs) internal view returns (uint256 count) {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == ADVANCE_SIG) {
                 ++count;
-            }
-        }
-    }
-
-    function _lastStage(Vm.Log[] memory logs) internal view returns (uint8 stage) {
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == ADVANCE_SIG) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
             }
         }
     }

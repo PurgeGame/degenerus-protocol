@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {QaSlots} from "../helpers/QaSlots.sol";
 
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OneSettleDayFixture} from "./helpers/CompleteDayFixtures.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title ActivityScorePointFloorTest -- proves the whole-point activity score's sole sub-point leg
-///        (the quest streak) floors at `floor(questStreak/2)`, that this point-domain leg is the exact
-///        integer image of the `questStreak*50` bps leg, and that the manual quest streak and the
+///        (the quest streak) floors at `floor(questStreak/2)`, and that the manual quest streak and the
 ///        live afking-run streak base feed the score through ONE exact integer path with afking-XOR-manual
 ///        exclusivity.
 ///
@@ -25,29 +23,12 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   deity pass / whale pass / curse, and `_mintStreakEffectiveFromPacked` returns 0 — the quest leg is the
 ///   whole score. The manual streak is reached by writing `questPlayerState[player]` directly (the same
 ///   decay-aware value `effectiveBaseStreakAndAfking` reads), with the day anchors left 0 so the decay branch
-///   is inert and `state.streak` reads straight through. Test-only: ZERO contracts/*.sol mutation.
-contract ActivityScorePointFloorTest is DeployProtocol {
-    /// @dev questPlayerState mapping root (slot 1 in DegenerusQuests; the per-player PlayerQuestState packs
-    ///      into one slot). Byte offsets within that slot: lastCompletedDay u24 off0, lastActiveDay u24 off3,
-    ///      lastSyncDay u24 off6, streak u16 off9, baseStreak u16 off11, afkingActive bool off13.
-    uint256 private constant QUESTSTATE_SLOT = QaSlots.STATE;
-    uint256 private constant OFF_QS_SYNCDAY = 6;
-    uint256 private constant OFF_QS_STREAK = 9;
-    uint256 private constant OFF_QS_BASESTREAK = 11;
-
-    /// @dev Game-resident slots: mintPacked_ deity bit @ bit 184.
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
-
+///   is inert and `state.streak` reads straight through.
+contract ActivityScorePointFloorTest is OneSettleDayFixture {
     /// @dev A deity-passed player with no quest streak scores exactly 50 + 25 + 80 = 155 points (the deity
     ///      base plus the deity activity bonus), with zero affiliate/whale/curse contribution — so the quest
     ///      leg of a deity afker's score is precisely `score - 155`.
     uint256 private constant DEITY_BASELINE_POINTS = 155;
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
-    uint256 private _deliverNonce;
 
     function setUp() public {
         _deployProtocol();
@@ -60,32 +41,6 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     // =========================================================================
     // The quest-streak floor rule
     // =========================================================================
-
-    /// @notice The point-domain quest-streak leg `floor(questStreak/2)` is the exact integer image of the
-    ///         bps leg `floor((questStreak*50)/100)` at every streak on the grid, and the floor drops
-    ///         the trailing half-point at odd counts. Asserting `q/2` explicitly at the odd boundaries means a
-    ///         round-half-up regression (5 -> 3, 7 -> 4) would fail this test — the floor is pinned, not merely
-    ///         the identity.
-    function test_QuestStreakFloorRule_BpsEquivalence() public pure {
-        uint256[18] memory grid = [
-            uint256(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 49, 50, 51, 100, 255, 1000, 32767
-        ];
-
-        // Identity: the point leg equals the integer hundredths of the old bps leg for every streak.
-        // Both are uint256 integer divisions, so bit-equality here is the whole equivalence claim.
-        for (uint256 i; i < grid.length; i++) {
-            uint256 q = grid[i];
-            assertEq(q / 2, (q * 50) / 100, "point leg q/2 == integer hundredths of the old bps leg (q*50)/100");
-        }
-
-        // Even streaks keep the full point; odd streaks drop the trailing half-point. A round-half-up
-        // implementation would give 5 -> 3 / 7 -> 4 (rejected); a 0.5-pt-granular score would carry the
-        // half-point at all (also rejected). Pinning the floored values makes either regression fail.
-        assertEq(uint256(4) / 2, 2, "even streak keeps the full point (4 -> 2)");
-        assertEq(uint256(5) / 2, 2, "odd streak drops the trailing half-point (5 -> 2, not the round-half-up 3)");
-        assertEq(uint256(6) / 2, 3, "even streak keeps the full point (6 -> 3)");
-        assertEq(uint256(7) / 2, 3, "odd streak drops the trailing half-point (7 -> 3, not the round-half-up 4)");
-    }
 
     /// @notice End-to-end, the public `playerActivityScore` quest leg is exactly `floor(questStreak/2)`.
     ///         A fresh player whose sole contributor is a manual quest streak of an ODD value reads back a
@@ -100,7 +55,7 @@ contract ActivityScorePointFloorTest is DeployProtocol {
         // Odd streak 7: the score is exactly floor(7/2) = 3. A 0.5-pt-granular score (3.5-equivalent) or a
         // round-half-up score (4) would not equal 3.
         address odd = makeAddr("floor_odd7");
-        _setManualQuestStreak(odd, 7);
+        _seedQuestStreak(odd, 7);
         assertEq(_effectiveStreakSeenByScore(odd), 7, "the score reads the driven manual streak of 7");
         assertEq(activityScoreOf(address(game), odd), 3, "odd streak 7 -> clean whole-point score floor(7/2) = 3");
 
@@ -111,11 +66,11 @@ contract ActivityScorePointFloorTest is DeployProtocol {
         address e8 = makeAddr("floor_e8");
         address o9 = makeAddr("floor_o9");
         address e10 = makeAddr("floor_e10");
-        _setManualQuestStreak(e6, 6);
-        _setManualQuestStreak(o7, 7);
-        _setManualQuestStreak(e8, 8);
-        _setManualQuestStreak(o9, 9);
-        _setManualQuestStreak(e10, 10);
+        _seedQuestStreak(e6, 6);
+        _seedQuestStreak(o7, 7);
+        _seedQuestStreak(e8, 8);
+        _seedQuestStreak(o9, 9);
+        _seedQuestStreak(e10, 10);
 
         uint256 s6 = activityScoreOf(address(game), e6);
         uint256 s7 = activityScoreOf(address(game), o7);
@@ -132,26 +87,6 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     // Shared drive helpers
     // =========================================================================
 
-    /// @dev Drive `player`'s effective quest streak to `q` by writing the dormant manual streak directly into
-    ///      `questPlayerState[player]`. `state.streak` is set to `q`; `lastSyncDay` is set to a non-zero value
-    ///      while the day anchors (lastActiveDay / lastCompletedDay) stay 0, so `_effectiveBaseStreak` skips
-    ///      its decay branch (anchorDay == 0) and the non-synced path returns `state.streak` verbatim. The
-    ///      player is a non-afker (afkingActive == 0), so `_effectiveQuestStreak` returns this manual streak
-    ///      with no Sub-slot read — the score's sole contributor.
-    function _setManualQuestStreak(address player, uint16 q) internal {
-        uint32 id = game.walletIdOf_g3120(player);
-        if (id == 0) id = _giveWalletId(player);
-        bytes32 slot = keccak256(abi.encode(uint256(id), QUESTSTATE_SLOT));
-        // baseStreak carries q as well as streak: _effectiveBaseStreak returns baseStreak
-        // when lastSyncDay equals the active quest day, and the constructor-seeded
-        // deploy-day quest makes that collision reachable (the marker day below is 1).
-        // Writing both keeps the driven value branch-independent.
-        uint256 word = (uint256(q) << (OFF_QS_STREAK * 8)) |
-            (uint256(q) << (OFF_QS_BASESTREAK * 8)) |
-            (uint256(1) << (OFF_QS_SYNCDAY * 8));
-        vm.store(address(quests), slot, bytes32(word));
-    }
-
     /// @dev The effective quest streak the activity score reads for `player` — the same value
     ///      `_effectiveQuestStreak` resolves (manual for a non-afker, live compute-on-read for an afker).
     function _effectiveStreakSeenByScore(address player) internal view returns (uint32 streak) {
@@ -167,9 +102,9 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     function test_LiveAfkingStreakFeedsScore_XOR() public {
         address p = makeAddr("xor_afker");
         uint16 manualStreak = 4; // dormant manual: floors to 2, distinct from the live value's floor
-        _setManualQuestStreak(p, manualStreak);
-        _grantDeityPass(p);
-        _fundPool(p, 400 ether);
+        _seedQuestStreak(p, manualStreak);
+        GameSlotKeys.grantDeityBit(address(game), game.walletIdOf_g3120(p));
+        _fundAfkingFor(p, 400 ether);
         _subscribeLootbox(p, 1);
 
         // Deliver funded days until the live compute-on-read streak reaches an ODD value >= 9, then read the
@@ -178,8 +113,8 @@ contract ActivityScorePointFloorTest is DeployProtocol {
         uint256 liveScore;
         bool reachedLive;
         for (uint256 d; d < 16; d++) {
-            _deliverDay(_singleton(p), uint256(keccak256(abi.encode("xor_dd", d))) | 1);
-            liveStreak = _liveAfkingStreakOf(p);
+            _deliverDay(uint256(keccak256(abi.encode("xor_dd", d))) | 1);
+            liveStreak = GameSlotKeys.liveAfkingStreak(address(game), game.walletIdOf_g3120(p));
             if (liveStreak >= 9 && liveStreak % 2 == 1) {
                 liveScore = activityScoreOf(address(game), p);
                 reachedLive = true;
@@ -198,7 +133,7 @@ contract ActivityScorePointFloorTest is DeployProtocol {
         _skipDaysNoDelivery(p, 0x0DECA1);
         _skipDaysNoDelivery(p, 0x0DECA2);
         _skipDaysNoDelivery(p, 0x0DECA3);
-        assertEq(_liveAfkingStreakOf(p), 0, "the run decayed (live afking streak read is 0 after a missed funded day)");
+        assertEq(GameSlotKeys.liveAfkingStreak(address(game), game.walletIdOf_g3120(p)), 0, "the run decayed (live afking streak read is 0 after a missed funded day)");
 
         (uint32 manualAfter, bool afking) = quests.effectiveBaseStreakAndAfking_g1521(game.walletIdOf_g3120(p), _fixtureGameDay());
         assertFalse(afking, "the underfunded run handed back to manual quests");
@@ -208,70 +143,13 @@ contract ActivityScorePointFloorTest is DeployProtocol {
 
     }
 
-    /// @notice The live afking streak combines through one exact integer path with no fractional intermediate:
-    ///         an ODD total streak yields a clean whole-point score whose quest leg is `floor(total/2)`, with
-    ///         the trailing half-point dropped. A half-point intermediate anywhere in the base + funded-days
-    ///         combine (the retired `*50` bps path could carry one) would surface a non-floored value here.
-    function test_ExactIntegerCombine_NoFractionalIntermediate() public {
-        address p = makeAddr("combine_afker");
-        _setManualQuestStreak(p, 0); // no manual snapshot: the base starts at 0, so live == covered - start
-        _grantDeityPass(p);
-        _fundPool(p, 400 ether);
-        _subscribeLootbox(p, 1);
-
-        // Drive the live compute-on-read streak to an odd total, reading the score while live.
-        uint32 total;
-        uint256 score;
-        bool reached;
-        for (uint256 d; d < 16; d++) {
-            _deliverDay(_singleton(p), uint256(keccak256(abi.encode("comb_dd", d))) | 1);
-            total = _liveAfkingStreakOf(p);
-            if (total >= 5 && total % 2 == 1) {
-                score = activityScoreOf(address(game), p);
-                reached = true;
-                break;
-            }
-        }
-        assertTrue(reached, "non-vacuity: the run reached a live odd total >= 5");
-
-        // The whole-point score's quest leg is exactly floor(total/2) — the odd half-point is dropped, and the
-        // score is a clean integer (no 0.5-pt residue is even representable, and a fractional combine would
-        // have surfaced as score - 155 != floor(total/2)).
-        assertEq(score - DEITY_BASELINE_POINTS, uint256(total) / 2, "odd total -> clean whole-point quest leg floor(total/2)");
-        assertEq((score - DEITY_BASELINE_POINTS) * 2 + 1, total, "the dropped trailing half-point: 2*floor(total/2) + 1 == odd total");
-    }
-
     // =========================================================================
     // Afking-run drive helpers
     // =========================================================================
 
-    /// @dev The live afking streak the score reads for `player`: the lane's checkpoint streak plus the
-    ///      credited days past its checkpoint, 0 for a non-member.
-    function _liveAfkingStreakOf(address player) internal view returns (uint32) {
-        (uint256 lane, uint256 position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(player));
-        if (position1 == 0) return 0;
-        uint256 day = (lane >> 46) & 0x3fffff;
-        uint256 endpoint = (uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY)))
-            >> (GameSlots.AFKING_ENDPOINT_DAY_OFFSET * 8)) & 0xffffff;
-        return uint32(((lane >> 69) & 0xffff) + (endpoint > day ? endpoint - day : 0));
-    }
-
     function _isMember(address player) internal view returns (bool) {
         (, uint256 position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(player));
         return position1 != 0;
-    }
-
-    /// @dev Deliver ONE funded day to `who`: a new-day STAGE buy (stamps the box and completes the pass,
-    ///      moving the endpoint), settle clean, then open the pending box. Each delivered day advances the
-    ///      live afking streak by one.
-    function _deliverDay(address[] memory who, uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-        who;
     }
 
     /// @dev Warp forward one simulated day WITHOUT delivering a buy — manufactures the decay gap.
@@ -286,28 +164,11 @@ contract ActivityScorePointFloorTest is DeployProtocol {
         }
         uint256 w = uint256(keccak256(abi.encode("skip", vrfWord, _deliverNonce++))) | 1;
         _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("skipc", w))) | 1);
+        _settleGame(uint256(keccak256(abi.encode("skipc", w))) | 1);
         assertFalse(_isMember(player), "non-vacuity: the unfunded run expired at the pass");
     }
 
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (_daySealed()) break;
-            _fulfillPending(vrfWord);
-            if (_daySealed()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
+    function _settleGame(uint256 vrfWord) internal override {
         for (uint256 d; d < 240; d++) {
             if (_daySealed()) return;
             _fulfillPending(vrfWord);
@@ -324,37 +185,6 @@ contract ActivityScorePointFloorTest is DeployProtocol {
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who); // a new run burns a seat the subscriber holds
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        uint32 id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-        game.depositAfkingFunding{value: amount}(id);
-    }
-
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32(packed | (uint256(1) << DEITY_SHIFT)));
-    }
-
-    function _singleton(address a) internal pure returns (address[] memory arr) {
-        arr = new address[](1);
-        arr[0] = a;
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 }

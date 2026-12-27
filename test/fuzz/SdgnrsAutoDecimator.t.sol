@@ -14,7 +14,6 @@ import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
 /// @dev Expose the production RNG gate; settlement, quests, burn and craps are all real.
 contract AutoDecimatorAdvanceHarness is DegenerusGameDailyModule {
     function applyOpeningWord(uint24 day) external {
-        if (_recordedDailyWord(day) != 0) return;
         // Today's quests roll at the request, before the word applies.
         quests.rollDailyQuest(day, _recordedDailyWord(day - 1), false, false, _decDayOneActive());
         (bool ok, bytes memory err) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
@@ -244,12 +243,8 @@ contract SdgnrsAutoDecimatorTest is DeployProtocol {
         _fund(400_000);
         _prepare(22, 4, 3, true);
         harness.applyOpeningWord(22);
-        uint256 backing = coinflip.previewFlipBacking(HOUSE);
-        (uint256 weight,) = harness.entry(5);
+        vm.expectRevert(bytes4(keccak256("E()")));
         harness.applyOpeningWord(22);
-        assertEq(coinflip.previewFlipBacking(HOUSE), backing);
-        (uint256 afterWeight,) = harness.entry(5);
-        assertEq(afterWeight, weight);
 
         _prepare(23, 14, 3, true);
         harness.applyOpeningWord(23);
@@ -293,7 +288,6 @@ contract SdgnrsAutoDecimatorTest is DeployProtocol {
         _prepare(22, 4, 3, true);
         harness.applyOpeningWord(22);
         _fund(400_000);
-        harness.applyOpeningWord(22);
         // The next real daily request clears the opening flag while the decimator stays open.
         _warp(23);
         harness.prepareNextRequest(23);

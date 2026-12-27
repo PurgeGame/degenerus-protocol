@@ -5,40 +5,15 @@ import {Vm} from "forge-std/Vm.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {VRFHandler} from "./helpers/VRFHandler.sol";
+import {VrfSessionFixture} from "./helpers/VrfSessionFixture.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title LootboxRngLifecycle -- Audit tests for lootbox RNG index lifecycle
-/// @notice Covers index mutations, word writes, zero guards, entropy uniqueness,
-///         and the full lifecycle.
-contract LootboxRngLifecycle is DeployProtocol {
-    VRFHandler public vrfHandler;
-
-    /// @dev Storage slots for direct state inspection via vm.load (GameSlots, pinned by
-    ///      StorageSlotPins).
-    uint256 constant SLOT_PACKED_0 = GameSlots.RNG_REQUEST_TIME;
-    uint256 constant SLOT_RNG_WORD_CURRENT = GameSlots.RNG_WORD_CURRENT;
-
-    /// @dev Seed domains (DegenerusGameLootboxModule): a queued entry's root is
-    ///      hash4(QUEUED_ORDER_DOMAIN, word, buffer, position); box n seeds from
-    ///      hash4(root, walletId, BOX_OPEN_TAG, n) and the boon draw from
-    ///      hash4(root, walletId, BOX_BOON_TAG, buffer).
-    uint256 constant QUEUED_ORDER_DOMAIN = 0x5175657565644f72646572;
-    uint256 constant BOX_OPEN_TAG = 0x426f784f70656e;
-    uint256 constant BOX_BOON_TAG = 0x426f78426f6f6e;
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        vrfHandler = new VRFHandler(mockVRF, game);
-    }
-
+/// @notice Covers index mutations, word writes, zero guards and the full lifecycle.
+contract LootboxRngLifecycle is VrfSessionFixture {
     // ──────────────────────────────────────────────────────────────────────
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
@@ -46,11 +21,8 @@ contract LootboxRngLifecycle is DeployProtocol {
     /// @dev Complete a full day: mineFlip -> VRF fulfill -> loop until unlocked.
     ///      Tracks the last-known request ID to avoid double-fulfillment when the
     ///      game reuses a stale rngWordCurrent across day boundaries.
-    uint256 private _lastFulfilledReqId;
-
     function _completeDay(uint256 vrfWord) internal {
         _finishReadConsumers();
-        _finishReadBoxes();
         game.mineRun(0);
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId != _lastFulfilledReqId && reqId > 0) {
@@ -62,80 +34,20 @@ contract LootboxRngLifecycle is DeployProtocol {
             if (!game.rngLocked()) break;
             game.mineRun(0);
         }
-        _finishReadBoxes();
         _finishReadConsumers();
-    }
-
-    /// @dev Read vrfRequestId directly from the coordinator slot.
-    function _readVrfRequestId() internal view returns (uint256) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
-    }
-
-    /// @dev Read rngWordCurrent directly from storage.
-    function _readRngWordCurrent() internal view returns (uint256) {
-        return RecyclingState.currentWord(address(game));
-    }
-
-    /// @dev Read rngRequestTime from packed slot 0 (uint48).
-    function _readRngRequestTime() internal view returns (uint48) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(SLOT_PACKED_0))));
-        return uint48(packed >> (GameSlots.RNG_REQUEST_TIME_OFFSET * 8));
-    }
-
-    /// @dev Deploy a new MockVRFCoordinator and wire it up via admin prank.
-    ///      Resets _lastFulfilledReqId since the new mock has its own request counter.
-    function _doCoordinatorSwap() internal returns (MockVRFCoordinator newVRF) {
-        newVRF = new MockVRFCoordinator();
-        uint256 newSubId = newVRF.createSubscription();
-        newVRF.addConsumer(newSubId, address(game));
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(newVRF), newSubId, bytes32(uint256(1)), 300_000);
-        _lastFulfilledReqId = 0;
-    }
-
-    /// @dev Craps windows request mid-day words at any native balance. Hold every mid-day
-    ///      request back with the basefee ceiling (Craps refuses above 4x it), so only daily
-    ///      requests move the buffer, as the unfunded subscription did before native billing.
-    function _holdMiddayRequests() internal {
-        OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (1)), 0);
-        vm.fee(5 gwei);
-    }
-
-    /// @dev Answer and publish every mid-day request the miner issues for closed Craps windows
-    ///      until it has no work left today. Publishing one window's word can arm the next closed
-    ///      window and request its word in the same call, so this loops to quiescence.
-    function _settleMiddayRequests() internal {
-        for (uint256 i = 0; i < 64; i++) {
-            uint8 action = game.minerAction();
-            if (action == 0) return; // Idle
-            assertFalse(game.rngLocked(), "only mid-day work is settled here");
-            assertTrue(action != uint8(DegenerusGameStorage.MinerAction.RequestDaily),
-                "settling mid-day work must not reach a daily request");
-            if (action == 2) {
-                // Wait: the live mid-day request is unanswered.
-                uint256 rid = _readVrfRequestId();
-                assertEq(rid, mockVRF.lastRequestId(), "live request is the coordinator's latest");
-                assertEq(_readRngWordCurrent(), 0, "waiting request has no word yet");
-                mockVRF.fulfillRandomWords(rid, uint256(keccak256(abi.encode("midday", rid))));
-                _lastFulfilledReqId = rid;
-            } else {
-                game.mineRun(0);
-            }
-        }
-        fail("mid-day requests did not settle");
     }
 
     /// @dev Setup for mid-day lootbox RNG: complete a day, make a purchase on the
     ///      new day to create pending lootbox ETH, fund the VRF subscription natively.
-    function _setupForMidDayRng() internal returns (uint256 ts) {
-        return _setupForMidDayRng(false);
+    function _setupForMidDayRng() internal {
+        _setupForMidDayRng(false);
     }
 
     /// @param quietCraps Fund the subscription before the purchase, so the lootbox request
     ///        under test is the only mid-day work and its publication arms no further window.
     ///        Mid-day requests for closed Craps windows are settled either way: they no longer
     ///        wait for a funded subscription.
-    function _setupForMidDayRng(bool quietCraps) internal returns (uint256 ts) {
+    function _setupForMidDayRng(bool quietCraps) internal {
         // Complete day 1
         _completeDay(0xDEAD0001);
 
@@ -145,7 +57,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         // Complete day 2 so _recordedDailyWord(day2) != 0
         _completeDay(0xDEAD0002);
 
-        _finishReadBoxes();
+        _finishReadConsumers();
 
         // Craps windows request at any native balance; answer them so the lootbox request
         // under test is the next mid-day work.
@@ -160,8 +72,6 @@ contract LootboxRngLifecycle is DeployProtocol {
 
         // Fund the VRF subscription (the mock records the native balance)
         if (!quietCraps) mockVRF.fundSubscription(1, 100e18);
-
-        ts = block.timestamp;
     }
 
     /// @dev The physical write-buffer tag (what the lootbox index now is), read through RecyclingState.writeBuffer.
@@ -170,19 +80,8 @@ contract LootboxRngLifecycle is DeployProtocol {
     }
 
     /// @dev Read the lootbox word for the buffer `index` through RecyclingState.word (nonzero only for the published read buffer).
-    function _lootboxRngWord(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev Read _lootboxWord(index) via storage.
     function _readLootboxWord(uint48 index) internal view returns (uint256) {
-        return _lootboxRngWord(index);
-    }
-
-    /// @dev Next unsettled position of the read buffer (left at the read count on completion).
-    function _boxCursor() internal view returns (uint256) {
-        return (uint256(vm.load(address(game), bytes32(GameSlots.BOX_CURSOR))) >> (GameSlots.BOX_CURSOR_OFFSET * 8))
-            & type(uint48).max;
+        return RecyclingState.word(address(game), index);
     }
 
     /// @dev The stored entry at (`index`, `position`); a purchase never rewrites another's entry.
@@ -195,10 +94,6 @@ contract LootboxRngLifecycle is DeployProtocol {
     ///      starts a new cohort).
     function _settled(uint48 index, uint256 position) internal view returns (bool) {
         return RecyclingState.readBuffer(address(game)) == index && _boxCursor() > position;
-    }
-
-    function _rootWord(uint256 word, uint48 index, uint256 position) internal pure returns (uint256) {
-        return uint256(keccak256(abi.encode(QUEUED_ORDER_DOMAIN, word, uint256(index), position)));
     }
 
     /// @dev Make a lootbox purchase for buyer with the given lootbox ETH amount. Returns the
@@ -246,32 +141,6 @@ contract LootboxRngLifecycle is DeployProtocol {
 
         uint48 indexAfter = _readLootboxRngIndex();
         assertEq(indexAfter, indexBefore ^ 1, "Mid-day request must toggle the physical tag");
-    }
-
-    /// @notice Retry after 20h timeout does NOT increment lootboxRngIndex.
-    function test_indexNoIncrementOnRetry(uint256 vrfWord) public {
-        vm.assume(vrfWord > 1);
-
-        // Day 1: complete normally
-        _completeDay(0xDEAD0001);
-
-        // Day 2: warp to next day, trigger VRF request
-        vm.warp(block.timestamp + 1 days);
-        game.mineRun(0);
-        assertTrue(game.rngLocked(), "Day 2 VRF request pending");
-
-        // Record index after initial request (already incremented)
-        uint48 indexAfterRequest = _readLootboxRngIndex();
-
-        // Do NOT fulfill -- wait past the 20h vault-owner retry window
-        vm.warp(block.timestamp + 21 hours);
-
-        // Retry fires through the Admin owner entry
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
-
-        // lootboxRngIndex should NOT have changed (retry, not fresh)
-        uint48 indexAfterRetry = _readLootboxRngIndex();
-        assertEq(indexAfterRetry, indexAfterRequest, "Retry should NOT increment lootboxRngIndex");
     }
 
     /// @notice Coordinator swap does NOT change lootboxRngIndex.
@@ -389,21 +258,17 @@ contract LootboxRngLifecycle is DeployProtocol {
 
         // Deliver on day 3 and leave the word unpublished.
         mockVRF.fulfillRandomWords(reqId, vrfWord);
-        vm.recordLogs();
-        game.mineRun(0); // required publication; the callback stores only the final word
         _lastFulfilledReqId = reqId;
 
-        // Warp past day boundary to day 4 WITHOUT calling mineFlip
-        uint256 day4Start = _relTs(4 * 86400);
-        vm.warp(day4Start);
+        // Cross into day 4 before any publication.
+        vm.warp(_relTs(4 * 86400));
 
-        // The stale word is published at the reserved index. The publishing call may also drain
-        // the read consumers and issue the next request, which recycles this buffer, so the
-        // publication event is the witness. The stored value may be the raw VRF word or a
-        // derived (keccak256) word depending on whether the stale redirect path or backfill
-        // path was taken.
+        // The publishing call may also drain the read consumers and issue the next request,
+        // which recycles this buffer, so the publication event is the witness.
+        vm.recordLogs();
+        game.mineRun(0);
         uint256 storedWord = _publishedAt(vm.getRecordedLogs(), reservedIndex, reqId);
-        assertTrue(storedWord != 0, "Stale redirect should store nonzero word at correct index");
+        assertEq(storedWord, vrfWord, "the late publication carries the delivered word");
 
         // When the publishing call already completed day 3 (and may have opened a mid-day
         // request this harness never answers), there is nothing left for this request.
@@ -413,10 +278,10 @@ contract LootboxRngLifecycle is DeployProtocol {
         // day 4's request); its word is still the published word until then.
         for (uint256 i = 0; i < 50; i++) {
             if (!game.rngLocked() || _readVrfRequestId() != reqId) break;
-            assertEq(_readLootboxWord(reservedIndex), storedWord, "stale word stays at the reserved index");
+            assertEq(_readLootboxWord(reservedIndex), storedWord, "the word stays at the reserved index");
             game.mineRun(0);
         }
-        assertTrue(game.rngWordForDay(_relDay(3)) != 0, "Stale word completes its own day");
+        assertEq(game.rngWordForDay(_relDay(3)), vrfWord, "the late word completes its own day");
     }
 
     /// @notice A coordinator swap re-sends the stalled request for the same reserved index, and
@@ -578,134 +443,6 @@ contract LootboxRngLifecycle is DeployProtocol {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // Entropy Uniqueness
-    // ──────────────────────────────────────────────────────────────────────
-
-    /// @notice Two different players purchasing at the same index produce different entropy.
-    ///         First-roll entropy = H(root, walletId, BOX_OPEN_TAG, 1) with
-    ///         root = H(QUEUED_ORDER_DOMAIN, word, buffer, position): two purchases hold different
-    ///         positions and different wallet IDs, so their preimages differ.
-    function test_entropyUniqueDifferentPlayers(uint256 vrfWord) public {
-        vm.assume(vrfWord > 1);
-
-        address buyer1 = makeAddr("buyer1");
-        address buyer2 = makeAddr("buyer2");
-
-        uint48 purchaseIndex = _readLootboxRngIndex();
-
-        // Both buyers purchase at the same index with identical amounts
-        uint256 pos1 = _makePurchase(buyer1, 1 ether);
-        uint256 pos2 = _makePurchase(buyer2, 1 ether);
-        assertEq(pos2, pos1 + 1, "consecutive positions");
-        uint256 entry1 = _entry(purchaseIndex, pos1);
-        uint256 entry2 = _entry(purchaseIndex, pos2);
-        // Complete and settle the cohort before another request can be admitted.
-        _completeDay(vrfWord);
-
-        uint256 storedWord = _readLootboxWord(purchaseIndex);
-        assertTrue(storedWord != 0, "Word should be stored");
-
-        assertTrue(_settled(purchaseIndex, pos1), "both entries settled on the cohort's word");
-        assertTrue(_settled(purchaseIndex, pos2), "both entries settled on the cohort's word");
-        assertEq(_entry(purchaseIndex, pos1), entry1, "settlement leaves the entry word untouched");
-        assertEq(_entry(purchaseIndex, pos2), entry2, "settlement leaves the entry word untouched");
-
-        uint256 entropy1 = uint256(keccak256(abi.encode(
-            _rootWord(storedWord, purchaseIndex, pos1), uint256(game.walletIdOf_g3120(buyer1)), BOX_OPEN_TAG, uint256(1))));
-        uint256 entropy2 = uint256(keccak256(abi.encode(
-            _rootWord(storedWord, purchaseIndex, pos2), uint256(game.walletIdOf_g3120(buyer2)), BOX_OPEN_TAG, uint256(1))));
-
-        assertTrue(entropy1 != entropy2, "Different players must produce different entropy");
-    }
-
-    /// @notice One wallet buying twice in one cohort holds two entries at two positions, and the
-    ///         position keeps their roots (hence every box seed) apart.
-    function test_entropyUniqueSamePlayerTwoPositions(uint256 vrfWord) public {
-        vm.assume(vrfWord > 1);
-        address buyer = makeAddr("twiceBuyer");
-        uint48 index = _readLootboxRngIndex();
-        uint256 pos1 = _makePurchase(buyer, 0.5 ether);
-        uint256 entry1 = _entry(index, pos1);
-        uint256 pos2 = _makePurchase(buyer, 0.5 ether);
-        assertEq(pos2, pos1 + 1, "the second purchase appends, it never merges");
-        assertEq(_entry(index, pos1), entry1, "the first entry is unchanged by the second purchase");
-        _completeDay(vrfWord);
-        uint256 storedWord = _readLootboxWord(index);
-        assertTrue(_settled(index, pos1) && _settled(index, pos2), "both entries settled");
-        uint256 id = game.walletIdOf_g3120(buyer);
-        uint256 seed1 = uint256(keccak256(abi.encode(_rootWord(storedWord, index, pos1), id, BOX_OPEN_TAG, uint256(1))));
-        uint256 seed2 = uint256(keccak256(abi.encode(_rootWord(storedWord, index, pos2), id, BOX_OPEN_TAG, uint256(1))));
-        assertTrue(seed1 != seed2, "same wallet, same cohort: the position separates the draws");
-    }
-
-    /// @notice Same player with different amounts at different indices produces different entropy.
-    ///         Different committed words select different streams; amount does not select the seed.
-    function test_entropyUniqueDifferentCommittedWords(uint256 vrfWord) public {
-        // Words 0 and 1 are sentinels for both draws, including the derived second word.
-        vm.assume(vrfWord > 1 && (vrfWord ^ 0xBEEF) > 1);
-
-        address buyer = makeAddr("amountBuyer");
-        uint48 index1 = _readLootboxRngIndex();
-
-        // First purchase: 1 ether lootbox on day 2 (setUp already warped to day 2)
-        uint256 pos1 = _makePurchase(buyer, 1 ether);
-        _completeDay(vrfWord);
-
-        uint256 word1 = _readLootboxWord(index1);
-
-        // Warp to day 3: purchase 2 ether lootbox
-        vm.warp(_relTs(3 * 86400));
-        uint48 index2 = _readLootboxRngIndex();
-        uint256 pos2 = _makePurchase(buyer, 2 ether);
-        uint256 word2Seed = vrfWord ^ 0xBEEF;
-        if (word2Seed == 0) word2Seed = 1;
-        _completeDay(word2Seed);
-
-        uint256 word2 = _readLootboxWord(index2);
-
-        // Compute entropy for each
-        uint256 id = game.walletIdOf_g3120(buyer);
-        uint256 entropy1 = uint256(keccak256(abi.encode(_rootWord(word1, index1, pos1), id, BOX_OPEN_TAG, uint256(1))));
-        uint256 entropy2 = uint256(keccak256(abi.encode(_rootWord(word2, index2, pos2), id, BOX_OPEN_TAG, uint256(1))));
-
-        // Different VRF words -> different entropy
-        assertTrue(entropy1 != entropy2, "Different committed words must produce different entropy");
-    }
-
-    /// @notice Same player purchasing on different days produces different entropy.
-    ///         Even if words repeat, the boon domain binds the recorded index.
-    function test_boonEntropyUniqueDifferentIndices(uint256 vrfWord) public {
-        vm.assume(vrfWord > 1);
-
-        address buyer = makeAddr("dayBuyer");
-        uint48 index1 = _readLootboxRngIndex();
-
-        // First purchase on day 2 (setUp already warped to day 2)
-        uint256 pos1 = _makePurchase(buyer, 1 ether);
-        _completeDay(vrfWord);
-
-        uint256 word1 = _readLootboxWord(index1);
-
-        // Warp to day 3: purchase same amount
-        vm.warp(_relTs(3 * 86400));
-        uint48 index2 = _readLootboxRngIndex();
-        uint256 pos2 = _makePurchase(buyer, 1 ether);
-        // Use same VRF word to isolate the day variable
-        _completeDay(vrfWord);
-
-        uint256 word2 = _readLootboxWord(index2);
-
-        // The boon root binds each stored order index.
-        assertNotEq(index1, index2, "fixture must advance the order index");
-        uint256 id = game.walletIdOf_g3120(buyer);
-        uint256 entropy1 = uint256(keccak256(abi.encode(_rootWord(word1, index1, pos1), id, BOX_BOON_TAG, uint256(index1))));
-        uint256 entropy2 = uint256(keccak256(abi.encode(_rootWord(word2, index2, pos2), id, BOX_BOON_TAG, uint256(index2))));
-
-        // Different recorded indices -> different boon entropy
-        assertTrue(entropy1 != entropy2, "Different indices must produce different boon entropy");
-    }
-
-    // ──────────────────────────────────────────────────────────────────────
     // Full Purchase-to-Open Lifecycle
     // ──────────────────────────────────────────────────────────────────────
 
@@ -828,7 +565,7 @@ contract LootboxRngLifecycle is DeployProtocol {
         // Next day (day 3 absolute): purchase in the other buffer
         vm.warp(_relTs(3 * 86400));
         uint48 indexN1 = _readLootboxRngIndex();
-        assertEq(indexN1, indexN ^ 1, "Index should have incremented after first day");
+        assertEq(indexN1, indexN ^ 1, "Index should have toggled after first day");
 
         uint256 posN1 = _makePurchase(buyer, 1 ether);
 

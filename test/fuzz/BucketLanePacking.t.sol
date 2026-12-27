@@ -5,40 +5,11 @@ import {Test} from "forge-std/Test.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {BucketSeed} from "../helpers/BucketSeed.sol";
 
 /// @dev Extends the production ticket module so the live `runTicketWork_g1150` drains into THIS
 ///      contract's packed buckets; adds lane-level seeders and decoders only.
-contract BucketLaneHarness is DegenerusGameTicketModule, WalletSeed {
-    /// @dev Seed a queue owner's locator and positional owed field without weakening owner identity.
-    function _seedOwedAt(uint24 key, address player, uint80 packed) internal {
-        uint32 pos = _walletIdOf(player);
-        require(uint32(packed >> OWNER_IDX_SHIFT) == 0 || uint32(packed >> OWNER_IDX_SHIFT) == pos, "owner ID mismatch");
-        require(pos != 0, "queue owner must be registered");
-        _setEntryOwed(key, pos, packed);
-    }
-
-    /// @dev Registry position for `player` at `lvl`: the last position when it is already
-    ///      this player, otherwise a fresh push (test-side lookup-or-push).
-    function _ownerIdxFor(uint24 lvl, address player) internal returns(uint256) {
-        return uint256(_seedWallet(player));
-    }
-
-    /// @dev Append `n` occurrences of `player` to lvlTraitEntry[lvl][trait].
-    function _seedBucket(uint24 lvl, uint8 trait, address player, uint256 n) internal {
-        _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, _ownerIdxFor(lvl, player), n, lvl);
-    }
-
-    /// @dev Queue `player` on key `rk` for level `lvl` owing `packedOwedRem` (owed << 8 | rem),
-    ///      registered the way every production sink registers.
-    function _seedQueued(uint24 rk, uint24 lvl, address player, uint80 packedOwedRem) internal {
-        uint80 ownerBits = (uint80(_seedWallet(player)) << OWNER_IDX_SHIFT);
-        _tqAppend(rk, uint32(ownerBits >> OWNER_IDX_SHIFT));
-        _seedOwedAt(rk, player, ownerBits | packedOwedRem);
-    }
-
+contract BucketLaneHarness is DegenerusGameTicketModule, BucketSeed {
     function append(uint24 lvl, uint8 trait, address player, uint256 n) external {
         _seedBucket(lvl, trait, player, n);
     }
@@ -65,7 +36,6 @@ contract BucketLaneHarness is DegenerusGameTicketModule, WalletSeed {
         // edge so runTicketWork_g1150(lvl + 1, ...) exercises the real sweep.
         level = lvl - 1;
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("lane-packing-entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
         uint24 rk = _tqReadKey(lvl);
         _seedQueued(rk, lvl, p, uint80(owed) << 8);
@@ -142,7 +112,6 @@ contract BucketLanePacking is Test {
         for (uint256 k; k < pos; ++k) {
             address got = h.ownerAt(lvl, trait, k);
             assertEq(got, model[k]);
-            assertTrue(got != address(0));
             uint256 lane = (h.laneWord(lvl, trait, k >> 3) >> (32 * (k & 7))) & 0xffffffff;
             assertGt(lane, 0);
             assertLe(lane, owners);
@@ -180,7 +149,6 @@ contract BucketLanePacking is Test {
 
         // ownerCount excludes the ID-zero sentinel; only the drained player is registered.
         assertEq(h.ownerCount(lvl), 1);
-        assertEq(h.ownerAt(lvl, 0, 0) == p || h.bucketLen(lvl, 0) == 0, true);
         uint256 total;
         for (uint256 t; t < 256; ++t) {
             uint256 len = h.bucketLen(lvl, uint8(t));

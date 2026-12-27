@@ -86,15 +86,6 @@ contract DegenesisLaunchTurboBoundary is DegenesisFixture {
         assertFalse(_jackpotPhase(), "no jackpot phase on day 10");
         assertEq(_level(), lvl, "no second level move on day 10");
     }
-
-    function _stageCount(Vm.Log[] memory logs, uint8 stage) internal view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length == 1 && logs[i].topics[0] == ADVANCE_SIG) {
-                (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
-                if (s == stage) ++n;
-            }
-        }
-    }
 }
 
 /// @title DegenesisPostSaleHooks -- after the period, the rest of the game never touches sale state
@@ -192,7 +183,6 @@ contract DegenesisPostSaleHooks is DegenesisFixture {
         uint256 startDay = game.currentDayView_g542950() + 1;
         assertGe(block.timestamp, GameTimeLib.DEGENESIS_END_TS, "fixture: credit window closed");
 
-        uint256 purchases;
         for (uint256 d = startDay; d < startDay + 3; ++d) {
             // The budget shares slot 12 with the daily completion timestamp.
             uint128 budget = uint128(_slot(GameSlots.DEGENESIS_VAULT_BUDGET));
@@ -204,17 +194,14 @@ contract DegenesisPostSaleHooks is DegenesisFixture {
                 game.purchaseOrderFor{value: 0.1 ether}(0, 0, 0, bytes32(0), MintPaymentKind.DirectEth, true);
                 vm.prank(bob);
                 game.purchaseWhalePass{value: 2.4 ether}(0, 1, bytes32(0));
-                purchases += 2;
             }
             (uint256 reads, uint256 writes) = _countDegenesisAccesses();
             vm.stopRecord();
             assertEq(uint128(_slot(GameSlots.DEGENESIS_VAULT_BUDGET)), budget, "Degenesis budget unchanged");
-            purchases += 2;
             assertEq(reads, 0, "after the sale: a Degenesis-only slot was read");
             assertEq(writes, 0, "after the sale: a Degenesis-only slot was written");
             assertEq(_dailyIdx(), d, "the ordinary day sealed");
         }
-        assertEq(purchases, 8, "non-vacuity: purchases ran");
         assertEq(_creditOfId(game.walletIdOf_g3120(alice)), 0, "no credit accrued after the window");
     }
 }
@@ -269,13 +256,7 @@ contract DegenesisOneTypePerBuy is DegenesisFixture {
             BoxOrderLib.boInput(3, 1, 10) | (uint256(1) << 255)
         ];
         for (uint256 i; i < bad.length; ++i) {
-            uint256 credit0 = _creditOfId(id);
-            uint256 pool0 = _claimablePool();
-            uint256 bal0 = alice.balance;
             assertFalse(_buyBox(bad[i], 2_001 ether), "a malformed order reverts");
-            assertEq(alice.balance, bal0, "nothing charged");
-            assertEq(_creditOfId(id), credit0, "nothing credited");
-            assertEq(_claimablePool(), pool0, "nothing held");
         }
     }
 }

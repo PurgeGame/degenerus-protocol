@@ -140,7 +140,6 @@ abstract contract RngDoorSweep is DeployProtocol {
 
     /// @dev Doors that run the mining crank: a window test that must not mine skips them.
     uint256 internal constant SWEEP_CRANK_DOORS = uint256(1) << D_SDGNRS_ADVANCE;
-    uint256 internal constant SWEEP_ALL_DOORS = (uint256(1) << DOOR_COUNT) - 1;
     uint256 internal constant SWEEP_ROUNDS = 8;
 
     // ------------------------------------------------------------------ actors and fixture state
@@ -408,15 +407,9 @@ abstract contract RngDoorSweep is DeployProtocol {
         (ok, ret) = target.call{value: value}(data);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool effect = ok && (_effectSeen(d, logs) || (probed && _doorState(d) != stateBefore));
-        if (ok) {
-            doorsLanded |= uint256(1) << d;
-            doorSelector[d] = bytes4(0);
-        } else {
-            doorsLanded &= ~(uint256(1) << d);
-            doorSelector[d] = ret.length >= 4 ? bytes4(ret) : bytes4(0xffffffff);
-        }
+        if (ok) doorsLanded |= uint256(1) << d;
+        else doorSelector[d] = ret.length >= 4 ? bytes4(ret) : bytes4(0xffffffff);
         if (effect) doorsEffect |= uint256(1) << d;
-        else doorsEffect &= ~(uint256(1) << d);
     }
 
     // ------------------------------------------------------------------ effect predicates
@@ -1656,29 +1649,6 @@ abstract contract RngDoorSweep is DeployProtocol {
     ///      is the selector of the guard that must refuse it.
     bytes4 internal constant DOOR_NOOP = bytes4(keccak256("SweepDoorNoOp()"));
 
-    /// @notice Every door in `expected` was called, landed and took its effect.
-    function _assertDoorsLanded(uint256 expected) internal {
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            if (expected & (uint256(1) << d) == 0) continue;
-            assertTrue(doorsCalled & (uint256(1) << d) != 0, string.concat("door not called: ", _doorName(d)));
-            if (!_doorLanded(d)) {
-                emit log_named_bytes32(string.concat("refused: ", _doorName(d)), bytes32(doorSelector[d]));
-            }
-            assertTrue(_doorLanded(d), string.concat("door did not land: ", _doorName(d)));
-            assertTrue(_doorTookEffect(d), string.concat("door landed without its effect: ", _doorName(d)));
-        }
-    }
-
-    /// @notice Every door in `expected` was called and landed without its effect.
-    function _assertDoorsNoOp(uint256 expected) internal {
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            if (expected & (uint256(1) << d) == 0) continue;
-            assertTrue(doorsCalled & (uint256(1) << d) != 0, string.concat("door not called: ", _doorName(d)));
-            assertTrue(_doorLanded(d), string.concat("no-op door did not land: ", _doorName(d)));
-            assertFalse(_doorTookEffect(d), string.concat("no-op door took effect: ", _doorName(d)));
-        }
-    }
-
     /// @notice Pins every door not in `skip` to its entry of `e` (zero = landed with its effect,
     ///         DOOR_NOOP = landed without it, else refused with that selector). Logs every
     ///         mismatch before failing. Returns the doors pinned to take effect.
@@ -1730,16 +1700,6 @@ abstract contract RngDoorSweep is DeployProtocol {
         if (doorsCalled & (uint256(1) << d) == 0) return "not called";
         if (!_doorLanded(d)) return string.concat("refused ", vm.toString(abi.encodePacked(doorSelector[d])));
         return _doorTookEffect(d) ? "effect" : "no-op";
-    }
-
-    /// @notice Every door in `expected` was called and refused with `selector`.
-    function _assertDoorsRefused(uint256 expected, bytes4 selector) internal {
-        for (uint256 d; d < DOOR_COUNT; ++d) {
-            if (expected & (uint256(1) << d) == 0) continue;
-            assertTrue(doorsCalled & (uint256(1) << d) != 0, string.concat("door not called: ", _doorName(d)));
-            assertFalse(_doorLanded(d), string.concat("door landed: ", _doorName(d)));
-            assertEq(doorSelector[d], selector, string.concat("door refused by another check: ", _doorName(d)));
-        }
     }
 
     /// @notice Logs one line per called door: landed, or refused with its selector.
@@ -1868,5 +1828,46 @@ abstract contract RngDoorSweep is DeployProtocol {
             "WWXRP:claim(uint24,uint32)"
         ];
         return n[d];
+    }
+
+    function _err(string memory sig) internal pure returns (bytes4) {
+        return bytes4(keccak256(bytes(sig)));
+    }
+
+    /// @dev The doors each door's own standing guard refuses on a level-0 day with no lock, no
+    ///      stall and no ending.
+    function _standingGuards() internal pure returns (bytes4[DOOR_COUNT] memory e) {
+        e[D_ADMIN_PROPOSE] = _err("NotStalled()"); // a coordinator swap needs a VRF stall
+        e[D_ADMIN_VOTE] = _err("ProposalNotActive()"); // no swap proposal exists without a stall
+        e[D_FLIP_DECIMATOR_BURN] = _err("NotDecimatorWindow()"); // no Decimator window is open
+        e[D_DGNRS_CLAIM_VESTED] = _err("Insufficient()"); // nothing vests until a level is gained
+        e[D_DGNRS_BURN] = _err("GameNotOver()"); // DGNRS redeems only after the ending
+        e[D_GAME_CLAIM_BINGO] = _err("NotSlotOwner()"); // no eight-color row is held
+        e[D_GAME_CLAIM_DEAD_VRF] = _err("E()"); // dead-VRF holdings settle only after the ending
+        e[D_GAME_SWEEP_ACCOUNTS] = _err("E()"); // no acquired (seized) account exists
+        e[D_GAME_REDEEM_FLIP] = _err("E()"); // the FLIP purchase window opens at a full pool
+        e[D_GAME_DEGENESIS_BOX] = _err("E()"); // the Degenesis sale is over
+        e[D_GAME_FOIL_MATCH] = _err("NoClaimableMatch()"); // the pack holds no scoring ticket
+        e[D_GAME_FOIL_MATCH_MANY] = _err("StaleBatch()"); // the same, through the batch door
+        e[D_GAME_GOLDEN_TICKET] = _err("NoGoldenTicket()"); // the pack holds fewer than three golds
+        e[D_GAME_AFF_DGNRS] = _err("NotStarted()"); // affiliate DGNRS claims start after level 0
+        e[D_GAME_CLAIM_WHALE_PASS] = _err("NothingToClaim()"); // no deferred half-passes
+        e[D_GNRUS_BURN] = _err("InsufficientBalance()"); // GNRUS reaches only a charity winner
+        e[D_BAF_CONSOLATION] = _err("NothingToClaim()"); // no skipped BAF bracket
+        e[D_PARI_BET] = _err("MarketClosed()"); // the growth market opens after round 0
+        e[D_SDGNRS_YEAR_SWEEP] = _err("SweepNotReady()"); // a year after the ending
+        e[D_SDGNRS_CLAIM_REDEMPTION] = _err("NotGameOver()"); // redemption claims settle after the ending
+        e[D_WWXRP_WITHDRAW_ACQUIRED] = _err("NotApproved()"); // no acquired account exists
+        e[D_WWXRP_CLAIM] = _err("NoPrize()"); // the located draw day pays no prize
+        // Doors that land and change nothing in these windows: they are not effect witnesses.
+        e[D_AFF_CLAIM] = DOOR_NOOP; // SWEEP_A's subscription holds no affiliate base to drain
+        e[D_CF_CLAIM] = DOOR_NOOP; // no-op unless SWEEP_A holds stored winnings
+        e[D_CF_CLAIM_CARRY] = DOOR_NOOP; // no-op unless SWEEP_A holds a carry
+        e[D_GAME_CLAIM_AFKING_FLIP] = DOOR_NOOP; // SWEEP_A's subscription holds no AFKing FLIP
+        e[D_GAME_AFF_DGNRS_MANY] = DOOR_NOOP; // the batch skips an account with nothing to claim
+        e[D_GAME_ACTIVITY_CACHE_ID] = DOOR_NOOP; // SWEEP_A's cache already holds this level
+        // SWEEP_B's cache holds the level it was written at: a level-0 window changes nothing, a
+        // window past level 0 refreshes it.
+        e[D_GAME_ACTIVITY_CACHE] = DOOR_NOOP;
     }
 }

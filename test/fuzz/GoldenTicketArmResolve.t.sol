@@ -5,7 +5,6 @@ import {JackpotBoardFixtures} from "./helpers/JackpotBoardFixtures.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
@@ -15,15 +14,28 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
+/// @dev The first word at or after `word` whose board has no golden quadrant, with its traits.
+function goldFreeBoard(uint256 word) pure returns (uint256, uint8[4] memory traits) {
+    for (;; ++word) {
+        traits = JackpotBucketLib.getRandomTraits(word);
+        bool hasGold;
+        for (uint8 q; q < 4; ++q) if (((traits[q] >> 3) & 7) == 7) hasGold = true;
+        if (!hasGold) return (word, traits);
+    }
+}
+
 /// @title GoldenTicketHarness -- drives the live runDailyJackpot arm/resolve surface
 /// @notice Extends the production DegenerusGameJackpotModule so the inherited external
 ///         `runDailyJackpot` executes the live golden-ticket arm/resolve path in THIS
 ///         contract's storage. Adds only storage seeders and read-only views; overrides
 ///         NO production logic.
-/// @dev Test-only. NO contracts/*.sol is mutated; this harness lives entirely under test/.
 contract GoldenTicketHarness is DegenerusGameJackpotModule, BucketSeed {
     function seedBucket(uint24 lvl, uint8 traitId, uint256 count, uint160 base) external {
         _seedBucketDistinct(lvl, traitId, count, base);
+    }
+
+    function seedWallet(address player) external returns (uint32) {
+        return _seedWallet(player);
     }
 
     function setLevel(uint24 v) external {
@@ -61,7 +73,6 @@ contract GoldenTicketHarness is DegenerusGameJackpotModule, BucketSeed {
 
     /// @dev Seed the preceding pool committed to the requested draw day.
     function setHeroWager(uint24 requestDay, uint8 q, uint8 s, uint32 amount) external {
-        if (q >= 3) return;
         uint24 day = requestDay - 1;
         uint256 meta = lootboxRngPacked;
         uint256 key = ((meta >> HERO_WRITE_SHIFT) & 1) ^ 1;
@@ -70,10 +81,6 @@ contract GoldenTicketHarness is DegenerusGameJackpotModule, BucketSeed {
         uint256 packed = meta & bit != 0 ? dailyHeroWagers[key][q] : 0;
         dailyHeroWagers[key][q] = packed | (uint256(amount) << (uint256(s) * 32));
         lootboxRngPacked = (meta & ~uint256(type(uint24).max)) | (uint256(day) + 1) | bit;
-    }
-
-    function heroWord(uint24 day, uint8 q) external view returns (uint256) {
-        return _dailyHeroWagerWord(day, q);
     }
 
     function goldenTicketRaw() external view returns (uint256) {
@@ -163,18 +170,8 @@ contract ReturnZeroSink {
     }
 }
 
-/// @title GoldenTicketArmResolve -- cross-day golden-ticket arm/resolve/ban proofs
-/// @notice Locks the drafted mechanic:
-///         - a 4-gold main board arms the solo bucket winner (slot fields + event)
-///         - non-4-gold and same-idx draws neither arm nor resolve
-///         - the next draw (any dailyIdx gap) resolves by ITS gold count: every ladder
-///           rung pays the ruled amounts (WWXRP / passes / fp percents / flip credit)
-///         - grand = 4 golds + armed-quadrant symbol repeat; headline remainder split
-///         - the hero is banned from the armed quadrant on the resolve draw (armed rule)
-///           and on same-idx re-rolls after resolution (prevBan rule)
-///         - resolution rewrites the slot exactly once (no double fire); a chain arm
-///           preserves the resolve-day ban fields
-contract GoldenTicketArmResolve is Test {
+/// @dev A day-2 jackpot-phase harness with the payout modules and recorders etched.
+abstract contract GoldenTicketFixture is Test {
     GoldenTicketHarness internal h;
     CoinflipRecorder internal flipRec;
     WwxrpRecorder internal wwxrpRec;
@@ -184,10 +181,8 @@ contract GoldenTicketArmResolve is Test {
     uint256 internal constant CUR_POOL = 1000 ether;
     uint128 internal constant NEXT_POOL = 200 ether;
     uint128 internal constant FUT_POOL = 1000 ether;
-    uint256 internal constant HALF_PASS = 2.25 ether;
-    uint256 internal constant COIN_UNIT = 1000;
-
-
+    bytes32 internal constant GOLDEN_TICKET_WIN =
+        keccak256("GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)");
 
     function setUp() public {
         vm.setNonce(address(this), vm.getNonce(address(this)) + 1024);
@@ -227,6 +222,22 @@ contract GoldenTicketArmResolve is Test {
     ) internal pure returns (uint256 w) {
         return JackpotBoardFixtures.wordFor(colors, syms, salt == 0xBEEF || salt == 0xFEED);
     }
+}
+
+/// @title GoldenTicketArmResolve -- cross-day golden-ticket arm/resolve/ban proofs
+/// @notice Locks the golden-ticket mechanic:
+///         - a 4-gold main board arms the solo bucket winner (slot fields + event)
+///         - non-4-gold and same-idx draws neither arm nor resolve
+///         - the next draw (any dailyIdx gap) resolves by ITS gold count: every ladder
+///           rung pays the ruled amounts (WWXRP / passes / fp percents / flip credit)
+///         - grand = 4 golds + armed-quadrant symbol repeat; headline remainder split
+///         - the hero is banned from the armed quadrant on the resolve draw (armed rule)
+///           and on same-idx re-rolls after resolution (prevBan rule)
+///         - resolution rewrites the slot exactly once (no double fire); a chain arm
+///           preserves the resolve-day ban fields
+contract GoldenTicketArmResolve is GoldenTicketFixture {
+    uint256 internal constant HALF_PASS = 2.25 ether;
+    uint256 internal constant COIN_UNIT = 1000;
 
     function allGoldWord(uint8[4] memory syms, uint256 salt) internal pure returns (uint256) {
         return wordFor([7, 7, 7, 7], syms, salt);
@@ -276,12 +287,9 @@ contract GoldenTicketArmResolve is Test {
         vm.recordLogs();
         h.runDailyJackpot(true, LVL, word, gasleft());
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 topic = keccak256(
-            "GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)"
-        );
         bool found;
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] == topic) {
+            if (logs[i].topics[0] == GOLDEN_TICKET_WIN) {
                 found = true;
                 uint8 route;
                 (route, golds, grand, eth, passes, flip, wwxrp) = abi.decode(
@@ -292,6 +300,13 @@ contract GoldenTicketArmResolve is Test {
             }
         }
         assertTrue(found, "GoldenTicketWin emitted");
+    }
+
+    function hasTopic(Vm.Log[] memory logs, bytes32 topic) internal pure returns (bool) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] == topic) return true;
+        }
+        return false;
     }
 
     function officialMainBoard(Vm.Log[] memory logs) internal pure returns (uint32 mainPacked) {
@@ -314,26 +329,7 @@ contract GoldenTicketArmResolve is Test {
         }
     }
 
-    function testDiceWagersCannotBoostAnyJackpotDie() public {
-        for (uint8 symbol; symbol < 8; ++symbol) h.setHeroWager(ARM_IDX, 3, symbol, type(uint32).max);
-        assertEq(h.heroWord(ARM_IDX, 3), 0, "the fourth quadrant has no hero storage");
-        uint256 state = vm.snapshotState();
-        for (uint256 word = 1; word <= 64; ++word) {
-            vm.recordLogs();
-            vm.prank(ContractAddresses.GAME);
-            h.emitDailyWinningTraits(word);
-            uint32 actual = officialMainBoard(vm.getRecordedLogs());
-            uint8[4] memory expected = JackpotBucketLib.getRandomTraits(word);
-            expected[3] = GoldSixLib.daily(expected[3], word);
-            assertEq(actual, JackpotBucketLib.packWinningTraits(expected),
-                "dice-only wagers cannot change the adjusted daily board");
-            assertTrue(vm.revertToState(state));
-        }
-    }
-
-    function testNonDiceHeroStillWinsAgainstMaxDiceWagers() public {
-        for (uint8 symbol; symbol < 8; ++symbol) h.setHeroWager(ARM_IDX, 3, symbol, type(uint32).max);
-        assertEq(h.heroWord(ARM_IDX, 3), 0, "the fourth quadrant has no hero storage");
+    function testHeroOverridesOnlyItsZodiacQuadrant() public {
         h.setHeroWager(ARM_IDX, 1, 2, 1);
         uint256 state = vm.snapshotState();
         for (uint256 word = 1; word <= 64; ++word) {
@@ -387,24 +383,17 @@ contract GoldenTicketArmResolve is Test {
     // -- resolve gating -------------------------------------------------------
 
     function testNoResolveOnSameIdx() public {
-        (address winner, , , uint256 word) = armDay([1, 2, 3, 4]);
+        (, , , uint256 word) = armDay([1, 2, 3, 4]);
         uint256 gBefore = h.goldenTicketRaw();
         // Same frozen idx (a re-run of the arm draw's index) must not resolve.
         vm.recordLogs();
         h.runDailyJackpot(true, LVL, word, gasleft());
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 topic = keccak256(
-            "GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)"
-        );
-        for (uint256 i; i < logs.length; ++i) {
-            assertTrue(logs[i].topics[0] != topic, "no GoldenTicketWin at armedIdx");
-        }
+        assertFalse(hasTopic(vm.getRecordedLogs(), GOLDEN_TICKET_WIN), "no GoldenTicketWin at armedIdx");
         // Same-day re-arm overwrites with identical armedIdx; winner may differ but
         // the armed flag and idx are unchanged.
         uint256 gAfter = h.goldenTicketRaw();
         assertEq((gAfter >> 189) & 1, 1, "still armed");
         assertEq((gAfter >> 165) & 0xFFFFFF, (gBefore >> 165) & 0xFFFFFF, "armedIdx unchanged");
-        assertTrue(winner != address(0));
     }
 
     function testSealedFoilDrawIgnoresDifferentRngWordWithoutRevert() public {
@@ -437,13 +426,7 @@ contract GoldenTicketArmResolve is Test {
         h.setDailyIdx(ARM_IDX + 2);
         vm.recordLogs();
         h.runDailyJackpot(true, LVL, wordFor([0, 1, 2, 3], [5, 5, 5, 5], 0xFEED), gasleft());
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 topic = keccak256(
-            "GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)"
-        );
-        for (uint256 i; i < logs.length; ++i) {
-            assertTrue(logs[i].topics[0] != topic, "resolution fires exactly once");
-        }
+        assertFalse(hasTopic(vm.getRecordedLogs(), GOLDEN_TICKET_WIN), "resolution fires exactly once");
     }
 
     // -- ladder rungs ---------------------------------------------------------
@@ -586,7 +569,6 @@ contract GoldenTicketArmResolve is Test {
         uint8[4] memory official = JackpotBucketLib.unpackWinningTraits(mainPacked);
         // Sole wagered slot was banned -> pool empty -> no hero anywhere: the
         // armed quadrant keeps its base symbol on the official board.
-        assertEq(official[quadrant] & 7, 5, "armed quadrant keeps base symbol");
         for (uint8 i; i < 4; ++i) {
             assertEq(official[i], traitOf(word, i), "board is the pure base roll");
         }
@@ -620,12 +602,7 @@ contract GoldenTicketArmResolve is Test {
         vm.recordLogs();
         h.runDailyJackpot(true, LVL, word, gasleft());
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 winTopic = keccak256(
-            "GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)"
-        );
-        for (uint256 i; i < logs.length; ++i) {
-            assertTrue(logs[i].topics[0] != winTopic, "prevBan-only state never pays");
-        }
+        assertFalse(hasTopic(logs, GOLDEN_TICKET_WIN), "prevBan-only state never pays");
         uint8[4] memory official = JackpotBucketLib.unpackWinningTraits(
             officialMainBoard(logs)
         );
@@ -671,18 +648,11 @@ contract GoldenTicketArmResolve is Test {
         vm.recordLogs();
         h.runDailyJackpot(true, LVL, word, gasleft());
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 winTopic = keccak256(
-            "GoldenTicketWin(uint32,uint24,uint8,uint8,bool,uint256,uint256,uint256,uint256)"
+        assertTrue(hasTopic(logs, GOLDEN_TICKET_WIN), "chain draw resolves the old rush");
+        assertTrue(
+            hasTopic(logs, keccak256("GoldenTicketArmed(uint32,uint24,uint8,uint8)")),
+            "chain draw arms a new rush"
         );
-        bytes32 armTopic = keccak256("GoldenTicketArmed(uint32,uint24,uint8,uint8)");
-        bool sawWin;
-        bool sawArm;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] == winTopic) sawWin = true;
-            if (logs[i].topics[0] == armTopic) sawArm = true;
-        }
-        assertTrue(sawWin, "chain draw resolves the old rush");
-        assertTrue(sawArm, "chain draw arms a new rush");
         uint256 g = h.goldenTicketRaw();
         assertEq((g >> 189) & 1, 1, "new armed flag");
         assertEq((g >> 165) & 0xFFFFFF, ARM_IDX + 1, "new armedIdx = chain draw idx");

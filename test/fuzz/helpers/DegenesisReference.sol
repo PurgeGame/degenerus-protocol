@@ -27,12 +27,6 @@ library DegenesisReference {
     uint256 internal constant MAX_LADDER_BPS = HIGH_BASE + 3 * HIGH_STEP;
     uint256 internal constant HIGH_PASS_CAP = 12;
     uint256 internal constant PRICE_COIN_UNIT = 1000;
-    uint256 internal constant ORDER_DOMAIN = 0x446567656e657369734f72646572;
-    uint256 internal constant CATEGORY_TAG = 0x44656743617465676f7279;
-    uint256 internal constant SIZE_TAG = 0x44656753697a65;
-    uint256 internal constant PASS_TAG = 0x5061737353696465;
-    uint256 internal constant FLIP_ROUND_TAG = 0x466c6970526f756e64;
-    uint256 internal constant BOX_PASS_ROUND_TAG = 0x50617373526f756e64;
 
     struct Outcome {
         uint32 id;

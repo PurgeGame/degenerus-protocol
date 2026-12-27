@@ -44,6 +44,7 @@ EXTRACT="scripts/lib/rng_taint_extract.py"
 
 RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; NC=$'\033[0m'
 KNOWN_CLASSES="CONSUMER-SEALED EXEMPT-ADVANCE PURE-DERIVE PRODUCER GATE VIEW NOT-RNG"
+source scripts/lib/registry_gate.sh
 
 run_gate() {
   [[ -d "$CONTRACTS_DIR" ]] || { printf "ERROR: CONTRACTS_DIR does not exist: %s\n" "$CONTRACTS_DIR" >&2; return 2; }
@@ -64,23 +65,8 @@ run_gate() {
   ' "$MANIFEST_FILE" | sort -u > "$manifest_keys"
 
   local fails=0
-  local unregistered stale
-  unregistered="$(comm -23 "$live_keys" "$manifest_keys" || true)"
-  if [[ -n "$unregistered" ]]; then
-    while IFS='|' read -r kind subject fn file; do
-      [[ -z "$kind" ]] && continue
-      printf "%bFAIL%b RNGT-01 unregistered word-carrying site: %s %s in %s (%s)\n" "$RED" "$NC" "$kind" "$subject" "$fn" "$file"
-      fails=$((fails+1))
-    done <<< "$unregistered"
-  fi
-  stale="$(comm -13 "$live_keys" "$manifest_keys" || true)"
-  if [[ -n "$stale" ]]; then
-    while IFS='|' read -r kind subject fn file; do
-      [[ -z "$kind" ]] && continue
-      printf "%bFAIL%b RNGT-02 stale manifest row (no source match): %s %s in %s (%s)\n" "$RED" "$NC" "$kind" "$subject" "$fn" "$file"
-      fails=$((fails+1))
-    done <<< "$stale"
-  fi
+  registry_drift "$live_keys" "$manifest_keys" \
+    "RNGT-01 unregistered word-carrying site" "RNGT-02 stale manifest row (no source match)"
 
   while IFS=$'\t' read -r cls kind subject fn file rationale; do
     [[ -z "$cls" || "$cls" == \#* || "$cls" == "CLASS" ]] && continue
@@ -91,8 +77,7 @@ run_gate() {
   done < "$MANIFEST_FILE"
 
   if [[ "${QUIET:-0}" != "1" ]]; then
-    printf "manifest classes: "
-    awk -F'\t' '/^#/||/^[[:space:]]*$/{next} $1=="CLASS"{next} {c[$1]++} END{n=0; for(k in c){printf "%s%s=%d", (n++? ", ":""), k, c[k]}; print ""}' "$MANIFEST_FILE"
+    class_summary "$MANIFEST_FILE"
     printf "live sites: %d   manifest rows: %d\n" "$(wc -l < "$live_keys")" "$(wc -l < "$manifest_keys")"
   fi
   rm -f "$live_keys" "$manifest_keys"

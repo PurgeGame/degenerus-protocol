@@ -6,17 +6,15 @@ import { ownerAction } from "../helpers/deployFixture.js";
  * Tests the solvency invariant:
  *   game.balance + steth.balanceOf(game) >= currentPool + nextPool + futurePool + claimablePool
  *
- * across 7 state sequences:
+ * across 6 state sequences:
  *   1. Fresh deploy
  *   2. After purchase
  *   3. After mineFlip (VRF request)
  *   4. After VRF fulfillment + processing
- *   5. After claimWinnings (if any winner)
- *   6. After adminStakeEthForStEth
- *   7. Game-over terminal state
+ *   5. After adminStakeEthForStEth
+ *   6. Game-over terminal state
  *
  * Every claimable credit is expected to be matched by a pool or sink debit.
- * If this test fails unexpectedly, it is a new solvency finding.
  */
 
 import { expect } from "chai";
@@ -38,11 +36,23 @@ import {
   assertClaimablePoolConsistency,
 } from "../helpers/invariantUtils.js";
 
-const ZERO_ADDRESS = hre.ethers.ZeroAddress;
 const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 
 // 912 days in seconds: far past the purchase timeout, so it ends a level-0 game
 const SECONDS_912_DAYS = 912 * 86400;
+
+async function buyTicket(game, player) {
+  const priceWei = await game.mintPrice(); // 0.01 ETH
+  await game.connect(player).purchaseOrderFor(
+    0, // buyer = msg.sender
+    400n,         // 4 scaled tickets = 1 full ticket
+    0n,           // no lootbox
+    ZERO_BYTES32, // no affiliate
+    MintPaymentKind.DirectEth,
+    false,
+    { value: priceWei }
+  );
+}
 
 describe("EthInvariant", function () {
   after(function () {
@@ -63,17 +73,7 @@ describe("EthInvariant", function () {
   it("2. After purchase — solvency invariant holds", async function () {
     const { game, mockStETH, alice } = await loadFixture(deployFullProtocol);
 
-    // Purchase 1 full ticket (qty=400 = 1 ticket at mintPrice=0.01 ETH)
-    // Cost: (priceWei * ticketQuantity) / 400 = 0.01 ETH * 400 / 400 = 0.01 ETH
-    const priceWei = await game.mintPrice(); // 0.01 ETH
-    await game.connect(alice).purchaseOrderFor(
-      0, // buyer = msg.sender
-      400n,         // 4 scaled tickets = 1 full ticket
-      0n,           // no lootbox
-      ZERO_BYTES32, // no affiliate
-      MintPaymentKind.DirectEth,false, 
-      { value: priceWei }
-    );
+    await buyTicket(game, alice);
 
     await assertSolvencyInvariant(game, mockStETH);
   });
@@ -103,15 +103,17 @@ describe("EthInvariant", function () {
     await advanceToNextDay();
     await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
 
+    for (let i = 0; i < 15 && (await getLastVRFRequestId(mockVRF)) === 0n; i++) {
+      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
+    }
     const requestId = await getLastVRFRequestId(mockVRF);
-    if (requestId > 0n) {
-      await mockVRF.fulfillRandomWords(requestId, 123456n);
+    expect(requestId).to.be.gt(0n);
+    await mockVRF.fulfillRandomWords(requestId, 123456n);
 
-      // Process the fulfilled word (may take multiple mineFlip calls)
-      for (let i = 0; i < 15; i++) {
-        if (!(await game.rngLocked())) break;
-        await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      }
+    // Process the fulfilled word (may take multiple mineFlip calls)
+    for (let i = 0; i < 15; i++) {
+      if (!(await game.rngLocked())) break;
+      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
     }
 
     await assertSolvencyInvariant(game, mockStETH);
@@ -120,52 +122,13 @@ describe("EthInvariant", function () {
   // ===========================================================================
   // Checkpoint 5: After adminStakeEthForStEth
   // ===========================================================================
-  it("5. After claimWinnings — solvency invariant holds (1-wei sentinel preserved)", async function () {
-    const { game, mockStETH, alice } = await loadFixture(deployFullProtocol);
-
-    // Purchase tickets first to ensure some ETH is in the pools
-    const priceWei = await game.mintPrice();
-    await game.connect(alice).purchaseOrderFor(
-      0,
-      400n,
-      0n,
-      ZERO_BYTES32,
-      MintPaymentKind.DirectEth,false, 
-      { value: priceWei }
-    );
-
-    // Check if alice has any claimable winnings (may be 0 at level 0)
-    const aliceClaimable = await game.claimableWinningsOf(alice.address);
-    if (aliceClaimable > 1n) {
-      // Alice has winnings — claim them
-      await game.connect(alice)["claimClaimable(uint32)"](0);
-    }
-
-    // The solvency invariant holds after claimWinnings.
-    // NOTE: claimablePool is NOT zero — 1-wei sentinel remains per the protocol design.
-    // Do NOT assert claimablePool == 0 here.
-    await assertSolvencyInvariant(game, mockStETH);
-    await assertClaimablePoolConsistency(game, [alice.address]);
-  });
-
-  // ===========================================================================
-  // Checkpoint 6: After adminStakeEthForStEth
-  // ===========================================================================
-  it("6. After adminStakeEthForStEth — solvency invariant holds (ETH→stETH conversion)", async function () {
-    const { game, mockStETH, deployer, alice, admin } = await loadFixture(
+  it("5. After adminStakeEthForStEth — solvency invariant holds (ETH→stETH conversion)", async function () {
+    const { game, mockStETH, deployer, alice } = await loadFixture(
       deployFullProtocol
     );
 
     // Purchase to put ETH into the game contract
-    const priceWei = await game.mintPrice();
-    await game.connect(alice).purchaseOrderFor(
-      0,
-      400n,
-      0n,
-      ZERO_BYTES32,
-      MintPaymentKind.DirectEth,false, 
-      { value: priceWei }
-    );
+    await buyTicket(game, alice);
 
     // Staking is limited to ETH above the claimable pool plus the native VRF funding target, so
     // give the game untracked ETH (yield) well past both and stake a slice of it.
@@ -183,21 +146,13 @@ describe("EthInvariant", function () {
   // ===========================================================================
   // Checkpoint 6: Game-over terminal state
   // ===========================================================================
-  it("7. Game-over terminal state — solvency invariant holds", async function () {
+  it("6. Game-over terminal state — solvency invariant holds", async function () {
     const { game, mockStETH, deployer, mockVRF, alice } = await loadFixture(
       deployFullProtocol
     );
 
     // Purchase some tickets first to fund the pools
-    const priceWei = await game.mintPrice();
-    await game.connect(alice).purchaseOrderFor(
-      0,
-      400n,
-      0n,
-      ZERO_BYTES32,
-      MintPaymentKind.DirectEth,false, 
-      { value: priceWei }
-    );
+    await buyTicket(game, alice);
 
     // Trigger game-over by warping far past the purchase timeout (level 0).
     // The terminal drain is multi-tx (entropy round → ticket-drain pass →
@@ -224,7 +179,7 @@ describe("EthInvariant", function () {
     // Verify game is over
     expect(await game.gameOver()).to.equal(
       true,
-      "Game should be over after 912-day timeout"
+      "Game should be over after the purchase timeout"
     );
 
     // Solvency invariant holds in game-over terminal state

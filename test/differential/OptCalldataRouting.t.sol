@@ -35,20 +35,10 @@ contract OptCalldataRoutingTest is DeployProtocol {
     }
 
     function test_InvalidAbiIsRejectedBeforeDelegate() public {
-        bytes4[1] memory selectors = [game.purchaseDegenesisBox.selector];
-        for (uint256 i; i < selectors.length; ++i) {
-            (bool shortOk, bytes memory shortReason) = address(game).call(bytes.concat(selectors[i], abi.encode(uint32(1))));
-            assertFalse(shortOk); assertEq(shortReason.length, 0);
-            (bool dirtyOk, bytes memory dirtyReason) = address(game).call(bytes.concat(selectors[i], abi.encode(uint256(1) << 32, uint256(0))));
-            assertFalse(dirtyOk); assertEq(dirtyReason.length, 0);
-        }
-    }
-
-    function test_UnusedFacadeAliasIsRemoved() public {
-        vm.recordLogs();
-        (bool ok,) = address(game).call(abi.encodeWithSelector(
-            bytes4(keccak256("buyDegenesisBox_g1442(uint32,uint256)")), uint32(0), uint256(0)));
-        assertFalse(ok);
-        assertEq(vm.getRecordedLogs().length, 0);
+        bytes4 selector = game.purchaseDegenesisBox.selector;
+        (bool shortOk, bytes memory shortReason) = address(game).call(bytes.concat(selector, abi.encode(uint32(1))));
+        assertFalse(shortOk); assertEq(shortReason.length, 0);
+        (bool dirtyOk, bytes memory dirtyReason) = address(game).call(bytes.concat(selector, abi.encode(uint256(1) << 32, uint256(0))));
+        assertFalse(dirtyOk); assertEq(dirtyReason.length, 0);
     }
 }

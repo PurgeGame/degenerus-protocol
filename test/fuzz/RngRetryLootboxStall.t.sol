@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LastPurchaseDayDrive} from "./helpers/LastPurchaseDayDrive.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title RngRetryLootboxStall — a retried mid-day lootbox request leaves the level transition intact.
 /// @notice A mid-day lootbox VRF request and the daily VRF request share one
 ///         (vrfRequestId, rngRequestTime, rngWordCurrent) slot-set, distinguished only by
-///         rngLockedFlag. If a mid-day lootbox request is still in flight (stalled ≥12h)
-///         when a last-purchase-day → jackpot transition fires its daily RNG request, the daily
-///         request must still run the `isTicketJackpotDay` block of `prepareRequestBoundary`:
-///         the sole `level = lvl` increment, `_rewardTopAffiliate`, the decimator-window open/close and `pickCharity`.
+///         rngLockedFlag, and the engine waits on an unanswered request before it sends another.
+///         A mid-day request left unanswered is replaced by Admin's retry after 20h; once the
+///         replacement is answered, a last-purchase-day → jackpot transition fires its daily RNG
+///         request, which must run the `isTicketJackpotDay` block of `prepareRequestBoundary`:
+///         the sole `level = lvl` increment, `_rewardTopAffiliate`, the decimator-window open/close
+///         and `pickCharity`.
 ///
 /// @dev Two tests:
 ///   - testControl_NormalTransition_LevelIncrements: same drive, every request answered →
 ///     the transition increments the level (proves the harness + transition work).
-///   - testBug_StalledLootbox_SkipsLevelIncrement: inject a stalled mid-day lootbox request
-///     before the transition → assert the level still increments.
-contract RngRetryLootboxStallTest is DeployProtocol {
-    /// @dev prizePoolsPacked slot (confirmed via the BAF tests): [future:128 | next:128].
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
-    address private buyer;
+///   - test_RetriedMiddayRequest_TransitionIncrementsLevel: withhold a mid-day request, retry it,
+///     answer the replacement → the level still increments.
+contract RngRetryLootboxStallTest is LastPurchaseDayDrive {
     address private attacker;
 
     function setUp() public {
@@ -54,9 +50,9 @@ contract RngRetryLootboxStallTest is DeployProtocol {
         assertEq(after_, L + 1, "control: a normal last-purchase-day transition must increment the level");
     }
 
-    function testBug_StalledLootbox_SkipsLevelIncrement() public {
+    function test_RetriedMiddayRequest_TransitionIncrementsLevel() public {
         uint24 L = _driveToLastPurchaseDay();
-        emit log_named_uint("[bug] level at last-purchase-day window", L);
+        emit log_named_uint("[retry] level at last-purchase-day window", L);
 
         // --- Send a mid-day lootbox VRF request and withhold its answer ---
         // 1) create lootbox pending (>= 1 ETH threshold) via a real purchase.
@@ -79,59 +75,12 @@ contract RngRetryLootboxStallTest is DeployProtocol {
         // Admin retries the midday session after 20h; the drive answers the replacement and every
         // later request, so a fresh daily request transitions.
         uint24 after_ = _driveThroughTransition(lootboxReqId, L);
-        emit log_named_uint("[bug] level after transition (lootbox stalled)", after_);
+        emit log_named_uint("[retry] level after transition", after_);
 
-        // The lootbox request must still be unfulfilled (we never fed it).
-        (, , bool fulfilled2) = mockVRF.pendingRequests(lootboxReqId);
-        assertTrue(!fulfilled2, "lootbox request must remain stalled for the PoC");
-
-        // CORRECT behavior: the transition still increments the level. On the buggy code the
-        // stalled lootbox makes isRetry=true and the increment is skipped (after_ == L).
-        assertEq(
-            after_,
-            L + 1,
-            "BUG: stalled mid-day lootbox made the daily transition misclassify as a retry -> level increment skipped"
-        );
+        assertEq(after_, L + 1, "the transition after a retried mid-day request must increment the level");
     }
 
     // ==================== Helpers ====================
-
-    /// @notice Drive the game (level >= 1) until it sits in a last-purchase-day window with
-    ///         the daily RNG already consumed and unlocked (lastPurchaseDay && !rngLocked) —
-    ///         exactly the state in which mineFlip's mid-day request is reachable.
-    function _driveToLastPurchaseDay() internal returns (uint24) {
-        uint256 simTime = block.timestamp;
-        for (uint256 day = 0; day < 800; day++) {
-            require(!game.gameOver(), "gameOver before reaching last-purchase-day");
-
-            (, , bool lpd, bool rngL, ) = game.purchaseInfo_g1027();
-            if (game.currentLvl() >= 1 && lpd && !rngL) {
-                _settleMidday();
-                (, , lpd, rngL, ) = game.purchaseInfo_g1027();
-                if (lpd && !rngL) return game.currentLvl();
-            }
-
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _buyTickets(buyer, 4000);
-
-            for (uint256 j = 0; j < 80; j++) {
-                _fulfillVrfIfPending();
-                (, , bool lpd2, bool rngL2, ) = game.purchaseInfo_g1027();
-                if (game.currentLvl() >= 1 && lpd2 && !rngL2) {
-                    // Settle the engine's own mid-day work (closed Craps windows) so the window
-                    // is idle, as an unlocked last purchase day was before the engine refactor.
-                    _settleMidday();
-                    (, , lpd2, rngL2, ) = game.purchaseInfo_g1027();
-                    if (lpd2 && !rngL2) return game.currentLvl();
-                }
-                (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-        revert("did not reach a last-purchase-day window");
-    }
 
     /// @notice Advance through the pending transition, fulfilling every VRF request except
     ///         `skipReqId` (use 0 to fulfill all). Returns the level once it changes (or after
@@ -147,14 +96,7 @@ contract RngRetryLootboxStallTest is DeployProtocol {
         }
 
         for (uint256 j = 0; j < 200; j++) {
-            uint256 rid = mockVRF.lastRequestId();
-            if (rid != 0 && rid != skipReqId) {
-                (, , bool fl) = mockVRF.pendingRequests(rid);
-                if (!fl) {
-                    uint256 w = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), rid)));
-                    try mockVRF.fulfillRandomWords(rid, w) {} catch {}
-                }
-            }
+            if (mockVRF.lastRequestId() != skipReqId) _fulfillVrfIfPending();
 
             if (game.currentLvl() != L0) return game.currentLvl();
 
@@ -166,56 +108,5 @@ contract RngRetryLootboxStallTest is DeployProtocol {
             }
         }
         return game.currentLvl();
-    }
-
-    /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
-    ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it, 6d0e64b09), until the engine is idle with nothing in flight.
-    function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                _fulfillVrfIfPending();
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
     }
 }

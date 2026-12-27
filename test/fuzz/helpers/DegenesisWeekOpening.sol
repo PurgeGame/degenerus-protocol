@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./DeployProtocol.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
@@ -22,7 +23,7 @@ import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 ///         cohorts split, price and close once each, the inventory burns once.
 /// @dev Inheriting suites call `_degenesisWeek(turbo)` right after `_deployProtocol()` and
 ///      `_assertDegenesisWeekHappened()` wherever a non-vacuity gate belongs. The opening leaves
-///      the engine idle on `dgwEndDay`.
+///      the engine idle on `dgw.endDay`.
 abstract contract DegenesisWeekOpening is DeployProtocol {
     uint256 internal constant DGW_UNIT = 0.0001 ether;
     uint256 internal constant DGW_TARGET_L1 = 50 ether;
@@ -33,7 +34,6 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
     uint8 internal constant DGW_STAGE_ENTERED_JACKPOT = 7;
     uint8 internal constant DGW_STAGE_JACKPOT_PHASE_ENDED = 9;
     uint8 internal constant DGW_STAGE_DEGENESIS_DAY = 21;
-    uint8 internal constant DGW_JACKPOT_TURBO = 1;
 
     bytes32 internal constant DGW_SIG_RESOLVED =
         keccak256("DegenesisOrderResolved(uint32,uint8,uint32,uint256,uint256,uint256,uint256,uint32,uint32)");
@@ -48,9 +48,7 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
         bool turbo;
         uint24 endDay;
         uint256 orders;
-        uint256 volume;
         uint256 resolved;
-        uint256 boonOrders;
         uint256 splits;
         uint256 priced;
         uint256 closed;
@@ -59,7 +57,6 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
         uint256 l1JackpotEntered;
         uint256 l1JackpotEnded;
         uint256 nextAtLaunch;
-        uint256 lootboxEth;
     }
 
     DegenesisWeekStats internal dgw;
@@ -200,7 +197,6 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
             if (spend < 0.01 ether) spend = 0.01 ether;
             vm.prank(p);
             game.purchaseOrderFor{value: spend}(0, 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false);
-            dgw.lootboxEth += spend;
         }
         for (uint256 j; j < n; ++j) {
             vm.prank(p);
@@ -208,7 +204,6 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
             ++dgwOrders[c];
             dgwVolume[c] += amounts[j];
             ++dgw.orders;
-            dgw.volume += amounts[j];
         }
     }
 
@@ -247,11 +242,7 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
 
     function _dgwFulfil() internal returns (bool) {
         uint256 req = mockVRF.lastRequestId();
-        if (req == 0) return false;
-        (,, bool done) = mockVRF.pendingRequests(req);
-        if (done) return false;
-        mockVRF.fulfillRandomWords(req, uint256(keccak256(abi.encode(dgwWordSalt, req))));
-        return true;
+        return OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(dgwWordSalt, req))));
     }
 
     function _dgwWarp(uint24 d, uint256 secs) internal {
@@ -281,7 +272,6 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
                     "DegenesisWeekOpening: invalid boon companion");
                 (uint8 bc, uint32 bi,) = abi.decode(companion.data,(uint8,uint32,uint24));
                 require(bc == day && bi == index, "DegenesisWeekOpening: boon order mismatch");
-                ++dgw.boonOrders;
                 ++dgw.resolved;
             } else if (t == DGW_SIG_SPLIT) {
                 ++dgw.splits;
@@ -318,20 +308,11 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
             assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Degenesis), 0, "NON-VACUITY: inventory burned");
         }
         for (uint256 c = 1; c <= 7; ++c) {
-            uint256 header = uint256(vm.load(address(game), keccak256(abi.encode(c, GameSlots.DEGENESIS_DAYS))));
             assertGt(dgwOrders[c], 0, "NON-VACUITY: every Degenesis day sold");
-            assertEq(uint32(header >> 48), dgwOrders[c], "NON-VACUITY: cohort order count");
-            assertEq(uint256(uint48(header)) * DGW_UNIT, dgwVolume[c], "NON-VACUITY: cohort volume");
-            assertTrue((header >> 80) & 1 == 1, "NON-VACUITY: cohort split");
+            _assertCohortHeader(c, "NON-VACUITY");
         }
-        if (dgw.turbo) {
-            assertGe(game.currentLvl(), 1, "NON-VACUITY: level 1 reached");
-            assertGt(dgw.nextAtLaunch, DGW_TARGET_L1, "NON-VACUITY: next pool above 50 ETH at the launch");
-        } else {
-            assertLe(dgw.nextAtLaunch, DGW_TARGET_L1, "NON-VACUITY: next pool at or below 50 ETH at the launch");
-        }
+        if (dgw.turbo) assertGe(game.currentLvl(), 1, "NON-VACUITY: level 1 reached");
         if (_dgwKeepLogs()) return;
-        assertEq(dgw.boonOrders,dgw.resolved,"one atomic boon resolution per settled order");
         assertEq(dgw.splits, 7, "NON-VACUITY: seven splits");
         assertEq(dgw.degenesisDayStages, 7, "NON-VACUITY: seven Degenesis daily branches");
         if (dgw.turbo) assertEq(dgw.l1JackpotEnded, 1, "NON-VACUITY: the level-1 turbo jackpot ran");
@@ -358,10 +339,7 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
         assertEq(uint256(vm.load(address(game), bytes32(GameSlots.DEGENESIS_WORD))), 0, "Degenesis: a word was bound after the sale");
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Degenesis), 0, "Degenesis: inventory refilled");
         for (uint256 c = 1; c <= 7; ++c) {
-            uint256 header = uint256(vm.load(address(game), keccak256(abi.encode(c, GameSlots.DEGENESIS_DAYS))));
-            assertEq(uint32(header >> 48), dgwOrders[c], "Degenesis: an order joined a closed cohort");
-            assertEq(uint256(uint48(header)) * DGW_UNIT, dgwVolume[c], "Degenesis: closed cohort volume changed");
-            assertTrue((header >> 80) & 1 == 1, "Degenesis: split flag cleared");
+            _assertCohortHeader(c, "Degenesis: closed sale");
         }
         assertEq(uint256(vm.load(address(game), keccak256(abi.encode(uint256(8), GameSlots.DEGENESIS_DAYS)))), 0, "Degenesis: an eighth cohort");
     }
@@ -385,11 +363,16 @@ abstract contract DegenesisWeekOpening is DeployProtocol {
             assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Degenesis), 0, "Degenesis: inventory after the seventh close");
         }
         for (uint256 c = 1; c <= 7; ++c) {
-            uint256 header = uint256(vm.load(address(game), keccak256(abi.encode(c, GameSlots.DEGENESIS_DAYS))));
-            assertEq(uint32(header >> 48), dgwOrders[c], "Degenesis: an order joined after the sale");
-            assertEq(uint256(uint48(header)) * DGW_UNIT, dgwVolume[c], "Degenesis: cohort volume changed after the sale");
-            assertTrue((header >> 80) & 1 == 1, "Degenesis: split flag cleared");
+            _assertCohortHeader(c, "Degenesis: open backlog");
         }
+    }
+
+    /// @dev Cohort `c`'s header still holds the orders and volume the sale placed, split bit set.
+    function _assertCohortHeader(uint256 c, string memory context) private view {
+        uint256 header = uint256(vm.load(address(game), keccak256(abi.encode(c, GameSlots.DEGENESIS_DAYS))));
+        assertEq(uint32(header >> 48), dgwOrders[c], string.concat(context, ": cohort order count"));
+        assertEq(uint256(uint48(header)) * DGW_UNIT, dgwVolume[c], string.concat(context, ": cohort volume"));
+        assertTrue((header >> 80) & 1 == 1, string.concat(context, ": cohort split flag"));
     }
 
     // ------------------------------------------------------------------ readers

@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {ChainCallJudge} from "../helpers/ChainCallJudge.sol";
-import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {FLIP} from "../../../contracts/FLIP.sol";
@@ -10,7 +9,9 @@ import {DegenerusDeityPass} from "../../../contracts/DegenerusDeityPass.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../../helpers/GameSlots.sol";
+import {TrackedActors} from "./SolvencyActionHandler.sol";
+import {afkingSpentAmount} from "../../helpers/AfkingSpent.sol";
 
 /// @title V61AfkingSpendHandler — invariant handler driving the afking spend paths for the solvency invariant
 /// @notice Exercises the spend surfaces in a randomized sequence: (1) an afking-funded buy (the
@@ -28,9 +29,9 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 ///      Jackpot winners are always ticket holders, and the only ticket buyers are the actors — so the tracked
 ///      set is a complete cover for every balance mutation in the campaign. The invariant test reads the real
 ///      balancesPacked slot for each tracked address (no parallel mirror) and asserts the half-sum identity +
-///      the bal+stETH backing bound. Ghost accounting tracks afking deposited / drawn / cashed out for the
-///      diagnostic invariants.
-contract V61AfkingSpendHandler is Test, ChainCallJudge {
+///      the bal+stETH backing bound. Ghost accounting tracks afking deposited / drawn and FLIP burned by
+///      smites for the diagnostic invariants.
+contract V61AfkingSpendHandler is Test, ChainCallJudge, TrackedActors {
     DegenerusGame public game;
     FLIP public coin;
     DegenerusDeityPass public deityPass;
@@ -39,9 +40,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     // -------------------------------------------------------------------------
     // FLIP costs
     // -------------------------------------------------------------------------
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT; // HAS_DEITY_PASS score bit (subscribe gate)
-    uint256 private constant CURSE_COUNT_SHIFT = BitPackingLib.CURSE_COUNT_SHIFT;
     uint256 private constant PRICE_COIN_UNIT = 1000;
     uint256 private constant SMITE_BURN = PRICE_COIN_UNIT / 5; // 200 FLIP
     uint256 private constant DECURSE_BURN = PRICE_COIN_UNIT / 10; // 100 FLIP
@@ -49,27 +47,15 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     // --- Ghost accounting (deposits >= draws sanity) ---
     uint256 public ghost_afkingDeposited; // total ETH credited via depositAfkingFunding
     uint256 public ghost_afkingDrawn; // total afking drawn by the waterfall (AfkingSpent)
-    uint256 public ghost_cashedOut; // total ETH paid out by claimWinnings
     uint256 public ghost_smiteBurned; // total FLIP burned by smites
 
-    // --- Call counters (coverage visibility) ---
-    uint256 public calls_fundAfking;
-    uint256 public calls_afkingBuy;
-    uint256 public calls_staleCashout;
-    uint256 public calls_smite;
-    uint256 public calls_decurse;
-    uint256 public calls_advance;
-    uint256 public success_afkingBuy;
+    /// @dev Successful claimClaimable calls.
     uint256 public success_staleCashout;
-    uint256 public success_smite;
 
     // --- Actors + the single deity (all tracked) ---
-    address[] public actors;
     address public deity;
     uint256 public deityId;
     address internal currentActor;
-
-    bytes32 private constant AFKING_SPENT_SIG = keccak256("AfkingSpent(uint32,uint256)");
 
     modifier useActor(uint256 seed) {
         currentActor = actors[bound(seed, 0, actors.length - 1)];
@@ -92,9 +78,10 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
             address actor = address(uint160(0xAF000 + i));
             actors.push(actor);
             vm.deal(actor, 1_000 ether);
-            // Grant the HAS_DEITY_PASS score bit so the actor can subscribe (the pass-required gate). This is a
-            // mintPacked_ FIELD-ISOLATED seed (no balance touched) — it does not affect the claimablePool Σ.
-            _grantDeityScoreBit(actor);
+            // Register the actor, then set its HAS_DEITY_PASS score bit. The bit is a mintPacked_ FIELD-ISOLATED
+            // seed and registration credits only the unpooled 1-wei sentinel, so neither moves the claimablePool Σ.
+            vm.prank(ContractAddresses.AFFILIATE);
+            GameSlotKeys.grantDeityBit(address(game), game.registerWallet_g9539(actor, true));
         }
 
         // A single deity (a real soulbound pass) drives the smite path; it is a tracked address too.
@@ -107,26 +94,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     }
 
     // =========================================================================
-    // The full tracked-address set the invariant sums over (no untracked credit can occur)
-    // =========================================================================
-
-    /// @notice Every address that can ever hold a balancesPacked entry in this campaign: the actor pool (the
-    ///         sole ticket buyers ⇒ the sole jackpot winners) plus the three protocol addresses that
-    ///         self-subscribe at deploy and receive protocol jackpot quarter-shares.
-    function trackedAddrs() external view returns (address[] memory addrs) {
-        uint256 n = actors.length;
-        addrs = new address[](n + 3);
-        for (uint256 i; i < n; i++) addrs[i] = actors[i];
-        addrs[n] = ContractAddresses.VAULT;
-        addrs[n + 1] = ContractAddresses.SDGNRS;
-        addrs[n + 2] = ContractAddresses.GNRUS;
-    }
-
-    function actorCount() external view returns (uint256) {
-        return actors.length;
-    }
-
-    // =========================================================================
     // Action 1: fund afking (real paired credit — depositAfkingFunding pairs claimablePool +=)
     // =========================================================================
 
@@ -134,7 +101,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     ///         (which pairs `claimablePool += msg.value`). This is the ONLY way the handler creates afking —
     ///         a genuine paired credit, so the Σ identity is tested end-to-end.
     function fundAfking(uint256 actorSeed, uint256 amtSeed) external useActor(actorSeed) {
-        calls_fundAfking++;
         if (game.gameOver()) return;
         uint256 amt = bound(amtSeed, 0.01 ether, 100 ether);
         if (amt > currentActor.balance) return;
@@ -153,7 +119,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     ///         afking through the live waterfall — each draw pairs a `claimablePool -=`. Cycles the pay-kind so
     ///         all three waterfall branches (DirectEth/Claimable/Combined) are exercised across the campaign.
     function afkingFundedBuy(uint256 actorSeed, uint256 qtySeed, uint8 kindSeed) external useActor(actorSeed) {
-        calls_afkingBuy++;
         if (game.gameOver()) return;
 
         uint256 qty = bound(qtySeed, 400, 4000); // whole-ticket multiples
@@ -174,8 +139,8 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
         vm.recordLogs();
         vm.prank(currentActor);
         try game.purchaseOrderFor{value: ethSent}(0, qty, 0, bytes32(0), kind, false) {
-            success_afkingBuy++;
-            ghost_afkingDrawn += _afkingSpentAmount(currentActor);
+            ghost_afkingDrawn +=
+                afkingSpentAmount(vm.getRecordedLogs(), address(game), game.walletIdOf_g3120(currentActor));
         } catch {}
     }
 
@@ -183,16 +148,13 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     // Action 3: stale cashout (claimClaimable -> _maybeCurse; the claim debit is pool-paired)
     // =========================================================================
 
-    /// @notice Cash out `currentActor`'s claimable via the public claimWinnings. If the actor is stale (>=5d
+    /// @notice Cash out `currentActor`'s claimable via the public claimClaimable. If the actor is stale (>=5d
     ///         idle) and non-exempt this also sets the cashout curse. The claim's claimablePool debit is paired
     ///         (the actor's claimable half drops in tandem), so the Σ identity is preserved across the cashout.
     function staleCashout(uint256 actorSeed) external useActor(actorSeed) {
-        calls_staleCashout++;
-        uint256 balBefore = currentActor.balance;
         vm.prank(currentActor);
         try game.claimClaimable(0) {
             success_staleCashout++;
-            if (currentActor.balance > balBefore) ghost_cashedOut += currentActor.balance - balBefore;
         } catch {}
     }
 
@@ -204,7 +166,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     ///         claimablePool touch — so the Σ identity is byte-unchanged by a smite. Funds the deity's FLIP
     ///         first (the GAME-gated mint) so a revert is the contract's validation, not insufficient balance.
     function smite(uint256 targetSeed) external {
-        calls_smite++;
         address smitee = actors[bound(targetSeed, 0, actors.length - 1)];
         vm.prank(address(game));
         try coin.mintForGame_g152734(deity, SMITE_BURN) {} catch {}
@@ -213,7 +174,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
         if (smiteeId == 0) return;
         vm.prank(deity);
         try game.smite(deityId, smiteeId) {
-            success_smite++;
             if (flipBefore > coin.balanceOf(deity)) ghost_smiteBurned += flipBefore - coin.balanceOf(deity);
         } catch {}
     }
@@ -225,7 +185,6 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     /// @notice Clear a random actor's curse for 100 FLIP via the permissionless decurse. FLIP-only — the
     ///         claimablePool is untouched.
     function decurse(uint256 actorSeed, uint256 targetSeed) external useActor(actorSeed) {
-        calls_decurse++;
         address target = actors[bound(targetSeed, 0, actors.length - 1)];
         vm.prank(address(game));
         try coin.mintForGame_g152734(currentActor, DECURSE_BURN) {} catch {}
@@ -244,11 +203,10 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
     ///         (and the protocol quarter-shares to VAULT/SDGNRS/GNRUS) — all TRACKED — each paired with the
     ///         claimablePool credit, so the Σ identity holds through a distribution.
     function advance(uint256 actorSeed, uint256 wordSeed) external useActor(actorSeed) {
-        calls_advance++;
         if (game.gameOver()) return;
 
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 small = (priceWei * 400) / 400; // one whole ticket to satisfy the daily gate
+        uint256 small = priceWei; // one whole ticket to satisfy the daily gate
         if (small != 0 && small <= currentActor.balance) {
             vm.prank(currentActor);
             try game.purchaseOrderFor{value: small}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
@@ -265,27 +223,5 @@ contract V61AfkingSpendHandler is Test, ChainCallJudge {
                 }
             }
         }
-    }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    function _grantDeityScoreBit(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    function _afkingSpentAmount(address who) internal returns (uint256) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
-            if (logs[i].topics[0] != AFKING_SPENT_SIG) continue;
-            if (logs[i].topics[1] != bytes32(uint256(game.walletIdOf_g3120(who)))) continue;
-            return abi.decode(logs[i].data, (uint256));
-        }
-        return 0;
     }
 }

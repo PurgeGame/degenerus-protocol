@@ -472,7 +472,7 @@ that draining ready work does not manufacture a deadline by advancing the clock.
 call boundaries do not reproduce every invariant-executor warmth property. Fixed-time draining models
 cooperating callers, not transaction throughput.
 
-Results apply to their captured inputs and configured limits. The complete 120-partition deep
+Results apply to their captured inputs and configured limits. The complete deep
 invariant matrix and hosted CI must be assessed on the final handoff inputs; a focused pass or a
 collection of per-file passes on different revisions is not a full-matrix result. Local toolchain
 versions that differ from CI also require separate validation. Parser/IR integrity checks do not
@@ -504,8 +504,8 @@ Voters run one at a time so a Halmos solver thread holds one solver's memory, `X
 solver's address space, and `XSOLVER_BUDGET` (290 s in CI, under the 300 s assertion timeout; 55 s in
 `prove-eth-ledgers.py`) is shared among the voters still to run in proportion 2:2:1:1, so the two
 voters whose answers are needed get most of it and a later voter gets what is left. Yices goes first
-because it is the fastest on typical queries, and bitwuzla, whose slowest queries (the deity-tier
-monotonicity check) take over a minute, then has the larger share. cvc5 is third because it decides
+because it is the fastest on typical queries, and bitwuzla, whose slowest queries take
+over a minute, then has the larger share. cvc5 is third because it decides
 those slow queries when bitwuzla does not finish; `cvc5-int` is last because it is the only other
 solver that decides the ETH-ledger yield property. A Yices binary that fails a built-in 64-bit
 regression query, or any missing solver, stops the run with an error instead of an answer. The
@@ -514,16 +514,14 @@ installer fetches Halmos's pinned, checksum-verified bitwuzla and cvc5 builds an
 the wrapper on the queries in [test/solver-queries](../test/solver-queries/README.md), including one
 that the pip yices answers wrongly in each direction, and fails if a solver is missing.
 
-Nine functions are annotated `@custom:halmos --solver cvc5-int` and run on `cvc5-int` alone, not
-through the voting wrapper (a function annotation outranks `halmos.toml`): `check_bps_split_bounded`,
-`check_bps_two_split`, `check_cost_bounded`, `check_cost_no_overflow`, `check_autorebuy_ethspent_bounded`
-and `check_takeprofit_multiple` in `test/halmos/Arithmetic.t.sol`; `check_bps_split_exact` and
-`check_affiliate_reward_bounded` in `test/halmos/NewProperties.t.sol`; and `check_stakeFor_isChipTotal`
-in `test/halmos/CrapsArithmetic.t.sol`. Without the annotation each has queries (256-bit multiplication
+Two functions are annotated `@custom:halmos --solver cvc5-int` and run on `cvc5-int` alone, not
+through the voting wrapper (a function annotation outranks `halmos.toml`): `check_cost_no_overflow`
+in `test/halmos/Arithmetic.t.sol` and `check_stakeFor_isChipTotal` in
+`test/halmos/CrapsArithmetic.t.sol`. Without the annotation each has queries (256-bit multiplication
 and division) on which no second solver answers within the 290 s voter budget, so the wrapper reports
-NO-QUORUM and the function ends in a timeout instead of a pass. Their results rest on one solver. The other
-annotated functions, `check_boonBonus_capAndTiers` and `check_ticket_cost_nonzero`, pass through the wrapper
-with two agreeing solvers and carry no annotation.
+NO-QUORUM and the function ends in a timeout instead of a pass. Their results rest on one solver.
+`check_boonBonus_capAndTiers` passes through the wrapper with two agreeing solvers and carries no
+annotation.
 
 The helper-proof output directory must not already exist. The script retains a separate project with
 copied production sources, concrete harnesses, symbolic results and the solver disagreement log.
@@ -609,11 +607,7 @@ registry write (an append, a write to an element whose lane a dominating exit re
 or bits the decision does not read; the gate checks the writes, review that decisions read only
 registered elements), the caller's own identity (never in a hash or modulo, never stored outside a
 key), a block-time gate (no block value in a hash or modulo outside the ruled affiliate roll, never
-a key, slot or target), or an analysis artifact (a typed witness naming the helper and parameter,
-pointer, call or memory struct the over-approximation rests on, checked against the source per row:
-a literal argument at every call site, a parameter union of an internal helper with two or more
-callers, a storage pointer parameter, an unknown receiver among the function's parameters, a memory
-struct, or the entry's own calldata parameter), or an owner ruling, several with checks (the
+a key, slot or target), or an owner ruling, several with checks (the
 coordinator swap: Admin governance state, the swap's re-issue state and retry bit, VRF
 configuration behind the stall guard, and sDGNRS stake in the governance functions; chunk splits
 only on gas rows, every gas read pinned by `check-gasleft`; a ruling without a check must name its
@@ -644,10 +638,10 @@ and how to re-baseline is in `docs/audit/RNG-GATE-STATUS.md`.
 `make check-rng-witness-tests` compiles only the witness sources the manifest names and requires
 each named test to pass. Each gate has `--self-test`. `--mutants` builds the contracts with one
 seeded bug at a time in a scratch tree (never the working tree), runs the unmodified tree as the
-baseline, and requires every mutant to fail both as the manifests stand and after `--write`
-regenerates them (D, S, E and L lines; review lines and the O list are kept), with a failure the
-baseline lacks that names the seeded input, decision or entry. It takes about eight minutes per
-mutant.
+baseline, and requires every mutant except the controls `Mn` and `Mr` to fail both as the manifests
+stand and after `--write` regenerates them (D, S, E and L lines; review lines and the O list are
+kept), with a failure the baseline lacks that names the seeded input, decision or entry. The controls
+must not fail that way. It takes about eight minutes per mutant.
 
 The analysis over-approximates. Locals are flow-insensitive, parameters take the union of their
 callers, storage is variable-level (the buffer side and bit mask of a read are the exceptions), a

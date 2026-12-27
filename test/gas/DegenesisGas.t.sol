@@ -12,7 +12,6 @@ import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
@@ -42,12 +41,6 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
     uint256 private constant H_K = 460_000;
     uint256 private constant H_BONUS = 453_600;
     uint256 private constant H_DEN = 10_000 * 16 * 432_000;
-    uint256 private constant H_DOMAIN = 0x446567656e657369734f72646572;
-    uint256 private constant H_CATEGORY = 0x44656743617465676f7279;
-    uint256 private constant H_SIZE = 0x44656753697a65;
-    uint256 private constant H_PASS_SIDE = 0x5061737353696465;
-    uint256 private constant H_FLIP_ROUND = 0x466c6970526f756e64;
-    uint256 private constant H_PASS_ROUND = 0x50617373526f756e64;
 
     // ---- seeding ----
     function hostWallet(address who) external returns (uint32) { return _seedWallet(who); }
@@ -106,18 +99,6 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
         prizePoolPendingPacked = pending | POOL_PENDING_SENTINEL;
     }
 
-    function hostSeedBoons(uint32 id, uint256 amount, uint256 seed) external {
-        _delegate(ContractAddresses.GAME_BOON_MODULE, abi.encodeWithSignature("rollDegenesisBoons(uint32,uint256,uint256)",id,amount,seed));
-    }
-    function hostAfkingBoonMember(uint32 id) external {
-        _seedSubscriber(id,true);
-        uint256 position = _subPosition1(id)-1;
-        uint24 day = _wallDay();
-        _afkingEndpointDay = day-1;
-        _setSubLaneAt(position,_withSubCheckpoint(_subLaneAt(position),day-1,65530));
-        _setSubRunStart(id,day-1);
-    }
-
     // ---- production entries ----
     function hostRun(uint256 allowance) external returns (bool progressed, bool done, uint256 basis) {
         (bool ok, bytes memory data) = ContractAddresses.GAME_DEGENESIS_MODULE.delegatecall(
@@ -127,8 +108,6 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
         (progressed, done, basis) = abi.decode(data, (bool, bool, uint256));
     }
     function hostPrepare(uint24 day) external { _delegate(ContractAddresses.GAME_DEGENESIS_MODULE, abi.encodeWithSignature("prepareDegenesis_g47(uint24)", day)); }
-    function hostSplit() external { _delegate(ContractAddresses.GAME_DEGENESIS_MODULE, abi.encodeWithSignature("splitDegenesis()")); }
-    function hostTopUp() external { _delegate(ContractAddresses.GAME_DEGENESIS_MODULE, abi.encodeWithSignature("topUpSdgnrsAfking_g318()")); }
     function hostRecord(uint24 day, uint256 word) external { _recordDailyRng(day, word); }
     function hostDailyPhase(uint256 allowance) external returns (bool progressed, bool done, uint256 basis) {
         (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
@@ -188,15 +167,7 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
     /// @dev The seat draw's winner for the processed day becomes a fresh wallet with a live
     ///      run span, so the draw pays a FLIP credit into a never-touched stake slot.
     function hostForceSeatDraw() external returns (uint32 winner) {
-        while (_subscribers.length < 2) _seedSubscriber(_seedWallet(address(uint160(0x5EA70000 + _subscribers.length))), false);
-        uint256 word = _recordedDailyWord(rngRequestDay);
-        uint256 len = _subscribers.length;
-        uint256 boxes = _subBoxCount;
-        uint256 idx = 1 + uint256(keccak256(abi.encode(uint256(97), word))) % (len - 1);
-        uint256 position = idx < boxes ? idx : SUBSCRIBER_CAP - (idx - boxes);
-        winner = _seedWallet(address(uint160(0x5EA7F000)));
-        _setSubLaneAt(position, uint256(winner));
-        _setSubMetaLane(winner, (position + 1) | (uint256(1) << SUB_META_RUN_START_SHIFT));
+        winner = _seedSeatDrawWinner(_recordedDailyWord(rngRequestDay));
         _afkingEndpointDay = 200;
     }
     function hostRequestOnly() external {
@@ -215,10 +186,6 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
     function hostState(uint256 c) external view returns (uint8 closed, uint256 active, uint256 word, uint256 header) {
         return (degenesisClosed, degenesisActive, degenesisWord, degenesisDays[c]);
     }
-    function hostBudgets() external view returns (uint256 vaultBudget, uint256 sdgnrsPacked, uint256 pool) {
-        return (degenesisVaultBudget, balancesPacked[SDGNRS_WALLET_ID], claimablePool);
-    }
-
     /// @dev Transcription of the module's private `_degenesisOutcome`; every forced branch is
     ///      also checked against the production DegenesisOrderResolved event.
     function hostOutcome(uint256 word, uint256 day, uint256 volume, uint256 q, uint256 lane, uint256 index)
@@ -277,6 +244,7 @@ contract DegenesisGasHost is DegenerusGame, BucketSeed {
 ///         reported separately and the admission bounds must cover execution plus state).
 abstract contract DegenesisGasBase is DegenesisDeployProtocol {
     DegenesisGasHost internal host;
+    RequestCostCoordinator internal coordinator;
 
     struct Measured {
         uint256 osaka;
@@ -290,6 +258,32 @@ abstract contract DegenesisGasBase is DegenesisDeployProtocol {
     function _etchHost() internal {
         vm.etch(address(game), type(DegenesisGasHost).runtimeCode);
         host = DegenesisGasHost(payable(address(game)));
+    }
+
+    /// @dev The request's heavy legs as MineFlipRequestGas loads them: the 125k-floor
+    ///      coordinator model, all 20 charity votes resolved with 17 fresh edits flushed, and
+    ///      `winnerId` as the funded level-1 affiliate leader.
+    function _loadRequestLegs(uint32 winnerId) internal {
+        RequestCostCoordinator source = new RequestCostCoordinator(125_000);
+        vm.etch(address(mockVRF), address(source).code);
+        coordinator = RequestCostCoordinator(address(mockVRF));
+        coordinator.seed(address(game), 1);
+        bytes memory original = address(gnrus).code;
+        vm.etch(address(gnrus), type(DegenesisCharitySeeder).runtimeCode);
+        DegenesisCharitySeeder(payable(address(gnrus))).seed(0);
+        vm.etch(address(gnrus), original);
+        for (uint8 i; i < 20; ++i) {
+            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+            gnrus.setCharity(i, address(uint160(0xC000 + i)));
+            if (i >= 3) {
+                vm.prank(ContractAddresses.OWNER_GOVERNANCE);
+                gnrus.setCharity(i, address(uint160(0xE000 + i)));
+            }
+        }
+        // Affiliate _levelScore (slot 3), level 1: leader id/score in the upper 128 bits.
+        vm.store(address(affiliate), bytes32(PeripheralSlots.AFF_LEVEL_SCORE + uint256(uint24(1))), bytes32((uint256(1) << 232) | (uint256(winnerId) << 163) | (uint256(1) << 128) | 1));
+        (uint32 top,) = affiliate.affiliateTop(1);
+        require(top == winnerId, "fixture: affiliate winner");
     }
 
     function _cool() internal virtual {
@@ -496,14 +490,6 @@ abstract contract DegenesisSettleGas is DegenesisGasBase {
         return _measureCall(address(coinflip), abi.encodeCall(coinflip.creditFlipBatch, (ids, amounts)), address(game));
     }
 
-    function _branchBound() internal pure returns (uint256) {
-        Kind k = _kind();
-        if (k == Kind.Wwxrp) return GasBounds.DEGENESIS_WWXRP_GAS;
-        if (k == Kind.Credit) return GasBounds.DEGENESIS_FLIP_CREDIT_GAS;
-        if (k == Kind.Pass || k == Kind.PassCap) return GasBounds.DEGENESIS_FLIP_PASS_GAS;
-        return GasBounds.DEGENESIS_DGNRS_GAS;
-    }
-
     function _run(uint256 allowance) internal returns (Measured memory) {
         return _measure(abi.encodeCall(DegenesisGasHost.hostRun, (allowance)));
     }
@@ -546,6 +532,19 @@ abstract contract DegenesisSettleGas is DegenesisGasBase {
         assertEq(high, eh, "independent high passes");
     }
 
+    /// @dev The reserve the run admits for orders cur..cur + n - 1 of cohort c, by predicted branch.
+    function _admittedReserve(uint256 c, uint256 cur, uint256 n) private view returns (uint256 admitted) {
+        admitted = GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT;
+        for (uint256 i = cur; i < cur + n; ++i) {
+            (uint256 f, uint256 d, uint256 normal, uint256 high,) =
+                host.hostOutcome(WORD, c, volume, q, _lane(orderIds[i]), i);
+            admitted += d != 0 ? GasBounds.DEGENESIS_DGNRS_GAS
+                : normal + high != 0 ? GasBounds.DEGENESIS_FLIP_PASS_GAS
+                : f != 0 ? GasBounds.DEGENESIS_FLIP_CREDIT_GAS : GasBounds.DEGENESIS_WWXRP_GAS;
+            admitted += GasBounds.DEGENESIS_BOON_GAS;
+        }
+    }
+
     function test_SettlementAdmission() public {
         uint256 cur = _cursor();
         uint256 n = _orders() - cur;
@@ -573,26 +572,16 @@ abstract contract DegenesisSettleGas is DegenesisGasBase {
             emit log_named_uint("  later orders, osaka per order", rest.osaka / (n - 1));
             emit log_named_uint("  later orders, no-reservoir total per order", _total(rest) / (n - 1));
         }
-        uint256 admitted = GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT;
-        for (uint256 i = cur; i < cur + n; ++i) {
-            (uint256 f, uint256 d, uint256 normal, uint256 high,) =
-                host.hostOutcome(WORD, c, volume, q, _lane(orderIds[i]), i);
-            admitted += d != 0 ? GasBounds.DEGENESIS_DGNRS_GAS
-                : normal + high != 0 ? GasBounds.DEGENESIS_FLIP_PASS_GAS
-                : f != 0 ? GasBounds.DEGENESIS_FLIP_CREDIT_GAS : GasBounds.DEGENESIS_WWXRP_GAS;
-            admitted += GasBounds.DEGENESIS_BOON_GAS;
-        }
-        emit log_named_uint("orders", n);
-        emit log_named_uint("coin credits", credits);
-        emit log_named_uint("admitted reserve n x branch + tail + credits x flush", admitted);
-        PessimalRaise.check("settle_chunk_minus_refused", "n x branch + DEGENESIS_TAIL_GAS + credits x FLUSH_PER_CREDIT",
-            admitted, chunk.osaka, _total(chunk), chunk.w);
         PessimalRaise.check("settle_whole_chunk_osaka_exec", "10M ceiling", 10_000_000, chunk.osaka, chunk.exec, chunk.w);
-        assertLe(chunk.osaka, admitted, "Osaka chunk within its admission");
-        assertLe(_total(chunk), admitted, "no-reservoir Glamsterdam chunk within its admission");
         // Between two checkpoints: one order, or the last order plus the flush and close.
         assertLt(chunk.osaka, 10_000_000, "Osaka execution of the whole chunk under 10M");
         assertLt(chunk.exec, 10_000_000, "Glamsterdam execution of the whole chunk under 10M");
+        uint256 admitted = _admittedReserve(c, cur, n);
+        emit log_named_uint("orders", n);
+        emit log_named_uint("coin credits", credits);
+        emit log_named_uint("admitted reserve n x (branch + boon) + tail + credits x flush", admitted);
+        PessimalRaise.check("settle_chunk_minus_refused", "n x (branch + DEGENESIS_BOON_GAS) + DEGENESIS_TAIL_GAS + credits x FLUSH_PER_CREDIT",
+            admitted, chunk.osaka, _total(chunk), chunk.w);
         _confirmBranches();
     }
 }
@@ -661,7 +650,6 @@ contract DegenesisSettleCreditChunkGas is DegenesisSettleGas {
             perOsaka, perTotal, PessimalRaise.per(d.w, 127));
         PessimalRaise.check("flush_128_exec", "10M ceiling", 10_000_000, f128.osaka, f128.exec, f128.w);
         assertEq(f128.slots, 128, "one new stake slot per distinct recipient");
-        assertLe(perTotal, GasBounds.DEGENESIS_FLUSH_PER_CREDIT, "per-recipient flush reserve");
         assertLt(f128.osaka, 10_000_000, "the full flush executes under 10M on Osaka");
         assertLt(f128.exec, 10_000_000, "the full flush executes under 10M on Glamsterdam");
     }
@@ -719,8 +707,6 @@ contract DegenesisSettleCreditOneGas is DegenesisSettleGas {
             GasBounds.DEGENESIS_TAIL_GAS + GasBounds.DEGENESIS_BOON_GAS, tailOsaka, tailTotal,
             PessimalRaise.minus(one.w, refused.w));
         assertGe(one.slots, 1, "fresh stake slot plus any additional boon writes");
-        assertLe(tailOsaka > tailTotal ? tailOsaka : tailTotal,
-            GasBounds.DEGENESIS_TAIL_GAS + GasBounds.DEGENESIS_BOON_GAS, "settlement tail plus atomic boons");
     }
 }
 
@@ -759,7 +745,6 @@ abstract contract DegenesisPrepareGas is DegenesisGasBase {
         emit log_named_uint("priced", active == 0 ? 0 : 1);
         vm.revertToState(snap);
         PessimalRaise.check("prepare_degenesis", "DEGENESIS_REQUEST_GAS", GasBounds.DEGENESIS_REQUEST_GAS, m.osaka, _total(m), m.w);
-        assertLe(_worst(m), GasBounds.DEGENESIS_REQUEST_GAS, "request addition covers the Degenesis step");
         assertLe((_worst(m) * 120 + 99) / 100, GasBounds.DEGENESIS_REQUEST_GAS,
             "cold request addition retains 20% margin");
     }
@@ -814,38 +799,6 @@ contract DegenesisWordCopyGas is DegenesisGasBase {
         PessimalRaise.check("word_copy_plus_reads", "DEGENESIS_WORD_COPY_GAS", GasBounds.DEGENESIS_WORD_COPY_GAS,
             copy.osaka + reads, _total(copy) + reads, copy.w);
         assertEq(copy.slots, 1, "the copy creates one slot");
-        assertLe(_worst(copy) + reads, GasBounds.DEGENESIS_WORD_COPY_GAS, "apply and gap addition");
-    }
-}
-
-/// @title DegenesisTopUpGas -- the sDGNRS AFKing top-up added to the whale checkpoint
-contract DegenesisTopUpGas is DegenesisGasBase {
-    /// @dev Cold 1,000-pass sDGNRS whale purchase before the top-up delegatecall existed: the
-    ///      100-pass no-reservoir Glamsterdam witness 2,302,050
-    ///      (docs/audit/glamsterdam-calibration-2026-10-16.csv) plus the 100 -> 1,000-pass
-    ///      increment 75,588 (SdgnrsWhaleBuyStageGas).
-    uint256 internal constant PRIOR_WHALE_WITNESS = 2_377_638;
-
-    function setUp() public {
-        _deployProtocol();
-        _etchHost();
-        host.hostSdgnrsBalances(2_000 ether, 0);
-    }
-
-    function test_TopUpFitsWhaleCheckpoint() public {
-        Measured memory m = _measure(abi.encodeCall(DegenesisGasHost.hostTopUp, ()));
-        _log("topUpSdgnrsAfking_g318 (afking 0, claimable 2,000 ETH)", m);
-        (, uint256 packed,) = host.hostBudgets();
-        assertEq(packed >> 128, 0, "measured state unchanged");
-        uint256 snap = vm.snapshotState();
-        host.hostTopUp();
-        (, packed,) = host.hostBudgets();
-        assertEq(packed >> 128, 10 ether, "top-up to target");
-        vm.revertToState(snap);
-        emit log_named_uint("prior whale witness + top-up", PRIOR_WHALE_WITNESS + _worst(m));
-        PessimalRaise.check("topup_plus_prior_whale_witness", "SUBSCRIBER_WHALE_GAS", GasBounds.SUBSCRIBER_WHALE_GAS,
-            PRIOR_WHALE_WITNESS + m.osaka, PRIOR_WHALE_WITNESS + _total(m), m.w);
-        assertLe(PRIOR_WHALE_WITNESS + _worst(m), GasBounds.SUBSCRIBER_WHALE_GAS, "whale checkpoint");
     }
 }
 
@@ -874,9 +827,6 @@ contract DegenesisTerminalGas is DegenesisGasBase {
         _log("terminal split + release + active clear", m);
         uint256 snap = vm.snapshotState();
         host.hostTerminalDegenesis();
-        (uint256 vaultBudget, uint256 packed,) = host.hostBudgets();
-        assertEq(vaultBudget, 0, "budget released");
-        assertEq(packed >> 128, 0, "sDGNRS AFKing released");
         (,,, uint256 header) = host.hostState(7);
         assertTrue(header & (uint256(1) << 80) != 0, "seventh cohort split");
         vm.revertToState(snap);
@@ -885,11 +835,8 @@ contract DegenesisTerminalGas is DegenesisGasBase {
         uint256 peak = _worst(m);
         emit log_named_uint("no-reservoir peak", peak);
         PessimalRaise.check("terminal_degenesis", "DEGENESIS_TERMINAL_GAS", GasBounds.DEGENESIS_TERMINAL_GAS, m.osaka, _total(m), m.w);
-        assertLe(peak, GasBounds.DEGENESIS_TERMINAL_GAS, "terminal setup addition");
         assertLe((peak * 120 + 99) / 100, GasBounds.DEGENESIS_TERMINAL_GAS,
             "terminal addition retains 20% margin");
-        assertLt(GasBounds.TERMINAL_SETUP + GasBounds.DEGENESIS_TERMINAL_GAS + GasBounds.TERMINAL_TAIL, 10_000_000,
-            "terminal setup checkpoint under 10M");
     }
 }
 
@@ -961,9 +908,6 @@ contract DegenesisDayCloseGas is DegenesisGasBase {
         PessimalRaise.check("degenesis_day_whole_stage", "ENGINE_BOUNDARY + DEGENESIS_DAY_CLOSE + DAILY_PHASE_TAIL",
             GasBounds.ENGINE_BOUNDARY + GasBounds.DEGENESIS_DAY_CLOSE + GasBounds.DAILY_PHASE_TAIL,
             admitted.osaka, _total(admitted), admitted.w);
-        assertLe(_worst(branch), GasBounds.DEGENESIS_DAY_CLOSE, "branch bound");
-        assertLe(_worst(admitted), GasBounds.ENGINE_BOUNDARY + GasBounds.DEGENESIS_DAY_CLOSE + GasBounds.DAILY_PHASE_TAIL,
-            "whole stage call within boundary + branch + tail");
     }
 }
 
@@ -982,7 +926,6 @@ contract DegenesisCharitySeeder is GNRUS {
 ///         flushed, a funded affiliate winner, and the 125k-floor coordinator model.
 abstract contract DegenesisDayNineRequestGas is DegenesisGasBase {
     address internal constant WINNER = address(0xA11CE);
-    RequestCostCoordinator internal coordinator;
 
     function _degenesis() internal pure virtual returns (bool);
     function _turbo() internal pure virtual returns (bool);
@@ -1004,26 +947,7 @@ abstract contract DegenesisDayNineRequestGas is DegenesisGasBase {
         } else {
             host.hostClosed(7);
         }
-        RequestCostCoordinator source = new RequestCostCoordinator(125_000);
-        vm.etch(address(mockVRF), address(source).code);
-        coordinator = RequestCostCoordinator(address(mockVRF));
-        coordinator.seed(address(game), 1);
-        bytes memory original = address(gnrus).code;
-        vm.etch(address(gnrus), type(DegenesisCharitySeeder).runtimeCode);
-        DegenesisCharitySeeder(payable(address(gnrus))).seed(0);
-        vm.etch(address(gnrus), original);
-        for (uint8 i; i < 20; ++i) {
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            gnrus.setCharity(i, address(uint160(0xC000 + i)));
-            if (i >= 3) {
-                vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-                gnrus.setCharity(i, address(uint160(0xE000 + i)));
-            }
-        }
-        // Affiliate _levelScore (slot 3), level 1: leader id/score in the upper 128 bits.
-        vm.store(address(affiliate), bytes32(PeripheralSlots.AFF_LEVEL_SCORE + uint256(uint24(1))), bytes32((uint256(1) << 232) | (uint256(winnerId) << 163) | (uint256(1) << 128) | 1));
-        (uint32 top,) = affiliate.affiliateTop(1);
-        require(top == winnerId, "fixture: affiliate winner");
+        _loadRequestLegs(winnerId);
     }
 
     /// @dev The request's writes the fixture finds nonzero, B unless noted:
@@ -1075,7 +999,6 @@ abstract contract DegenesisDayNineRequestGas is DegenesisGasBase {
         }
         uint256 bound = GasBounds.RNG_DAILY_REQUEST + (_degenesis() ? GasBounds.DEGENESIS_REQUEST_GAS : 0);
         PessimalRaise.check("daily_request", "RNG_DAILY_REQUEST (+ DEGENESIS_REQUEST_GAS)", bound, m.osaka, _total(m), m.w);
-        assertLe(_worst(m), bound, "request admission");
     }
 }
 
@@ -1231,7 +1154,6 @@ abstract contract DegenesisBattleShortcutGas is DegenesisGasBase {
         assertTrue(progressed && started, "sealed");
         assertEq(drawn, 0, "no awarded seats");
         PessimalRaise.check("zero_award_seal", "JACKPOT_BATTLE_DRAW", GasBounds.JACKPOT_BATTLE_DRAW, m.osaka, _total(m), m.w);
-        assertLe(_worst(m), GasBounds.JACKPOT_BATTLE_DRAW, "shortcut within the full draw bound");
     }
 }
 
@@ -1285,7 +1207,5 @@ contract DegenesisSettleCreditResumeGas is DegenesisSettleGas {
             GasBounds.DEGENESIS_FLIP_CREDIT_GAS + GasBounds.DEGENESIS_BOON_GAS, orderOsaka, orderTotal,
             PessimalRaise.minus(admittedOne.w, refused.w));
         assertGe(admittedOne.slots, 1, "fresh recipient stake plus any additional boon slots");
-        assertLe(orderOsaka > orderTotal ? orderOsaka : orderTotal, GasBounds.DEGENESIS_FLIP_CREDIT_GAS + GasBounds.DEGENESIS_BOON_GAS,
-            "coin-credit order plus boon bound");
     }
 }

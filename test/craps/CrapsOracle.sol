@@ -4,10 +4,8 @@ pragma solidity 0.8.38;
 import {Craps} from "../../contracts/Craps.sol";
 
 /// @title CrapsOracle
-/// @notice TEST-ONLY reference resolver. This is the full-fidelity engine that used to ship
-///         inside `Craps`: scripted dice, per-leg books, per-hand ledgers, and the many-hand
-///         aggregate. It was cut from production because `CrapsBattle` inherited its whole public
-///         surface and blew EIP-170; nothing on the paying path ever called it.
+/// @notice TEST-ONLY reference resolver: a full-fidelity engine with scripted dice, per-leg
+///         books, per-hand ledgers, and the many-hand aggregate. It is not part of production.
 ///
 ///         It is the SUITE'S ORACLE, and the validation chain only works with both halves
 ///         present:
@@ -16,9 +14,10 @@ import {Craps} from "../../contracts/Craps.sol";
 ///              only way to assert a rule exactly ("the hard eight pays 9:1", "a come-out craps
 ///              kills the line"). Scripted dice are what make that possible, and the shipped lean
 ///              engine takes a seed, not a script.
-///           2. `CrapsBattle.t.sol` and `CrapsEconomics.t.sol` then grade the SHIPPED lean engine
-///              against this one, off the same seed. That step is what makes these assertions
-///              about production rather than about a test fixture.
+///           2. `CrapsEngineParity.t.sol`, `CrapsSlip.t.sol`, `CrapsHighWater.t.sol`,
+///              `CrapsShooterBoost.t.sol` and `CrapsHotDuration.t.sol` then grade the SHIPPED lean
+///              engine against this one, off the same seed. That step is what makes these
+///              assertions about production rather than about a test fixture.
 ///
 ///         So this is deliberately an INDEPENDENT implementation, not a subclass sharing helpers
 ///         with `Craps`. It carries its own payout tables and its own state machine on purpose: if
@@ -86,10 +85,6 @@ contract CrapsOracle {
     /// @dev Judged between shooters: the last hand finishes whole, giving a 1,111-roll ceiling.
     uint256 public constant SLIP_ROLL_BUDGET = 600;
 
-    /// @notice THE ABSOLUTE TOTAL-ROLL CEILING: the budget is judged BETWEEN shooters, so the
-    ///         last shooter it admits may still run a whole hand of its own.
-    uint256 public constant SLIP_ROLL_CEILING = SLIP_ROLL_BUDGET - 1 + MAX_ROLLS;
-
     /// @notice Shooters between each mandatory doubling of a slip's base wager.
     /// @dev The escalator: shooters 0-2 wager 1x the board, 3-5 wager 2x, and so on until
     ///      `ESC_FAST_FROM`, then every shooter doubles, capped at `ESC_CAP`. A slip that cannot
@@ -101,9 +96,6 @@ contract CrapsOracle {
 
     /// @notice The escalator ceiling, in base-board units.
     uint256 public constant ESC_CAP = type(uint32).max;
-
-    /// @notice The shooter cap the wrapper hands the engine.
-    uint256 public constant MAX_SLIP_HANDS = 512;
 
     /// @notice Domain tag for the table's survival coin (see `_slip`). Held independently from the
     ///         production engine, at the same value, so the differential proves the two agree.
@@ -195,7 +187,6 @@ contract CrapsOracle {
         uint256[10] legStaked;
         uint256[10] legReturned;
         HandRecord[] ledger;
-        bytes rollLog;
     }
 
     /// @notice Why a bet slip stopped playing.
@@ -225,7 +216,9 @@ contract CrapsOracle {
     ///                     Round `i`'s money is `q x net` for `q = _escOf(i)`; the whole money path
     ///                     is recomputable from the ledger alone, since q depends only on the hand
     ///                     ordinal.
-    /// @param rollLog      The run's dice, encoded as in `Session.rollLog` (when requested).
+    /// @param rollLog      The run's dice, one byte per roll — die one in the high nibble, die two
+    ///                     in the low — with a 0x00 byte closing each hand. Recorded during the same
+    ///                     roll loop that settles, so it can never disagree with the money.
     struct SlipResult {
         uint256 bankrollIn;
         uint256 bankrollOut;
@@ -266,9 +259,9 @@ contract CrapsOracle {
     // ---------------------------------------------------------------------------------------
 
     /// @notice Resolve one shooter's hand against `seed`.
-    /// @dev The production entry point. `seed` must not be knowable when the bets are locked —
-    ///      the entire hand is a deterministic function of it, so anyone who learns the seed early
-    ///      knows every roll. A VRF word is the intended source.
+    /// @dev `seed` must not be knowable when the bets are locked — the entire hand is a
+    ///      deterministic function of it, so anyone who learns the seed early knows every roll.
+    ///      A VRF word is the intended source.
     /// @param b     The bets, all placed before the come-out.
     /// @param seed  Randomness. Expanded into an unbounded roll stream; see `diceAt`.
     /// @return o    The settlement.
@@ -304,46 +297,23 @@ contract CrapsOracle {
     }
 
     /// @notice Play one bet set over `hands` consecutive shooter hands, all off a single seed.
-    /// @dev The multi-hand production entry point. The player commits the whole session upfront and
-    ///      it settles once, at the end: nothing is decided between hands any more than between
-    ///      rolls. The bounded-loss invariant carries straight over — the exact charge is
-    ///      `Session.staked`, which is one hand's stake sum times `hands`, and the player can still
-    ///      never lose more than that.
+    /// @dev The player commits the whole session upfront and it settles once, at the end: nothing
+    ///      is decided between hands any more than between rolls. The bounded-loss invariant
+    ///      carries straight over — the exact charge is `Session.staked`, which is one hand's stake
+    ///      sum times `hands`, and the player can still never lose more than that.
     ///
     ///      Every hand comes off the same `seed`, so one VRF word settles the session. Hand `i` is
     ///      `resolveHand(b, handSeed(seed, i))`, which makes any single hand independently
     ///      replayable and the whole session verifiable off-chain from the one word.
-    ///
-    ///      Measured at ~10k gas per marginal hand on a full board (~16k for a single-hand
-    ///      session, which carries the per-call overhead), so a session settled on-chain should
-    ///      stay well under the cap; the cap itself only exists to bound the returned ledger.
-    ///      `CrapsGas.t.sol` re-measures this rather than trusting the comment.
-    function resolveHands(Craps.Bets calldata b, bytes32 seed, uint256 hands) external pure returns (Session memory s) {
-        return _session(b, seed, hands, true, false);
-    }
-
-    /// @dev Body of `resolveHands`, exposed to subclasses that source their seed from somewhere
-    ///      other than a caller argument. `withLegs` as in `_run`; a settlement passes false and
-    ///      reads only the scalars. `withLog` records the dice into `s.rollLog` as the same loop
-    ///      rolls them.
-    function _session(Craps.Bets memory b, bytes32 seed, uint256 hands, bool withLegs, bool withLog)
-        internal
-        pure
-        returns (Session memory s)
-    {
+    function resolveHands(Craps.Bets memory b, bytes32 seed, uint256 hands) external pure returns (Session memory s) {
         if (hands == 0 || hands > MAX_SESSION_HANDS) revert BadHandCount();
 
         s.hands = hands;
-        // The ledger is a per-hand view concern: a settlement pays from the scalars alone, so in
-        // lean mode neither the records nor their allocation exist.
-        if (withLegs) s.ledger = new HandRecord[](hands);
+        s.ledger = new HandRecord[](hands);
 
         // See the note in `simulate`: everything that must outlive the rewind is allocated first.
-        // The log is sized for the impossible worst case and trimmed after; its zero-init also
-        // pre-writes every hand's 0x00 terminator, so only real rolls are ever written into it.
-        bytes memory log;
-        if (withLog) log = new bytes(hands * (MAX_ROLLS + 1));
         uint8[] memory noScript;
+        bytes memory noLog = new bytes(0);
         Outcome memory o;
         o.staked = stakeFor(b);
         o.hotAfterRolls = 12;
@@ -353,40 +323,29 @@ contract CrapsOracle {
             mark := mload(0x40)
         }
 
-        // Bounded by the same note as _run; the accumulators cannot approach 2^256. As in _slip,
-        // `cur` packs the hand counter (low 16 bits) with the roll-log cursor (above) — the
+        // Bounded by the same note as _run; the accumulators cannot approach 2^256.
+        // `cur` packs the hand counter (low 16 bits) with the roll cursor (above) — the
         // production compiler profile inlines _run here and runs out of stack with them separate.
         unchecked {
             uint256 cur;
             while (cur & 0xFFFF < hands) {
-                uint256 end = _run(b, handSeed(seed, cur & 0xFFFF), noScript, withLegs, log, cur >> 16, o);
+                uint256 end = _run(b, handSeed(seed, cur & 0xFFFF), noScript, true, noLog, cur >> 16, o);
 
-                if (withLegs) _record(s.ledger, cur & 0xFFFF, o);
+                _record(s.ledger, cur & 0xFFFF, o);
                 s.staked += o.staked;
                 s.returned += o.returned;
-                if (withLegs) {
-                    for (uint256 k = 0; k < _LEGS; ++k) {
-                        s.legStaked[k] += o.legStaked[k];
-                        s.legReturned[k] += o.legReturned[k];
-                    }
+                for (uint256 k = 0; k < _LEGS; ++k) {
+                    s.legStaked[k] += o.legStaked[k];
+                    s.legReturned[k] += o.legReturned[k];
                 }
 
-                // +1 past the hand's 0x00 terminator, already there from the buffer's zero-init.
+                // +1 skips one slot per hand; `totalRolls` subtracts those below.
                 cur = ((end + 1) << 16) | ((cur & 0xFFFF) + 1);
                 assembly ("memory-safe") {
                     mstore(0x40, mark)
                 }
             }
 
-            if (withLog) {
-                // Trim the worst-case buffer down to the bytes actually written. Everything past the
-                // new length was only ever zero-init scratch, so nothing dirty is exposed.
-                uint256 pos = cur >> 16;
-                assembly ("memory-safe") {
-                    mstore(log, pos)
-                }
-                s.rollLog = log;
-            }
             // `_run` advances its logical cursor for every roll even when no byte log is being
             // kept; the outer loop adds one slot per hand.
             s.totalRolls = (cur >> 16) - hands;
@@ -405,7 +364,7 @@ contract CrapsOracle {
         pure
         returns (SlipResult memory)
     {
-        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, true, true, address(0), 0);
+        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, address(0), 0);
     }
 
     /// @dev The same run for a NAMED owner. The dice are the table's either way; only the survival
@@ -418,7 +377,7 @@ contract CrapsOracle {
         uint256 cap,
         address player
     ) external pure returns (SlipResult memory) {
-        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, true, true, player, 0);
+        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, player, 0);
     }
 
     /// @dev The same run under a SCHEDULED SHOOTER PROFIT BOOST. `boost` packs the schedule the
@@ -436,7 +395,7 @@ contract CrapsOracle {
         address player,
         uint256 boost
     ) external pure returns (SlipResult memory) {
-        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, true, true, player, boost);
+        return _slip(b, seed, bankroll, goal, cap, SLIP_ROLL_BUDGET, player, boost);
     }
 
     /// @notice The same run under caller-chosen bounds — the door the high-water differential
@@ -451,7 +410,7 @@ contract CrapsOracle {
         address player,
         uint256 boost
     ) external pure returns (SlipResult memory) {
-        return _slip(b, seed, bankroll, goal, cap, rollBudget, true, true, player, boost);
+        return _slip(b, seed, bankroll, goal, cap, rollBudget, player, boost);
     }
 
     /// @dev The slip engine. Stop conditions are judged BETWEEN shooters, in this order: goal first
@@ -478,8 +437,6 @@ contract CrapsOracle {
         uint256 goal,
         uint256 cap,
         uint256 rollBudget,
-        bool withLedger,
-        bool withLog,
         address player,
         uint256 boost
     ) internal pure returns (SlipResult memory r) {
@@ -488,13 +445,12 @@ contract CrapsOracle {
 
         r.bankrollIn = bankroll;
         r.peakBankroll = bankroll;
-        if (withLedger) r.ledger = new HandRecord[](cap);
+        r.ledger = new HandRecord[](cap);
 
         // Allocation order matters — see `simulate`: everything outliving the rewind comes first.
         // The log is sized by the roll budget's hard ceiling plus one terminator per hand — far
         // tighter than cap x MAX_ROLLS ever was.
-        bytes memory log;
-        if (withLog) log = new bytes(rollBudget + MAX_ROLLS + cap);
+        bytes memory log = new bytes(rollBudget + MAX_ROLLS + cap);
         uint8[] memory noScript;
         Outcome memory o;
         o.staked = stake;
@@ -576,7 +532,7 @@ contract CrapsOracle {
                 bankroll += q * o.returned;
                 r.unitsPlayed += q;
 
-                if (withLedger) _record(r.ledger, hands, o);
+                _record(r.ledger, hands, o);
                 logPos = end + 1;
                 ++hands;
                 // THE HIGH POINT, taken only here: one whole shooter behind it, its return and its
@@ -590,19 +546,13 @@ contract CrapsOracle {
             r.handsPlayed = hands;
             r.bankrollOut = bankroll;
             r.totalRolls = logPos - hands;
-            if (withLedger) {
-                // Trim the cap-sized ledger down to the hands actually played.
-                HandRecord[] memory led = r.ledger;
-                assembly ("memory-safe") {
-                    mstore(led, hands)
-                }
+            // Trim the cap-sized ledger down to the hands actually played.
+            HandRecord[] memory led = r.ledger;
+            assembly ("memory-safe") {
+                mstore(led, hands)
+                mstore(log, logPos)
             }
-            if (withLog) {
-                assembly ("memory-safe") {
-                    mstore(log, logPos)
-                }
-                r.rollLog = log;
-            }
+            r.rollLog = log;
         }
     }
 
@@ -666,25 +616,6 @@ contract CrapsOracle {
                     + uint256(b.place8) + uint256(b.place9) + uint256(b.place10) + uint256(b.hard4)
                     + uint256(b.hard8) + uint256(b.dontPass)
             ) * FLIP;
-        }
-    }
-
-    /// @notice The expected loss of one hand of `b`, in wei — the theo a casino comps from.
-    /// @dev Exact per-leg rationals for the ride-to-the-seven-out model this table plays:
-    ///      pass 7/251, place 4/10 and 5/9 EXACTLY ZERO (they pay true odds — 2:1 and 3:2 against
-    ///      the 1/2 and 2/3 hits a stake expects before the seven), place 6/8 1/36, the hard four
-    ///      1/8, the hard eight 1/10, and the dark side 101/1050.
-    ///
-    ///      The dark rational is per SHOOTER, which is also per decision: a barred twelve leaves
-    ///      the wager up, so it always resolves. Excluding pushes the wager wins 949/1925 and
-    ///      loses 976/1925, and at 3:4 that is `(976 - 949 * 3/4) / 1925 = 151/1100` = 13.727%.
-    ///      The MC oracle pins every one of these numbers against the resolver; flooring loses at
-    ///      most a few wei.
-    function theoFor(Craps.Bets memory b) public pure returns (uint256) {
-        unchecked {
-            return (uint256(b.passLine) * FLIP * 7) / 251 + (uint256(b.place6) * FLIP) / 36
-                + (uint256(b.place8) * FLIP) / 36 + (uint256(b.hard4) * FLIP) / 8
-                + (uint256(b.hard8) * FLIP) / 10 + (uint256(b.dontPass) * FLIP * 151) / 1100;
         }
     }
 
@@ -776,8 +707,8 @@ contract CrapsOracle {
         // `o` is caller-owned so the session loops can carry ONE struct across a rewind mark
         // instead of zero-filling a fresh 22-word allocation every hand. The caller must have set
         // `o.staked` to `stakeFor(b)` — it is constant across a session, so it is set once out
-        // there rather than recomputed per hand. Only `returned` and the full-mode `legReturned`
-        // accumulate — every other field is assigned below — so this reset is all reuse requires.
+        // there rather than recomputed per hand. Only `returned`, `profit`, `hotProfit` and the
+        // full-mode `legReturned` accumulate, so this reset is all reuse requires.
         o.returned = 0;
         o.profit = 0;
         o.hotProfit = 0;
@@ -979,7 +910,6 @@ contract CrapsOracle {
             uint256 slow = hand < ESC_FAST_FROM ? hand : ESC_FAST_FROM;
             uint256 shift = slow / ESC_HANDS + (hand - slow);
             esc = shift < 32 ? 1 << shift : ESC_CAP;
-            if (esc > ESC_CAP) esc = ESC_CAP;
         }
     }
 
@@ -987,7 +917,7 @@ contract CrapsOracle {
     ///      keyed on the table seed, the run-length `n` and the slip's OWNER. The owner is what
     ///      keeps one player's second chance off the rest of the field.
     function _survived(bytes32 seed, uint256 n, address player) private pure returns (bool) {
-        return uint256(keccak256(abi.encode(uint256(42), seed, n, uint256(uint160(player))))) & 1 == 1;
+        return uint256(keccak256(abi.encode(SURVIVAL_TAG, seed, n, uint256(uint160(player))))) & 1 == 1;
     }
 
     /// @dev Copy one hand's summary into a ledger slot. Split out of the session loops so their

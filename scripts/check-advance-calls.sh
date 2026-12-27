@@ -180,7 +180,7 @@ self_test() {
   mkdir -p "$tmp/src" "$tmp/test"
   cat > "$tmp/src/Fixture.sol" <<'SOL'
 pragma solidity 0.8.38;
-interface IThing { function ping() external; function pong() external view returns (uint256); }
+interface IThing { function ping() external; function pong() external view returns (uint256); function peek() external view returns (uint256); }
 contract Fixture {
     IThing internal constant thing = IThing(address(1));
     function advanceGame() external {
@@ -190,6 +190,11 @@ contract Fixture {
     }
     function playerDoor() external view returns (uint256) {
         return IThing(address(3)).pong();   // off-crank
+    }
+    function wrappedDoor() external view returns (uint256) {
+        return IThing(
+            address(4)
+        ).peek();
     }
 }
 SOL
@@ -201,6 +206,7 @@ CLASS	callee	function	file	mode	pin	rationale
 CRANK-PINNED	IThing.ping	advanceGame	Fixture.sol	BARE	test/Pin.t.sol	callee is revert-free past its gate
 CRANK-TRY	IThing.pong	advanceGame	Fixture.sol	TRY		fail-soft by design
 OFF-CRANK	IThing.pong	playerDoor	Fixture.sol	BARE		player view, not on the crank
+OFF-CRANK	IThing.peek	wrappedDoor	Fixture.sol	BARE		call written across lines
 TSV
 
   # Case 1: exact correspondence + resolving pin -> PASS.
@@ -218,6 +224,15 @@ TSV
     printf "%bPASS%b self-test 2: unregistered call caught (ADVX-01)\n" "$GREEN" "$NC"; pass=$((pass+1))
   else
     printf "%bFAIL%b self-test 2: unregistered call not caught\n" "$RED" "$NC"; fail=$((fail+1))
+  fi
+
+  # Case 2b: an unregistered call written across lines (ADVX-01).
+  grep -v 'wrappedDoor' "$base_manifest" > "$tmp/m2b.tsv"
+  out="$(CONTRACTS_DIR="$tmp/src" SCOPE_FILES="Fixture.sol" MANIFEST_FILE="$tmp/m2b.tsv" TEST_ROOT="$tmp" QUIET=1 run_gate 2>&1 || true)"
+  if grep -q 'ADVX-01.*IThing.peek' <<< "$out"; then
+    printf "%bPASS%b self-test 2b: unregistered multi-line call caught (ADVX-01)\n" "$GREEN" "$NC"; pass=$((pass+1))
+  else
+    printf "%bFAIL%b self-test 2b: unregistered multi-line call not caught\n" "$RED" "$NC"; fail=$((fail+1))
   fi
 
   # Case 3: stale row (ADVX-02).

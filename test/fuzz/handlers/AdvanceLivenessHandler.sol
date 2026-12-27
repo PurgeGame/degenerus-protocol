@@ -13,7 +13,7 @@ import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {TicketQueueStorage as TQ} from "../helpers/TicketQueueStorage.sol";
 import {IDegenerusGameRngModule} from "../../../contracts/interfaces/IDegenerusGameModules.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
 
@@ -110,7 +110,6 @@ contract AdvanceLivenessHandler is Test {
     uint256 public constant NEXT_DAY_CHECK_EVERY = 4;
 
     // ---- error selectors (AdvanceModule / Storage) ----
-    bytes4 private constant E_MID_DAY_ACTIVE = bytes4(keccak256("MidDayActive()"));
     bytes4 private constant E_PRE_RESET = bytes4(keccak256("PreResetWindow()"));
     bytes4 private constant E_INSUFFICIENT_LINK = bytes4(keccak256("InsufficientNativeBalance()"));
     bytes4 private constant E_NO_PENDING = bytes4(keccak256("NoPendingLootbox()"));
@@ -118,8 +117,6 @@ contract AdvanceLivenessHandler is Test {
     bytes4 private constant E_GAS_TOO_HIGH = bytes4(keccak256("GasTooHigh()"));
     // The engine's idle signal (MinerModule): the expected quiescence error.
     bytes4 private constant E_NOT_TIME_YET = bytes4(keccak256("NoWork()"));
-    bytes4 private constant E_RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
-    bytes4 private constant E_RNG_LOCKED = bytes4(keccak256("RngLocked()"));
     // Test-local marker: the crank succeeded without writing engine storage.
     bytes4 private constant E_NO_PROGRESS_MARK = bytes4(keccak256("LivenessNoProgress()"));
     // Test-local marker: the backlog compression could not verify its write through entriesOwedView.
@@ -184,7 +181,6 @@ contract AdvanceLivenessHandler is Test {
     uint256 public ghost_probeOnLpd; // ... while lastPurchaseDay latched (non-turbo)
     uint256 public ghost_probeOnLpdFrozenPool; // ... with the frozen next-level pool non-empty
     uint256 public ghost_crankOnLpdFrozenPool; // checks whose cranking drained a frozen pool on lastPurchaseDay
-    uint256 public ghost_skippedGameOver;
     uint256 public ghost_maxCranks;
     uint256 public ghost_maxCranksPerCycle;
     uint256 public ghost_maxDayAdvances;
@@ -203,19 +199,14 @@ contract AdvanceLivenessHandler is Test {
     uint256 public ghost_middayLatchSet; // ... that set the latch
     uint256 public ghost_middayLatchOnLpd; // ... on a (non-turbo) last purchase day
     uint256 public ghost_middayLatchOnLpdFrozenPool; // ... with a non-empty frozen pool
-    uint256 public ghost_middayAsCraps; // ... by the credited donor
     uint256 public ghost_vrfStalls; // warped past a stall timeout with a request outstanding
     uint256 public ghost_vrfStallsDaily;
     uint256 public ghost_vrfStallsMidday;
     uint256 public ghost_foilBuys;
     uint256 public ghost_foilPendingMidday; // foil drain pending while the mid-day latch is set
-    uint256 public ghost_whalePasses;
     uint256 public ghost_ticketBuys;
     uint256 public ghost_lootboxBuys;
     uint256 public ghost_poolSeeds;
-    uint256 public ghost_dayCrossings;
-    uint256 public ghost_preResetWarps;
-    uint256 public ghost_biasedRuns;
     uint256 public ghost_biasedReachedLpd;
     uint256 public ghost_gameOver;
     uint256 public ghost_justifiedEndings; // real-run terminal latches with an ending due
@@ -318,7 +309,7 @@ contract AdvanceLivenessHandler is Test {
         _fulfillPending();
     }
 
-    /// Crank n times. Bit i of `bits`: fulfil before crank i; bit (i+32): mineFlip instead of mineFlip.
+    /// Crank n times. Bit i of `bits`: fulfil before crank i; bit (i+32): a random actor calls crank i.
     function actCrank(uint256 n, uint256 bits) external action("crank") {
         n = bound(n, 1, 40);
         for (uint256 i = 0; i < n; i++) {
@@ -329,8 +320,8 @@ contract AdvanceLivenessHandler is Test {
     }
 
     /// Crank to quiescence with VRF cooperating (the "honest keeper" day runner).
-    function actRunToIdle(uint256 useMineFlip) external action("runToIdle") {
-        _runToIdle(useMineFlip & 1 == 1);
+    function actRunToIdle(uint256 asActor) external action("runToIdle") {
+        _runToIdle(asActor & 1 == 1);
     }
 
     function actWarpWithinDay(uint256 secs) external action("warpWithinDay") {
@@ -348,13 +339,10 @@ contract AdvanceLivenessHandler is Test {
         } else if (mode == 2) {
             // into the pre-reset minute of the CURRENT day (not across it)
             vm.warp(start - bound(offset, 1, 60));
-            ghost_preResetWarps++;
-            return;
         } else {
             // skip a whole day (gap day)
             vm.warp(start + 1 days + bound(offset, 0, 12 hours));
         }
-        ghost_dayCrossings++;
     }
 
     /// VRF stall: warp past a stall timeout WITHOUT fulfilling.
@@ -382,12 +370,11 @@ contract AdvanceLivenessHandler is Test {
     /// pool non-empty and tickets on the write side, then fire a mid-day request, fulfil and
     /// drain it through mineFlip. The liveness post-condition then judges it.
     function actLastPurchaseDayMidday(uint256 seed) external action("lastPurchaseDayMidday") {
-        ghost_biasedRuns++;
         if (game.gameOver()) return;
         address a = _actor(seed);
         // finish whatever is outstanding today
         _runToIdle(false);
-        (uint24 lvl, bool inJp, bool lpd, bool locked,) = game.purchaseInfo_g1027();
+        (, bool inJp, bool lpd, bool locked,) = game.purchaseInfo_g1027();
         if (inJp || locked) {
             // walk out of the jackpot phase (bounded)
             for (uint256 d = 0; d < 8; d++) {
@@ -396,7 +383,7 @@ contract AdvanceLivenessHandler is Test {
                 vm.warp(_nextDayStart() + 1 hours);
                 _runToIdle(false);
             }
-            (lvl, inJp, lpd, locked,) = game.purchaseInfo_g1027();
+            (, inJp, lpd, locked,) = game.purchaseInfo_g1027();
             if (inJp || locked || game.gameOver()) return;
         }
         if (!lpd) {
@@ -420,7 +407,7 @@ contract AdvanceLivenessHandler is Test {
                 _seedNextPool(1 ether);
             }
         }
-        (lvl, inJp, lpd, locked,) = game.purchaseInfo_g1027();
+        (, inJp, lpd, locked,) = game.purchaseInfo_g1027();
         if (!lpd || inJp || locked || game.gameOver()) return;
         ghost_biasedReachedLpd++;
         // write-side work + pending lootbox value, then the mid-day request
@@ -434,7 +421,6 @@ contract AdvanceLivenessHandler is Test {
             (bool ok,) = _mine(a, 0);
             if (!ok) break;
         }
-        lvl;
     }
 
     // =====================================================================
@@ -443,10 +429,7 @@ contract AdvanceLivenessHandler is Test {
 
     function _check(bool nextDay) internal {
         if (ghost_violations != 0) return; // keep the first counterexample
-        if (game.gameOver()) {
-            ghost_skippedGameOver++;
-            return;
-        }
+        if (game.gameOver()) return;
         ghost_checks++;
         if (nextDay) ghost_nextDayChecks++;
 
@@ -471,9 +454,8 @@ contract AdvanceLivenessHandler is Test {
             vm.prank(fresh);
             (bool ok, bytes memory ret) = address(game).call(abi.encodeWithSignature("requestMidday()"));
             vm.etch(address(game), production);
-            if (ok) {
-                // a fresh account holds no credit, so it can only pass the pending-value gates; fine.
-            } else if (!_requestRevertAllowed(_sel(ret))) {
+            // Success is fine: a fresh account holds no credit, so it can only pass the pending-value gates.
+            if (!ok && !_requestRevertAllowed(_sel(ret))) {
                 v = _snapshot(V_REQUEST_BLOCKED, _sel(ret), 0, nextDay ? 2 : 0);
             }
         }
@@ -557,7 +539,7 @@ contract AdvanceLivenessHandler is Test {
     }
 
     function _crankToQuiescence(CycleStats memory stats) internal returns (bool quiet, bytes4 sel, uint256 cranks) {
-        uint24 cycleDay = _dailyIdx();
+        uint24 cycleDay = GameSlotKeys.dailyIdx(address(game));
         uint256 cycleStart;
         uint256 advances;
         uint256 extensions;
@@ -587,7 +569,7 @@ contract AdvanceLivenessHandler is Test {
                 (, bool inJp, bool lpd,,) = game.purchaseInfo_g1027();
                 if (lpd && !inJp) stats.frozenPoolCranks++;
             }
-            uint24 day = _dailyIdx();
+            uint24 day = GameSlotKeys.dailyIdx(address(game));
             if (day != cycleDay) {
                 cycleDay = day;
                 cycleStart = cranks + 1;
@@ -697,10 +679,6 @@ contract AdvanceLivenessHandler is Test {
         }
         vm.stopRecord();
         assembly ("memory-safe") { mstore(0x40, free) }
-    }
-
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(SLOT0))) >> 24);
     }
 
     function _judge(bool quiet, bytes4 sel, uint256 cranks, uint8 phase) internal view returns (Violation memory v) {
@@ -815,7 +793,6 @@ contract AdvanceLivenessHandler is Test {
         (bool ok,) = _mine(who, 0);
         if (!ok || vrf.lastRequestId() == prior) return;
         ghost_middayRequests++;
-        if (who == address(uint160(0xD0D0D0))) ghost_middayAsCraps++;
         if (!latchBefore && _midDayLatch() != 0) {
             ghost_middayLatchSet++;
             if (lpd && !inJp) {
@@ -825,17 +802,11 @@ contract AdvanceLivenessHandler is Test {
         }
     }
 
-    function _runToIdle(bool useMineFlip) internal {
+    function _runToIdle(bool asActor) internal {
         for (uint256 i = 0; i < MAX_CRANKS; i++) {
             if (game.gameOver()) return;
             _fulfillPending();
-            bool ok;
-            if (useMineFlip) {
-                (ok,) = _mine(actors[0], 0);
-                if (ok && !game.advanceDue()) (ok,) = _mine(address(0), 0);
-            } else {
-                (ok,) = _mine(address(0), 0);
-            }
+            (bool ok,) = _mine(asActor ? actors[0] : address(0), 0);
             if (!ok) return;
         }
     }
@@ -908,9 +879,7 @@ contract AdvanceLivenessHandler is Test {
     function _buyWhalePass(address a) internal {
         if (game.gameOver()) return;
         vm.prank(a);
-        try game.purchaseWhalePass{value: 10 ether}(0, 1, bytes32(0)) {
-            ghost_whalePasses++;
-        } catch {}
+        try game.purchaseWhalePass{value: 10 ether}(0, 1, bytes32(0)) {} catch {}
     }
 
     function _seedNextPool(uint256 extra) internal {
@@ -964,14 +933,6 @@ contract AdvanceLivenessHandler is Test {
 
     function _requestActive() internal view returns (bool) {
         return uint256(vm.load(address(game), bytes32(SLOT0))) & (uint256(1) << 254) != 0;
-    }
-
-    function _sessionComplete() internal view returns (bool) {
-        return uint256(vm.load(address(game), bytes32(SLOT0))) & (uint256(1) << 248) != 0;
-    }
-
-    function _rngRequestTime() internal view returns (uint256) {
-        return uint48(uint256(vm.load(address(game), bytes32(SLOT0))) >> 48);
     }
 
     function _midDayLatch() internal view returns (uint256) {

@@ -120,6 +120,15 @@ describe("Icons32Data bootstrap and governance", function () {
     await expect(icons32.data(33)).to.be.revertedWithPanic(0x32);
     for (let q=0;q<3;q++) await expect(icons32.symbol(q,8)).to.be.revertedWithPanic(0x32);
   });
+  it("governance may finalize before any upload, which closes setup for good", async function () {
+    const {icons32} = await loadFixture(deployFullProtocol);
+    const tx = await ownerAction(icons32,"finalize");
+    await expect(tx).to.emit(icons32,"BootstrapClosed").withArgs(true);
+    expect(await icons32.bootstrapClosed()).to.equal(true);
+    expect(await icons32.finalized()).to.equal(true);
+    expect(await icons32.initializedMask()).to.equal(0n);
+    await expect(icons32.setPaths(0,["late"])).to.be.revertedWithCustomError(icons32,"AlreadyFinalized");
+  });
   it("lets no one but governance finalize, before or after setup", async function () {
     const {icons32, alice} = await loadFixture(deployFullProtocol);
     await expect(icons32.finalize()).to.be.revertedWithCustomError(icons32,"NotVaultOwner");

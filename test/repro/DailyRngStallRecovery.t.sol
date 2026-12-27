@@ -3,12 +3,12 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngModule.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title DailyRngStallRecovery — stall-path repros.
 ///
@@ -52,12 +52,7 @@ contract DailyRngStallRecovery is DeployProtocol {
     // ---------------------------------------------------------------------
 
     function _fulfillPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
+        OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(simTime, mockVRF.lastRequestId()))));
     }
 
     function _driveDay() internal {
@@ -73,25 +68,11 @@ contract DailyRngStallRecovery is DeployProtocol {
         }
     }
 
-    function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-    }
-
     /// @dev Open a new protocol day and fire ONLY the daily request — no fulfillment —
     ///      leaving the bought cohort staged in the read slot behind the stalled word.
     function _stallDailyRequest() internal returns (uint256 stalledReqId) {
         _finishReadConsumers();
-        _buyTickets();
+        _buy4000Entries(buyer);
         simTime += 1 days + 1;
         vm.warp(simTime);
         // Scheduled-table arming may checkpoint before the fresh daily request.
@@ -209,7 +190,7 @@ contract DailyRngStallRecovery is DeployProtocol {
     function testStalledDailyRetriesAt20hWithTicketsPending() public {
         vm.pauseGasMetering();
         _driveDay();
-        uint24 sealedBefore = _dailyIdx();
+        uint24 sealedBefore = _fixtureGameDay();
         uint256 stalledReqId = _stallDailyRequest();
 
         vm.warp(simTime + 20 hours + 1);
@@ -231,7 +212,7 @@ contract DailyRngStallRecovery is DeployProtocol {
             );
             if (!adv) break;
         }
-        assertGt(_dailyIdx(), sealedBefore, "the retried word must seal the day");
+        assertGt(_fixtureGameDay(), sealedBefore, "the retried word must seal the day");
     }
 
     /// The retry is once-per-stall: the retry-spent flag latches, and a second 20-hour wait
@@ -265,7 +246,7 @@ contract DailyRngStallRecovery is DeployProtocol {
         vm.pauseGasMetering();
         _driveDay();
         _stallDailyRequest();
-        uint24 sealedDay = _dailyIdx(); // the day this stalled word will resolve
+        uint24 sealedDay = _fixtureGameDay(); // the day this stalled word will resolve
 
         // The wall clock crosses the next day break before the word arrives.
         simTime += 1 days + 1;
@@ -316,12 +297,12 @@ contract DailyRngStallRecovery is DeployProtocol {
         // bought, so the day's daily request is the one that commits it.
         _settleMidday();
         assertTrue(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
         assertEq(_queueLen(L), 0, "harness: level queue A starts drained");
         assertEq(_queueLen(L | TICKET_SLOT_BIT), 0, "harness: level queue B starts drained");
 
         // Morning buy on a jackpot day routes to the CURRENT level's write slot.
-        _buyTickets();
+        _buy4000Entries(buyer);
         bool parityBefore = _ticketWriteSlot();
         uint24 cohortKey = parityBefore ? L | TICKET_SLOT_BIT : L;
         assertGt(_queueLen(cohortKey), 0, "harness: cohort staged at the current level");
@@ -339,13 +320,6 @@ contract DailyRngStallRecovery is DeployProtocol {
             0,
             "harness: the cohort now sits in the read slot"
         );
-
-        // A ticket AWARD from the previous draw routes to the next level and would
-        // satisfy the drain gate's purchaseLevel probe, sending the retry through the
-        // gate's own no-swap branch. Model the award-less previous draw instead: with
-        // read(L+1) empty the gate is skipped and the retry meets the daily RNG sentinel
-        // — the state under test.
-        _clearQueue(_readKeyOf(L + 1));
 
         // The Admin transport retry leaves the committed ticket buffer untouched.
         simTime += 20 hours + 1;
@@ -385,17 +359,16 @@ contract DailyRngStallRecovery is DeployProtocol {
         vm.pauseGasMetering();
         _driveToJackpotPhase();
         _drainUntilUnlocked();
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
 
         for (uint256 d = 0; d < 12 && game.jackpotPhase(); d++) {
             // Settle the engine's own mid-day work (closed Craps windows) before the day's buy,
             // so each day's cohort is committed by its daily request.
             _settleMidday();
             if (!game.rngLocked()) {
-                _buyTickets();
+                _buy4000Entries(buyer);
             }
             _stallNextDailyRequest();
-            _clearQueue(_readKeyOf(L + 1));
             simTime += 20 hours + 1;
             vm.warp(simTime);
             vm.prank(owner);
@@ -447,9 +420,9 @@ contract DailyRngStallRecovery is DeployProtocol {
                     ++stalledDays;
                 }
                 if (stalledDays >= 5) {
-                    _seedNextPrizePool(49.9 ether);
+                    _raiseNextPool(49.9 ether);
                 }
-                _buyTickets();
+                _buy4000Entries(buyer);
             }
         }
         revert("harness: did not reach jackpot phase");
@@ -459,7 +432,6 @@ contract DailyRngStallRecovery is DeployProtocol {
     function _drainUntilUnlocked() internal {
         for (uint256 i = 0; i < 200; i++) {
             if (!game.rngLocked()) return;
-            if (!game.rngLocked()) _finishReadConsumers();
             _fulfillPending();
             (bool ok, ) = address(game).call(
                 abi.encodeWithSignature("mineRun(uint32)", uint32(0))
@@ -472,21 +444,7 @@ contract DailyRngStallRecovery is DeployProtocol {
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
     ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (, , bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                _fulfillPending();
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
+        _runMiddayWork(_fulfillPending);
     }
 
     /// @dev Cross the day boundary and advance (never fulfilling) until the daily
@@ -505,59 +463,11 @@ contract DailyRngStallRecovery is DeployProtocol {
         require(game.rngLocked(), "harness: the daily request must be in flight");
     }
 
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
     uint24 private constant TICKET_SLOT_BIT = uint24(1) << 23;
-
-    /// @dev The read-slot key for a level under the current parity.
-    function _readKeyOf(uint24 lvl) internal view returns (uint24) {
-        return _ticketWriteSlot() ? lvl : lvl | TICKET_SLOT_BIT;
-    }
-
-    /// @dev Zero _ticketQueueLength(key) (models an award-less previous draw). Queue slots
-    ///      recycle 1..100 under an absolute-level tag (c729ecfc9): clear the physical root only
-    ///      while it is authenticated to this key's level.
-    function _clearQueue(uint24 key) internal {
-        if (TQ.length(address(game), key) == 0) return;
-        vm.store(
-            address(game),
-            keccak256(abi.encode(uint256(TQ.queueKey(key)), GameSlots.TICKET_QUEUE)),
-            bytes32(0)
-        );
-    }
 
     /// @dev _ticketQueueLength(key), through the authenticated physical slot.
     function _queueLen(uint24 key) internal view returns (uint256) {
         return TQ.length(address(game), key);
-    }
-
-    /// @dev ticketWriteSlot — slot 0, byte 25.
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 200) & 1) != 0;
-    }
-
-    /// @dev level — slot 0, bytes [12:15).
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
-    }
-
-    /// @dev Read dailyIdx from packed slot 0, bytes [3:6] (uint24, bit offset 24) —
-    ///      the same attested decode VRFStallEdgeCases uses.
-    function _dailyIdx() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 24);
     }
 
     // ---------------------------------------------------------------------

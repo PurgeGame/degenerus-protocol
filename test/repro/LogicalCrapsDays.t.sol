@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {Vm} from "forge-std/Vm.sol";
 
 contract LogicalCrapsDaysTest is LogicalDaysFixture {
     function test_CommittedCustomTableEndsAtHardEnding() public {
@@ -49,16 +48,7 @@ contract LogicalCrapsDaysTest is LogicalDaysFixture {
         vm.warp(vm.getBlockTimestamp() + 1 days + 8 hours);
         uint256 request = _requestLogical();
         mockVRF.fulfillRandomWords(request, 779);
-        vm.recordLogs();
-        _finishLogical();
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 topic = keccak256("CrapsBonusOpened(bytes32,uint48,uint256,uint128,uint128,uint256,uint256)");
-        uint256 seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(crapsBattle) || logs[i].topics[0] != topic) continue;
-            seen |= 1 << (uint256(logs[i].topics[2]) % crapsBattle.BONUS_SLOTS_PER_DAY());
-        }
-        assertEq(seen, 0x7E, "all six periods open, elapsed ones included");
+        assertEq(_finishLogicalOpenings(), 0x7E, "all six periods open, elapsed ones included");
 
         address player = address(0xB0B);
         uint32 id = _giveWalletId(player);

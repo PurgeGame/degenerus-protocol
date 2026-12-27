@@ -2,6 +2,7 @@
 """Run Foundry tests in small compile batches, record evidence, and restore pins."""
 
 import argparse
+import collections
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -12,41 +13,21 @@ import re
 import signal
 import subprocess
 import sys
-import time
 import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def wait_for_process_group_exit(group):
-    """On Linux, wait for killed compiler descendants before restoring their inputs."""
-    proc = Path('/proc')
-    if not proc.is_dir():
-        return  # Other Unix platforms still receive the process-group SIGKILL.
-    while True:
-        live = False
-        for entry in proc.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                continue
-            if int(fields[2]) == group and fields[0] not in ('Z', 'X'):
-                live = True
-                break
-        if not live:
-            return
-        time.sleep(0.02)
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from batch_runner import captured_files, run_child, write_json  # noqa: E402
 
 
 # Count selected source roots, not transitive imports. Imported helpers remain available.
-# Twenty roots leaves headroom below the former 89-source integration/gas compilation.
 DEFAULT_BATCH_SOURCES = 20
 TOTALS = re.compile(
     r"Ran (\d+) test suites? in .*?: (\d+) tests? passed, (\d+) failed, (\d+) skipped"
 )
+# `forge test --json` prints no text totals: one `test_results` key per suite, one status per test.
+JSON_COUNTS = re.compile(rb'"test_results":|"status":"(?:Success|Failure|Skipped)"')
 ENV_KEYS = (
     "PROFILE",
     "FOUNDRY_PROFILE", "FOUNDRY_ISOLATE", "FOUNDRY_FUZZ_RUNS", "FOUNDRY_FUZZ_SEED",
@@ -105,7 +86,7 @@ PROFILE_EXCLUDED = {
         "test/craps/MockableJackpotTableHarness.sol",
         "test/craps/RngCohortRecycling.t.sol",
         "test/gas/CrapsReserveNativeGas.t.sol",
-        "test/repro/UnpushedSidegameRngSafety.t.sol",
+        "test/repro/SidegameRngSafety.t.sol",
     },
 }
 FORK_ROOT = "test/fork/"
@@ -146,8 +127,7 @@ def groups():
                for prefix in ("test/fuzz/helpers/", "test/fuzz/handlers/", "test/helpers/")))}
     fuzz = sorted(Path("test/fuzz").glob("*.t.sol"))
     result = {
-        "integration-gas": {p for p in files if p.parts[1] in {
-            "craps", "differential", "economics", "gas", "mutation", "invariant", "governance"}},
+        "integration-gas": {p for p in files if p.parts[1] in ISOLATED_DIRECTORIES},
         "repro-symbolic": {p for p in files if p.parts[1] in {"repro", "halmos"}
                            or (p.parts[1] == "unit" and p.name.endswith(".t.sol"))},
         "census": {p for p in files if p.parts[1] == "census" and p.name.endswith(".t.sol")},
@@ -201,10 +181,25 @@ def split_batches(selected, maximum, automatic_isolation=False):
                 yield group, f"{group}-{number:02d}", set(ordered[offset:offset + cap])
 
 
-def write_json(path, value):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.replace(path)
+def json_totals(log_path, chunk=1 << 24):
+    """(suites, passed, failed, skipped) of a `forge test --json` log, or None without results.
+    Read in chunks: with traces on, one line can be gigabytes."""
+    counts = collections.Counter()
+    overlap = 32  # longer than any counted token
+    tail = b""
+    with log_path.open("rb") as stream:
+        while True:
+            data = stream.read(chunk)
+            buffer = tail + data
+            keep = max(len(buffer) - overlap, 0) if data else len(buffer)
+            counts.update(m[0] for m in JSON_COUNTS.finditer(buffer) if m.start() < keep)
+            if not data:
+                break
+            tail = buffer[keep:]
+    suites = counts[b'"test_results":']
+    if not suites:
+        return None
+    return (suites, *(counts[b'"status":"%s"' % status] for status in (b"Success", b"Failure", b"Skipped")))
 
 
 def requires_debug_trace(sources):
@@ -225,20 +220,6 @@ def requires_debug_trace(sources):
     return False
 
 
-def captured_files(folder):
-    """Follow dependency-directory links, retaining aliases and stopping cycles."""
-    pending = [(Path(folder), frozenset())]
-    while pending:
-        path, ancestors = pending.pop()
-        if path.is_dir():
-            target = path.resolve()
-            if target not in ancestors:
-                parents = ancestors | {target}
-                pending.extend((child, parents) for child in path.iterdir())
-        elif path.is_file():
-            yield path
-
-
 def source_identity():
     # Include the complete source tree, imported Solidity libraries, and build/pin inputs.
     # The manifest is captured AFTER patchForFoundry, so its addresses match compilation.
@@ -250,7 +231,7 @@ def source_identity():
     for directory in ("contracts", "test"):
         paths.update(p for p in captured_files(directory) if p.suffix == ".hex")
     paths.update(p for p in Path("scripts/lib").glob("*.js") if p.is_file())
-    paths.add(Path("scripts/test-foundry-groups.py"))
+    paths.update((Path("scripts/test-foundry-groups.py"), Path("scripts/lib/batch_runner.py")))
     for name in ("foundry.toml", "remappings.txt", "package.json", "package-lock.json", "yarn.lock"):
         if Path(name).is_file():
             paths.add(Path(name))
@@ -341,7 +322,7 @@ def main():
     if fork_run and not all(is_fork_source(p) for p in chosen):
         parser.error("Fork sources need the fork address patch; run them alone (--group fork)")
     if fork_run:
-        # Helper directories also hold mock-pinned suites (e.g. NonceCheck.t.sol). They stay
+        # Helper directories also hold mock-pinned suites (e.g. RunFloors.t.sol). They stay
         # importable but must not execute against the fork patch.
         support = {p for p in support if not p.name.endswith(".t.sol")}
     # Empty groups can occur in small fixtures or after sources are moved. An explicitly
@@ -428,44 +409,6 @@ def main():
         # already be held. run_child unwinds that wait before stopping the group.
         raise RunnerInterrupted(f"received {signal.Signals(signum).name}")
 
-    def run_child(command, **kwargs):
-        child = subprocess.Popen(command, start_new_session=True, **kwargs)
-        try:
-            code = child.wait()
-            # Even a successful wrapper may leave a compiler reading patched inputs.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            wait_for_process_group_exit(child.pid)
-            return code
-        except BaseException:
-            # Stop Forge and solc before restoring their compile inputs. Ignore
-            # repeated interrupts while completing cleanup.
-            handlers = {sig: signal.signal(sig, signal.SIG_IGN)
-                        for sig in (signal.SIGTERM, signal.SIGINT)}
-            try:
-                try:
-                    os.killpg(child.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
-                # A wrapper can exit while solc ignores SIGTERM. Parent exit
-                # alone does not establish that all compile-input readers stopped.
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                wait_for_process_group_exit(child.pid)
-            finally:
-                for sig, handler in handlers.items():
-                    signal.signal(sig, handler)
-            raise
-
     pending_row = None
     previous_handlers = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
@@ -508,14 +451,21 @@ def main():
             pending_row = row
             with log_path.open("w") as log:
                 forge_code = run_child(command, env=batch_env, stdout=log, stderr=subprocess.STDOUT)
-            output = log_path.read_text(errors="replace")
+            json_mode = "--json" in forge_args
+            url = env.get("MAINNET_RPC_URL", "")
+            # A traced JSON log can be gigabytes: load it only for text totals or redaction.
+            output = log_path.read_text(errors="replace") if url or not json_mode else ""
             # A keyed RPC URL must not reach the evidence artifacts (forge echoes it on fork
             # errors). Hosted CI masks secrets in its console, not in uploaded files.
-            redacted = redact_rpc_url(output, env.get("MAINNET_RPC_URL", ""))
+            redacted = redact_rpc_url(output, url)
             if redacted != output:
                 output = redacted
                 log_path.write_text(output)
-            totals = TOTALS.findall(output)
+            if json_mode:
+                totals = json_totals(log_path)
+            else:
+                found = TOTALS.findall(output)
+                totals = tuple(map(int, found[-1])) if found else None
             errors = []
             row["forge_exit_code"] = forge_code
             if forge_code:
@@ -523,7 +473,7 @@ def main():
             if not totals:
                 errors.append("missing final Forge test totals")
             else:
-                suites, passed, failed, skipped = map(int, totals[-1])
+                suites, passed, failed, skipped = totals
                 row.update(suites=suites, passed=passed, failed=failed, skipped=skipped)
                 # Skipped cases are evidence of omission, not executed tests.
                 if suites == 0 or passed + failed == 0:
@@ -538,7 +488,8 @@ def main():
             record(row)
             pending_row = None
             if errors:
-                print("\n".join(output.splitlines()[-60:]), flush=True)
+                print(f"Full output: {log_path}" if json_mode
+                      else "\n".join(output.splitlines()[-60:]), flush=True)
     except (OSError, subprocess.CalledProcessError, KeyboardInterrupt, RunnerInterrupted) as error:
         failure = pending_row if pending_row is not None else {"group": "runner", "batch": "runner"}
         failure.update(exit_code=1, errors=[f"{type(error).__name__}: {error}"])

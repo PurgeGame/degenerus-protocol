@@ -13,8 +13,6 @@ import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
-contract DegenesisPaidFieldTable is CrapsViews {}
-
 /// @title DegenesisJackpotPaidField -- the main battle on a Degenesis window day plays its paid field
 /// @notice The ruling: during Degenesis the main (jackpot) battle runs without its ticket portion. On a
 ///         Degenesis window day (index 5, Degenesis day 4) two paid entrants enter, the round locks with
@@ -22,7 +20,7 @@ contract DegenesisPaidFieldTable is CrapsViews {}
 ///         a finalized verdict and pays. The same field on the first post-sale window day (index 9)
 ///         carries awarded seats again (control).
 contract DegenesisJackpotPaidField is CrapsPins {
-    DegenesisPaidFieldTable internal table;
+    CrapsViews internal table;
     IJackpotBattle internal api;
     JackpotBattle internal cold;
     uint24 internal day;
@@ -34,7 +32,7 @@ contract DegenesisJackpotPaidField is CrapsPins {
     function _openTableOn(uint24 windowDay) internal {
         _installPins();
         _warpToDay(windowDay - 1);
-        table = DegenesisPaidFieldTable(deployCode("DegenesisJackpotPaidField.t.sol:DegenesisPaidFieldTable"));
+        table = CrapsViews(payable(deployCode("CrapsViews.sol:CrapsViews")));
         api = IJackpotBattle(address(table));
         cold = JackpotBattle(address(table));
         uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
@@ -47,8 +45,6 @@ contract DegenesisJackpotPaidField is CrapsPins {
         _setDailyWord(day, 123456);
         vm.prank(ContractAddresses.GAME);
         table.openBonusDay();
-        game.setScore(alice, 100);
-        game.setScore(bob, 100);
     }
 
     /// @dev Two paid entrants (an own-battle seat and a whole-day seat), the round locked by the

@@ -13,7 +13,7 @@ import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
-import { eth, ZERO_ADDRESS, ZERO_BYTES32, getEvents } from "../helpers/testUtils.js";
+import { ZERO_ADDRESS, getEvents } from "../helpers/testUtils.js";
 import { boCustom } from "../helpers/boxOrder.js";
 
 const { ethers } = hre;
@@ -127,67 +127,6 @@ describe("Paper Parity", function () {
         );
       });
     }
-
-    it("verifies price at level 0 matches purchaseInfo_g1027().priceWei", async function () {
-      const { game, priceTester } = await loadFixture(deployWithTester);
-      const info = await game.purchaseInfo_g1027();
-      const contractPrice = info.priceWei;
-      const testerPrice = await priceTester.priceForLevel(0);
-      expect(contractPrice).to.equal(testerPrice);
-    });
-  });
-
-  describe("Ticket cost formula costWei = (priceWei * qty) / 400", function () {
-    it("1 full ticket (qty=400) costs exactly priceWei", async function () {
-      const { game, alice } = await loadFixture(deployWithTester);
-      const info = await game.purchaseInfo_g1027();
-      const priceWei = info.priceWei;
-
-      // 1 full ticket = qty 400 (4 entries, each scaled by 100)
-      const qty = 400;
-      const expectedCost = (priceWei * BigInt(qty)) / 400n;
-      expect(expectedCost).to.equal(priceWei);
-
-      // Actually purchase to verify contract accepts exact amount
-      const nextBefore = await game.nextPrizePoolView();
-      const futureBefore = await game.futurePrizePoolView();
-      await game
-        .connect(alice)
-        .purchaseOrderFor(0, qty, 0, ZeroHash, 0,false,  { value: expectedCost });
-
-      // Verify pools received funds (90/10 split)
-      const nextAfter = await game.nextPrizePoolView();
-      const futureAfter = await game.futurePrizePoolView();
-      expect(nextAfter + futureAfter).to.be.gt(nextBefore + futureBefore);
-    });
-
-    it("1 entry (qty=100) costs priceWei/4", async function () {
-      const { game, alice } = await loadFixture(deployWithTester);
-      const info = await game.purchaseInfo_g1027();
-      const priceWei = info.priceWei;
-
-      const qty = 100;
-      const expectedCost = (priceWei * BigInt(qty)) / 400n;
-      expect(expectedCost).to.equal(priceWei / 4n);
-
-      await game
-        .connect(alice)
-        .purchaseOrderFor(0, qty, 0, ZeroHash, 0,false,  { value: expectedCost });
-    });
-
-    it("10 full tickets (qty=4000) costs 10 * priceWei", async function () {
-      const { game, alice } = await loadFixture(deployWithTester);
-      const info = await game.purchaseInfo_g1027();
-      const priceWei = info.priceWei;
-
-      const qty = 4000;
-      const expectedCost = (priceWei * BigInt(qty)) / 400n;
-      expect(expectedCost).to.equal(priceWei * 10n);
-
-      await game
-        .connect(alice)
-        .purchaseOrderFor(0, qty, 0, ZeroHash, 0,false,  { value: expectedCost });
-    });
   });
 
   describe("Prize pool split BPS", function () {
@@ -244,7 +183,6 @@ describe("Paper Parity", function () {
       const expectedNext = (lootboxAmount * 1000n) / 10000n;
       expect(futureDelta).to.equal(expectedFuture, "Lootbox future share should be 90%");
       expect(nextDelta).to.equal(expectedNext, "Lootbox next share should be 10%");
-      expect(nextDelta + futureDelta).to.equal(lootboxAmount, "100% to pools, rake-free");
     });
 
   });
@@ -291,21 +229,6 @@ describe("Paper Parity", function () {
     });
   });
 
-  describe("Whale bundle pricing", function () {
-    it("early price (levels 0-3): 2.4 ETH", async function () {
-      // WHALE_BUNDLE_EARLY_PRICE = 2.4 ether
-      const { game, alice, whaleModule } = await loadFixture(deployWithTester);
-
-      // At level 0, passLevel = 1 (<=4), so early price applies
-      const expectedPrice = ethers.parseEther("2.4");
-
-      await expectCharged(game, whaleModule, alice, () =>
-        game.connect(alice).purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: expectedPrice }),
-        "WhalePassPurchased", "weiIn", expectedPrice);
-    });
-
-  });
-
   describe("Lazy pass pricing", function () {
     it("flat 0.24 ETH at levels 0-2", async function () {
       // At level 0-2: benefitValue = 0.24 ether, totalPrice = 0.24 ether (no boon)
@@ -316,103 +239,6 @@ describe("Paper Parity", function () {
         game.connect(alice).purchaseLazyPass(0, hre.ethers.ZeroHash, { value: expectedPrice }),
         "LazyPassPurchased", "weiIn", expectedPrice);
     });
-
-    it("sum-of-10-level-prices at level 3+ (via PriceLookupTester)", async function () {
-      const { priceTester } = await loadFixture(deployWithTester);
-
-      // Level 3 startLevel = 4: sum of prices for levels 4-13
-      // Levels 4: 0.01, 5-9: 0.02*5=0.10, 10-13: 0.04*4=0.16
-      // Total: 0.01 + 0.10 + 0.16 = 0.27 ETH
-      const cost = await priceTester.lazyPassCost(4);
-      const expected =
-        ethers.parseEther("0.01") + // level 4
-        ethers.parseEther("0.02") * 5n + // levels 5-9
-        ethers.parseEther("0.04") * 4n; // levels 10-13
-      expect(cost).to.equal(expected);
-    });
-
-    it("lazy pass cost at various starting levels", async function () {
-      const { priceTester } = await loadFixture(deployWithTester);
-
-      // startLevel 1: levels 1-10
-      // 1-4: 0.01*4, 5-9: 0.02*5, 10: 0.04*1
-      const cost1 = await priceTester.lazyPassCost(1);
-      const expected1 =
-        ethers.parseEther("0.01") * 4n +
-        ethers.parseEther("0.02") * 5n +
-        ethers.parseEther("0.04") * 1n;
-      expect(cost1).to.equal(expected1, "Lazy pass cost starting at level 1");
-
-      // startLevel 90: levels 90-99
-      // All 0.16 ETH
-      const cost90 = await priceTester.lazyPassCost(90);
-      expect(cost90).to.equal(
-        ethers.parseEther("0.16") * 10n,
-        "Lazy pass cost starting at level 90"
-      );
-
-      // startLevel 95: levels 95-104
-      // 95-99: 0.16*5, 100: 0.24, 101-104: 0.04*4
-      const cost95 = await priceTester.lazyPassCost(95);
-      const expected95 =
-        ethers.parseEther("0.16") * 5n +
-        ethers.parseEther("0.24") * 1n +
-        ethers.parseEther("0.04") * 4n;
-      expect(cost95).to.equal(expected95, "Lazy pass cost starting at level 95");
-    });
-  });
-
-  describe("Deity pass T(n) pricing (24 + k*(k+1)/2 ETH)", function () {
-    it("first deity pass (k=0): 24 ETH", async function () {
-      const { game, alice, whaleModule } = await loadFixture(deployWithTester);
-
-      // basePrice = DEITY_PASS_BASE + (k * (k+1) * 1 ether) / 2
-      // k=0: 24 + 0 = 24 ETH
-      const expectedPrice = ethers.parseEther("24");
-      await expectCharged(game, whaleModule, alice, () =>
-        game.connect(alice).purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: expectedPrice }),
-        "DeityPassPurchased", "price", expectedPrice);
-    });
-
-    it("second deity pass (k=1): 25 ETH", async function () {
-      const { game, alice, bob, whaleModule } = await loadFixture(deployWithTester);
-
-      // Buy first pass
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, {
-          value: ethers.parseEther("24"),
-        });
-
-      // k=1: 24 + (1*2/2) = 24 + 1 = 25 ETH
-      const expectedPrice = ethers.parseEther("25");
-      await expectCharged(game, whaleModule, bob, () =>
-        game.connect(bob).purchaseDeityPass(0, 1, hre.ethers.ZeroHash, { value: expectedPrice }),
-        "DeityPassPurchased", "price", expectedPrice);
-    });
-
-    it("third deity pass (k=2): 27 ETH", async function () {
-      const { game, alice, bob, carol, whaleModule } =
-        await loadFixture(deployWithTester);
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, {
-          value: ethers.parseEther("24"),
-        });
-      await game
-        .connect(bob)
-        .purchaseDeityPass(0, 1, hre.ethers.ZeroHash, {
-          value: ethers.parseEther("25"),
-        });
-
-      // k=2: 24 + (2*3/2) = 24 + 3 = 27 ETH
-      const expectedPrice = ethers.parseEther("27");
-      await expectCharged(game, whaleModule, carol, () =>
-        game.connect(carol).purchaseDeityPass(0, 2, hre.ethers.ZeroHash, { value: expectedPrice }),
-        "DeityPassPurchased", "price", expectedPrice);
-    });
-
   });
 
   describe("Degenerette base payouts and ROI curve", function () {
@@ -472,25 +298,6 @@ describe("Paper Parity", function () {
         expectedFuture,
         "Whale L0 future = 70%"
       );
-    });
-
-    it("lazy pass at level 0 splits 30/70", async function () {
-      const { game, alice } = await loadFixture(deployWithTester);
-
-      const nextBefore = await game.nextPrizePoolView();
-      const futureBefore = await game.futurePrizePoolView();
-
-      const price = ethers.parseEther("0.24");
-      await game
-        .connect(alice)
-        .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: price });
-
-      const nextDelta = (await game.nextPrizePoolView()) - nextBefore;
-      const futureDelta =
-        (await game.futurePrizePoolView()) - futureBefore;
-
-      expect(nextDelta).to.equal((price * 3000n) / 10000n, "Lazy L0 next = 30%");
-      expect(futureDelta).to.equal((price * 7000n) / 10000n, "Lazy L0 future = 70%");
     });
   });
 

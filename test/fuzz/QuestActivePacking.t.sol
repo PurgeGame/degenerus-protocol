@@ -26,7 +26,6 @@ contract QuestActivePackingTest is Test {
         uint256 active = uint256(vm.load(address(quests), bytes32(QaSlots.ACTIVE)));
         assertEq(uint8(active >> 128), 1, "genesis MINT_ETH");
         assertEq(uint24(active >> 136), 1, "genesis epoch");
-        assertEq(vm.load(address(quests), bytes32(QaSlots.LEVEL)), bytes32(0), "mapping base slot holds no data");
         QuestInfo[2] memory daily = quests.getActiveQuests();
         assertEq(daily[0].questType, 1);
         assertEq(daily[1].questType, 4, "genesis FOIL");

@@ -10,7 +10,6 @@ import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
 interface ICensusShare {
@@ -33,8 +32,6 @@ contract StorageCensusLongRunTest is StorageCensus {
     uint24 internal constant TARGET_LEVEL = 31;
     uint24 internal constant MAX_PLAY_DAYS = 260;
 
-    address[] internal cast;
-    DegenerusGameLens internal lens;
     uint256 internal salt = 0xCE5505;
     mapping(uint256 => mapping(uint24 => bool)) internal votedAt; // player => level
     mapping(uint256 => bool) internal governanceDeposited;
@@ -78,10 +75,6 @@ contract StorageCensusLongRunTest is StorageCensus {
 
     // ------------------------------------------------------------------------------- calendar
 
-    function _warpDay(uint24 d, uint256 secs) internal {
-        vm.warp(uint256(d - 1) * 1 days + GameTimeLib.JACKPOT_RESET_TIME + secs);
-    }
-
     function _rand(uint256 a, uint256 b) internal view returns (uint256) {
         return uint256(keccak256(abi.encode(salt, a, b)));
     }
@@ -124,14 +117,7 @@ contract StorageCensusLongRunTest is StorageCensus {
         for (uint256 k; k < 8; ++k) {
             uint256 i = (c * 7 + k * 3) % PLAYERS;
             uint256 amount = (100 + _rand(c, k) % 4900) * 0.0001 ether;
-            uint256 credit = game.degenesisCreditOf(cast[i]);
-            if (credit < amount) {
-                uint256 spend = ((amount - credit) * 4 + 0.001 ether - 1) / 0.001 ether * 0.001 ether;
-                if (spend < 0.01 ether) spend = 0.01 ether;
-                _act("purchase", i, address(game), spend, abi.encodeCall(game.purchaseOrderFor,
-                    (uint32(0), 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false)));
-            }
-            _act("buyDegenesisBox", i, address(game), amount, abi.encodeCall(game.purchaseDegenesisBox, (uint32(0), amount)));
+            _degenesisOrder(i, amount);
             if (k == 3) {
                 _warpDay(d, 7 hours);
                 _crank(200 + c);
@@ -332,12 +318,7 @@ contract StorageCensusLongRunTest is StorageCensus {
                 continue;
             }
             uint24 due = lvl + 2 + uint24(_rand(d, 610 + j) % 5);
-            DegenerusGameLens.LoanQuote memory q;
-            try lens.previewBorrow(address(game), id, due, type(uint256).max) returns (DegenerusGameLens.LoanQuote memory r) {
-                q = r;
-            } catch {}
-            if (!q.eligible || q.principal < 0.05 ether) continue;
-            _act("borrow", i, address(game), 0, abi.encodeCall(game.borrow, (id, due, type(uint256).max, uint256(0))));
+            _borrow(i, due);
         }
     }
 
@@ -522,16 +503,5 @@ contract StorageCensusLongRunTest is StorageCensus {
             for (uint256 j; j < 3; ++j) ids[j] = game.walletIdOf_g3120(cast[18 + (uint256(d) + j * 4) % 12]);
             _act("claimAfkingFlip", 18 + uint256(d) % 12, address(game), 0, abi.encodeCall(game.claimAfkingFlip, (ids)));
         }
-    }
-
-    // ------------------------------------------------------------------------------- plumbing
-
-    function _act(string memory label, uint256 i, address to, uint256 value, bytes memory data)
-        internal
-        returns (bool ok, bytes memory ret)
-    {
-        address p = cast[i];
-        if (p.balance < value + 1 ether) vm.deal(p, p.balance + value + 100 ether);
-        return _ctx(label, false, p, to, value, data);
     }
 }

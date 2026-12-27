@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DeadVrfSeeder} from "../fuzz/helpers/DeadVrfSeeder.sol";
+import {DeadVrfFixture} from "../fuzz/helpers/DeadVrfFixture.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
@@ -91,9 +92,6 @@ contract ChainPinGoHarness is DegenerusGameGameOverModule {
     }
 }
 
-contract ChainPinFlipClosure {
-}
-
 contract ChainPinRouterTest is Test {
     ChainPinGoHarness private h;
     uint256 private constant LATE = 0xA11CE0DD;
@@ -101,7 +99,6 @@ contract ChainPinRouterTest is Test {
     function setUp() public {
         vm.warp(uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_621 + 400 days);
         h = new ChainPinGoHarness();
-        vm.etch(ContractAddresses.COINFLIP, type(ChainPinFlipClosure).runtimeCode);
     }
 
     function _advance(uint256 allowance) private returns (bool ok, bytes memory ret) {
@@ -136,7 +133,6 @@ contract ChainPinRouterTest is Test {
             assertEq(isLive, deadman || vdead || started || (!lastP && deadline && !met),
                 string.concat("trigger truth table, case ", vm.toString(m)));
             if (met && deadline && !deadman && !vdead && !started && !lastP) {
-                assertFalse(isLive, "a met target rescues the bare deadline");
                 ++rescued;
             }
             if (isLive) {
@@ -432,7 +428,7 @@ contract ChainPinSeeder is DeadVrfSeeder {
     }
 }
 
-contract ChainPinTerminalFlowTest is DeployProtocol {
+contract ChainPinTerminalFlowTest is DeadVrfFixture {
     uint24 private constant LVL = 5000; // purchase phase: the terminal ticket level is LVL + 1
     uint24 private constant TLVL = LVL + 1;
     uint256 private constant LATE = 0xA11CE0DD;
@@ -450,17 +446,8 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         uint256 word;
     }
 
-    bytes private realCode;
     uint32[] private cohortPos;
     address private erin = makeAddr("chainpin-erin");
-
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 200 days);
-        vm.deal(address(game), 100 ether);
-        realCode = address(game).code;
-    }
 
     // ---------------------------------------------------------------- helpers
 
@@ -469,7 +456,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         s = ChainPinSeeder(payable(address(game)));
     }
 
-    function _restore() private { vm.etch(address(game), realCode); }
+    function _restore() internal override { vm.etch(address(game), realCode); }
 
     function _id() private returns (Id memory r) {
         ChainPinSeeder s = _seeder();
@@ -542,15 +529,6 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         if (id == 0) return;
         (,, bool done) = vrf.pendingRequests(id);
         if (!done) vrf.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "chainpin"))));
-    }
-
-    function _freshCoordinator() private returns (MockVRFCoordinator fresh) {
-        fresh = new MockVRFCoordinator();
-        uint256 sub = fresh.createSubscription();
-        fresh.addConsumer(sub, address(game));
-        fresh.fundSubscription(sub, 100e18);
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(fresh), sub, bytes32(uint256(1)), 300_000);
     }
 
     function _sawLog(Vm.Log[] memory logs, bytes32 sig) private view returns (bool) {
@@ -635,6 +613,7 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         _toBeforeSwap();
         uint256 base = vm.snapshotState();
         uint256[4] memory gases = [uint256(300_000), 1_000_000, 2_000_000, 2_600_000];
+        uint256 unarmed;
         for (uint256 i; i < gases.length; ++i) {
             assertTrue(vm.revertToState(base));
             uint256 req0 = mockVRF.lastRequestId();
@@ -642,12 +621,14 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
             if (!ok) continue;
             Id memory r = _id();
             if (r.swap == 0 || r.active) continue;
+            ++unarmed;
             vm.warp(block.timestamp + 1 hours);
             game.mineRun(0);
             Id memory after_ = _id();
             assertGt(mockVRF.lastRequestId(), req0, "the next call sent the request");
             assertTrue(after_.active && after_.reqDay != 0 && after_.reqTime == block.timestamp, "and armed it afresh");
         }
+        assertGt(unarmed, 0, "some allowance left the swap latched with no request");
     }
 
     // ---------------------------------------------------------------- request-active flag
@@ -666,13 +647,12 @@ contract ChainPinTerminalFlowTest is DeployProtocol {
         game.mineRun(0);
         assertTrue(_id().active, "a day later");
 
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(bytes4(keccak256("RngNotReady()")));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         assertTrue(_id().active, "the owner retry is closed during the ending");
 
         // A coordinator swap re-sends the request and keeps it active and unpublished.
-        MockVRFCoordinator fresh = _freshCoordinator();
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
         assertEq(fresh.lastRequestId(), 1, "the swap re-sent the terminal request");
         Id memory b = _id();
         assertTrue(b.active && !b.published, "still active after the swap");
@@ -976,6 +956,13 @@ contract ChainPinRequestKindsTest is DeployProtocol {
                 0, 0, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
             ) {} catch {}
             for (uint256 j; j < 150; ++j) {
+                // Long after the day has sealed, a box over the mid-day threshold.
+                if (j == 100) {
+                    vm.prank(buyer);
+                    try game.purchaseOrderFor{value: 2 ether}(
+                        0, 0, BoxOrderLib.boCustom(2 ether), bytes32(0), MintPaymentKind.DirectEth, false
+                    ) {} catch {}
+                }
                 uint256 id = mockVRF.lastRequestId();
                 if (id != 0) {
                     (,, bool done) = mockVRF.pendingRequests(id);
@@ -1005,5 +992,7 @@ contract ChainPinRequestKindsTest is DeployProtocol {
         emit log_named_uint("middayRequestSteps", middaySteps);
         emit log_named_uint("retryAccepted", retryOk ? 1 : 0);
         assertGt(dailySteps, 0, "daily requests were driven");
+        assertGt(middaySteps, 0, "mid-day requests were driven");
+        assertTrue(retryOk, "the Admin retry was accepted");
     }
 }

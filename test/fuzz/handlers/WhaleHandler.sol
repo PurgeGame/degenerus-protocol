@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
+import {GameSlots} from "../../helpers/GameSlots.sol";
 
 /// @title WhaleHandler -- Handler for whale pass, lazy pass, and deity pass operations
 /// @notice Wraps whale mechanics with bounded inputs, multi-actor support,
@@ -14,11 +15,6 @@ contract WhaleHandler is Test {
     uint256 public ghost_whalePassDeposited;
     uint256 public ghost_lazyPassDeposited;
     uint256 public ghost_deityPassDeposited;
-
-    // --- Call counters ---
-    uint256 public calls_whalePass;
-    uint256 public calls_lazyPass;
-    uint256 public calls_deityPass;
 
     // --- Actor management ---
     address[] public actors;
@@ -46,8 +42,6 @@ contract WhaleHandler is Test {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_whalePass++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 1, 5);
@@ -67,8 +61,6 @@ contract WhaleHandler is Test {
     /// @notice Purchase lazy pass
     /// @param actorSeed Seed for actor selection
     function purchaseLazyPass(uint256 actorSeed) external useActor(actorSeed) {
-        calls_lazyPass++;
-
         if (game.gameOver()) return;
 
         // Lazy pass: 0.24 ETH at levels 0-2
@@ -89,20 +81,14 @@ contract WhaleHandler is Test {
         uint256 actorSeed,
         uint256 symbolId
     ) external useActor(actorSeed) {
-        calls_deityPass++;
-
         if (game.gameOver()) return;
 
         symbolId = bound(symbolId, 0, 31);
 
-        // Deity pass price: 24 + T(k) ETH where T(k) = k*(k+1)/2, k = passes sold
-        // First pass: 24 ETH, second: 25 ETH, third: 27 ETH, etc.
-        // We send 30 ETH (covers first few) -- contract reverts if price doesn't match,
-        // but many early passes will succeed
-        // Actually, contract checks msg.value == exact price, so we need to compute it
-        // Use a generous overpayment approach -- the contract requires exact match,
-        // so let's try the base price (24 ETH) and let reverts handle when k > 0
-        uint256 cost = 24 ether;
+        // Deity pass list price with k passes sold: 24 + k*(k+1)/2 ETH. The five actors can
+        // buy at most five, far below the sale count where the price starts doubling.
+        uint256 sold = uint8(uint256(vm.load(address(game), bytes32(GameSlots.DEITY_PASS_SALES))));
+        uint256 cost = 24 ether + (sold * (sold + 1) * 1 ether) / 2;
         if (cost > currentActor.balance) return;
 
         vm.prank(currentActor);

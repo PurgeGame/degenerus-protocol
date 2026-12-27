@@ -25,7 +25,6 @@ abstract contract CrapsHighReserveCases is CrapsPins {
     address internal constant ALICE = address(0xA11CE);
     address internal constant BOB = address(0xB0B);
     bytes32 internal constant DRAW_EVENT = keccak256("HighRollerReserveDrawn(uint64,uint32,uint32,uint256,uint256)");
-    uint256 internal constant DRAW_TAG = uint256(keccak256("CrapsHighReserveDraw"));
 
     function setUp() public {
         _installPins();
@@ -81,15 +80,15 @@ abstract contract CrapsHighReserveCases is CrapsPins {
         vm.stopPrank();
     }
 
-    /// @dev Settle the jackpot field to completion: whole batches for `WHOLE_FIELD`, otherwise
-    ///      `budget` seats per call, so a chunked run really crosses seat boundaries. Both paths
+    /// @dev Settle the jackpot field to completion: whole batches when `seats` is zero, otherwise
+    ///      `seats` seats per call, so a chunked run really crosses seat boundaries. Both paths
     ///      run the reserve draw.
-    function _finish(uint64 budget) internal {
+    function _finish(uint64 seats) internal {
         for (uint256 i; i < 500; ++i) {
             (,,, bool complete) = api.jackpotProgress();
             if (complete) return;
-            if (budget == WHOLE_FIELD) table.settleSlot(slot, budget);
-            else table.resolveSeats(slot, budget);
+            if (seats == 0) table.settleSlot(slot);
+            else table.resolveSeats(slot, seats);
         }
         revert("settlement stalled");
     }
@@ -181,11 +180,10 @@ abstract contract CrapsHighReserveCases is CrapsPins {
 
     function test_newcomerPaysItsPremiumAndCanWinTheEntireReserve() public {
         game.setMintHistory(ALICE, 0);
-        game.setScore(ALICE, 0);
         _enter(ALICE, true, false);
         assertEq(flip.burned(ALICE), 84_000);
         _lock(50_000); _start(_word(true), 0);
-        vm.recordLogs(); _finish(WHOLE_FIELD);
+        vm.recordLogs(); _finish(0);
         _assertDrawLog(vm.getRecordedLogs(), 1, ALICE, 2_500, 0);
         assertEq(CrapsLensReader.highRollerDrawOf(address(cold), slot).nominee, game.walletIdOf_g3120(ALICE));
     }
@@ -201,7 +199,7 @@ abstract contract CrapsHighReserveCases is CrapsPins {
         dayStart += 1 days; _openDay(100);
         _enter(BOB, true, false);
         _lock(50_000); _start(_word(true), 0);
-        vm.recordLogs(); _finish(WHOLE_FIELD);
+        vm.recordLogs(); _finish(0);
         _assertDrawLog(vm.getRecordedLogs(), 1, BOB, 7_500, 0);
     }
 
@@ -252,7 +250,7 @@ abstract contract CrapsHighReserveCases is CrapsPins {
         _enter(ALICE, false, false);
         _lock(50_000); _start(seed == 0 ? 1 : seed, 5);
         uint256 snap = vm.snapshotState();
-        _finish(WHOLE_FIELD);
+        _finish(0);
         CrapsBattleStorage.HighRollerDraw memory one = CrapsLensReader.highRollerDrawOf(address(cold), slot);
         uint256 credited = coinflip.totalCredited();
         uint256 reserve = CrapsLensReader.highRollerReserve(address(cold));
@@ -265,7 +263,7 @@ abstract contract CrapsHighReserveCases is CrapsPins {
         assertEq(keccak256(abi.encode(CrapsLensReader.highRollerDrawOf(address(cold), slot))), keccak256(abi.encode(one)));
         assertEq(coinflip.totalCredited(), credited); assertEq(CrapsLensReader.highRollerReserve(address(cold)), reserve);
         vm.recordLogs();
-        table.settleSlot(slot, WHOLE_FIELD);
+        table.settleSlot(slot);
         vm.prank(ContractAddresses.GAME); cold.runDailyBattleWork(gasleft());
         assertEq(vm.getRecordedLogs().length, 0, "retry attempted another draw");
         assertEq(coinflip.totalCredited(), credited); assertEq(CrapsLensReader.highRollerReserve(address(cold)), reserve);
@@ -275,7 +273,7 @@ abstract contract CrapsHighReserveCases is CrapsPins {
         for (uint160 i; i < 270; ++i) _enter(address(0x1000 + i), true, false);
         _lock(50_000); _start(_word(true), 0);
         vm.recordLogs();
-        table.settleSlot(slot, WHOLE_FIELD);
+        table.settleSlot(slot);
         assertEq(CrapsLensReader.highRollerDrawOf(address(cold), slot).eligible, 32, "one settlement call stops at 32 seats");
         assertFalse(CrapsLensReader.highRollerDrawOf(address(cold), slot).resolved);
         assertEq(CrapsLensReader.highRollerReserve(address(cold)), 2_500);

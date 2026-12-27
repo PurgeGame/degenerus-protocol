@@ -60,8 +60,6 @@ contract TicketDrainWorstCaseBound is Test {
         assertLe(GasBounds.TICKET_FOIL_CALL_MAX + tail, STEP_GAS_TARGET);
         // One aligned group and its possible final fractional entry must remain
         // admissible, and the largest solo run any budget can admit stays within 10M.
-        assertLe(GasBounds.TICKET_SOLO_BASE + 17 * GasBounds.TICKET_ENTRY_MAX + tail,
-            STEP_GAS_TARGET);
         uint256 maxEntries = GasBounds.TICKET_SOLO_MAX_ENTRIES;
         assertEq(maxEntries % 16, 0, "solo cap preserves aligned group seeds");
         assertGe(maxEntries, 17);

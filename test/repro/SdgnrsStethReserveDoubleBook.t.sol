@@ -11,8 +11,8 @@ contract SdgnrsStethReserveDoubleBook is RedemptionFixture {
         uint256 n = sdgnrs.totalSupply() / 1000;
         _burn(alice, n); _burn(bob, n);
         uint32 id = _resolveLive(175);
-        uint256 a = _claimBase(alice, id) * 175 / 100;
-        uint256 b = _claimBase(bob, id) * 175 / 100;
+        uint256 a = _batchBase(alice, id) * 175 / 100;
+        uint256 b = _batchBase(bob, id) * 175 / 100;
         assertGt(a, 0, "live batch priced on Game backing");
         // The final sweep leaves custody as stETH: nothing remains in the Game for sDGNRS.
         GameFunding.setReserve(0);
@@ -37,7 +37,7 @@ contract SdgnrsStethReserveDoubleBook is RedemptionFixture {
         uint256 n = sdgnrs.totalSupply() / 1000;
         _burn(alice, n);
         uint32 first = _resolveLive(100);
-        uint256 rolled = _claimBase(alice, first);
+        uint256 rolled = _batchBase(alice, first);
         assertGt(rolled, 0);
         uint256 backing = _money();
         uint256 credit = game.claimableWinningsOf(alice);
@@ -51,7 +51,7 @@ contract SdgnrsStethReserveDoubleBook is RedemptionFixture {
         uint256 expected = (_money() * n / sdgnrs.totalSupply() / 1 gwei) * 1 gwei;
         _burn(bob, n);
         uint32 second = _resolveLive(100);
-        assertEq(_claimBase(bob, second), expected);
+        assertEq(_batchBase(bob, second), expected);
         assertTrue(_work(9_000_000));
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
     }

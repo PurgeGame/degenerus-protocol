@@ -10,8 +10,11 @@ form, at slot root + member slot. No packing is computed here: offsets, sizes an
 
   python3 scripts/layout/gen-namespaced-layouts.py [--root TREE] [--check]
 """
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, json, os, re, subprocess, sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import rng_gates
 
 NAMESPACES = [  # deployment key, source, contract, struct, root constant
     ("QUESTS", "contracts/DegenerusQuests.sol", "DegenerusQuests", "DegenerusQuestsStorage", "QUESTS_STORAGE_ROOT"),
@@ -23,18 +26,18 @@ NAMESPACES = [  # deployment key, source, contract, struct, root constant
 def binding(root: Path, src: str, const: str):
     """(root constant int or None, sha256 of the source's struct definitions): rng_gates'
     namespace_binding, the same check the gate repeats."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-    import rng_gates
     return rng_gates.namespace_binding(root, src, const)
 
 
-def solc_layout(root: Path, src: str, contract: str, struct: str):
+def solc_storage_layout(root: Path, unit: str, source: dict, contract: str):
+    """One contract's storageLayout from the repo's solc (foundry.toml solc_version), compiling the
+    standard-json source entry `source` under the name `unit`: (layout, compiled sources, version).
+    gen-extra-layouts.py runs solc through this too."""
     ver = re.search(r'solc_version\s*=\s*"([\d.]+)"', (root / "foundry.toml").read_text()).group(1)
     solc = os.environ.get("RNG_SOLC", os.path.expanduser(f"~/.svm/{ver}/solc-{ver}"))
-    helper = f'import {{{contract}}} from "{src}";\ncontract __NsLayout {{ {contract}.{struct} s; }}\n'
-    inp = {"language": "Solidity", "sources": {"__ns.sol": {"content": helper}},
+    inp = {"language": "Solidity", "sources": {unit: source},
            "settings": {"remappings": ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"],
-                        "evmVersion": "osaka", "outputSelection": {"__ns.sol": {"__NsLayout": ["storageLayout"]}}}}
+                        "evmVersion": "osaka", "outputSelection": {unit: {contract: ["storageLayout"]}}}}
     allow = ",".join([str(root), str((root / "node_modules").resolve()), str((root / "lib").resolve())])
     r = subprocess.run([solc, "--standard-json", "--base-path", str(root), "--allow-paths", allow],
                        input=json.dumps(inp), capture_output=True, text=True, cwd=root)
@@ -42,7 +45,12 @@ def solc_layout(root: Path, src: str, contract: str, struct: str):
     errs = [e for e in out.get("errors", []) if e.get("severity") == "error"]
     if errs:
         raise SystemExit(json.dumps(errs[:3])[:2000])
-    lay = out["contracts"]["__ns.sol"]["__NsLayout"]["storageLayout"]
+    return out["contracts"][unit][contract]["storageLayout"], sorted(out["sources"]), ver
+
+
+def solc_layout(root: Path, src: str, contract: str, struct: str):
+    helper = f'import {{{contract}}} from "{src}";\ncontract __NsLayout {{ {contract}.{struct} s; }}\n'
+    lay, _, ver = solc_storage_layout(root, "__ns.sol", {"content": helper}, "__NsLayout")
     (s,) = lay["storage"]
     assert s["slot"] == "0" and s["offset"] == 0, s
     types = lay["types"]
@@ -68,8 +76,6 @@ def main():
                "rows": [{"label": f"{const}.{m['member']}", "slot": str(base + m["slot"]), "offset": m["offset"],
                          "bytes": m["bytes"], "encoding": m["encoding"], "typeLabel": m["typeLabel"]}
                         for m in members]}
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-        import rng_gates
         doc["rows_sha256"] = rng_gates.layout_rows_sha(doc["rows"])
         p = root / "scripts/layout/namespaced" / f"{key}.json"
         text = json.dumps(doc, indent=1) + "\n"

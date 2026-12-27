@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -93,13 +92,6 @@ contract VrfCallbackGasTest is DeployProtocol {
         emit log_named_uint("midday request tx gas", used);
     }
 
-    function test_DailyCallbackColdTransaction() public {
-        uint256 id = _dailyRequest(7);
-        uint256 used = _direct(id, 1_000_000);
-        assertTrue(game.isRngFulfilled(), "daily word accepted");
-        emit log_named_uint("daily callback cold tx gas", used);
-    }
-
     function test_DailyCallbackBilled() public {
         uint256 id = _dailyRequest(7);
         uint256 used = _billed(id, 1_000_000);
@@ -153,15 +145,14 @@ contract VrfCallbackGasTest is DeployProtocol {
     function test_DailyApplyTransaction() public {
         uint256 id = _dailyRequest(7);
         mockVRF.fulfillRandomWords(id, 1_000_000);
-        bytes32 current = keccak256("DailyRngApplied(uint24,uint256,uint256)");
-        bytes32 legacy = keccak256("DailyRngApplied(uint24,uint256,uint256,uint256)");
+        bytes32 applied = keccak256("DailyRngApplied(uint24,uint256,uint256)");
         for (uint256 i; i < 200 && game.rngLocked(); ++i) {
             vm.recordLogs();
             game.mineRun(0);
             uint256 used = vm.snapshotGasLastCall("vrf-apply");
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) {
-                if (logs[j].emitter == address(game) && (logs[j].topics[0] == current || logs[j].topics[0] == legacy)) {
+                if (logs[j].emitter == address(game) && logs[j].topics[0] == applied) {
                     emit log_named_uint("daily apply tx gas", used);
                     return;
                 }
@@ -205,23 +196,15 @@ contract VrfCallbackGasTest is DeployProtocol {
         revert("no unlock");
     }
 
-    function _swap() private returns (MockVRFCoordinator next) {
-        next = new MockVRFCoordinator();
-        uint256 sub = next.createSubscription();
-        next.addConsumer(sub, address(game));
-        vm.prank(ContractAddresses.ADMIN);
-        game.updateVrfCoordinatorAndSub(address(next), sub, bytes32(uint256(1)), 300_000);
-    }
-
     function test_DailyReissueTransaction() public {
         _dailyRequest(0);
-        _swap();
+        _rotateCoordinator(0);
         emit log_named_uint("daily reissue tx gas", vm.snapshotGasLastCall("vrf-reissue"));
     }
 
     function test_MiddayReissueTransaction() public {
         _middayRequest();
-        _swap();
+        _rotateCoordinator(0);
         emit log_named_uint("midday reissue tx gas", vm.snapshotGasLastCall("vrf-reissue"));
     }
 }

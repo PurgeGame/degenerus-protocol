@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.38;
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -21,9 +21,6 @@ import {Vm} from "forge-std/Vm.sol";
 ///      removal is not driven here: it only reaches members that bought nothing this cohort.
 contract PendingBoxCountInvariant is DeployProtocol {
     uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS;
-    uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR;
-    uint256 private constant PENDING_COUNT_SHIFT = GameSlots.PENDING_BOX_COUNT_OFFSET * 8;
-    uint256 private _lastFulfilledReqId;
 
     uint256 private constant N_LOOTBOX = 12;
     uint256 private constant N_TICKET = 4;
@@ -48,7 +45,7 @@ contract PendingBoxCountInvariant is DeployProtocol {
         // purchases precede the day's request, so they are observable there.
         _stampToRequest(uint256(keccak256("pb_w1")) | 1);
         _assertInvariant("after the first daily STAGE purchase");
-        assertGe(_pendingBoxCount(), N_LOOTBOX, "the lootbox subs' daily boxes are pending");
+        assertGe(GameSlotKeys.pendingBoxCount(address(game)), N_LOOTBOX, "the lootbox subs' daily boxes are pending");
 
         // The day's cohort opens the stamped boxes as its AFKing read consumer. The engine is
         // stepped in minimal checkpoints with the invariant checked after every one; when the
@@ -56,7 +53,7 @@ contract PendingBoxCountInvariant is DeployProtocol {
         // starved, then a moderate, then a 2M gas allowance).
         _drainDay(uint256(keccak256("pb_c1")) | 1, true);
         _assertInvariant("after the full drain");
-        assertEq(_pendingBoxCount(), 0, "fully drained ring has zero pending boxes");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 0, "fully drained ring has zero pending boxes");
 
         // Updates wait for the paid box; rejection preserves the exact count.
         _stampToRequest(uint256(keccak256("pb_w2")) | 1);
@@ -70,7 +67,7 @@ contract PendingBoxCountInvariant is DeployProtocol {
 
         _drainDay(uint256(keccak256("pb_c2")) | 1, false);
         _assertInvariant("after draining (incl. the rejected cancel's box)");
-        assertEq(_pendingBoxCount(), 0, "the paid box opened; nothing pending");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 0, "the paid box opened; nothing pending");
         assertFalse(_boxPending(cancelled), "the cancelled sub's pending box was still opened");
 
         uint256 members = uint256(vm.load(address(game), bytes32(uint256(GameSlots.SUBSCRIBERS))));
@@ -91,7 +88,7 @@ contract PendingBoxCountInvariant is DeployProtocol {
         _assertInvariant("after the post-re-subscribe STAGE purchase");
         _drainDay(uint256(keccak256("pb_c4")) | 1, false);
         _assertInvariant("after the final full drain");
-        assertEq(_pendingBoxCount(), 0, "final state: zero pending boxes");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 0, "final state: zero pending boxes");
     }
 
     // ---- engine driving ----
@@ -119,17 +116,18 @@ contract PendingBoxCountInvariant is DeployProtocol {
         for (uint256 i; i < 800; ++i) {
             _assertInvariant("engine checkpoint");
             if (!game.advanceDue() && game.rngComplete()) {
+                assertTrue(partialUsed, "the AFKing stage was partially drained");
                 _assertCohortSettled();
                 return;
             }
             _fulfillPending(vrfWord + i);
             if (!partialUsed && game.nextMinerAction() == 8) { // MinerAction.Afking
                 partialUsed = true;
-                uint256 before = _pendingBoxCount();
+                uint256 before = GameSlotKeys.pendingBoxCount(address(game));
                 uint256 starved = _oneBoxBudget();
                 _trackedFlip(makeAddr("pb_drain_a"), starved);
                 _assertInvariant("after a starved engine drain");
-                assertEq(_pendingBoxCount(), before - 1, "the starved engine call opened exactly one box");
+                assertEq(GameSlotKeys.pendingBoxCount(address(game)), before - 1, "the starved engine call opened exactly one box");
                 _trackedFlip(makeAddr("pb_drain_b"), 1_500_000);
                 _assertInvariant("after a moderate engine drain");
                 if (game.nextMinerAction() == 8) {
@@ -145,14 +143,14 @@ contract PendingBoxCountInvariant is DeployProtocol {
 
     /// @dev The smallest mineFlip allowance that opens an AFKing box (bisection over snapshots).
     function _oneBoxBudget() internal returns (uint256) {
-        uint256 before = _pendingBoxCount();
+        uint256 before = GameSlotKeys.pendingBoxCount(address(game));
         uint256 lo = 100_000;
         uint256 hi = 30_000_000;
         while (hi - lo > 1_000) {
             uint256 mid = (lo + hi) / 2;
             uint256 snap = vm.snapshotState();
             (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            bool opened = ok && _pendingBoxCount() < before;
+            bool opened = ok && GameSlotKeys.pendingBoxCount(address(game)) < before;
             vm.revertToStateAndDelete(snap);
             if (opened) hi = mid;
             else lo = mid;
@@ -178,7 +176,7 @@ contract PendingBoxCountInvariant is DeployProtocol {
     /// @dev Record the boxes this cohort bought and has not opened.
     function _captureCohort() internal {
         delete _cohort;
-        if (_pendingBoxCount() == 0) return;
+        if (GameSlotKeys.pendingBoxCount(address(game)) == 0) return;
         uint256 len = uint256(vm.load(address(game), bytes32(uint256(SUBSCRIBERS_SLOT))));
         for (uint256 i; i < len; ++i) {
             uint32 id = _memberAt(i);
@@ -236,16 +234,10 @@ contract PendingBoxCountInvariant is DeployProtocol {
     ///      counts only once it bought into the cohort).
     function _assertInvariant(string memory label) internal view {
         assertLe(
-            _pendingBoxCount(),
+            GameSlotKeys.pendingBoxCount(address(game)),
             _countPendingMarkers(),
             string(abi.encodePacked("_pendingBoxCount exceeds the boxes ahead of the opener: ", label))
         );
-    }
-
-    function _pendingBoxCount() internal view returns (uint256) {
-        return
-            (uint256(vm.load(address(game), bytes32(CURSOR_SLOT))) >> PENDING_COUNT_SHIFT) &
-            0xFFFF;
     }
 
     /// @dev Id at logical member index `i`: boxes first, then the ticket section from the top.
@@ -269,54 +261,9 @@ contract PendingBoxCountInvariant is DeployProtocol {
         }
     }
 
-    // ---- fixture helpers (ported from OpenWalkCompositionGas / V56AfkingGasMarginal) ----
-
-    function _pokePendingCount(uint16 pendingCount) internal {
-        uint256 w = uint256(vm.load(address(game), bytes32(CURSOR_SLOT)));
-        w = (w & ~(uint256(0xFFFF) << PENDING_COUNT_SHIFT)) | (uint256(pendingCount) << PENDING_COUNT_SHIFT);
-        vm.store(address(game), bytes32(CURSOR_SLOT), bytes32(w));
-    }
-
-    function _setupFundedSubs(uint256 n, string memory prefix, uint256 poolEach, bool isTicket)
-        internal
-        returns (address[] memory subs)
-    {
-        subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(i))));
-            subs[i] = who;
-            uint256 seat = _grantSeat(who);
-            _fundPool(who, poolEach);
-            vm.prank(who);
-            game.subscribe(0, isTicket, 1, seat);
-        }
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        uint32 id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-        game.depositAfkingFunding{value: amount}(id);
-    }
+    // ---- fixture helpers ----
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 }

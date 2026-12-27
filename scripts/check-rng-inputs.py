@@ -24,8 +24,6 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      Every pattern, an exact one included, matches only rows of inputs the decision's D line
      marks reviewed, so drift that --write records (a new mixing mark, side or level) unsettles
      the row until it is re-reviewed.
-     `fn:<Contract.function>` as decision (ANALYSIS-ARTIFACT only) matches the decisions of that
-     function, after exact decisions and before `*`.
      A pattern with `*` as writer must pin its writers (`writers:<a>|<b>` in the witness) and matches only
      those.
   B  <variable>  <write sides>  <read sides>  <seals>  <fresh requests>  <exempt writers>  <reason>
@@ -51,13 +49,11 @@ Manifest lines (scripts/rng-input-manifest.tsv):
      and stored-selection storage; each list must match the live facts exactly.
 
 Classes proved by the gate from the facts (no line needed; a line naming one is re-checked):
-  RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling); a storage input only:
-                    the crank's own calldata and gas are inputs that must not select (a line on them
-                    is refused); and the reviewed write facts (write_leaves with key, value and
-                    control leaves, followed to a fixpoint through storage the crank writes) show
-                    the crank's writes of the input take neither its caller, gas, value nor crank
-                    calldata, and copy no player-written variable the decision does not list
-                    (crank_write_problem; absent or unreviewed facts prove nothing).
+  RULED-OPEN-CRANK  the writer is the permissionless crank (owner ruling), on a storage input only
+                    (a line on the crank's own calldata or gas is refused), and the reviewed write
+                    facts show that the crank's writes of it take nothing the caller chooses, but
+                    for the ruled exceptions, and copy no player-written variable the decision does
+                    not list (crank_write_problem; absent or unreviewed facts prove nothing).
   FROZEN-LOCK       a word-level decision reading the session word (GAME.rngWordCurrent or the
                     fresh callback word), every window of which has the daily lock set (LOCK_ON),
                     and every write of the input by the writer is dominated by a guard that exits
@@ -97,29 +93,12 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     (amount_value_problem). Facts count only when listed in
                     CREDIT_FIELDS (fields whose analysis passed review); otherwise such rows fail.
   KEY-SEPARATED    the writer writes another key than the decision reads during the window.
-                    Witness: seal:<function>;requests:<fresh request>|.. or guard:<variable>, and
-                    test:<path::fn>; the test is run by `make check-rng-witness-tests`. Checked
-                    (seal_problem): the line names its input exactly; a seal is in sealed_by of
-                    every named request (each a live Q fresh request), the named requests cover
-                    every fresh request the decision can run under (reviewed window_requests, else
-                    all of them), and every function of the seal's name is non-view and writes a
-                    variable of the decision's key slice other than the input; a guard is read by
-                    an early exit on every path to the writer's writes of the input
-                    (writer_guard_reads) and is in the decision's key slice. The test's execution
-                    evidence (scripts/run-rng-witness-tests.py --evidence-dir, read with
-                    --witness-evidence)
-                    must show it passing on this tree's sources with a non-reverted call to the
-                    writer's selector at the writer's deployed address, from outside the protocol,
-                    never mocked or etched, after a coordinator request and before a crank call
-                    that applies that request's word (`window:pre-fulfil`: before its fulfilment;
-                    `mode:refused;selector:<sel>`: the call reverts with that selector inside the
-                    window); no evidence fails the row (witness_evidence_problem). The static
-                    binding below stays as a pre-filter: the test is a test* or invariant*
-                    function and calls the row's writer
-                    within its closure (its helpers and typed receivers' functions of the call's
-                    argument count; a local shadows a state variable), or calls it internally
-                    inside a test harness that inherits the contract deployed at the writer's
-                    address and resolves the call to the writer's signature (_calls_writer).
+                    The line names its input exactly. Witness: seal:<function>;requests:<fresh
+                    request>|.. or guard:<variable> (seal_problem), and test:<path::fn>, a test* or
+                    invariant* function that calls the writer (_calls_writer), run by
+                    `make check-rng-witness-tests` with execution evidence
+                    (witness_evidence_problem; `window:pre-fulfil`, or
+                    `mode:refused;selector:<sel>`).
   SEALED-BEFORE     the input is copied at the request. Witness: test:<path::fn> (a test* or
                     invariant* function, run and checked as above, execution evidence included).
   REGISTRY-PERMANENT a named registry table (GAME.wallets, GAME.walletIds); the writer's writes of
@@ -167,13 +146,6 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     not reach an index, slot or target or choose a store key, and it is not mixed
                     with word data nor compared with a word-carrying value (mix_problem, the
                     stored value included).
-  ANALYSIS-ARTIFACT (R lines only, an exact decision or `fn:<Contract.function>` in the decision
-                    column, never `*`) a row the analysis's over-approximation creates. Witness
-                    kind:<k>;fn:<Contract.function> plus param:, call: or struct:, checked per row
-                    against the source (artifact_problem): param-union, storage-pointer-union,
-                    literal-arg, context (the calldata does not reach the decision inside its own
-                    entry's call closure), selector-binding, struct-whole, dead-branch (the
-                    decision lies in a block the literal every call site passes makes dead).
   NO-INPUT          (D lines only) a word decision whose slice reads nothing a player can write.
   FORWARDED         the forwarder's payload (CALLDATA:<forwarder>#data): checked: every forwarded
                     entry's own calldata row on the decision passes on its own (a proof or its
@@ -220,21 +192,15 @@ Reviewed classes (lines only; a line whose reason starts with `auto:` never sett
                     in _purchase or a function it runs and not on the foil arm; a witness test. Both
                     forms need execution evidence as for KEY-SEPARATED.
                     RULED-DEITY-MENU: checked: a deity menu decision, the writer giveBoon, its
-                    calldata or storage. RULED-CHUNK-SPLIT (chunk_progress_problem): an input the
-                    reviewed chunk_break_inputs of a crank decision (reviewed crank_reach) list,
-                    every GameMiner._mineFlip swallow site break-only with bounty-only effects
-                    (swallow_arm; a failure names the site GameMiner.sol:<line>) and the reviewed
-                    swallow_sites covering every low-level call there, and the MineFlipDeterminism
-                    witness with trace evidence of this tree: matched variants stopping at
-                    different workers, for every chunk condition the decision crosses a stop there
-                    with work left and a later run of the decision's function, and for every
-                    chunk-local value reaching it the resumption of every worker holding it (or a
-                    reviewed miner role). The crank's gas (SV:gasleft, gasMultiplierBps,
-                    directAction's forwarded data) takes the same form, with every gas read pinned
-                    by scripts/lib/check_gas_meter.py, gas never in a key slice nor mixed with word
-                    data, and the meter never reaching the decision by data (meter_sinks). A ruling with no machine check
-                    must name its input, its decisions (never `*`) and pin its writers, is never a
-                    D-line class, and never settles an input that chooses the decision's key).
+                    calldata or storage. RULED-CHUNK-SPLIT (chunk_progress_problem): an input that
+                    decides only where a mining chunk stops, settled by the reviewed chunk facts and
+                    the MineFlipDeterminism witness's trace evidence. The crank's gas (SV:gasleft,
+                    gasMultiplierBps, directAction's forwarded data) takes the same form, with every
+                    gas read pinned by scripts/lib/check_gas_meter.py, gas never in a key slice nor
+                    mixed with word data, and the meter never reaching the decision by data
+                    (meter_sinks). A ruling with no machine check must name its input, its decisions
+                    (never `*`) and pin its writers, is never a D-line class, and never settles an
+                    input that chooses the decision's key).
   UNSURE            not settled; fails (I-10) with its reason.
   FINDING           fails (I-04).
 
@@ -273,13 +239,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import re
 import sys
 import tempfile
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 from rng_gates import GREEN, NC, RED, ROOT, load_facts, test_exists  # noqa: E402
@@ -289,10 +258,8 @@ MANIFEST = ROOT / "scripts" / "rng-input-manifest.tsv"
 CRANK = {"GAME.mineRun(uint32)", "GAME.minerAction()", "SDGNRS.gameAdvance(uint32)"}
 PROOFS = {"FROZEN-LOCK", "POST-LATCH", "BUFFER-SEPARATED", "FIELD-SEPARATED", "VIEW-ONLY"}
 REVIEWED = {"AMOUNT-RULED", "KEY-SEPARATED", "SEALED-BEFORE", "REGISTRY-PERMANENT", "CALLER-IDENTITY",
-            "ACCOUNT-KEY", "TIME-GATE", "ANALYSIS-ARTIFACT", "NO-INPUT", "UNSURE", "FINDING",
+            "ACCOUNT-KEY", "TIME-GATE", "NO-INPUT", "UNSURE", "FINDING",
             "FORWARDED", "REFERRER-KEY"}
-ARTIFACT_KINDS = {"param-union", "storage-pointer-union", "selector-binding", "literal-arg", "context",
-                  "struct-whole", "dead-branch"}
 FORWARDER = "OWNER_GOVERNANCE.directAction(bytes,address[])"
 CLASSES = PROOFS | REVIEWED
 RULINGS = {
@@ -349,7 +316,7 @@ COSMETIC_SEAT_INPUTS = {"AFKING_SUB_TOKEN.nextSerial", "AFKING_SUB_TOKEN._owners
 # RULED-GIFT: the gift entries and the parameters a gift may carry (the account and its amounts)
 GIFT_ENTRIES = {"GAME.betDegenerette(uint32,uint8,uint128,uint8,uint8)": {"id", "amountPerSpin", "spinCount"},
                 "COINFLIP.playCoinflip(uint32,uint256)": {"id", "amount"}}
-# RULED-GIFT's donate form (USER 12-14, coordinator 12-13): anyone may buy GNRUS tickets with fresh
+# RULED-GIFT's donate form (USER 12-14): anyone may buy GNRUS tickets with fresh
 # ETH; the buyer id of these entries reaches GamePurchase._purchase, whose `buyerId == GNRUS_WALLET_ID`
 # arm keeps the GNRUS id (a gift) and whose other arm authorizes it
 GNRUS_GIFT_FN = ("GamePurchase._purchase", "GNRUS_WALLET_ID")
@@ -394,9 +361,9 @@ REGISTRY_LENGTH_READERS = {"DegenerusGameStorage._registerWallet(address,uint256
                            "GameFacade.extsload_g2807007(bytes32)"}
 HEADER = """# Identity-input manifest for the randomness completeness gate (scripts/check-rng-inputs.py).
 # D lines come from scripts/lib/rng_flow.py; classes, R lines and the reviewed columns are review.
-# Columns: D  decision  level  inputs  class  reason  reviewed
+# Columns: D  decision  level  inputs  class  reason  reviewed  pin
 #          R  CLASS  decision|*  input|*  writer|*  witness  reason
-#          B  variable  write-sides  read-sides  seals  fresh-requests  reason
+#          B  variable  write-sides  read-sides  seals  fresh-requests  exempt-writers  reason
 #          Q  request-function  fresh|reissue  reason
 #          S  entry  parameter | O  source  sink  file  function  mixed | E  variable | L  variable
 # Compact form: T @key text (a reason or witness used by reference); an R decision column may be
@@ -557,19 +524,12 @@ def _pinned(r):
     return set(_parts(r["witness"]).get("writers", "").split("|")) - {""}
 
 
-# "f": a decision-function pattern (`fn:<Contract.function>` in the decision column), between an
-# exact decision and a wildcard
-SPEC = [("d", "v", "w"), ("d", "v"), ("d",), ("f", "v", "w"), ("f", "v"), ("f", "w"), ("f",),
-        ("v", "w"), ("v",), ("w",)]
+# a pattern's non-`*` columns, most specific first
+SPEC = [("d", "v", "w"), ("d", "v"), ("d",), ("v", "w"), ("v",), ("w",)]
 
 
 def _key(r):
-    return tuple(("f" if k == "d" and r["d"].startswith("fn:") else k) for k in ("d", "v", "w") if r[k] != "*")
-
-
-def _fn_of(d):
-    """`fn:<Contract.function>` of a decision's function signature."""
-    return "fn:" + d["function"].split("(")[0]
+    return tuple(k for k in ("d", "v", "w") if r[k] != "*")
 
 
 def fact_lists(facts):
@@ -745,13 +705,10 @@ class Gate:
     # -- reviewed lines -----------------------------------------------------------------------
     def classify(self):
         """{row: (source, class, line or None)} for every live row."""
-        index = defaultdict(list)
-        for r in self.m["R"]:
-            index[_key(r)].append(r)
         lookup = defaultdict(list)
-        for spec, rs in index.items():
-            for r in rs:
-                lookup[(spec, tuple(r["d" if k == "f" else k] for k in spec))].append(r)
+        for r in self.m["R"]:
+            spec = _key(r)
+            lookup[(spec, tuple(r[k] for k in spec))].append(r)
         out = {}
         self.matched = defaultdict(int)
         self.unreviewed = defaultdict(int)
@@ -760,7 +717,7 @@ class Gate:
             pr = self.proof(d, v, w)
             dl = self.m["D"].get(d)
             rev = reviewed_set(dl) if dl is None or pin_state(dl, self.dec[d]) != "drift" else set()
-            vals = {"d": d, "v": v, "w": w, "f": _fn_of(self.dec[d])}
+            vals = {"d": d, "v": v, "w": w}
             line = None
             for spec in SPEC:
                 for r in lookup.get((spec, tuple(vals[k] for k in spec)), ()):
@@ -837,10 +794,7 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             if dl["class"] in UNCHECKED_RULINGS:
                 fail("I-05", f"{dl['class']} has no machine check: it needs R lines that pin input and writers, "
                              f"not a D line ({did})", d=did)
-            if dl["class"] == "ANALYSIS-ARTIFACT":
-                fail("I-05", f"ANALYSIS-ARTIFACT needs an R line with a typed witness, not a D line: {did}", d=did)
-            if dl["class"] not in D_CLASSES and dl["class"] not in UNCHECKED_RULINGS and dl["class"] != "ANALYSIS-ARTIFACT" \
-                    and _class_ok(dl["class"]):
+            if dl["class"] not in D_CLASSES and dl["class"] not in UNCHECKED_RULINGS and _class_ok(dl["class"]):
                 # a D-line class skips every per-row witness and proof check: only classes whose
                 # check needs nothing but the row are allowed there
                 fail("I-05", f"{dl['class']} is not a D-line class (one of {sorted(D_CLASSES)}); use R lines, "
@@ -875,18 +829,16 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
             fail("I-03", f"unknown class {r['class']} (line {r['line']})")
         if r["w"] == "*" and not _pinned(r):
             fail("I-05", f"line {r['line']}: a pattern with `*` writer pins no writers (writers:...)")
-        if r["d"].startswith("fn:") and r["class"] != "ANALYSIS-ARTIFACT":
-            fail("I-05", f"line {r['line']}: a decision-function pattern is only for ANALYSIS-ARTIFACT")
         if r["class"] in UNCHECKED_RULINGS and r["v"] == "*":
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its input")
-        if r["class"] == "RULED-GIFT" and (r["d"] == "*" or r["d"].startswith("fn:")):
+        if r["class"] == "NO-INPUT":
+            fail("I-05", f"line {r['line']}: NO-INPUT is a D-line class; an R line with it settles no row")
+        if r["class"] == "RULED-GIFT" and r["d"] == "*":
             fail("I-05", f"line {r['line']}: RULED-GIFT must name its decisions")
-        if r["class"] in UNCHECKED_RULINGS and (r["d"] == "*" or r["d"].startswith("fn:")):
+        if r["class"] in UNCHECKED_RULINGS and r["d"] == "*":
             fail("I-05", f"line {r['line']}: {r['class']} has no machine check; it must name its decisions")
         if r["class"] in ROW_FREE and r["v"] == "*":
             fail("I-05", f"line {r['line']}: {r['class']} must name its input exactly (no `*` input)")
-        if r["class"] == "ANALYSIS-ARTIFACT" and r["d"] == "*":
-            fail("I-05", f"line {r['line']}: ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern")
     # buffers and request functions
     for var, probs in sorted(g.seal_problems.items()):
         for p in probs:
@@ -1014,8 +966,6 @@ def _witness(facts, r, row, g):
     parts = _parts(r["witness"])
     if c in UNCHECKED_RULINGS:
         # a ruling without a check settles only rows it names exactly, and never a key choice
-        if r["d"] == "*" or r["d"].startswith("fn:"):
-            return f"{c} needs exact decisions"
         if v in g.dec[d].get("selector_inputs", [v]):
             return f"{v} chooses the key, slot or target of {d} (or no selector facts); {c} has no check that covers a key choice"
         return None
@@ -1084,8 +1034,6 @@ def _witness(facts, r, row, g):
         return None
     if c == "REGISTRY-PERMANENT":
         return g.registry_problem(d, v, w)
-    if c == "ANALYSIS-ARTIFACT":
-        return artifact_problem(g, r, d, v, w)
     if c == "CALLER-IDENTITY":
         if v != "SV:msg.sender":
             return f"{v} is not the caller"
@@ -1202,12 +1150,8 @@ def _witness(facts, r, row, g):
     if c == "ACCOUNT-KEY":
         return account_key_problem(g, r, d, v, w)
     if c == "RULED-GIFT" and parts.get("form") == "gnrus":
-        if r["d"] == "*" or r["d"].startswith("fn:"):
-            return "RULED-GIFT needs exact decisions"
         return gnrus_gift_problem(facts, g, parts, d, v, w)
     if c == "RULED-GIFT":
-        if r["d"] == "*" or r["d"].startswith("fn:"):
-            return "RULED-GIFT needs exact decisions"
         if w not in GIFT_ENTRIES or not any(v == f"CALLDATA:{w}#{p_}" for p_ in sorted(GIFT_ENTRIES[w])):
             return f"{v} by {w} is not a gift entry's account or amount (by that entry)"
         if g.dec[d]["function"].split("(")[0].split(".")[-1] not in writer_closure(g.root, w):
@@ -1277,8 +1221,8 @@ CALLER_SPLITS = {
 ABORT_FIELD = "abort_leaves"
 ABORT_RULING = "USER 11-04 (gas may only move chunk boundaries or make the crank revert)"
 # the reviewed per-write gas routes (rng_flow gas_routes: {"<view>:<crank entry>": {variable: [kinds]}},
-# view main / midday / bounty): how the crank's gas or multiplier reaches each write. Policy
-# (coordinator 12-15): meter and subwork (less of the same work) only on execution-form evidence;
+# view main / midday / bounty): how the crank's gas or multiplier reaches each write. Policy:
+# meter and subwork (less of the same work) only on execution-form evidence;
 # a bounded call or the midday read (admitted refusal / deferral) only once that route's gas-sweep
 # proof has landed (GAS_ROUTE_PROOFS: on only for sweep-proved routes), or when a user ruling
 # covers it (GAS_ROUTE_RULED, with its citation); none, an unnamed bounded route or any other kind:
@@ -1289,9 +1233,8 @@ GAS_ROUTES_FIELD = "gas_routes"
 # (RequestMidday's own writes) reach other writes through hops (the downstream reads of the midday
 # state); "purchase-timeout-guard" takes the purchase-timeout guard leaves (PURCHASE_TIMEOUT_LEAVES, the
 # liveness guard's control on the in-window selector path) out of the copied-leaf question. A switch
-# counts as on only when it is set AND carries the citation of the USER ruling that turned it on
-# (POLICY_CITATIONS == POLICY_RULINGS); an empty or wrong citation refuses. The USER 11-04 gas rule
-# still binds every other write.
+# counts as on only when it is set AND POLICY_RULINGS names the USER ruling that turned it on. The
+# USER 11-04 gas rule still binds every other write.
 BOUNTY_MIDDAY_RULING = "bounty-and-midday-caller-outcomes-ruling-2026-12-16"   # USER 12-16: "yes bounty and
 #   mid day caller having different outcomes based on gas or whatever is fine"
 PURCHASE_DEADLINE_RULING = "purchase-deadline-voiding-ruling-2026-12-16"   # USER 12-16: "ok yeah I don't
@@ -1299,8 +1242,6 @@ PURCHASE_DEADLINE_RULING = "purchase-deadline-voiding-ruling-2026-12-16"   # USE
 POLICY_RULINGS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING,
                   "purchase-timeout-guard": PURCHASE_DEADLINE_RULING}
 POLICY_SWITCHES = {"bounty-route": True, "midday-caller-hops": True, "purchase-timeout-guard": True}
-POLICY_CITATIONS = {"bounty-route": BOUNTY_MIDDAY_RULING, "midday-caller-hops": BOUNTY_MIDDAY_RULING,
-                    "purchase-timeout-guard": PURCHASE_DEADLINE_RULING}
 
 
 # the bounty credit's stake writes (GameMiner's bounty arm -> creditFlip_g317 -> _addFlipStake for the
@@ -1326,19 +1267,13 @@ def _bounty_stake_entry(facts, w, f_, x) -> bool:
 
 
 def _policy_on(name) -> bool:
-    """A policy switch that is set and, where a USER ruling is required, cites exactly that ruling."""
-    if POLICY_SWITCHES.get(name) is not True:
-        return False
-    want = POLICY_RULINGS.get(name)
-    if want is None:
-        return False
-    cite = POLICY_CITATIONS.get(name)
-    return isinstance(cite, str) and cite.strip() == want
+    """A policy switch that is set and has a USER ruling."""
+    return POLICY_SWITCHES.get(name) is True and name in POLICY_RULINGS
 PURCHASE_TIMEOUT_LEAVES = ("GAME.prizePoolsPacked", "GAME.dailyComplete", "GAME.lastDailyCompletedAt")
 # keyed by the facts' own route names: `midday`, `bounded:<name>` (vrf-topup, afking-pull,
 # yield-steth-read, or Contract.function:line(helper) for a route the sweep agent proves per line;
-# a name not listed here is off)
-# ON: sweep-proved at sampled points (test/fuzz/GasRouteSweep*.t.sol; review 8c "Recheck": no admitted gas
+# a name not listed here is off; docs/audit/RNG-GATE-STATUS.md lists the unproved routes under "Off")
+# ON: sweep-proved at sampled points (test/fuzz/GasRouteSweep*.t.sol; no admitted gas
 # point commits a failure policy, positive controls fail; sampling: the grid step exceeds the dense window
 # above about 2M gas, terminal above about 0.2M)
 GAS_ROUTE_PROOFS = {
@@ -1349,25 +1284,6 @@ GAS_ROUTE_PROOFS = {
     "bounded:GNRUS._redeemTo:400": True,
     "bounded:DegenerusGameGameOverModule._handleGameOverAdvance:413(_terminalDrainBatch)": True,
     "bounded:DegenerusGameGameOverModule._terminalDrainBatch:507": True,
-    # OFF:
-    # the sweep digest covers only the mid-day request's own writes, not the other writes the route reaches
-    "midday": False,
-    # the sweep cannot tell a refused terminal request from an accepted one (same tallies)
-    "bounded:DegenerusGameGameOverModule._requestTerminalRng:441(_boundedVrfRequest)": False,
-    # the pre-swap drain is never reached by the sweep fixture
-    "bounded:DegenerusGameGameOverModule._handleGameOverAdvance:377(_terminalDrainBatch)": False,
-    # the final sweep's stETH read: the drain-read ruling covers :560, not this one (a zero read here strands
-    # the stETH); off until its own sweep proof
-    "bounded:DegenerusGameGameOverModule._handleFinalSweep:761(_boundedStethBalance)": False,
-    # not swept:
-    "bounded:CrapsBattleCore._seatBody:1571": False,
-    "bounded:DegenerusGameStorage._refillVrfNative:1198(_vrfNativeBalance)": False,
-    "bounded:DegenerusGameStorage._refillVrfNative:1203(_vrfYieldSurplus)": False,
-    "bounded:DegenerusGameStorage._topUpVrfNative:1236": False,
-    "bounded:BoundedCall.callValueRemaining:44": False,
-    "bounded:DegenerusGameRngModule.requestDailyRng_g8190:60(_requestVrfWord)": False,
-    "bounded:DegenerusGameRngModule.retryRng:71(_requestVrfWord)": False,
-    "bounded:sDGNRS._payGameOverValue:1141": False,
 }
 # kinds the policy takes as they are: a bounded call whose every failing path re-raises passes the
 # gas through (the write keeps its module's own routes); chunk (a failed pass rolled back, the prefix
@@ -1449,7 +1365,7 @@ IN_SESSION_FACTS = frozenset({"LOCK_ON", "SESSION_ON", "CALLBACK"} | {f"STAGE_{i
 
 
 def _in_session_decision(dd):
-    """The decision judges THIS session's word (8b G1): reached only from IN_WINDOW miner actions, a
+    """The decision judges THIS session's word: reached only from IN_WINDOW miner actions, a
     word-level decision whose KEY or VALUE inputs (the reviewed key_inputs / value_inputs) hold the
     session word GAME.rngWordCurrent (a decision picked by a stored word, with the session word only as
     a guard, does not qualify), and every one of whose windows carries an in-session fact. Missing or
@@ -1478,7 +1394,7 @@ def _frozen_at_request(facts, w, dd):
     vp = trusted(facts, "var_writer_phases")
     if not isinstance(vp, dict):
         return frozenset()
-    # the decision must judge THIS session's word (8b G1, _in_session_decision): a stored selection judged
+    # the decision must judge THIS session's word (_in_session_decision): a stored selection judged
     # in a later window, or a function a player entry also runs outside any session, stays strict
     if not _in_session_decision(dd):
         return frozenset()
@@ -1508,14 +1424,14 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     value on the credit ledger MIDDAY_CREDIT; in a bounty entry as key, value or control (the
     miner's own stake writes come only through bounty_writes). Both hold only for the row's own
     write (v), never through a hop into another write: a write that reads a midday- or
-    bounty-written variable whose entry carries the caller fails on the caller (6b item 5); the
+    bounty-written variable whose entry carries the caller fails on the caller; the
     caller anywhere else still fails. Under USER 11-04 the crank's gas
     and gasMultiplierBps are accepted as `abort` leaves (conditions whose arm reverts the whole
     crank call), when the reviewed abort leaves are credited (ABORT_FIELD); every other abort leaf
     keeps the usual rules. SV:msg.value is dropped only for a crank entry whose source declares it
     without `payable` in every deployed contract (crank_payable; its value is then always 0, and a
     callee's msg.value is what the protocol sends, whose sources are leaves of their own); an
-    entry that cannot be resolved keeps it. The bounty ruling (coordinator 12-15): inside a
+    entry that cannot be resolved keeps it. The bounty ruling: inside a
     credited bounty_writes entry keyed by the caller (SV:msg.sender among its key leaves: the
     miner's own wallet id), the crank's gas and multiplier are accepted as key and value leaves,
     the miner's own bounty accounting (the reward follows the gas and picks the stake page or
@@ -1578,7 +1494,7 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
                         copied_kinds[y_].add(kind_)
             for y in kvc + ch + ab:
                 # a leaf also listed as an abort leaf is judged as one unless it is the crank's gas
-                # (the ruled abort leaves): chunk-only means in no other kind (7b-4)
+                # (the ruled abort leaves): chunk-only means in no other kind
                 in_chunk = chunk_ok and y in ch and y not in kvc and (y not in ab or y in gas_leaves)
                 in_abort = abort_ok and y in gas_leaves and y in ab and y not in kvc
                 hop_ok = x == v or (f_ == "midday_writes" and _policy_on("midday-caller-hops"))
@@ -1616,14 +1532,14 @@ def crank_write_problem(facts, w, v, dd=None, root=ROOT, gas_ok=False):
     ins = set((dd or {}).get("inputs", []))
     excused = set()
     if _policy_on("purchase-timeout-guard"):
-        # only as the liveness guard's control on an in-window decision's selector path (8b G7): the
+        # only as the liveness guard's control on an in-window decision's selector path: the
         # reviewed in_window_guard_leaves list the leaf, the decision is reached only in-window, and the
         # leaf reaches the write only as a control leaf (never key, value or chunk)
         gl = trusted(facts, "in_window_guard_leaves")
         sel_ = trusted(facts, "selection_storage")
         if isinstance(gl, dict) and isinstance(sel_, (list, dict)) and _in_session_decision(dd):
             # the liveness guard's own control use on the selector path: a listed guard leaf the miner's
-            # selection reads (selection_storage), reaching the write only as control (8b G7)
+            # selection reads (selection_storage), reaching the write only as control
             excused = {y for y in PURCHASE_TIMEOUT_LEAVES if y in gl and y in sel_
                        and copied_kinds.get(y, set()) <= {"control"}}
     stray = sorted(y for y in copied - {v} - excused if not y.startswith(("SV:", "CALLDATA:"))
@@ -1654,7 +1570,7 @@ def storage_vars(root, key, slot_hex, mask="-"):
     """The `KEY.variable`s a write marker's root slot shows written: storage_var's single variable,
     or, for a packed slot (several variables share it) with a recorded changed-byte mask (the
     corroborating SSTOREs' old ^ new), every variable of the slot whose bytes the mask touches
-    (7b-7). Empty when neither attributes it."""
+    Empty when neither attributes it."""
     one = storage_var(root, key, slot_hex)
     if one:
         return {one}
@@ -1736,7 +1652,7 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     storage across gas, miners, entries and order. The markers count only when the trace
     corroborates them (chunk_variants: a traced SSTORE of that slot in a kept mined crank call of
     the variant, the mapping chain reaching it, after the variant's last crank call). Gas
-    acceptance in any leaf kind here is the coordinator's decision (round 18b), on that
+    acceptance in any leaf kind here rests on that
     corroborated, per-hop evidence. Fails closed."""
     why = crank_write_problem(facts, w, v, g.dec[d], g.root, gas_ok=True)
     if why:
@@ -1751,7 +1667,7 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     ev = chunk_evidence_for(g, ref)
     written = set()
     # the kind is the test's own label: a gas-varying variant counts only when its crank calls'
-    # choices (caller, gas limit, calldata, entry) differ from a matched reference run's (p03 d)
+    # choices (caller, gas limit, calldata, entry) differ from a matched reference run's
     refs = [var for var in (ev or {}).get("variants", [])
             if isinstance(var, dict) and var.get("matched") is True and var.get("variant") == 0
             and isinstance(var.get("choices"), list) and var["choices"]]
@@ -1767,7 +1683,7 @@ def open_crank_exec_problem(facts, g, ref, d, v, w):
     hops = _gas_hops(facts, w, v)
     need = {v} | {x for x in hops if "#transient:" not in x}
     # transient storage ends with the call: its effect on final storage is only through the persistent
-    # crank writes that list it, each of which needs its own marker (8b G6)
+    # crank writes that list it, each of which needs its own marker
     for t_ in (x for x in hops if x != v and "#transient:" in x):
         for fl in [facts.get("write_leaves") or {}] + [facts.get(f_) or {} for f_ in CALLER_SPLITS]:
             for x, e in ((fl.get(w) or {}) if isinstance(fl, dict) else {}).items():
@@ -1791,8 +1707,8 @@ def _mined_stops(var):
 
 
 def _varies_from_reference(var, refs):
-    """A matched gas-varying variant really varies against a matched reference run of the same test
-    (p03d, 8b G5): its crank calls' choices (caller, gas limit, calldata, entry) are recorded and differ,
+    """A matched gas-varying variant really varies against a matched reference run of the same test:
+    its crank calls' choices (caller, gas limit, calldata, entry) are recorded and differ,
     AND either a mined call inside the common prefix of mined calls stops differently from the
     reference's, or it has an unfinished stop the reference never had, or (the miners kinds 4 and 104)
     it runs with another set of callers. A gas limit alone proves nothing (it may bind nothing).
@@ -1857,22 +1773,7 @@ def mix_problem(dd, v):
     if k in ("branch", "control", "require"):
         if mixed:
             return f"{v} is mixed with word data in the values {k} decision {dd['id']} compares"
-        ops = trusted(dd, "operands_cmp")
-        if not isinstance(ops, dict) or not all(isinstance(ops.get(s_), dict) for s_ in ("left", "right")):
-            return f"no reviewed operand facts show where {v} sits in the comparison of {dd['id']} (fails closed)"
-        sides = [s_ for s_ in ("left", "right") if v in ops[s_].get("inputs", [])]
-        if not sides:
-            return f"{v} reaches {dd['id']} outside its comparison operands"
-        for s_ in sides:
-            x = ops[s_]
-            if x.get("word_free") is not True or v in x.get("mixed", [v]):
-                return f"{v} is on the {s_} side of the comparison in {dd['id']}, which is not word-free or mixes it"
-        # the F1 rule: with the word on the other side (by data or by control), v is a threshold
-        # the word is measured against, so moving it moves the outcome
-        wordy = [s_ for s_ in ("left", "right") if ops[s_].get("word_free") is not True]
-        if wordy:
-            return (f"{v} is compared in {dd['id']} with the {wordy[0]} side, which is not word-free: "
-                    f"the word is measured against {v}")
+        return word_free_side(dd, v)
     if k == "store" and mixed and v in dd.get("selector_inputs", [v]):
         km = trusted(dd, "key_mixed")
         if km is None or v in km:
@@ -1917,22 +1818,12 @@ def bounty_arm_lines(root=None):
         m = re.search(r"\bfunction\s+" + re.escape(MINEFLIP_FN[1].split(".")[-1]) + r"\s*\(", text)
         start = text.find("{", m.end()) if m else -1
         if start >= 0:
-            depth, stack, pairs, end = 0, [], [], None
-            for i in range(start, len(text)):
-                if text[i] == "{":
-                    stack.append(i)
-                elif text[i] == "}":
-                    o = stack.pop()
-                    pairs.append((o, i))
-                    if not stack:
-                        end = i
-                        break
+            end = _balanced(text, start, "{", "}")
             pay = [x.start() for x in re.finditer(r"\.\s*" + re.escape(BOUNTY_CREDIT.split(".", 1)[1].split("(")[0])
-                                                    + r"\s*\(", text[start:end or len(text)])]
-            if end is not None and len(pay) == 1:
-                at = start + pay[0]
+                                                    + r"\s*\(", text[start:end])]
+            if len(pay) == 1:
                 line = lambda i: text.count("\n", 0, i) + 1  # noqa: E731
-                out = sorted((line(o), line(c)) for o, c in pairs if o < at < c and o != start)
+                out = sorted((line(o), line(c - 1)) for _h, o, c in _block_headers(text, start + pay[0]) if o > start)
     _BOUNTY_ARMS[key] = out
     return out
 
@@ -2172,7 +2063,7 @@ def chunk_resume_problem(facts, ev, dd, ref, cl):
     call left it unfinished) and ran the decision's function (the reviewed chunk_run_workers;
     `*`: a later mining call meeting it, _star_met), in the stop's quiet segment (_runs_after_stop). Every listed worker needs its own evidence, so a
     head list that over-approximates (the analysis is context-insensitive: a worker listed for a
-    head may never hold it on this decision's path, 6a F9) can only fail closed, never pass on
+    head may never hold it on this decision's path) can only fail closed, never pass on
     another worker's resumption. A value no worker holds (the miner's own) never passes. Fails
     closed."""
     hw = trusted(facts, "chunk_head_workers")
@@ -2212,8 +2103,8 @@ def _runs_after_stop(c, later, rw, stop=None, star=None):
     worker s, the later call must have run s itself, and s must run the decision: listed in the
     reviewed chunk_run_workers, or `*` listed (the miner's own frame) and the later call meets the
     `*` entry (_star_met; star: _star_route of the decision). Another listed worker running proves
-    nothing about the stopped one's path, and the run lists come from context-insensitive closures
-    (6a F9): fails closed. A `*` stop (the miner's own) needs a later call that runs the decision
+    nothing about the stopped one's path, and the run lists come from context-insensitive closures:
+    fails closed. A `*` stop (the miner's own) needs a later call that runs the decision
     (_runs_decision)."""
     if not _quiet_pair(c, later):
         return False
@@ -2229,7 +2120,7 @@ def _star_met(later, star):
     """A later crank call meets a `*` run entry: it ran the miner's loop (`mined`: a mineRun, never
     the minerAction() view) and, for a decision on the miner's bounty arm (star "bounty"), its miner
     frame paid the bounty (`bounty_paid`: the arm ran; a mining call that skipped it runs nothing
-    there, 6b R6). star None (a decision outside the miner's dispatch function, or unreadable arms)
+    there). star None (a decision outside the miner's dispatch function, or unreadable arms)
     is never met."""
     if star not in ("any", "bounty") or later.get("mined") is not True:
         return False
@@ -2260,7 +2151,7 @@ def chunk_row_evidence_problem(ev, dd, ref):
     and left it unfinished (broke or returned done false); a stop at `*` is a call whose last
     dispatch finished, followed (no outside protocol call or clock move between) by a call that
     progressed (`left_work`). Every listed stop worker needs its own evidence, so an
-    over-approximated list (6a F9) can only fail closed. A decision with no stop entries (an empty
+    over-approximated list can only fail closed. A decision with no stop entries (an empty
     list), no run entries, or unreviewed facts fails closed: there is no crossing to show."""
     sw = trusted(dd, "chunk_stop_workers")
     rw = trusted(dd, "chunk_run_workers")
@@ -2276,172 +2167,6 @@ def chunk_row_evidence_problem(ev, dd, ref):
                    for calls in _matched_calls(ev) for i, c in enumerate(calls)):
             return (f"no matched variant of {ref} stops at {s_} (with work left) on {dd['id']}'s path and then runs its "
                     f"function (in {sorted(rw)[:3]}) in a later call")
-    return None
-
-
-# -- ANALYSIS-ARTIFACT: typed witnesses checked against the facts and the source ---------------
-def artifact_problem(g, r, d, v, w):
-    """None when the line's witness holds for row (d, v, w). Witness: kind:<k>;fn:<Contract.function>
-    plus param:<name> (param-union, storage-pointer-union, literal-arg, context), call:<member>
-    (selector-binding) or struct:<name> (struct-whole).
-      param-union            fn is the decision's function, has the parameter, is called from at
-                             least two sites, and is internal or private, or external or public
-                             behind a top-level `if (msg.sender != <protocol> [&& ...]) revert`
-                             (nothing else in the condition) or such a modifier. The claim
-                             that the input does not reach the parameter at the call sites whose
-                             context carries a word rests on the line's reason and its review.
-      storage-pointer-union  as param-union, and the parameter is a storage pointer.
-      literal-arg            fn is the decision's function, internal or private (or external behind a
-                             top-level sender guard), never dispatched by selector, and every call of
-                             fn passes a literal (a number, true, false, an ALL_CAPS or qualified
-                             constant, an enum member, or a type cast of one; never a call) for the
-                             parameter.
-      context                the input is that parameter's calldata of the entry fn, and the facts
-                             show it does not reach the decision inside the entry's call closure.
-      dead-branch            fn is the decision's function (or a callee whose every call site lies
-                             in the dead block), every call of fn (with `site:<Caller.fn>`, every
-                             call from that caller; that the row's context comes through it is
-                             review) passes `literal:` for the parameter, and the decision's line
-                             lies in a block that `if (p)`, `if (!p)` or `if (p ==|!= X)` makes
-                             dead at that literal (numbers compared by value; the parameter never
-                             written in fn, no inline assembly; same site rules as literal-arg)
-                             (or `if (v)` / `if (!v)` for a local
-                             `bool v = p ==|!= <literal>` declared once, neither v nor p
-                             assigned again).
-      selector-binding       fn calls .<member>( on a receiver that is one of its own parameters
-                             (an unknown receiver bound by selector), and the decision is in fn or
-                             in a function fn runs (fn_closure).
-      struct-whole           fn is the decision's function and declares the memory struct
-                             variable or parameter.
-    Only the named function and parameter are checked where the flow itself cannot be; the rest
-    is review."""
-    parts = _parts(r["witness"])
-    kind, fn = parts.get("kind"), parts.get("fn", "")
-    if r["d"] == "*":
-        return "ANALYSIS-ARTIFACT needs an exact decision or a fn: decision pattern"
-    if kind not in ARTIFACT_KINDS:
-        return f"unknown artifact kind {kind} (one of {sorted(ARTIFACT_KINDS)})"
-    if "." not in fn:
-        return "the witness names no fn:<Contract.function>"
-    fobj = resolve_fn(g.root, fn)
-    if fobj is None:
-        return f"function {fn} not found in contracts/, or overloaded without a signature"
-    params, body, vis = fobj.params, fobj.body, fobj.vis
-    fn = fobj.spec
-    in_fn = resolve_fn(g.root, g.dec[d]["function"]) is fobj    # the decision is in fn itself
-    pname = parts.get("param")
-    if kind == "struct-whole" and not in_fn:
-        # a chain of helpers, each with exactly one call site, ending inside the declaring function
-        cur, ok = resolve_fn(g.root, g.dec[d]["function"]), False
-        for _i in range(5):
-            if cur is None or cur.vis not in ("internal", "private"):
-                break
-            sites = call_sites(g.root, cur.spec)
-            if not sites or len(sites) != 1:
-                break
-            cur = _fn_at(g.root, sites[0][0])
-            if cur is fobj:
-                ok = True
-                break
-        if not ok:
-            return f"{d} is not in {fn} nor in a chain of one-call-site helpers called from {fn}"
-    elif kind in ("param-union", "storage-pointer-union", "literal-arg") and not in_fn:
-        return f"{d} is not in {fn}"
-    if kind in ("param-union", "storage-pointer-union", "literal-arg", "context"):
-        decl = next((p_ for p_ in params if p_.split()[-1] == pname), None) if pname else None
-        if decl is None:
-            return f"{fn} has no parameter {pname}"
-    if kind in ("param-union", "storage-pointer-union"):
-        # an internal helper with one call site whose argument is the caller's parameter of the
-        # same name unions over that caller's call sites (up to four helpers)
-        for _i in range(4):
-            # an external or public function joins the chain only behind a sender guard that
-            # limits its callers to protocol contracts, whose call sites are all in contracts/
-            if vis not in ("internal", "private") and not (system_guarded(body) or modifier_guard(g.root, fn)):
-                break
-            sites = call_sites(g.root, fn)
-            if not sites or len(sites) != 1:
-                break
-            i = [p_.split()[-1] for p_ in params].index(pname)
-            up = _fn_at(g.root, sites[0][0])
-            if up is None or i >= len(sites[0][1]) or sites[0][1][i].strip() != pname \
-                    or pname not in [p_.split()[-1] for p_ in up.params]:
-                break
-            fobj, params, body, vis, fn = up, up.params, up.body, up.vis, up.spec
-            decl = next(p_ for p_ in params if p_.split()[-1] == pname)
-        if vis in ("external", "public") and not (system_guarded(body) or modifier_guard(g.root, fn)
-                                                   or is_view(g.root, fn)):
-            return f"{fn} is {vis}, writes state, and no revert guard or modifier limits msg.sender to protocol contracts"
-        sites = call_sites(g.root, fn)
-        if sites is None or len(sites) < 2:
-            return f"{fn} has fewer than two call sites (or a same-arity overload makes them ambiguous)"
-        if kind == "storage-pointer-union" and " storage " not in f" {decl} ":
-            return f"parameter {pname} of {fn} is not a storage pointer"
-    if kind in ("literal-arg", "dead-branch"):
-        why = _sites_complete(g.root, fobj)
-        if why:
-            return why
-    if kind == "literal-arg":
-        i = [p_.split()[-1] for p_ in params].index(pname)
-        sites = call_sites(g.root, fn)
-        if not sites:
-            return f"{fn} has no call site, or a same-arity overload makes them ambiguous"
-        for loc, args in sites:
-            if i >= len(args) or not LITERAL.fullmatch(args[i].strip()):
-                return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}` for {pname}"
-    if kind == "context":
-        if not v.startswith("CALLDATA:") or not v.endswith(f"#{pname}") or \
-                v[len("CALLDATA:"):].split("(")[0].split(".")[-1] != fobj.name:
-            return f"{v} is not the calldata parameter {pname} of {fn}"
-        if v in g.dec[d].get("calldata_reach", [v]):
-            return f"{v} reaches {d} inside its own entry's call closure"
-    if kind == "dead-branch":
-        lit = parts.get("literal", "")
-        decl = next((p_ for p_ in params if p_.split()[-1] == pname), None) if pname else None
-        if decl is None or not lit:
-            return f"{fn} has no parameter {pname}, or no literal: is named"
-        lines = [g.dec[d]["line"]]
-        if not in_fn:
-            # a callee whose every call site lies inside the dead block
-            sites = call_sites(g.root, g.dec[d]["function"])
-            fl = _line_range(g.root, fobj)
-            if not sites or any(s_[0].split(":")[0] != fl[0] for s_ in sites):
-                return f"{d} is not in {fn}, nor in a callee called only from {fn}"
-            lines = [int(s_[0].split(":")[1]) for s_ in sites]
-        i = [p_.split()[-1] for p_ in params].index(pname)
-        sites = call_sites(g.root, fn)
-        if not sites:
-            return f"{fn} has no call site, or a same-arity overload makes them ambiguous"
-        if parts.get("site"):
-            # one caller's calls pass the literal; that the row's context comes through it is review
-            sf = resolve_fn(g.root, parts["site"])
-            if sf is None:
-                return f"site {parts['site']} not found, or overloaded without a signature"
-            sr = _line_range(g.root, sf)
-            sites = [s_ for s_ in sites if s_[0].split(":")[0] == sr[0] and sr[1] <= int(s_[0].split(":")[1]) <= sr[2]]
-            if not sites:
-                return f"{sf.spec} does not call {fn}"
-        for loc, args in sites:
-            if i >= len(args) or args[i].strip() != lit:
-                return f"call of {fn} at {loc} passes `{args[i].strip() if i < len(args) else ''}`, not {lit}"
-        for ln in lines:
-            why = dead_block_problem(g.root, fobj, pname, lit, ln)
-            if why:
-                return why
-    if kind == "selector-binding":
-        # per row: the decision is in fn, or in a function fn's call closure runs
-        if not in_fn and g.dec[d]["function"].split("(")[0].split(".")[-1] not in fn_closure(g.root, fn):
-            return f"{d} is neither in {fn} nor in a function it runs"
-        member = parts.get("call", "")
-        names = {p_.split()[-1] for p_ in params}
-        hits = [m_.group(1) for m_ in re.finditer(rf"\b(\w+)\s*\)?\s*\.\s*{re.escape(member)}\s*\(", body)] if member else []
-        if not any(h in names for h in hits):
-            return f"{fn} has no call .{member}( on a receiver that is one of its parameters"
-    if kind == "struct-whole":
-        sname = parts.get("struct", "")
-        decls = list(params) + re.findall(r"\b\w+\s+memory\s+\w+", body)
-        if not sname or not any(x.split()[-1] == sname and " memory " in f" {x} " for x in decls):
-            return f"{fn} declares no memory struct {sname}"
     return None
 
 
@@ -2652,7 +2377,7 @@ def _enum_names(root):
     if key not in _ENUMS:
         enums, others = set(), set()
         for pf in sorted((Path(root) / "contracts").rglob("*.sol")):
-            text = _strip_comments(pf.read_text(errors="replace"))
+            text = rng_gates.strip_comments_strings(pf.read_text(errors="replace"))
             enums |= set(re.findall(r"\benum\s+(\w+)\s*\{", text))
             others |= set(re.findall(r"\b(?:struct|contract|library|interface)\s+(\w+)", text))
             others |= set(re.findall(r"\btype\s+(\w+)\s+is\b", text))
@@ -2832,7 +2557,7 @@ def _row_passes(facts, g, row):
 # `chunk_run_workers`) are used only once their analysis has passed review and the field is listed
 # here; until then every check that needs one fails closed, as it does when the field is absent or
 # "unknown". A decision without `selector_inputs` counts every input as choosing its key.
-# Credited (reviewed: review rounds 5, 6, 7 and 8 with their rechecks, at analysis 4573b3607):
+# Credited (reviewed, at analysis 4573b3607):
 CREDIT_FIELDS: frozenset = frozenset({
     "key_inputs", "key_mixed", "value_inputs", "value_mixed", "window_requests", "outcome_dependent",
     "swallow_sites", "swallow_arm", "meter_sinks", "chunk_break_inputs", "chunk_miner_roles",
@@ -3144,123 +2869,10 @@ def referrer_problem(g, r, v):
     return None
 
 
-def _fn_at(root, loc):
-    """The resolved function whose body holds source location `file:line`, or None."""
-    rel, line = loc.split(":")[0], int(loc.split(":")[1])
-    for (_c, _n), xs in _model(root)["fns"].items():
-        for x in xs:
-            if x.rel == rel:
-                r = _line_range(root, x)
-                if r[1] <= line <= r[2]:
-                    return x
-    return None
-
-
 def _line_range(root, f):
     """(file, first line, last line) of a resolved function's body."""
     text = _sources(root)[f.rel]
     return f.rel, text.count("\n", 0, f.start) + 1, text.count("\n", 0, f.start + len(f.body)) + 1
-
-
-def dead_block_problem(root, f, pname, lit, line):
-    """None when source line `line` lies in a block of f that `if (<pname>)`, `if (!<pname>)` or
-    `if (<pname> ==|!= <literal>)` makes dead when the parameter is `lit`."""
-    text = _sources(root)[f.rel]
-    body, base = f.body, f.start
-    # a local alias `bool v = p ==|!= <literal>;`, declared once, with neither v nor p assigned again
-    alias = None
-    decls = re.findall(rf"\bbool\s+(\w+)\s*=\s*{re.escape(pname)}\s*(==|!=)\s*([^;]+?)\s*;", body)
-    if len(decls) == 1 and LITERAL.fullmatch(decls[0][2].strip()):
-        v_, op_, x_ = decls[0]
-        vv = _eval_cond(f"{pname}{op_}{x_.strip()}", pname, lit, root)
-        # the declaration is v's one write; p is never written (_writes_of: plain, compound,
-        # ++/--, delete, tuple)
-        if _writes_of(body, v_) == 1 and _writes_of(body, pname) == 0 and vv is not None \
-                and not re.search(r"\bassembly\b", body) and \
-                not re.search(rf"\bbool\s+{re.escape(v_)}\b[^;]*;[\s\S]*\bbool\s+{re.escape(v_)}\b", body):
-            alias = (v_, "true" if vv else "false")
-    if _writes_of(body, pname) or re.search(r"\bassembly\b", body):
-        return f"{pname} is written in {f.spec} (or the function has inline assembly): the literal may not hold at the branch"
-    for m_ in re.finditer(r"\bif\s*\(", body):
-        at = m_.end() - 1
-        end = _balanced(body, at)
-        cond = body[at + 1:end - 1].strip()
-        val = _eval_cond(cond, pname, lit, root)
-        if val is None and alias:
-            val = _eval_cond(cond, alias[0], alias[1], root)
-        if val is None:
-            continue
-        ob = body.find("{", end)
-        if ob < 0 or body[end:ob].strip():
-            continue
-        cb = _balanced(body, ob, "{", "}")
-        blocks = [(ob, cb, val is False)]
-        rest = body[cb:].lstrip()
-        if rest.startswith("else"):
-            eb = body.find("{", cb)
-            if eb >= 0 and not body[cb:eb].strip()[4:].strip():
-                blocks.append((eb, _balanced(body, eb, "{", "}"), val is True))
-        for b0, b1, dead in blocks:
-            if not dead:
-                continue
-            # every character of code on the decision's line lies inside the dead block (a line
-            # that also holds the condition, a `} else {` or a live arm is not dead)
-            ls = 0
-            for _i in range(int(line) - 1):
-                ls = text.find("\n", ls) + 1
-            le = text.find("\n", ls)
-            le = len(text) if le < 0 else le
-            seg = text[ls:le]
-            lo, hi = ls + len(seg) - len(seg.lstrip()), ls + len(seg.rstrip())
-            if seg.strip() and base + b0 < lo and hi <= base + b1 - 1:
-                return None
-    return f"line {line} is not in a block that {pname} = {lit} makes dead in {f.spec}"
-
-
-_CONSTS: dict = {}
-
-
-def _const_value(root, name):
-    """The integer value of a constant `name` (a qualified name's last part) declared exactly once in
-    contracts/ as `constant NAME = <number>;`, else None."""
-    if root is None:
-        return None
-    key = str(root)
-    if key not in _CONSTS:
-        vals = defaultdict(set)
-        for text in _sources(root).values():
-            for m_ in re.finditer(r"\bconstant\s+([A-Za-z_]\w*)\s*=\s*(\d[\d_]*|0x[0-9a-fA-F_]+)\s*;", text):
-                vals[m_.group(1)].add(int(m_.group(2).replace("_", ""), 0))
-            for m_ in re.finditer(r"\bconstant\s+([A-Za-z_]\w*)\s*=", text):
-                vals[m_.group(1)].add(None)
-        _CONSTS[key] = vals
-    got = _CONSTS[key].get(name.split(".")[-1], set()) - {None}
-    decl = _CONSTS[key].get(name.split(".")[-1], set())
-    return next(iter(got)) if len(got) == 1 and len(decl) == 2 else None
-
-
-def _eval_cond(cond, pname, lit, root=None):
-    """True/False when `cond` is decided by the parameter alone at `lit`, else None. Names are
-    compared by their constant values (two names of one value are equal); a name whose value is
-    not a single numeric constant decides nothing."""
-    cond = cond.replace(" ", "")
-    if cond == pname:
-        return {"true": True, "false": False}.get(lit)
-    if cond == "!" + pname:
-        b = {"true": True, "false": False}.get(lit)
-        return None if b is None else not b
-    m_ = re.fullmatch(rf"{re.escape(pname)}(==|!=)(\w+(?:\.\w+)*)", cond)
-    if m_:
-        a, b = m_.group(2), lit.replace(" ", "")
-        num = lambda x: int(x.replace("_", ""), 0) if re.fullmatch(r"\d[\d_]*|0x[0-9a-fA-F_]+", x) else _const_value(root, x)
-        if num(a) is None or num(b) is None:
-            if a != b:
-                return None        # a name whose value is unknown: not decided by the text
-            eq = True
-        else:
-            eq = num(a) == num(b)
-        return eq if m_.group(1) == "==" else not eq
-    return None
 
 
 def _statements(body):
@@ -3411,7 +3023,7 @@ def _resolver_at(root, f, call, pname, recv=None):
         if not (len(args) > max(ia, ic) and args[ia] == pname and args[ic] == "msg.sender"):
             return False
         if recv is None:
-            h0 = _rfn(root, f, f"{name}({','.join(['uint32', 'address'])})")
+            h0 = _rfn(root, f, f"{name}(uint32,address)")
             return h0 is not None and h0.spec == _RESOLVER_HOMES.get(name)
         return name == "resolveAccount_g7029" and _game_receiver(root, f, recv)
     if recv is not None:
@@ -3566,14 +3178,9 @@ def _authorizes_stmts(root, f, stmts, p_, depth, lits=frozenset()):
             return _literal_ternary(root, f, st, p_, depth, lits)
         name, args = _first_call(st)
         lhs = st.split("=", 1)[0] if "=" in st else ""
-        third = None
-        if lhs.strip().startswith("("):
-            parts = _split_args(lhs.strip()[1:lhs.strip().rfind(")")])
-            third = parts[2].split()[-1] if len(parts) > 2 and parts[2].split() else None
-        second = None
-        if lhs.strip().startswith("("):
-            parts2 = _split_args(lhs.strip()[1:lhs.strip().rfind(")")])
-            second = parts2[1].split()[-1] if len(parts2) > 1 and parts2[1].split() else None
+        parts = _split_args(lhs.strip()[1:lhs.strip().rfind(")")]) if lhs.strip().startswith("(") else []
+        third = parts[2].split()[-1] if len(parts) > 2 and parts[2].split() else None
+        second = parts[1].split()[-1] if len(parts) > 1 and parts[1].split() else None
         if name and third == "authorized" and _resolver_at(root, f, (name, args), p_, _receiver(st, name)):
             nxt = stmts[k + 1] if k + 1 < len(stmts) else ""
             ok = bool(re.fullmatch(r"if\s*\(\s*!\s*authorized\s*\)\s*revert\b[^;]*;", nxt))
@@ -3599,15 +3206,13 @@ _MODMAP: dict = {}
 
 def _module_map(root):
     """ContractAddresses module constant -> every contract a deployment profile deploys there
-    (scripts/lib/deploymentProfiles.js)."""
+    (_profiles)."""
     key = str(root)
     if key not in _MODMAP:
         out = {}
-        pf = Path(root) / "scripts/lib/deploymentProfiles.js"
-        text = pf.read_text() if pf.is_file() else ""
-        for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text):
-            for a_ in re.findall(r'"(\w+)"', m_.group(3)) + [m_.group(1)]:
-                out.setdefault(a_, set()).add(m_.group(2))
+        for amap in _profiles(root).values():
+            for a_, c in amap.items():
+                out.setdefault(a_, set()).add(c)
         _MODMAP[key] = out
     return _MODMAP[key]
 
@@ -3690,41 +3295,20 @@ def _delegate_forward(root, f, st, p_, depth, nxt=""):
         dm = re.search(rf"\(\s*(?:bool\s+)?(\w+)\s*,[^()]*\)\s*=\s*{hp[0]}\s*\.\s*delegatecall\s*\(\s*{hp[1]}\s*\)\s*;", h.body)
         if not dm or not _flag_checked(root, h, dm.group(1), h.body[dm.end():]):
             return False
-    if _AK["profile"]:
-        # the contract this profile deploys at the constant; a constant the profile aliases to the
-        # contract the walk runs in is a delegatecall into itself, never a module's authorization
-        one = _profiles(root).get(_AK["profile"], {}).get(const)
-        if not one or one == _AK["ctx"]:
-            return False
-        contracts = {one}
-    else:
-        contracts = _module_map(root).get(const)
-    if not contracts:
+    # the contract this profile deploys at the constant; a constant the profile aliases to the
+    # contract the walk runs in is a delegatecall into itself, never a module's authorization
+    contract = _profiles(root).get(_AK["profile"], {}).get(const)
+    if not contract or contract == _AK["ctx"]:
         return False
-    mdl, texts, reached = _model(root), _sources(root), 0
-    for contract in sorted(contracts):
-        # every contract a profile deploys at that constant must authorize, except one with no
-        # function of that name and no fallback, where the delegatecall reverts
-        target = resolve_fn(root, f"{contract}.{sel.group(1)}")
-        if target is None:
-            chain = _chain(root, contract)
-            named = any((c, sel.group(1)) in mdl["fns"] for c in chain)
-            # (receive() never runs for a call with a selector payload)
-            fb = any(re.search(r"\bfallback\s*\(", texts[mdl["contracts"][c]["rel"]][
-                mdl["contracts"][c]["start"]:mdl["contracts"][c]["end"]]) for c in chain if c in mdl["contracts"])
-            if named or fb or contract not in mdl["contracts"]:
-                return False
-            continue
-        saved = _AK["ctx"]
-        _AK["ctx"] = contract if _AK["profile"] else None
-        try:
-            ok_t = len(target.params) == len(fargs) and authorizes(root, target, fargs.index(p_), depth + 1)
-        finally:
-            _AK["ctx"] = saved
-        if not ok_t:
-            return False
-        reached += 1
-    return reached > 0
+    target = resolve_fn(root, f"{contract}.{sel.group(1)}")
+    if target is None:
+        return False
+    saved = _AK["ctx"]
+    _AK["ctx"] = contract
+    try:
+        return len(target.params) == len(fargs) and authorizes(root, target, fargs.index(p_), depth + 1)
+    finally:
+        _AK["ctx"] = saved
 
 
 def _nested_resolver(root, f, st, p_, depth):
@@ -3851,7 +3435,7 @@ def whole_forward(root, h, depth=0):
     return None
 
 
-def _account_path(root, g, entry, idx, prof, amap):
+def _account_path(root, entry, idx, prof, amap):
     """(function receiving the account on this profile's path, why not) for the entry
     `KEY.name(types)` and its account parameter position: the home function at KEY authorizes it,
     or the home is a whole-calldata forward to one key K (a different contract) whose function of
@@ -3901,7 +3485,7 @@ def gnrus_gift_problem(facts, g, parts, d, v, w):
     _AK["gnrus"] = True
     try:
         for prof, amap in sorted(profs.items()):
-            _got, why = _account_path(g.root, g, w, pin[1], prof, amap)
+            _got, why = _account_path(g.root, w, pin[1], prof, amap)
             if why:
                 return f"the buyer id does not reach the pinned donate branch unchanged: {why}"
     finally:
@@ -3961,14 +3545,14 @@ def account_key_problem(g, r, d, v, w):
     if not profs:
         return "no deployment profiles (scripts/lib/deploymentProfiles.js)"
     for prof, amap in sorted(profs.items()):
-        got, why = _account_path(g.root, g, entry, idx, prof, amap)
+        got, why = _account_path(g.root, entry, idx, prof, amap)
         if why:
             return why
         # the named function is the one that authorizes: the module target of a whole-calldata
         # forward, or the home or a function the home runs (an internal or selector forward)
         if got is not f and not (got.contract == amap.get(entry.split(".")[0]) or got.contract in
                                  _chain(g.root, amap.get(entry.split(".")[0], ""))) or \
-                got is not f and f.name not in fn_closure(g.root, got.spec):
+                got is not f and f"{f.contract}.{f.name}" not in fn_closure_q(g.root, got.spec):
             return f"under profile {prof} the account reaches {got.spec}, and the named {f.spec} is not on its path"
     dd = g.dec[d]
     sel_in = dd.get("selector_inputs")
@@ -4027,43 +3611,12 @@ def system_guarded(body):
     return any(_SG_STMT.fullmatch(st) for st, _o in _statements(body))
 
 
-SYSTEM_GUARD = re.compile(r"msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))[^;{]*\)\s*revert"
-                          r"|if\s*\(\s*msg\.sender\s*!=\s*(?:ContractAddresses\.[A-Z_]+|address\(this\))")
-
-
 # -- the source model: contracts, functions and modifiers of contracts/ (comments and string
 # literals blanked), resolved by exact name, signature and inheritance ---------------------------
 _KW = {"external", "public", "internal", "private", "view", "pure", "payable", "returns", "virtual",
        "override", "memory", "calldata", "storage", "constant", "immutable"}
 _MODEL: dict = {}
 _SRC: dict = {}
-
-
-def _strip_comments(text):
-    """Comments and the contents of string literals blanked (line breaks kept)."""
-    out, i, n = [], 0, len(text)
-    while i < n:
-        c = text[i]
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            out.append(" " * (j - i))
-            i = j
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            out.append("".join(ch if ch == "\n" else " " for ch in text[i:j]))
-            i = j
-        elif c in "\"'":
-            j = i + 1
-            while j < n and text[j] != c:
-                j += 2 if text[j] == "\\" else 1
-            out.append(c + " " * (min(j, n) - i - 1) + (c if j < n else ""))
-            i = j + 1
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
 
 
 def _sources(root):
@@ -4074,7 +3627,7 @@ def _sources(root):
             rel = p_.relative_to(root / "contracts")
             if set(rel.parts) & {"interfaces", "mocks", "test"} or "Lens" in p_.name:
                 continue
-            out[str(rel)] = _strip_comments(p_.read_text())
+            out[str(rel)] = rng_gates.strip_comments_strings(p_.read_text())
         _SRC[key] = out
     return _SRC[key]
 
@@ -4234,9 +3787,7 @@ def _fits(args, f, env=None):
         if k is None:
             continue
         ct = _cat(t)
-        if k == "int" and ct == "int" or k == "bool" and ct == "bool" or k == "address" and (ct == "address" or t[:1].isupper()):
-            continue
-        if k == ct:
+        if k == ct or k == "address" and t[:1].isupper():
             continue
         return False
     return True
@@ -4274,12 +3825,6 @@ def resolve_fn(root, spec):
         want = [t.split(".")[-1].replace(" ", "") for t in _split_args(types)] if types.strip() else []
         cands = [f for f in cands if f.types == want]
     return cands[0] if len(cands) == 1 else None
-
-
-def source_function(root, fn):
-    """(parameter declarations, body, visibility) of a resolved function, or None."""
-    f = resolve_fn(root, fn)
-    return (f.params, f.body, f.vis) if f else None
 
 
 def call_sites(root, fn):
@@ -4368,11 +3913,6 @@ def _sites_complete(root, f):
     return None
 
 
-def is_view(root, fn):
-    f = resolve_fn(root, fn)
-    return bool(f) and bool(re.search(r"\b(?:view|pure)\b", f.head))
-
-
 def modifier_guard(root, fn):
     """A modifier in fn's header (resolved in its contract's inheritance chain) whose body reverts
     unless msg.sender is a protocol contract."""
@@ -4416,7 +3956,7 @@ def registry_length_ok(root):
 _REGEXT: dict = {}
 
 
-def registry_extsload_use_ok(root, dd=None):
+def registry_extsload_use_ok(root):
     """The wallet table's length reaches the Game's extsload only as the Affiliate's code checks:
     every extsload_g2807007 call in contracts/ whose slot names WalletTableLib.OWNERS_SLOT is in
     DegenerusAffiliate, reads exactly `bytes32(WalletTableLib.OWNERS_SLOT)`, and is compared with
@@ -4426,7 +3966,7 @@ def registry_extsload_use_ok(root, dd=None):
     if key not in _REGEXT:
         uses = []
         for p_ in sorted((Path(root) / "contracts").rglob("*.sol")):
-            raw = _strip_comments(p_.read_text(errors="replace"))
+            raw = rng_gates.strip_comments_strings(p_.read_text(errors="replace"))
             for m_ in re.finditer(r"extsload_g2807007\s*\(", raw):
                 at = m_.end() - 1
                 end = _balanced(raw, at)
@@ -4441,12 +3981,6 @@ def registry_extsload_use_ok(root, dd=None):
                                           re.fullmatch(r"\s*bytes32\s*\(\s*WalletTableLib\.OWNERS_SLOT\s*\)\s*", a_)
                                           for c, a_, op in uses)
     return _REGEXT[key]
-
-
-def _raw_body(root, f):
-    """f's body as written (string literals kept, comments blanked by position)."""
-    raw = (Path(root) / "contracts" / f.rel).read_text()
-    return raw[f.start:f.start + len(f.body)]
 
 
 _GAS: dict = {}
@@ -4473,7 +4007,6 @@ def gas_pins_ok(root):
     return _GAS[key]
 
 
-_SEALS: dict = {}
 _STALL: dict = {}
 
 
@@ -4493,32 +4026,15 @@ def swap_stall_problem(root):
     prop, vote = resolve_fn(root, "DegenerusAdmin.propose"), resolve_fn(root, "DegenerusAdmin.vote")
     adm = _model(root)["contracts"].get("DegenerusAdmin")
     text = _sources(root)[adm["rel"]][adm["start"]:adm["end"]] if adm else ""
-    nrm = lambda x: re.sub(r"\s+", " ", x)
     if getter is None or not re.fullmatch(r"\{\s*return\s+lastVrfProcessedTimestamp\s*;\s*\}", getter.body):
         why = "GameFacade.lastVrfProcessed does not return lastVrfProcessedTimestamp"
     elif prop is None or vote is None:
         why = "DegenerusAdmin.propose or vote not found"
     else:
-        for c, unit_ok in (("ADMIN_STALL_THRESHOLD", True), ("COMMUNITY_STALL_THRESHOLD", True)):
+        for c in ("ADMIN_STALL_THRESHOLD", "COMMUNITY_STALL_THRESHOLD"):
             m_ = re.search(rf"\bconstant\s+{c}\s*=\s*(\d+)\s*(hours|days)\s*;", text)
             if not m_ or int(m_.group(1)) < 1:
                 why = f"{c} is not a constant of at least one hour"
-        pb = nrm(prop.body)
-        created = pb.find("++proposalCount")
-        lv = pb.find("lastVrf = gameAdmin.lastVrfProcessed();")
-        st = pb.find("stall = block.timestamp - uint256(lastVrf);")
-        guards = [m_.start() for m_ in re.finditer(r"if \( ?stall < (?:ADMIN|COMMUNITY)_STALL_THRESHOLD ?\) revert NotStalled\(\);", pb)]
-        arms = re.search(r"if \( ?ownerPath ?\) \{ if \( ?stall < ADMIN_STALL_THRESHOLD ?\) revert NotStalled\(\);[^{}]*\} else \{ "
-                         r"if \( ?stall < COMMUNITY_STALL_THRESHOLD ?\) revert NotStalled\(\);", pb)
-        if why is None and not (0 <= lv < st and len(guards) == 2 and arms and all(st < x < created for x in guards)):
-            why = "propose does not revert below the stall threshold on both paths before creating the proposal"
-        vb = nrm(vote.body)
-        lv = vb.find("lastVrf = gameAdmin.lastVrfProcessed();")
-        km = re.search(r"if \( ?block\.timestamp - uint256\(lastVrf\) < ADMIN_STALL_THRESHOLD \|\|[^{]*\) \{([^{}]*)\}", vb)
-        ex = vb.find("_executeSwap(")
-        if why is None and not (0 <= lv and km and lv < km.start() and re.search(r"\breturn ?;", km.group(1))
-                                and "_executeSwap" not in km.group(1) and km.end() < ex):
-            why = "vote does not exit below the stall threshold before executing the swap"
         if why is None:
             why = _stall_structure_problem(prop, vote)
     _STALL[key] = why
@@ -4566,11 +4082,6 @@ def _stall_structure_problem(prop, vote):
     return None
 
 
-def _seal_ok(root, name):
-    """A function of that name is defined in contracts/ (comments and strings do not count)."""
-    return bool(_fns_named(root, name))
-
-
 _WCLOS: dict = {}
 _TEST_NAME = re.compile(r"(?:test|invariant)\w*")
 
@@ -4589,6 +4100,19 @@ def _receiver_consts(root, c):
     return out
 
 
+def _entry_fns(root, w):
+    """(functions, match) for a writer entry `KEY.name(types)`: the entry in every contract a
+    deployment profile deploys at KEY (a deployment key, or for a request function the contract
+    itself); no functions and no match when w has another shape."""
+    m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
+    if not m_:
+        return [], None
+    cs = sorted(_module_map(root).get(m_.group(1), ()))
+    cs = cs or ([m_.group(1)] if m_.group(1) in _model(root)["contracts"] else [])
+    fs = [resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})") for c in cs]
+    return [f for f in fs if f is not None], m_
+
+
 def writer_closure(root, w):
     """Names of the functions the writer entry `KEY.name(types)` can run, from the source: the
     entry in every contract a deployment profile deploys at KEY, then bare internal calls
@@ -4599,19 +4123,8 @@ def writer_closure(root, w):
     calldata to one such address (the entry's own function there). Unbound receivers are not
     followed, so the closure under-approximates (a seal it misses fails closed)."""
     key = (str(root), w)
-    if key in _WCLOS:
-        return _WCLOS[key]
-    mdl = _model(root)
-    m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
-    todo = []
-    mods = _module_map(root)
-    if m_:
-        # a deployment key, or (for a request function) the contract itself
-        for c in sorted(mods.get(m_.group(1), ())) or ([m_.group(1)] if m_.group(1) in mdl["contracts"] else []):
-            f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
-            if f is not None:
-                todo.append(f)
-    _WCLOS[key] = _closure(root, todo, m_)
+    if key not in _WCLOS:
+        _WCLOS[key] = _closure(root, *_entry_fns(root, w))
     return _WCLOS[key]
 
 
@@ -4624,20 +4137,19 @@ def fn_closure(root, spec):
     return _WCLOS[key]
 
 
+def fn_closure_q(root, spec):
+    """fn_closure as `Contract.function` names (the contract that defines each function)."""
+    f, q = resolve_fn(root, spec), set()
+    _closure(root, [f] if f is not None else [], None, q)
+    return q
+
+
 def writer_closure_q(root, w):
     """writer_closure as `Contract.function` names (the contract that defines each function)."""
     key = (str(root), "q:" + w)
     if key not in _WCLOS:
-        mdl, mods = _model(root), _module_map(root)
-        m_ = re.fullmatch(r"(\w+)\.(\w+)\((.*)\)", w)
-        todo = []
-        if m_:
-            for c in sorted(mods.get(m_.group(1), ())) or ([m_.group(1)] if m_.group(1) in mdl["contracts"] else []):
-                f = resolve_fn(root, f"{c}.{m_.group(2)}({m_.group(3)})")
-                if f is not None:
-                    todo.append(f)
         q = set()
-        _closure(root, todo, m_, q)
+        _closure(root, *_entry_fns(root, w), q)
         _WCLOS[key] = q
     return _WCLOS[key]
 
@@ -4783,11 +4295,11 @@ def seal_problem(facts, g, parts, d, v, w):
         if guard not in keys:
             return f"guard {guard} is not in the key slice of {d} (selector_inputs other than {v})"
         return None
-    if not _seal_ok(g.root, seal):
+    fns = _fns_named(g.root, seal)
+    if not fns:
         return f"seal function missing ({seal})"
     # the seal's own properties first, then its tie to each request, then the line's naming (a
     # line that names nothing still reports a seal that no longer dominates a request)
-    fns = _fns_named(g.root, seal)
     if any(re.search(r"\b(?:view|pure)\b", x.head) for x in fns):
         return f"seal {seal} is a view or pure function: it writes nothing"
     if not keys:
@@ -4928,7 +4440,7 @@ def convert(src: Path, dst: Path, compact: bool):
     by_d = defaultdict(set)
     rest = []
     for cls, d, v, w, wit, rea in dict.fromkeys(rows):
-        if d == "*" or d.startswith("fn:"):
+        if d == "*":
             rest.append((cls, d, v, w, wit, rea))
         else:
             by_d[(cls, v, w, wit, rea)].add(d)
@@ -4997,6 +4509,23 @@ def _ci_pin(root: Path):
     rng_gates._FORGE_CONFIG[str(Path(root).resolve())] = "c" * 64     # the tree's forge config (no forge run)
 
 
+def _report(label, hit, *detail):
+    """Print one self-test verdict, with any detail under a failed one; returns the verdict."""
+    print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
+    if not hit and detail:
+        print("   ", *detail)
+    return hit
+
+
+def _met(fails, want):
+    """A manifest case's expectation: None (it passes), a failure code, or (code, text) when the
+    failure must also name its rule, so that another check refusing the row does not count."""
+    if want is None:
+        return not fails
+    code, text = want if isinstance(want, tuple) else (want, "")
+    return any(f["code"] == code and text in f["text"] for f in fails)
+
+
 def self_test():
     global CREDIT_FIELDS, WITNESS_EVIDENCE
     saved0, saved_ev = CREDIT_FIELDS, WITNESS_EVIDENCE
@@ -5058,28 +4587,8 @@ def self_test():
             "    function f1() external { _helper(1, true); }\n"
             "    function f2(uint256 x) external { this.g(); _helper(x, true); }\n"
             "    function g() external {}\n"
-            "    function credit(uint256 amt, uint8 pool) external {\n"
-            "        if (msg.sender != ContractAddresses.GAME) revert E();\n    }\n"
-            "    function open(uint256 amt) external {}\n"
-            "    function u1(uint256 y) external { this.credit(y, IsDGNRS.Pool.Reward); this.open(y); }\n"
-            "    function u2() external { this.credit(2, IsDGNRS.Pool.Lootbox); this.open(3); }\n"
-            "    function _deep(uint256 a, bool terminal) internal {\n"
-            "        if (!terminal) {\n"
-            "            a = 2;\n"
-            "        }\n"
-            "        a = 3;\n"
-            "    }\n"
-            "    function d1() external { _deep(1, true); }\n"
-            "    function d2() external { _deep(5, true); }\n"
             "    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n"
             "    function bad(uint32 id) external { uint256 x = id; x = _resolveAccountId(id); }\n"
-            "    modifier onlyGame() {\n        if (msg.sender != ContractAddresses.GAME) revert E();\n        _;\n    }\n"
-            "    function credit3(uint256 amt) external onlyGame { amt = 1; }\n"
-            "    function peek(uint256 amt) external view returns (uint256) { return amt; }\n"
-            "    function u3() external { this.credit3(1); this.peek(2); }\n"
-            "    function u4() external { this.credit3(3); this.peek(4); }\n"
-            "    function decl() external {\n        Box memory c;\n        _h(c.a);\n    }\n"
-            "    function _h(uint256 x) internal { x = 1; }\n"
             "    function _acct(uint32 id) private view returns (address key, address payee) {\n"
             "        bool authorized;\n        (key, payee, authorized) = game.resolveAccount_g7029(id, msg.sender);\n"
             "        if (!authorized) revert NotApproved();\n    }\n"
@@ -5094,16 +4603,11 @@ def self_test():
             "    function spoof(uint32 id) external {\n        bool authorized = _free();\n"
             "        (address a, address b, bool unused) = game.resolveAccount_g7029(id, msg.sender);\n"
             "        if (!authorized) revert NotApproved();\n    }\n"
-            "    function _dup(uint256 a) internal { if (a == 1) a = 2; }\n"
-            "    function _dup(uint256 a, bool b) internal { a = 3; }\n"
-            "    function d3() external { _dup(1); /* _dup(y) in a comment */ string memory t = \"_dup(z)\"; }\n"
-            "    function d4() external { _dup(2); _dup(5, true); }\n"
             "    function ifel(uint32 id) external {\n        if (id == 0) {\n            id = _walletIdOf(msg.sender);\n"
             "        } else {\n            (address key, address payee) = _accountKeys(id);\n"
             "            if (payee != msg.sender) revert NotApproved();\n        }\n        id = id;\n    }\n"
             "    function payee2(uint32 id) external {\n        (address key, address payee) = _accountKeys(id);\n"
             "        if (key != msg.sender) revert NotApproved();\n    }\n"
-            "    function sitecall() external { _deep(7, true); }\n"
             "    function rogue(uint32 id, address r) external {\n"
             "        (, , bool authorized) = IGame(r).resolveAccount_g7029(id, msg.sender);\n"
             "        if (!authorized) revert NotApproved();\n    }\n"
@@ -5112,17 +4616,6 @@ def self_test():
             "            if (!authorized) revert NotApproved();\n        }\n    }\n"
             "    function nz2(uint32 id) external {\n        if (id != 0) {\n"
             "            (, , bool authorized) = game.resolveAccount_g7029(id, msg.sender);\n        }\n    }\n"
-            "    function _leaf(uint32 id) internal { id = id; }\n"
-            "    function _mid(uint32 id) internal { _leaf(id); }\n"
-            "    function c1() external { _mid(1); }\n    function c2(uint32 x) external { _mid(x); }\n"
-            "    function _leaf2(uint32 id) internal { id = id; }\n"
-            "    function _mid2(uint32 id) internal { _leaf2(id + 1); }\n"
-            "    function c3() external { _mid2(1); }\n    function c4(uint32 x) external { _mid2(x); }\n"
-            "    function sdecl() external {\n        Box memory c;\n        _s1(c);\n    }\n"
-            "    function _s1(Box memory c) internal { _s2(c); }\n"
-            "    function _s2(Box memory c) internal { c.a = 1; }\n"
-            "    function _s3(Box memory c) internal { c.a = 2; }\n"
-            "    function sdecl2() external {\n        Box memory c;\n        _s3(c);\n        _s3(c);\n    }\n"
             "    function gn(uint32 id) external {\n        if (id == GNRUS_ID) {\n            uint256 x = msg.value;\n"
             "        } else {\n            id = _resolveAccountId(id);\n        }\n    }\n"
             "    function gn2(uint32 id) external {\n        if (id == GNRUS_ID) {\n            id = 7;\n"
@@ -5147,12 +4640,6 @@ def self_test():
             "    function _batch2(uint256 n, uint256 word) private {\n        uint32[] memory ids = new uint32[](n);\n"
             "        uint256 count;\n        for (uint256 i; i < n; ++i) {\n            ids[count] = uint32(i);\n"
             "            ++count;\n        }\n        uint32 w = ids[word % count];\n        sink(ids);\n    }\n"
-            "    function ext1(uint32 id) external onlyGame { id = id; }\n"
-            "    function _mid3(uint32 id) internal { this.ext1(id); }\n"
-            "    function c5() external { _mid3(1); }\n    function c6(uint32 x) external { _mid3(x); }\n"
-            "    function ext2(uint32 id) external { id = id; }\n"
-            "    function _mid4(uint32 id) internal { this.ext2(id); }\n"
-            "    function c7() external { _mid4(1); }\n    function c8(uint32 x) external { _mid4(x); }\n"
             "    function _quote(uint32 id, uint256 q, bool gift) private view returns (uint256 s) {\n"
             "        if (q == 0) revert E();\n        s = _boonState(gift ? id : _resolveAccountId(id));\n    }\n"
             "    function wh(uint32 id, uint256 q) external { uint256 s = _quote(id, q, false); id = id; }\n"
@@ -5168,24 +4655,6 @@ def self_test():
             "    function _st(uint32 id, uint256 w) internal {\n        bal[id] += 1;\n    }\n"
             "    function _st2(uint32 id, uint256 w) internal {\n        bal[id] = id + w;\n    }\n"
             "    function _st3(uint32 id, uint256 w) internal {\n        bal[id] = 1 + id;\n    }\n"
-            "    function _bind(IToken t, uint256 a) internal { t.balanceOf(a); _near(a); }\n"
-            "    function _near(uint256 a) internal { a = 1; }\n    function _far(uint256 a) internal { a = 2; }\n"
-            "    function _lit(uint256 a) internal { a = 1; }\n"
-            "    function lc1() external { _lit(_mk(5)); }\n    function lc2() external { _lit(uint256(7)); }\n"
-            "    function _hx(uint256 a, uint256 k) internal {\n        if (k == 0x1) {\n            a = 22;\n        }\n    }\n"
-            "    function hx1() external { _hx(1, 1); }\n    function hx2() external { _hx(2, 1); }\n"
-            "    function _rw(uint256 a, bool t) internal {\n        t = false;\n        if (!t) {\n            a = 23;\n        }\n    }\n"
-            "    function rw1() external { _rw(1, true); }\n    function rw2() external { _rw(2, true); }\n"
-            "    function pub(uint256 a, bool fl) external { a = 1; }\n"
-            "    function pb1() external { this.pub(1, true); }\n    function pb2() external { this.pub(2, true); }\n"
-            "    function _sel(uint256 a, bool fl) internal { a = 1; }\n"
-            "    function sl1() external { _sel(1, true); bytes4 x = IX._sel.selector; }\n    function sl2() external { _sel(2, true); }\n"
-            "    function ext3(uint32 id) external {\n        if (id > 9) {\n            if (msg.sender != ContractAddresses.GAME) revert E();\n        }\n        id = id;\n    }\n"
-            "    function _mid5(uint32 id) internal { this.ext3(id); }\n"
-            "    function c9() external { _mid5(1); }\n    function c10(uint32 x) external { _mid5(x); }\n"
-            "    function ext4(uint32 id) external {\n        if (msg.sender != ContractAddresses.GAME && id > 5) revert E();\n        id = id;\n    }\n"
-            "    function _mid6(uint32 id) internal { this.ext4(id); }\n"
-            "    function c11() external { _mid6(1); }\n    function c12(uint32 x) external { _mid6(x); }\n"
             "    IGame private constant game = IGame(ContractAddresses.GAME);\n"
             "    function _peekSwap() internal view returns (uint256) { return slot; }\n"
             "    function _swapOther() internal { other = 1; }\n"
@@ -5202,7 +4671,7 @@ def self_test():
                     f"R\tACCOUNT-KEY\t{did}\t{v}\t{w}\t{fn}\tx\n",
                     lambda f: (f["decisions"].append(dict(helper, id=did, kind=kind, inputs=[v], **kw)),
                                f["inputs"].update({v: {"player": [w]}})))
-        (root / "contracts/D.sol").write_text('contract D {\n    function _al(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        if (!payInCoin) {\n            a = 1;\n        }\n        a = 2;\n    }\n    function al1() external { _al(0, 5); }\n    function _al2(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payInCoin = true;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al2() external { _al2(0, 5); }\n    function _al3(uint256 payerId, uint256 a, uint256 k) internal {\n        bool payInCoin = payerId == k;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al3() external { _al3(0, 5, 0); }\n    function _al4(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        payerId = 7;\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al4() external { _al4(0, 5); }\n    function _al5(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        uint256 x;\n        (payInCoin, x) = _pair();\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al5() external { _al5(0, 5); }\n    function _al6(uint256 payerId, uint256 a) internal {\n        bool payInCoin = payerId == 0;\n        assembly { a := 7 }\n        if (!payInCoin) {\n            a = 1;\n        }\n    }\n    function al6() external { _al6(0, 5); }\n}\ncontract Other2 {\n    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n}\n')
+        (root / "contracts/D.sol").write_text('contract Other2 {\n    function act(uint32 id, uint256 amt) external { id = _resolveAccountId(id); amt = amt + id; }\n    function _resolveAccountId(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n        (, , bool authorized) = _account(id, msg.sender);\n        if (!authorized) revert NotApproved();\n        return id;\n    }\n}\n')
         (root / "contracts/S.sol").write_text(
             "contract DegenerusGameStorage {\n"
             "    function _account(uint32 id, address caller) internal view returns (address k, address p, bool a) { }\n"
@@ -5329,6 +4798,23 @@ def self_test():
         def giftf(p_, entry=GB):
             v_ = f"CALLDATA:{entry}#{p_}"
             return lambda f: (f["decisions"][3].update(inputs=["G.flags", v_]), f["inputs"].update({v_: {"player": [entry]}}))
+
+        # an ambient or outside input on the registry-index decision: tg lists it on the D line and
+        # settles it with a `*`-decision line, tgf gives the decision and the input their facts
+        def tg(sv, w_, cls, star="*"):
+            shown = " ".join(sorted(["GAME.walletIds", sv + star]))
+            return lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", f"\tS\t{shown}\t-\t\t=") + \
+                f"R\t{cls}\t*\t{sv}\t{w_}\t\tx\n"
+
+        def tgf(sv, w_, kind="store", mixed=True, drop=None, **kw):
+            def fx_(f):
+                if mixed:
+                    kw["mixed_inputs"] = [sv]
+                f["decisions"][4].update(kind=kind, inputs=["GAME.walletIds", sv], **kw)
+                if drop:
+                    f["decisions"][4].pop(drop)
+                f["inputs"].update({sv: {"player": [w_]}})
+            return fx_
         cases = [
             ("matching manifest passes", lambda t: t, None),
             ("new decision caught", lambda t: t.replace("D\ta.sol::F.pay()::branch::win\tW\tG.stake\t-\t\t=\n", ""), "I-06"),
@@ -5398,24 +4884,17 @@ def self_test():
              lambda t: t + "R\tRULED-CLAIMANT-TIMING\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-05",
              lambda f: f["decisions"][2].update(selector_inputs=["G.cap"])),
             ("caller mixed with the word into an index key fails",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"],
-                                                 mixed_inputs=["SV:msg.sender"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY"), "I-05",
+             tgf("SV:msg.sender", "ANY.caller", kind="index", selector_inputs=["SV:msg.sender"])),
             ("caller keying an index unmixed passes",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY", star=""), None,
+             tgf("SV:msg.sender", "ANY.caller", kind="index", mixed=False, selector_inputs=["SV:msg.sender"])),
             ("the caller on an index without selector facts fails closed",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]), f["decisions"][4].pop("selector_inputs"),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY", star=""), "I-05",
+             tgf("SV:msg.sender", "ANY.caller", kind="index", mixed=False, drop="selector_inputs")),
             ("block time mixed with the word in a branch (`(word ^ block.timestamp) & 1`) fails",
              lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:block.timestamp*\t-\t\t=") +
-             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
+             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", ("I-05", "is mixed with word data in the values"),
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"], mixed_inputs=["SV:block.timestamp"]),
                         f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
             ("block time deciding a word branch unmixed fails while no reviewed operand facts place it",
@@ -5424,34 +4903,20 @@ def self_test():
              lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:block.timestamp"]),
                         f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
             ("block time choosing a store key fails",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:block.timestamp\t-\t\t=") +
-             "R\tTIME-GATE\t*\tSV:block.timestamp\tANY.block-producer\t\ttime\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:block.timestamp"],
-                                                 selector_inputs=["SV:block.timestamp"]),
-                        f["inputs"].update({"SV:block.timestamp": {"player": ["ANY.block-producer"]}}))),
+             tg("SV:block.timestamp", "ANY.block-producer", "TIME-GATE", star=""), "I-05",
+             tgf("SV:block.timestamp", "ANY.block-producer", mixed=False, selector_inputs=["SV:block.timestamp"])),
             ("outside state choosing a call target fails",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
-             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"]),
-                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
+             tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY", star=""), "I-05",
+             tgf("EXT.price", "ANY.outside-contract-state", kind="target", mixed=False)),
             ("outside state guarding a call target only passes",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
-             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", None,
-             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"], data_inputs=["GAME.walletIds"]),
-                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
+             tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY", star=""), None,
+             tgf("EXT.price", "ANY.outside-contract-state", kind="target", mixed=False, data_inputs=["GAME.walletIds"])),
             ("outside state on a call target without selector facts fails closed",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tEXT.price GAME.walletIds\t-\t\t=") +
-             "R\tRULED-EXTERNAL-DEPENDENCY\t*\tEXT.price\tANY.outside-contract-state\t\tdep\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="target", inputs=["GAME.walletIds", "EXT.price"], data_inputs=["GAME.walletIds"]),
-                        f["decisions"][4].pop("selector_inputs"),
-                        f["inputs"].update({"EXT.price": {"player": ["ANY.outside-contract-state"]}}))),
-            ("gas in a key slice fails the chunk-split ruling",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:gasleft\t-\t\t=") +
-             "R\tRULED-CHUNK-SPLIT\t*\tSV:gasleft\tANY.caller-gas\t\tchunks\n", "I-05",
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:gasleft"], selector_inputs=["SV:gasleft"]),
-                        f["inputs"].update({"SV:gasleft": {"player": ["ANY.caller-gas"]}}))),
+             tg("EXT.price", "ANY.outside-contract-state", "RULED-EXTERNAL-DEPENDENCY", star=""), "I-05",
+             tgf("EXT.price", "ANY.outside-contract-state", kind="target", mixed=False, drop="selector_inputs",
+                 data_inputs=["GAME.walletIds"])),
             ("chunk-split on a crank-progress branch fails while control facts are not reviewed",
-             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags\t-\t\t=") +
+             lambda t: t +
              "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
              "test:test/t.t.sol::test_chunks\tprogress\n", "I-05",
              lambda f: (f["decisions"][3].update(crank_reach=True, controls=[], controls_writes=["G.cursor"]),
@@ -5491,6 +4956,10 @@ def self_test():
              lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tKEY-SEPARATED\tsep\t="), "I-05"),
             ("a proof class on a D line is refused",
              lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tFROZEN-LOCK\tlock\t="), "I-05"),
+            ("a NO-INPUT R line is refused (it would settle a row with no check)",
+             lambda t: t + "R\tNO-INPUT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tx\n",
+             ("I-05", "NO-INPUT is a D-line class"),
+             lambda f: f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")),
             ("a compact line one of whose decisions matches nothing is stale for that decision",
              lambda t: t + "R\tAMOUNT-RULED\t" + dref("a.sol::F.amt()::branch::x > cap") + "|" + dref("a.sol::F.pay()::branch::win")
              + "\tG.cap\tGAME.setCap(uint256)\t\tx\n", "I-02"),
@@ -5544,10 +5013,6 @@ def self_test():
             ("a recorded crank-only write of a player entry proves nothing", lambda t: t, "I-10",
              lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
                         f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"))),
-            ("a line naming CRANK-ONLY-WRITE fails as an unknown class",
-             lambda t: t + "R\tCRANK-ONLY-WRITE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tx\n", "I-03",
-             lambda f: (f["nocrank_writes"].update({"GAME.setFlag(uint8)": []}),
-                        f["write_kinds"].pop("GAME.setFlag(uint8)"))),
             ("overlapping field write is not separated", lambda t: t, "I-10",
              lambda f: f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")),
             ("unknown field read mask proves nothing", lambda t: t, "I-10",
@@ -5573,15 +5038,13 @@ def self_test():
             ("reviewed empty slice passes", lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\t\tNO-INPUT\treads nothing\t-"),
              None, lambda f: f["decisions"][1].update(inputs=[])),
             ("caller stored outside its key caught",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY", star=""), "I-05",
+             tgf("SV:msg.sender", "ANY.caller", kind="index", mixed=False)),
             ("each row of a line is checked (first passes, second fails)",
-             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
+             lambda t: t.replace("\tW\tG.flags\t-\t\t=", "\tQ\tG.flags SV:msg.sender\t-\t\tSV:msg.sender")
              .replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][3].update(inputs=["G.flags", "SV:msg.sender"]),
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", ("I-05", "outside its key"),
+             lambda f: (f["decisions"][3].update(level="Q", inputs=["G.flags", "SV:msg.sender"]),
                         f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
             ("a line whose every row passes is accepted",
@@ -5597,12 +5060,6 @@ def self_test():
                   "mixed_inputs": [], "selector_inputs": []}
         hline = "D\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tW\tG.stake\t-\t\t=\n"
 
-        def art(witness, dcol="fn:C._helper", cls="ANALYSIS-ARTIFACT"):
-            return lambda t: t + hline + f"R\t{cls}\t{dcol}\tG.stake\tCOINFLIP.deposit(uint256)\t{witness}\tartifact\n"
-        add_helper = lambda f: f["decisions"].append(dict(helper))
-        def ext(fn):
-            return lambda f: f["decisions"].append(dict(helper, id=f"a.sol::C.{fn}::branch::x", function=f"C.{fn}"))
-
         def seatcase(label, code, fn, kind, text, v, w):
             """A case: a RULED-COSMETIC-SEAT line on one seat-token decision."""
             did = f"a.sol::AFKingSubscriptionToken.{fn}::{kind}::{text}"
@@ -5613,46 +5070,29 @@ def self_test():
                              f["inputs"].update({v: {"player": [w]}}))
             return label, mut, code, fx_
 
-        def extline(fn, witness):
-            return lambda t: (t + f"D\ta.sol::C.{fn}::branch::x\tW\tG.stake\t-\t\t=\n"
-                              f"R\tANALYSIS-ARTIFACT\tfn:C.{fn.split('(')[0]}\tG.stake\tCOINFLIP.deposit(uint256)\t"
-                              f"{witness}\tartifact\n")
+        # a boon decision reading the deity's issue, another entry's calldata and the forwarder's payload
+        boon = "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s"
+        bslot, bother = f"CALLDATA:{DEITY_MENU_WRITER}#slot", "CALLDATA:GAME.other(uint32)#x"
+        bdata = f"CALLDATA:{FORWARDER}#data"
+
+        def fwdcase(label, code, cls, kind="branch", **kw):
+            """A case: `cls` settles the forwarder's payload, each forwarded input its own line."""
+            lines_ = ((cls, bdata, FORWARDER), ("RULED-DEITY-MENU", bslot, DEITY_MENU_WRITER),
+                      ("AMOUNT-RULED", bother, "GAME.other(uint32)"))
+            mut = lambda t: t + f"D\t{boon}\tW\t{bslot} {bother} {bdata}\t-\t\t=\n" + \
+                "".join(f"R\t{c}\t{boon}\t{v}\t{w}\t\tx\n" for c, v, w in lines_)
+
+            def fx_(f):
+                f["decisions"].append(dict({"id": boon, "level": "W", "kind": kind, "inputs": [bslot, bother, bdata],
+                                            "function": "GameBoonActions._deityBoonForSlot(uint32)", "sides": {},
+                                            "windows": [""]}, **kw))
+                f["inputs"].update({v: {"player": [w]} for _c, v, w in lines_})
+            return label, mut, code, fx_
+
         cases += [
-            ("artifact: param union of a guarded external function passes",
-             extline("credit(uint256,uint8)", "kind:param-union;fn:C.credit;param:amt"), None, ext("credit(uint256,uint8)")),
-            ("artifact: param union of an unguarded external function fails",
-             extline("open(uint256)", "kind:param-union;fn:C.open;param:amt"), "I-05", ext("open(uint256)")),
-            ("artifact: an enum member at every call is a literal",
-             extline("credit(uint256,uint8)", "kind:literal-arg;fn:C.credit;param:pool"), None, ext("credit(uint256,uint8)")),
-            ("artifact: param union behind a sender modifier passes",
-             extline("credit3(uint256)", "kind:param-union;fn:C.credit3;param:amt"), None, ext("credit3(uint256)")),
-            ("artifact: param union of an external view passes",
-             extline("peek(uint256)", "kind:param-union;fn:C.peek;param:amt"), None, ext("peek(uint256)")),
-            ("artifact: param union through a one-call-site helper chain passes",
-             extline("_leaf(uint32)", "kind:param-union;fn:C._leaf;param:id"), None, ext("_leaf(uint32)")),
-            ("artifact: param union through a game-guarded external one-site callee passes",
-             extline("ext1(uint32)", "kind:param-union;fn:C.ext1;param:id"), None, ext("ext1(uint32)")),
-            ("artifact: param union through an unguarded external one-site callee fails",
-             extline("ext2(uint32)", "kind:param-union;fn:C.ext2;param:id"), "I-05", ext("ext2(uint32)")),
-            ("artifact: param union through a helper that changes the argument fails",
-             extline("_leaf2(uint32)", "kind:param-union;fn:C._leaf2;param:id"), "I-05", ext("_leaf2(uint32)")),
-            ("artifact: struct-whole through a chain of one-call-site helpers passes",
-             (lambda t: t + "D\ta.sol::C._s2(Box)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::C._s2(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:struct-whole;fn:C.sdecl;struct:c\tx\n"), None, ext("_s2(Box)")),
-            ("artifact: struct-whole through a helper with two call sites fails",
-             (lambda t: t + "D\ta.sol::C._s3(Box)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::C._s3(Box)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:struct-whole;fn:C.sdecl2;struct:c\tx\n"), "I-05", ext("_s3(Box)")),
-            ("artifact: struct-whole in the declaring caller's one-site helper passes",
-             (lambda t: t + "D\ta.sol::C._h(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::C._h(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:struct-whole;fn:C.decl;struct:c\tx\n"), None, ext("_h(uint256)")),
             ("caller reaching a keyed decision only through a guard passes",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", None,
-             lambda f: (f["decisions"][4].update(inputs=["GAME.walletIds", "SV:msg.sender"], data_inputs=["GAME.walletIds"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY", star=""), None,
+             tgf("SV:msg.sender", "ANY.caller", kind="index", mixed=False, data_inputs=["GAME.walletIds"])),
             ("AMOUNT-RULED on the caller fails",
              lambda t: t.replace("\tQ\tG.cap\tAMOUNT-RULED\tquantity\t=", "\tQ\tG.cap SV:msg.sender\tAMOUNT-RULED\tquantity\t="),
              "I-05", lambda f: (f["decisions"][2].update(inputs=["G.cap", "SV:msg.sender"]),
@@ -5665,128 +5105,15 @@ def self_test():
              "I-05"),
             ("an unchecked ruling as a D-line class fails",
              lambda t: t.replace("\tW\tG.stake\t-\t\t=", "\tW\tG.stake\tRULED-CLAIMANT-TIMING\tclaim\t="), "I-05"),
-            ("artifact: dead branch below a literal passes", extline("_deep(uint256,bool)",
-             "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), None,
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
-                                                  function="C._deep(uint256,bool)", line=15))),
-            ("artifact: dead branch at one named call site passes", extline("_deep(uint256,bool)",
-             "kind:dead-branch;fn:C._deep;param:terminal;literal:true;site:C.sitecall()"), None,
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
-                                                  function="C._deep(uint256,bool)", line=15))),
-            ("artifact: a named call site that does not call the function fails", extline("_deep(uint256,bool)",
-             "kind:dead-branch;fn:C._deep;param:terminal;literal:true;site:C.d3()"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
-                                                  function="C._deep(uint256,bool)", line=15))),
-            ("artifact: a live line mislabeled as a dead branch fails", extline("_deep(uint256,bool)",
-             "kind:dead-branch;fn:C._deep;param:terminal;literal:true"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._deep(uint256,bool)::branch::x",
-                                                  function="C._deep(uint256,bool)", line=17))),
-            ("artifact: calldata that does not reach the decision in its entry passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#amt\t") +
-             "R\tANALYSIS-ARTIFACT\tfn:C._helper\tCALLDATA:GAME.act(uint32,uint256)#amt\tGAME.act(uint32,uint256)\t"
-             "kind:context;fn:C.act;param:amt\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#amt"],
-                                                   calldata_reach=[])),
-                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#amt": {"player": ["GAME.act(uint32,uint256)"]}}))),
-            ("artifact: calldata that reaches the decision mislabeled as context fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#amt\t") +
-             "R\tANALYSIS-ARTIFACT\tfn:C._helper\tCALLDATA:GAME.act(uint32,uint256)#amt\tGAME.act(uint32,uint256)\t"
-             "kind:context;fn:C.act;param:amt\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.act(uint32,uint256)#amt"],
-                                                   calldata_reach=["CALLDATA:GAME.act(uint32,uint256)#amt"])),
-                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#amt": {"player": ["GAME.act(uint32,uint256)"]}}))),
-            ("account key authorized first passes",
-             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.act(uint32,uint256)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.act(uint32,uint256)#id\t"
-             "GAME.act(uint32,uint256)\tfn:C.act;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.act(uint32,uint256)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.act(uint32,uint256)#id": {"player": ["GAME.act(uint32,uint256)"]}}))),
-            ("account key authorized in a tuple-form statement passes",
-             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.tup(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup(uint32)#id\t"
-             "GAME.tup(uint32)\tfn:C.tup;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.tup(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.tup(uint32)#id": {"player": ["GAME.tup(uint32)"]}}))),
-            ("account key with a helper that does not authorize fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.tup2(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.tup2(uint32)#id\t"
-             "GAME.tup2(uint32)\tfn:C.tup2;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.tup2(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.tup2(uint32)#id": {"player": ["GAME.tup2(uint32)"]}}))),
-            ("account key with an authorized flag from another source fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.spoof(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.spoof(uint32)#id\t"
-             "GAME.spoof(uint32)\tfn:C.spoof;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.spoof(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.spoof(uint32)#id": {"player": ["GAME.spoof(uint32)"]}}))),
-            ("account key in the if/else own-wallet form passes",
-             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.ifel(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.ifel(uint32)#id\t"
-             "GAME.ifel(uint32)\tfn:C.ifel;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.ifel(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.ifel(uint32)#id": {"player": ["GAME.ifel(uint32)"]}}))),
-            ("account key with a payee guard on the wrong variable fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.payee2(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.payee2(uint32)#id\t"
-             "GAME.payee2(uint32)\tfn:C.payee2;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.payee2(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.payee2(uint32)#id": {"player": ["GAME.payee2(uint32)"]}}))),
-            ("account key through a resolver on an untrusted receiver fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.rogue(uint32,address)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.rogue(uint32,address)#id\t"
-             "GAME.rogue(uint32,address)\tfn:C.rogue;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.rogue(uint32,address)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.rogue(uint32,address)#id": {"player": ["GAME.rogue(uint32,address)"]}}))),
-            ("account key in the `if (id != 0)` resolver form passes",
-             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
-             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.nz(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
-            ("account key in an `if (id != 0)` block without the revert fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz2(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nz2(uint32)#id\t"
-             "GAME.nz2(uint32)\tfn:C.nz2;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nz2(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.nz2(uint32)#id": {"player": ["GAME.nz2(uint32)"]}}))),
-            ("authorized account id stored as a value passes",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t").replace("::branch::", "::store::") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::store::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
-             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::store::isTerminal", kind="store",
-                                                   inputs=["CALLDATA:GAME.nz(uint32)#id"], selector_inputs=[])),
-                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
-            ("authorized account id mixed with word data in a store fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nz(uint32)#id\t").replace("::branch::", "::store::") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::store::isTerminal\tCALLDATA:GAME.nz(uint32)#id\t"
-             "GAME.nz(uint32)\tfn:C.nz;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, id="a.sol::C._helper(uint256,bool)::store::isTerminal", kind="store",
-                                                   inputs=["CALLDATA:GAME.nz(uint32)#id"], selector_inputs=[],
-                                                   mixed_inputs=["CALLDATA:GAME.nz(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.nz(uint32)#id": {"player": ["GAME.nz(uint32)"]}}))),
             ("caller sizing an unkeyed store fails without reviewed key and value facts",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY", star=""), "I-05",
+             tgf("SV:msg.sender", "ANY.caller", mixed=False)),
             ("caller mixed with word data in a store fails",
              lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
+             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", ("I-05", "is mixed with word data in store decision"),
              lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
                                                  mixed_inputs=["SV:msg.sender"]),
                         f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
-            ("account key behind an ALL_CAPS constant branch fails (only RULED-GIFT's pinned GNRUS form takes one)",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.gn(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.gn(uint32)#id\t"
-             "GAME.gn(uint32)\tfn:C.gn;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.gn(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.gn(uint32)#id": {"player": ["GAME.gn(uint32)"]}}))),
-            ("account key whose constant branch reassigns the id fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.gn2(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.gn2(uint32)#id\t"
-             "GAME.gn2(uint32)\tfn:C.gn2;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.gn2(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.gn2(uint32)#id": {"player": ["GAME.gn2(uint32)"]}}))),
             ("referrer code used only for the route and the one-time binding passes",
              lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.buy(bytes32)#code\t") +
              "R\tREFERRER-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.buy(bytes32)#code\t"
@@ -5807,99 +5134,47 @@ def self_test():
                         f["inputs"].update({"CALLDATA:GAME.buy(bytes32)#code": {"player": ["GAME.buy(bytes32)"]}}))),
             ("amount whose key role is a constant-arm branch fails while no reviewed value facts leave it out of the stored value",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", ("I-05", "reaches the stored value"),
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._gate(uint256)", text="w[winnerId] = 1"))),
             ("a constant-arm witness on a decision outside its function fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", ("I-05", "selects the key"),
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   text="w[winnerId] = 1"))),
             ("a constant-arm witness whose variable is not the decision's key fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", "I-05",
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate;var:winnerId\tx\n", ("I-05", "selects the key"),
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._gate(uint256)", text="w[x] = winnerId"))),
             ("amount choosing between two non-constant arms fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", "I-05",
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+             "COINFLIP.deposit(uint256)\tconst-arm:C._gate2;var:winnerId\tx\n", ("I-05", "selects the key"),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"],
+                                                   function="C._gate2(uint256)", text="winnerId != 0"))),
             ("amount whose key role is an append cursor fails while no reviewed value facts leave it out of the stored value",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", "I-05",
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", ("I-05", "reaches the stored value"),
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._batch(uint256,uint256)", text="ids[count] = uint32(i)"))),
             ("an append witness on a decision that does not write at the cursor fails",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", "I-05",
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", ("I-05", "selects the key"),
              lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
                                                   function="C._batch(uint256,uint256)", text="ids[i] = 1"))),
             ("appended list later indexed by word % count stays key-selecting",
              lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
-             "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", "I-05",
-             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"]))),
+             "COINFLIP.deposit(uint256)\tappend:C._batch2;array:ids;cursor:count\tx\n", ("I-05", "selects the key"),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                   function="C._batch2(uint256,uint256)", text="ids[count] = uint32(i)"))),
+            ("an append witness on a decision outside its function fails",
+             lambda t: t + hline + "R\tAMOUNT-RULED\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tG.stake\t"
+             "COINFLIP.deposit(uint256)\tappend:C._batch;array:ids;cursor:count\tx\n", ("I-05", "selects the key"),
+             lambda f: f["decisions"].append(dict(helper, selector_inputs=["G.stake"], kind="store",
+                                                  text="ids[count] = uint32(i)"))),
             ("caller mixed into a store keyed by the caller fails without reviewed key mixing facts",
-             lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", "\tS\tGAME.walletIds SV:msg.sender*\t-\t\t=") +
-             "R\tCALLER-IDENTITY\t*\tSV:msg.sender\tANY.caller\t\tcaller\n", "I-05",
-             lambda f: (f["decisions"][4].update(kind="store", inputs=["GAME.walletIds", "SV:msg.sender"],
-                                                 mixed_inputs=["SV:msg.sender"], selector_inputs=["SV:msg.sender"]),
-                        f["inputs"].update({"SV:msg.sender": {"player": ["ANY.caller"]}}))),
-            ("account key forwarded on every path to an authorizing module passes",
-             lambda t: t + hline.replace("\tW\t", "\tQ\t").replace("\tG.stake\t", "\tCALLDATA:GAME.fwd(uint32,uint256,bool)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.fwd(uint32,uint256,bool)#id\t"
-             "GAME.fwd(uint32,uint256,bool)\tfn:E.fwd;param:id\tx\n", None,
-             lambda f: (f["decisions"].append(dict(helper, level="Q", inputs=["CALLDATA:GAME.fwd(uint32,uint256,bool)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.fwd(uint32,uint256,bool)#id": {"player": ["GAME.fwd(uint32,uint256,bool)"]}}))),
-            ("account key with a forward path that skips authorization fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.skip(uint32,uint256,bool)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.skip(uint32,uint256,bool)#id\t"
-             "GAME.skip(uint32,uint256,bool)\tfn:E.skip;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.skip(uint32,uint256,bool)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.skip(uint32,uint256,bool)#id": {"player": ["GAME.skip(uint32,uint256,bool)"]}}))),
-            ("account key forwarded with a changed argument fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.chg(uint32,uint256)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.chg(uint32,uint256)#id\t"
-             "GAME.chg(uint32,uint256)\tfn:E.chg;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.chg(uint32,uint256)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.chg(uint32,uint256)#id": {"player": ["GAME.chg(uint32,uint256)"]}}))),
-            ("account key through an unchecked delegatecall flag fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.unchk(uint32,uint256)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.unchk(uint32,uint256)#id\t"
-             "GAME.unchk(uint32,uint256)\tfn:E.unchk;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.unchk(uint32,uint256)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.unchk(uint32,uint256)#id": {"player": ["GAME.unchk(uint32,uint256)"]}}))),
-            ("account key reassigned from an outer call returning another id fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.nestbad(uint32,uint256)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.nestbad(uint32,uint256)#id\t"
-             "GAME.nestbad(uint32,uint256)\tfn:E.nestbad;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.nestbad(uint32,uint256)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.nestbad(uint32,uint256)#id": {"player": ["GAME.nestbad(uint32,uint256)"]}}))),
-            ("dead branch through an alias written by a tuple fails",
-             (lambda t: t + "D\ta.sol::D._al5(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al5(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al5;param:payerId;literal:0\tx\n"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al5(uint256,uint256)::branch::x", function="D._al5(uint256,uint256)", line=38))),
-            ("dead branch in a function with inline assembly fails",
-             (lambda t: t + "D\ta.sol::D._al6(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al6(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al6;param:payerId;literal:0\tx\n"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al6(uint256,uint256)::branch::x", function="D._al6(uint256,uint256)", line=46))),
-            ("witness test calling the writer through a base helper passes",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", None,
-             lambda f: f["inputs"]["G.stake"].update(player=['COINFLIP.deposit(uint256)'])),
-            ("witness test that never calls the writer fails",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", "I-05",
-             lambda f: f["inputs"]["G.stake"].update(player=['GAME.setCap(uint256)'])),
-            ("witness call only in an unrelated test of the same file fails",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tx\n", "I-05",
-             lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
-            ("witness test calling the writer directly passes",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.borrow(uint32,uint24,uint256,uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_other\tx\n", None,
-             lambda f: f["inputs"]["G.stake"].update(player=['GAME.borrow(uint32,uint24,uint256,uint256)'])),
+             tg("SV:msg.sender", "ANY.caller", "CALLER-IDENTITY"), "I-05",
+             tgf("SV:msg.sender", "ANY.caller", selector_inputs=["SV:msg.sender"])),
             ("witness call to the other overload fails",
              lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
              "seal:_swap;requests:R.request();test:test/t.t.sol::test_ov\tx\n", "I-05",
@@ -5910,139 +5185,19 @@ def self_test():
              "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.claimAffiliateDgnrs(uint32)\t"
              "seal:_swap;requests:R.request();test:test/t.t.sol::test_ov1\tx\n", None,
              lambda f: f["inputs"]["G.stake"].update(player=['GAME.claimAffiliateDgnrs(uint32[])', 'GAME.claimAffiliateDgnrs(uint32)'])),
-            ("witness through a typed handler that calls the writer passes",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_h\tx\n", None,
-             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
-            ("witness through a handler function that does not call the writer fails (a same-named function elsewhere does)",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_hnoop\tx\n", "I-05",
-             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
-            ("witness through an untyped receiver fails",
-             lambda t: t + "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tGAME.setCap(uint256)\t"
-             "seal:_swap;requests:R.request();test:test/t.t.sol::test_untyped\tx\n", "I-05",
-             lambda f: f["inputs"]["G.stake"].update(player=["GAME.setCap(uint256)"])),
-            ("dead branch through a literal alias of the parameter passes",
-             (lambda t: t + "D\ta.sol::D._al(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al;param:payerId;literal:0\tx\n"), None,
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al(uint256,uint256)::branch::x", function="D._al(uint256,uint256)", line=5))),
-            ("dead branch through a reassigned alias fails",
-             (lambda t: t + "D\ta.sol::D._al2(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al2(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al2;param:payerId;literal:0\tx\n"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al2(uint256,uint256)::branch::x", function="D._al2(uint256,uint256)", line=14))),
-            ("dead branch through an alias of a non-literal fails",
-             (lambda t: t + "D\ta.sol::D._al3(uint256,uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al3(uint256,uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al3;param:payerId;literal:0\tx\n"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al3(uint256,uint256,uint256)::branch::x", function="D._al3(uint256,uint256,uint256)", line=21))),
-            ("dead branch through an alias whose parameter is written fails",
-             (lambda t: t + "D\ta.sol::D._al4(uint256,uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::D._al4(uint256,uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:dead-branch;fn:D._al4;param:payerId;literal:0\tx\n"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::D._al4(uint256,uint256)::branch::x", function="D._al4(uint256,uint256)", line=29))),
-            ("account key used before its authorization fails",
-             lambda t: t + hline.replace("\tG.stake\t", "\tCALLDATA:GAME.bad(uint32)#id\t") +
-             "R\tACCOUNT-KEY\ta.sol::C._helper(uint256,bool)::branch::isTerminal\tCALLDATA:GAME.bad(uint32)#id\t"
-             "GAME.bad(uint32)\tfn:C.bad;param:id\tx\n", "I-05",
-             lambda f: (f["decisions"].append(dict(helper, inputs=["CALLDATA:GAME.bad(uint32)#id"])),
-                        f["inputs"].update({"CALLDATA:GAME.bad(uint32)#id": {"player": ["GAME.bad(uint32)"]}}))),
             ("public-terms ruling outside the window-terms decisions fails",
              lambda t: t + "R\tRULED-PUBLIC-TERMS\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t\tx\n",
              "I-05"),
-            ("artifact: an overloaded function named without a signature fails",
-             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t=\n"
-             "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
-             "kind:literal-arg;fn:C._dup;param:a\tx\n", "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
-            ("artifact: a signature picks the overload and comments and strings are not call sites",
-             lambda t: t + "D\ta.sol::C._dup(uint256)::branch::a == 1\tW\tG.stake\t-\t\t=\n"
-             "R\tANALYSIS-ARTIFACT\ta.sol::C._dup(uint256)::branch::a == 1\tG.stake\tCOINFLIP.deposit(uint256)\t"
-             "kind:literal-arg;fn:C._dup(uint256);param:a\tx\n", None,
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._dup(uint256)::branch::a == 1", function="C._dup(uint256)"))),
-            ("forwarder data passes only when every forwarded entry passes",
-             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
-             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
-             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
-             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", "I-05",
-             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
-                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
-                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
-                                                          "CALLDATA:GAME.other(uint32)#x",
-                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
-                                               "sides": {}, "windows": [""]}),
-                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
-                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
-                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
-                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
-            ("generic forwarder passes when every forwarded row passes on its own line",
-             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
-             "R\tFORWARDED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
-             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
-             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", None,
-             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
-                                               "level": "W", "kind": "store", "function": "GameBoonActions._deityBoonForSlot(uint32)",
-                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
-                                                          "CALLDATA:GAME.other(uint32)#x",
-                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
-                                               "data_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
-                                               "value_inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot"],
-                                               "sides": {}, "windows": [""], "selector_inputs": []}),
-                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
-                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
-                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
-                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
-            ("generic forwarder with a forwarded row on the key fails",
-             lambda t: t + "D\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\tW\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot CALLDATA:GAME.other(uint32)#x "
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\t-\t\t=\n"
-             "R\tFORWARDED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data\tOWNER_GOVERNANCE.directAction(bytes,address[])\t\tx\n"
-             "R\tRULED-DEITY-MENU\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot\tGAME.giveBoon(uint32,uint32,uint8)\t\tx\n"
-             "R\tAMOUNT-RULED\ta.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s\t"
-             "CALLDATA:GAME.other(uint32)#x\tGAME.other(uint32)\t\tx\n", "I-05",
-             lambda f: (f["decisions"].append({"id": "a.sol::GameBoonActions._deityBoonForSlot(uint32)::branch::s",
-                                               "level": "W", "kind": "branch", "function": "GameBoonActions._deityBoonForSlot(uint32)",
-                                               "inputs": ["CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot",
-                                                          "CALLDATA:GAME.other(uint32)#x",
-                                                          "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data"],
-                                               "sides": {}, "windows": [""], "selector_inputs": ["CALLDATA:GAME.other(uint32)#x"]}),
-                        f["inputs"].update({"CALLDATA:GAME.giveBoon(uint32,uint32,uint8)#slot": {"player": ["GAME.giveBoon(uint32,uint32,uint8)"]},
-                                            "CALLDATA:GAME.other(uint32)#x": {"player": ["GAME.other(uint32)"]},
-                                            "CALLDATA:OWNER_GOVERNANCE.directAction(bytes,address[])#data":
-                                                {"player": ["OWNER_GOVERNANCE.directAction(bytes,address[])"]}}))),
-            ("cosmetic-seat ruling on the subscribe path fails",
-             lambda t: t + "D\ta.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x\tW\t"
-             "AFKING_SUB_TOKEN._owners\t-\t\t=\n"
-             "R\tRULED-COSMETIC-SEAT\ta.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x\t"
-             "AFKING_SUB_TOKEN._owners\tGAME.subscribe(uint32)\t\tx\n", "I-05",
-             lambda f: (f["decisions"].append({"id": "a.sol::AFKingSubscriptionToken.consumeSeat(address,uint256)::branch::x",
-                                               "level": "W", "kind": "branch",
-                                               "function": "AFKingSubscriptionToken.consumeSeat(address,uint256)",
-                                               "inputs": ["AFKING_SUB_TOKEN._owners"], "sides": {}, "windows": [""]}),
-                        f["inputs"].update({"AFKING_SUB_TOKEN._owners": {"player": ["GAME.subscribe(uint32)"]}}))),
-            ("cosmetic-seat ruling on a transfer's owner lookup passes",
-             lambda t: t + "D\ta.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x\tW\t"
-             "AFKING_SUB_TOKEN._owners\t-\t\t=\n"
-             "R\tRULED-COSMETIC-SEAT\ta.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x\t"
-             "AFKING_SUB_TOKEN._owners\tGAME.subscribe(uint32)\t\tx\n", None,
-             lambda f: (f["decisions"].append({"id": "a.sol::AFKingSubscriptionToken.transferFrom(address,address,uint256)::branch::x",
-                                               "level": "W", "kind": "branch",
-                                               "function": "AFKingSubscriptionToken.transferFrom(address,address,uint256)",
-                                               "inputs": ["AFKING_SUB_TOKEN._owners"], "sides": {}, "windows": [""]}),
-                        f["inputs"].update({"AFKING_SUB_TOKEN._owners": {"player": ["GAME.subscribe(uint32)"]}}))),
+            fwdcase("forwarder data passes only when every forwarded entry passes",
+                    ("I-05", "the forwarded row"), "RULED-DEITY-MENU"),
+            fwdcase("generic forwarder passes when every forwarded row passes on its own line", None, "FORWARDED", kind="store",
+                    data_inputs=[bslot], value_inputs=[bslot], selector_inputs=[]),
+            fwdcase("generic forwarder with a forwarded row on the key fails", ("I-05", "the forwarded row"), "FORWARDED",
+                    selector_inputs=[bother]),
+            seatcase("cosmetic-seat ruling on the subscribe path fails", "I-05",
+                     "consumeSeat(address,uint256)", "branch", "x", "AFKING_SUB_TOKEN._owners", "GAME.subscribe(uint32)"),
+            seatcase("cosmetic-seat ruling on a transfer's owner lookup passes", None,
+                     "transferFrom(address,address,uint256)", "branch", "x", "AFKING_SUB_TOKEN._owners", "GAME.subscribe(uint32)"),
             seatcase("cosmetic-seat ruling on a transfer's own calldata passes", None,
                      "transferFrom(address,address,uint256)", "store", "_balances[to] += 1",
                        "CALLDATA:AFKING_SUB_TOKEN.safeTransferFrom(address,address,uint256)#to",
@@ -6068,46 +5223,6 @@ def self_test():
             ("a decision no state-changing entry runs is proved VIEW-ONLY", lambda t: t, None,
              lambda f: (f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff"),
                         f["decisions"][3].update(view_only=True))),
-            ("artifact: literal argument at every call passes", art("kind:literal-arg;fn:C._helper;param:isTerminal"),
-             None, add_helper),
-            ("artifact: selector binding on a decision in the bound function passes",
-             extline("_bind(IToken,uint256)", "kind:selector-binding;fn:C._bind;call:balanceOf"), None, ext("_bind(IToken,uint256)")),
-            ("artifact: selector binding on a decision in a function the bound one runs passes",
-             (lambda t: t + "D\ta.sol::C._near(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::C._near(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:selector-binding;fn:C._bind;call:balanceOf\tartifact\n"), None, ext("_near(uint256)")),
-            ("artifact: selector binding on a decision the bound function never runs fails",
-             (lambda t: t + "D\ta.sol::C._far(uint256)::branch::x\tW\tG.stake\t-\t\t=\n"
-              "R\tANALYSIS-ARTIFACT\ta.sol::C._far(uint256)::branch::x\tG.stake\tCOINFLIP.deposit(uint256)\t"
-              "kind:selector-binding;fn:C._bind;call:balanceOf\tartifact\n"), "I-05", ext("_far(uint256)")),
-            ("artifact: a call passed as an argument is not a literal",
-             extline("_lit(uint256)", "kind:literal-arg;fn:C._lit;param:a"), "I-05", ext("_lit(uint256)")),
-            ("artifact: a number compared by value, not by text (`k == 0x1` at literal 1 is live)",
-             extline("_hx(uint256,uint256)", "kind:dead-branch;fn:C._hx;param:k;literal:1"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._hx(uint256,uint256)::branch::x",
-                                                  function="C._hx(uint256,uint256)", line=cline("a = 22;")))),
-            ("artifact: a dead branch whose parameter is reassigned first fails",
-             extline("_rw(uint256,bool)", "kind:dead-branch;fn:C._rw;param:t;literal:true"), "I-05",
-             lambda f: f["decisions"].append(dict(helper, id="a.sol::C._rw(uint256,bool)::branch::x",
-                                                  function="C._rw(uint256,bool)", line=cline("a = 23;")))),
-            ("artifact: a literal argument of an unguarded external function fails",
-             extline("pub(uint256,bool)", "kind:literal-arg;fn:C.pub;param:fl"), "I-05", ext("pub(uint256,bool)")),
-            ("artifact: a literal argument of a function dispatched by selector fails",
-             extline("_sel(uint256,bool)", "kind:literal-arg;fn:C._sel;param:fl"), "I-05", ext("_sel(uint256,bool)")),
-            ("artifact: param union behind a sender guard nested in a branch fails",
-             extline("ext3(uint32)", "kind:param-union;fn:C.ext3;param:id"), "I-05", ext("ext3(uint32)")),
-            ("artifact: param union behind a sender guard weakened by && fails",
-             extline("ext4(uint32)", "kind:param-union;fn:C.ext4;param:id"), "I-05", ext("ext4(uint32)")),
-            ("artifact: a live input mislabeled as a literal argument fails",
-             art("kind:literal-arg;fn:C._helper;param:a"), "I-05", add_helper),
-            ("artifact: parameter union of an internal helper passes",
-             art("kind:param-union;fn:C._helper;param:a"), None, add_helper),
-            ("artifact: unknown kind fails", art("kind:guess;fn:C._helper;param:a"), "I-05", add_helper),
-            ("artifact: a missing parameter fails", art("kind:param-union;fn:C._helper;param:zz"), "I-05", add_helper),
-            ("artifact: a `*` decision is refused", art("kind:param-union;fn:C._helper;param:a", dcol="*"),
-             "I-05", add_helper),
-            ("artifact: a function pattern on another class is refused",
-             art("kind:param-union;fn:C._helper;param:a", cls="AMOUNT-RULED"), "I-05", add_helper),
         ]
         for label, test, writer, code in [
             ("witness through an internal call of a harness inheriting the writer's contract passes",
@@ -6137,6 +5252,20 @@ def self_test():
              "COINFLIP.deposit(uint256)", "I-05"),
             ("witness of receive() through a plain value call passes", "test_recv", "GAME.receive()", None),
             ("witness of receive() that sends no value fails", "test_nocrank", "GAME.receive()", "I-05"),
+            ("witness test calling the writer through a base helper passes",
+             "test_sep", "COINFLIP.deposit(uint256)", None),
+            ("witness test that never calls the writer fails",
+             "test_sep", "GAME.setCap(uint256)", "I-05"),
+            ("witness call only in an unrelated test of the same file fails",
+             "test_sep", "GAME.borrow(uint32,uint24,uint256,uint256)", "I-05"),
+            ("witness test calling the writer directly passes",
+             "test_other", "GAME.borrow(uint32,uint24,uint256,uint256)", None),
+            ("witness through a typed handler that calls the writer passes",
+             "test_h", "GAME.setCap(uint256)", None),
+            ("witness through a handler function that does not call the writer fails (a same-named function elsewhere does)",
+             "test_hnoop", "GAME.setCap(uint256)", "I-05"),
+            ("witness through an untyped receiver fails",
+             "test_untyped", "GAME.setCap(uint256)", "I-05"),
         ]:
             cases.append((label, lambda t, test=test, writer=writer: t + f"R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                           f"{writer}\tseal:_swap;requests:R.request();test:test/t.t.sol::{test}\tx\n", code,
@@ -6205,19 +5334,55 @@ def self_test():
              lambda t: t + "R\tSEALED-BEFORE\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
                            "test:test/t.t.sol::helperSep\tx\n", "I-05"),
         ]
-        wh = lambda e: (f"fn:C.{e};param:id", f"CALLDATA:GAME.{e}(uint32,uint256)#id", f"GAME.{e}(uint32,uint256)")
+        # (witness, account input, entry) of `fn` on contract `c`, reached through the Game's entry
+        acct = lambda c, fn, types="uint32": (f"fn:{c}.{fn};param:id", f"CALLDATA:GAME.{fn}({types})#id",
+                                              f"GAME.{fn}({types})")
+        two = "uint32,uint256"
         ak = "CALLDATA:GAME.act(uint32,uint256)#id", "GAME.act(uint32,uint256)"
+        nz = acct("C", "nz")
         st_ = lambda fn, txt: dict(function=f"C.{fn}(uint32,uint256)", text=txt, line=cline(txt + ";"),
                                    selector_inputs=[ak[0]], mixed_inputs=[ak[0]], data_inputs=[ak[0]])
         for label, (mut, fx_), code in [
-            ("account key through a literal-false flag ternary resolver passes", akrow(*wh("wh"), level="Q"), None),
+            ("account key authorized first passes", akrow("fn:C.act;param:id", *ak, level="Q"), None),
+            ("account key authorized in a tuple-form statement passes", akrow(*acct("C", "tup"), level="Q"), None),
+            ("account key with a helper that does not authorize fails", akrow(*acct("C", "tup2"), level="Q"), "I-05"),
+            ("account key with an authorized flag from another source fails",
+             akrow(*acct("C", "spoof"), level="Q"), "I-05"),
+            ("account key in the if/else own-wallet form passes", akrow(*acct("C", "ifel"), level="Q"), None),
+            ("account key with a payee guard on the wrong variable fails", akrow(*acct("C", "payee2"), level="Q"), "I-05"),
+            ("account key through a resolver on an untrusted receiver fails",
+             akrow(*acct("C", "rogue", "uint32,address"), level="Q"), "I-05"),
+            ("account key in the `if (id != 0)` resolver form passes", akrow(*nz, level="Q"), None),
+            ("account key in an `if (id != 0)` block without the revert fails",
+             akrow(*acct("C", "nz2"), level="Q"), "I-05"),
+            ("authorized account id stored as a value passes", akrow(*nz, kind="store", selector_inputs=[]), None),
+            ("authorized account id mixed with word data in a store fails",
+             akrow(*nz, kind="store", selector_inputs=[], mixed_inputs=[nz[1]]), "I-05"),
+            ("account key behind an ALL_CAPS constant branch fails (only RULED-GIFT's pinned GNRUS form takes one)",
+             akrow(*acct("C", "gn"), level="Q"), "I-05"),
+            ("account key whose constant branch reassigns the id fails", akrow(*acct("C", "gn2"), level="Q"), "I-05"),
+            ("account key forwarded on every path to an authorizing module passes",
+             akrow(*acct("E", "fwd", "uint32,uint256,bool"), level="Q"), None),
+            ("account key with a forward path that skips authorization fails",
+             akrow(*acct("E", "skip", "uint32,uint256,bool"), level="Q"), "I-05"),
+            ("account key forwarded with a changed argument fails", akrow(*acct("E", "chg", two), level="Q"), "I-05"),
+            ("account key through an unchecked delegatecall flag fails",
+             akrow(*acct("E", "unchk", two), level="Q"), "I-05"),
+            ("account key reassigned from an outer call returning another id fails",
+             akrow(*acct("E", "nestbad", two), level="Q"), "I-05"),
+            ("account key used before its authorization fails", akrow(*acct("C", "bad"), level="Q"), "I-05"),
+            ("account key through a literal-false flag ternary resolver passes",
+             akrow(*acct("C", "wh", two), level="Q"), None),
             ("account key through a flag ternary with a non-literal flag fails",
-             akrow("fn:C.whv;param:id", "CALLDATA:GAME.whv(uint32,uint256,bool)#id", "GAME.whv(uint32,uint256,bool)"), "I-05"),
-            ("account key through a flag ternary with a literal true flag fails", akrow(*wh("wht")), "I-05"),
-            ("account key through a flag ternary whose flag the callee reassigns fails", akrow(*wh("whr")), "I-05"),
-            ("account key through a flag ternary under a short-circuit fails", akrow(*wh("whs")), "I-05"),
+             akrow(*acct("C", "whv", "uint32,uint256,bool"), level="Q"), "I-05"),
+            ("account key through a flag ternary with a literal true flag fails",
+             akrow(*acct("C", "wht", two), level="Q"), "I-05"),
+            ("account key through a flag ternary whose flag the callee reassigns fails",
+             akrow(*acct("C", "whr", two), level="Q"), "I-05"),
+            ("account key through a flag ternary under a short-circuit fails",
+             akrow(*acct("C", "whs", two), level="Q"), "I-05"),
             ("account key resolved under a short-circuit fails",
-             akrow("fn:C.sc;param:id", "CALLDATA:GAME.sc(uint32,bool)#id", "GAME.sc(uint32,bool)"), "I-05"),
+             akrow(*acct("C", "sc", "uint32,bool"), level="Q"), "I-05"),
             ("account key that only guards an index passes",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[], selector_inputs=[]), None),
             ("account key mixed with the word on an index's key fails",
@@ -6227,7 +5392,7 @@ def self_test():
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[ak[0]],
                    mixed_inputs=[]), None),
             ("account key named on a same-named function of a contract not at the entry's address fails",
-             akrow("fn:Other2.act;param:id", *ak), "I-05"),
+             akrow("fn:Other2.act;param:id", *ak, level="Q"), "I-05"),
             ("account key in an index's data slice outside its key fails",
              akrow("fn:C.act;param:id", *ak, kind="index", data_inputs=[ak[0]], selector_inputs=[]), "I-05"),
             ("account key with no data slice in the facts fails closed on an index",
@@ -6261,7 +5426,6 @@ def self_test():
                                                                               "inputs": ["ADMIN.proposals"], "sides": {},
                                                                               "windows": [""]}),
                                                        f["inputs"].update({"ADMIN.proposals": {"player": ["ADMIN.vote(uint256,bool)"]}}))))
-        import copy
         # every fixture test runs every writer the cases name (synthetic execution evidence): these
         # cases check the static binding; the evidence rules have their own cases below and in
         # scripts/run-rng-witness-tests.py --self-test
@@ -6278,14 +5442,10 @@ def self_test():
             mf.write_text(mutate(base))
             adopt_pins(fx, mf)               # a reviewed fixture: its D lines carry adopted pins
             fails, _ = check(fx, mf, root, quiet=True)
-            hit = (not fails) if code is None else any(f["code"] == code for f in fails)
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", [f["code"] + " " + f["text"][:120] for f in fails[:4]])
-            ok = ok and hit
+            hit = _met(fails, code)
+            ok = _report(label, hit, [f["code"] + " " + f["text"][:120] for f in fails[:4]]) and ok
         # the compact and expanded forms classify every row identically
-        rich = base + "".join(f"R\tAMOUNT-RULED\t{d}\tG.cap\tGAME.setCap(uint256)\t\tthe same long shared reason text\n"
-                              for d in ("a.sol::F.amt()::branch::x > cap",)) + \
+        rich = base + "R\tAMOUNT-RULED\ta.sol::F.amt()::branch::x > cap\tG.cap\tGAME.setCap(uint256)\t\tthe same long shared reason text\n" + \
             "R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t" \
             "seal:_swap;requests:R.request();test:test/t.t.sol::test_sep\tthe same long shared reason text\n" + \
             "R\tUNSURE\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t\tthe same long shared reason text\n" + \
@@ -6303,16 +5463,13 @@ def self_test():
             return got_, sorted((f_["code"], f_["d"], f_["v"], f_["w"]) for f_ in fails_)
         a_, b_, c_ = verdicts(full), verdicts(comp), verdicts(back)
         hit = a_ == b_ == c_ and "@" in comp.read_text() and "d:" in comp.read_text()
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: compact and expanded forms classify alike")
-        ok = ok and hit
-        bad = comp.read_text().replace("\tR\t", "\tR\t")
+        ok = _report("compact and expanded forms classify alike", hit) and ok
         bad = "\n".join(ln.replace("d:", "d:0", 1) if ln.startswith("R\t") and "d:" in ln else ln
-                        for ln in bad.splitlines()) + "\n"
+                        for ln in comp.read_text().splitlines()) + "\n"
         comp.write_text(bad)
         fails, _ = check(facts, comp, root, quiet=True)
         hit = any(f["code"] == "I-14" for f in fails)
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: an unknown decision reference fails")
-        ok = ok and hit
+        ok = _report("an unknown decision reference fails", hit) and ok
         # --write never launders drift through an exact-decision line: a Q branch that becomes a
         # word-level mixing branch, and a word branch whose input becomes mixed, both unsettle
         for label, fxm, extra in [
@@ -6335,10 +5492,7 @@ def self_test():
             fails, _ = check(fx, mf, root, quiet=True)
             v_ = "G.cap" if "AMOUNT" in label else "G.stake"
             hit = not f0 and any(f["code"] in ("I-10", "I-05") and f["v"] == v_ for f in fails)
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", [f["code"] + " " + f["text"][:120] for f in (f0 or fails)[:4]])
-            ok = ok and hit
+            ok = _report(label, hit, [f["code"] + " " + f["text"][:120] for f in (f0 or fails)[:4]]) and ok
         # AMOUNT-RULED on a word branch: credited only from reviewed comparison and control facts
         saved = CREDIT_FIELDS
         rid, sid, xid = "a.sol::F.roll()::branch::r < s", "a.sol::F.roll()::store::pay = x", "a.sol::F.roll()::index::q[k]"
@@ -6426,24 +5580,19 @@ def self_test():
                 hit = not any(f["d"] == xid for f in fails)
             else:
                 hit = any(f["code"] == "I-05" and f["d"] == bad for f in fails)
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
-            ok = ok and hit
-        # checks that credit reviewed key, value and control facts (item 8)
+            ok = _report(label, hit, [f["code"] + " " + f["text"][:140] for f in fails[:4]]) and ok
+        # checks that credit reviewed key, value and control facts
         allf8 = allf | {"value_mixed", "key_inputs", "window_requests", "value_inputs", "amount_sink", "amount_arg",
                         "swallow_arm", "chunk_break_inputs", "meter_sinks", "chunk_miner_roles", "crank_reach",
                         "swallow_sites", "chunk_local_reach", "chunk_head_workers", "chunk_stop_workers",
                         "chunk_run_workers"}
         cflag = lambda ctl, cw: (lambda f: (f["decisions"][3].update(crank_reach=True, controls=ctl, controls_writes=cw),
                                             f["write_kinds"]["GAME.setFlag(uint8)"]["G.flags"].update(mask="1ff")))
-        chunk = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
-                              f"test:test/t.t.sol::{test}\tprogress\n")
-        chunk2 = lambda test: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"
-                               f"test:test/fuzz/MineFlipDeterminism.t.sol::{test}\tprogress\n")
-        site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
         chunkw = lambda ref: (lambda t: t + "R\tRULED-CHUNK-SPLIT\ta.sol::F.flag()::branch::f & 1\tG.flags\tGAME.setFlag(uint8)\t"  # noqa: E731
                               f"test:{ref}\tprogress\n")
+        chunk = lambda test: chunkw(f"test/t.t.sol::{test}")
+        chunk2 = lambda test: chunkw(f"test/fuzz/MineFlipDeterminism.t.sol::{test}")
+        site = lambda n: f"contracts/modules/GameMiner.sol:{n}:GameMiner._mineFlip(uint32):(ok,result) = target.call(callData)"
 
         full_calls = [{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]},
                       {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"]}]
@@ -6576,9 +5725,6 @@ def self_test():
              cfx(local=["GameMiner._mineFlip:transitions", "GameMiner._mineFlip:moved"],
                  head_workers={"GameMiner._mineFlip:transitions": [], "GameMiner._mineFlip:moved": []},
                  roles={"GameMiner._mineFlip:transitions": "other", "GameMiner._mineFlip:moved": "stop-control"})),
-            ("chunk-split progress form on a decision a miner value picks (role other) fails", chunk2("test_det"), "I-05",
-             cfx(local=["GameMiner._mineFlip:transitions"], head_workers={"GameMiner._mineFlip:transitions": []},
-                 roles={"GameMiner._mineFlip:transitions": "other"})),
             ("chunk-split progress form on a miner-held value without role facts fails closed", chunk2("test_det"), "I-05",
              cfx(local=["GameMiner._mineFlip:moved"], head_workers={"GameMiner._mineFlip:moved": []})),
             ("chunk-split progress form on a miner-held value whose roles are not credited fails closed",
@@ -6616,9 +5762,9 @@ def self_test():
             ("chunk-split progress form on the Degenesis witness with the other witness's evidence only fails",
              chunkw(dg), "I-05", cfx()),
         ]
-        # 6b #1: the crank's gas form is the chunk-split ruling on gas: the decision in the crank's
-        # closure, gas only through break-only chunk conditions (never the meter's data), and the
-        # determinism witness's evidence (the gas branch used to pass on selector and mix facts alone)
+        # the crank's gas form is the chunk-split ruling on gas: the decision in the crank's closure,
+        # gas only through break-only chunk conditions (never the meter's data), and the determinism
+        # witness's evidence
         ms_ok = {"decisions": [], "storage": []}
         gas_wild = lambda t: (chunk2("test_det")(t).replace("\tW\tG.flags\t-\t\t=", "\tW\tG.flags SV:gasleft\t-\t\t=")  # noqa: E731
                               + "R\tRULED-CHUNK-SPLIT\t*\tSV:gasleft\tANY.caller-gas\t\tgas\n")
@@ -6653,11 +5799,6 @@ def self_test():
         ksm = lambda wit: (lambda t: t + "Q\tR.mid()\tfresh\tmid\nR\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\t"
                            f"COINFLIP.deposit(uint256)\t{wit}\tx\n")
         midreq = lambda f: f["requests"].update({"R.mid()": {"sealed_by": [], "sealed_in_tx": [], "facts": []}})
-        tg = lambda sv, w_, cls: (lambda t: t.replace("\tS\tGAME.walletIds\t-\t\t=", f"\tS\tGAME.walletIds {sv}*\t-\t\t=") +
-                                  f"R\t{cls}\t*\t{sv}\t{w_}\t\tx\n")
-        tgf = lambda sv, w_, kind="store", **kw: (lambda f: (f["decisions"][4].update(kind=kind, inputs=["GAME.walletIds", sv],
-                                                                                      mixed_inputs=[sv], **kw),
-                                                           f["inputs"].update({sv: {"player": [w_]}})))
         cmpw = lambda sv, **side: (lambda t: t.replace("\tW\tG.flags\t-\t\t=", f"\tW\tG.flags {sv}\t-\t\t=") +
                                    f"R\tTIME-GATE\t*\t{sv}\tANY.block-producer\t\ttime\n")
         cmpf = lambda sv, left, right: (lambda f: (f["decisions"][3].update(inputs=["G.flags", sv], operands_cmp={
@@ -6682,6 +5823,11 @@ def self_test():
              tgf("EXT.price", "ANY.outside-contract-state", kind="outside-call-arg")),
             ("gas mixed into a stored value fails the chunk-split ruling",
              tg("SV:gasleft", "ANY.caller-gas", "RULED-CHUNK-SPLIT"), "I-05", tgf("SV:gasleft", "ANY.caller-gas")),
+            ("gas in a key slice fails the chunk-split ruling",
+             tg("SV:gasleft", "ANY.caller-gas", "RULED-CHUNK-SPLIT", star=""),
+             ("I-05", "chooses the key, slot or target"),
+             tgf("SV:gasleft", "ANY.caller-gas", kind="index", mixed=False, crank_reach=True,
+                 selector_inputs=["SV:gasleft"])),
             ("block time in a reviewed comparison carrying no word passes (`block.timestamp >= deadline` under a word branch)",
              cmpw("SV:block.timestamp"), None,
              cmpf("SV:block.timestamp", dict(wside, level=None, word_data=False, word_free=True),
@@ -6774,10 +5920,11 @@ def self_test():
                                   calls=[{"stop": "0xaaaaaaaa", "unfinished": True, "ran": ["0xaaaaaaaa"]},
                                          {"stop": "-", "ran": ["0xaaaaaaaa", "0xbbbbbbbb"], "resumed": ["0xaaaaaaaa"]}])))
         for label, mutate, code, fxm in trusted_cases:
-            CREDIT_FIELDS = allf8 - {"value_inputs"} if code == "I-05:novi" else \
-                allf8 - {"chunk_miner_roles"} if code == "I-05:nominer" else \
-                allf8 - {code[6:]} if code and code.startswith("I-05:-") else allf8
-            code = "I-05" if code in ("I-05:novi", "I-05:nominer") or (code or "").startswith("I-05:-") else code
+            name = code if isinstance(code, str) else ""
+            CREDIT_FIELDS = allf8 - {"value_inputs"} if name == "I-05:novi" else \
+                allf8 - {"chunk_miner_roles"} if name == "I-05:nominer" else \
+                allf8 - {name[6:]} if name.startswith("I-05:-") else allf8
+            code = "I-05" if name in ("I-05:novi", "I-05:nominer") or name.startswith("I-05:-") else code
             fx = copy.deepcopy(facts)
             fxm(fx)
             mf = root / "m.tsv"
@@ -6786,14 +5933,11 @@ def self_test():
             fails, _ = check(fx, mf, root, quiet=True)
             CREDIT_FIELDS = saved
             CHUNK_EVIDENCE.clear()
-            if code and code.startswith("SITE:"):
+            if name.startswith("SITE:"):
                 hit = any(f["code"] == "I-05" and code[5:] in f["d"] and code[5:] in f["v"] for f in fails)
             else:
-                hit = (not fails) if code is None else any(f["code"] == code for f in fails)
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", [f["code"] + " " + f["text"][:140] for f in fails[:4]])
-            ok = ok and hit
+                hit = _met(fails, code)
+            ok = _report(label, hit, [f["code"] + " " + f["text"][:140] for f in fails[:4]]) and ok
         _GAS.pop(str(root), None)
         # the crank's gas as chunk timing needs the meter to reach the decision only through chunk
         # conditions (meter_sinks); checked on chunk_progress_problem directly (the gas pin is apart)
@@ -6814,10 +5958,7 @@ def self_test():
             CREDIT_FIELDS = saved
             CHUNK_EVIDENCE.clear()
             hit = ("meter_sinks" in str(why)) == want
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", why)
-            ok = ok and hit
+            ok = _report(label, hit, why) and ok
         ok = _chunk_evidence_self_test() and ok
         ok = _namespace_self_test() and ok
         ok = _open_crank_exec_self_test(root, facts, base) and ok
@@ -6844,13 +5985,9 @@ def self_test():
                                     "        _executeSwap(proposalId);\n        uint48 lastVrf = gameAdmin.lastVrfProcessed();\n        if (block")
             (r2 / "contracts/Admin.sol").write_text(src_)
             hit = (swap_stall_problem(r2) is None) == want
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", swap_stall_problem(r2))
-            ok = ok and hit
+            ok = _report(label, hit, swap_stall_problem(r2)) and ok
         # regeneration keeps the O lines: a new ambient value in a hash or modulo stays drift
-        import copy as _copy
-        fx = _copy.deepcopy(facts)
+        fx = copy.deepcopy(facts)
         fx["other_entropy"] = [{"source": "gasleft", "sink": "modulo", "file": "a.sol", "function": "F.pick()",
                                 "mixed_with_word": True}]
         mf = root / "m.tsv"
@@ -6858,8 +5995,7 @@ def self_test():
         write(fx, mf)
         fails, _ = check(fx, mf, root, quiet=True)
         hit = any(f["code"] == "I-11" and "gasleft" in f["text"] for f in fails)
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: regeneration keeps the O lines")
-        ok = ok and hit
+        ok = _report("regeneration keeps the O lines", hit) and ok
         # execution evidence: a statically bound KEY-SEPARATED row fails without it, on evidence of
         # other sources, and on evidence whose writer call reverts; passes on a kept in-window call
         ksl = ("R\tKEY-SEPARATED\ta.sol::F.pay()::branch::win\tG.stake\tCOINFLIP.deposit(uint256)\t"
@@ -6882,10 +6018,7 @@ def self_test():
             adopt_pins(fx, mf)               # a reviewed fixture: its D lines carry adopted pins
             fails, _ = check(fx, mf, root, quiet=True)
             hit = (not fails) if code is None else any(f["code"] == code and "execution evidence" in f["text"] for f in fails)
-            print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-            if not hit:
-                print("   ", [f["code"] + " " + f["text"][:160] for f in fails[:4]])
-            ok = ok and hit
+            ok = _report(label, hit, [f["code"] + " " + f["text"][:160] for f in fails[:4]]) and ok
     ok = _witness_leg_self_test() and ok
     ok = _account_key_self_test() and ok
     ok = _source_checks_self_test(admin_src) and ok
@@ -6897,7 +6030,6 @@ def _open_crank_exec_self_test(root, facts, base):
     """RULED-OPEN-CRANK execution form: the write facts pass with gas excused, and a matched
     gas-varying variant of the determinism witness wrote the variable (rng-chunk-wrote)."""
     global CREDIT_FIELDS
-    import copy
     saved = CREDIT_FIELDS
     CREDIT_FIELDS = frozenset({"write_leaves", "midday_writes", GAS_ROUTES_FIELD})
     (root / "scripts/layout/golden").mkdir(parents=True, exist_ok=True)
@@ -6969,7 +6101,7 @@ def _open_crank_exec_self_test(root, facts, base):
          "fails)", ev((1, True, [6, 5])), "G.hop", False),
         ("open crank, execution form: the target and its gas-carrying hop both written passes", ev((1, True, [6, 5, qdata])),
          "G.hop", True),
-        # 7b-7: a packed slot is attributed by the bytes its corroborating SSTOREs changed
+        # a packed slot is attributed by the bytes its corroborating SSTOREs changed
         ("7b-7 a packed slot whose changed bytes are the low variable's attributes it (G.lo passes)",
          ev((1, True, [(10, "0xff")])), "G.lo", True),
         ("7b-7 the same change does not attribute the slot's other variable (G.hi fails)",
@@ -6981,7 +6113,7 @@ def _open_crank_exec_self_test(root, facts, base):
         ("8b G6 a transient hop that also feeds another persistent write needs that write marked too (only G.t2: "
          "fails)", ev((1, True, [11])), "G.t3", False),
         ("8b G6 control: both persistent writes the transient feeds marked passes", ev((1, True, [11, 13])), "G.t3", True),
-        # p03 d: the kind is the test's label; a gas-varying variant must differ from the reference run
+        # the kind is the test's label; a gas-varying variant must differ from the reference run
         ("p03d a variant labelled min-gas whose crank calls' choices equal the reference's fails",
          ev((1, True, [5], REFC, REF_CALLS)), "G.cursor", False),
         ("p03d a gas-varying variant without a matched reference run to compare fails", ev((1, True, [5]), ref_=False),
@@ -7004,7 +6136,7 @@ def _open_crank_exec_self_test(root, facts, base):
         ("8b G5 a random-kind variant with another caller but the same gas and stops fails (only the miners kind may)",
          ev((3, True, [5], [["0xbb", 100_000_000, "c0", "0xgame", MSEL]], REF_CALLS)), "G.cursor", False),
     ]
-    # the gas-route policy (coordinator 12-15): meter/subwork only on execution-form evidence; a bounded
+    # the gas-route policy: meter/subwork only on execution-form evidence; a bounded
     # call or the midday read only once its route's sweep proof has landed; none refused
     W_ = "GAME.mineRun(uint32)"
     route_cases = []
@@ -7085,31 +6217,21 @@ def _open_crank_exec_self_test(root, facts, base):
     ok = True
     for label, why, want in route_cases:
         hit = (why is None) == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        if not hit:
-            print("   ", why)
-        ok = ok and hit
+        ok = _report(label, hit, why) and ok
     for label, e_, v, want in cases:
         CHUNK_EVIDENCE.clear()
         if e_ is not None:
             CHUNK_EVIDENCE[ref] = e_
         why = open_crank_exec_problem(fx, g_, ref, d, v, "GAME.mineRun(uint32)")
         hit = (why is None) == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        if not hit:
-            print("   ", why)
-        ok = ok and hit
+        ok = _report(label, hit, why) and ok
     CHUNK_EVIDENCE[ref] = ev((1, True, [5]))
-    for label, ref_, want in [("open crank, execution form: a test outside the determinism witnesses fails",
-                               "test/t.t.sol::test_sep", False)]:
-        hit = (open_crank_exec_problem(fx, g_, ref_, d, "G.cursor", "GAME.mineRun(uint32)") is None) == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+    hit = open_crank_exec_problem(fx, g_, "test/t.t.sol::test_sep", d, "G.cursor", "GAME.mineRun(uint32)") is not None
+    ok = _report("open crank, execution form: a test outside the determinism witnesses fails", hit) and ok
     hit = open_crank_exec_problem(fx, g_, ref, d, "G.cursor", "GAME.mineRun(uint32)") is None and \
         crank_write_problem(fx, "GAME.mineRun(uint32)", "G.cursor", None, root) is not None
-    print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: open crank: the same gas leaves fail the static "
-          "form and pass only with the execution evidence")
-    ok = ok and hit
+    ok = _report("open crank: the same gas leaves fail the static form and pass only with the execution evidence",
+                 hit) and ok
     # the runner's reader: write markers count only when a traced SSTORE of a kept mined crank call
     # of the variant corroborates them, after its last crank call, with a chain reaching the slot
     rg = rng_gates
@@ -7177,7 +6299,7 @@ def _open_crank_exec_self_test(root, facts, base):
          wrote_of([rg.marker_frame(1), {"to": "GAME", "data": rg.calldata("mineRun(uint32)", 0), "sub": [
              {"to": "G", "data": rg.calldata("0x2"), "ok": False, "steps": sst(5)}]}, W5]), [[]]),
     ]
-    # p03 d: the reader records each crank call's caller, gas limit and calldata per variant
+    # the reader records each crank call's caller, gas limit and calldata per variant
     x_c = rg.extract_evidence(rg.synth_traces(ad, [rg.marker_frame(0), dict(mine_w(5), gas=900), rg.matched_frame(0),
                                                   rg.marker_frame(1), dict(mine_w(5), gas=500), rg.matched_frame(1)]), ad)
     ch_c = [v_["choices"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_c}, crank_, root)]
@@ -7194,27 +6316,23 @@ def _open_crank_exec_self_test(root, facts, base):
     rcases.append(("8b G5 a determinism variant run under pauseGasMetering is not matched",
                    [v_["matched"] for v_ in rg.chunk_variants({"passed": True, "addresses": ad, **x_g}, crank_, root)],
                    [False]))
-    # 7b-9: a bytes log with another key is rejected before its payload's length words are trusted
-    import time as _t
+    # a bytes log with another key is rejected before its payload's length words are trusted
     kb = b"calldata"
     huge = f"{1 << 255:064x}"
     body = f"{0:064x}" * 3 + huge + huge
     data7 = ("0x" + f"{64:064x}" + f"{128:064x}" + f"{len(kb):064x}" + kb.hex() + "00" * (32 - len(kb))
              + f"{len(body) // 2:064x}" + body)
-    t0 = _t.time()
+    t0 = time.time()
     got7 = rg._wrote_marker(data7)
     rcases.append(("7b-9 a log_named_bytes with another key and huge length words is rejected at once",
-                   [got7 is None and _t.time() - t0 < 0.5], [True]))
+                   [got7 is None and time.time() - t0 < 0.5], [True]))
     w7 = rg.wrote_frame(ad["G"], 5)["logs"][0][1]
     bad7 = w7[:2 + 64 * 4] + f"{1 << 200:064x}" + w7[2 + 64 * 5:]   # the value's length word made huge
     rcases.append(("7b-9 an rng-chunk-wrote payload whose length exceeds the data is rejected",
                    [rg._wrote_marker(bad7) is None and rg._wrote_marker(w7) is not None], [True]))
     for label, got, want in rcases:
         hit = got == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        if not hit:
-            print("   ", got)
-        ok = ok and hit
+        ok = _report(label, hit, got) and ok
     CHUNK_EVIDENCE.clear()
     CREDIT_FIELDS = saved
     return ok
@@ -7293,7 +6411,6 @@ def _caller_split_self_test():
         ("open crank: msg.value on the non-payable GAME.mineRun (this tree's source) is dropped",
          allc, fx({"G.x": e(control=["SV:msg.value"])}), "G.x", True),
     ]
-    import tempfile
     with tempfile.TemporaryDirectory() as d:
         r_ = Path(d)
         (r_ / "scripts/lib").mkdir(parents=True)
@@ -7386,37 +6503,31 @@ def _caller_split_self_test():
         why = crank_write_problem(f_ph, W, "G.v", dd2, ROOT)
         relax_ok = want in (True, "own") or (want == "STAGE" and "key_inputs" in cf)
         cases.append((label, None, None, None, (why is None) == relax_ok))
-    # USER-pending policy switches: each refuses while off and credits only its own case when on
+    # the policy switches: each refuses while off and credits only its own case when on
     def sw_case(label, switch, f_sw, v_sw, dd_sw, cf):
         global CREDIT_FIELDS
         CREDIT_FIELDS = cf
-        saved_sw, saved_c = POLICY_SWITCHES[switch], POLICY_CITATIONS.get(switch)
+        saved_sw, saved_r = POLICY_SWITCHES[switch], POLICY_RULINGS[switch]
         try:
             POLICY_SWITCHES[switch] = False
             off = crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True)
             POLICY_SWITCHES[switch] = True
             on = crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True)
-            bad = []
-            if switch in POLICY_RULINGS:
-                for c_ in ("", "some-other-ruling-2026-12-16"):
-                    POLICY_CITATIONS[switch] = c_
-                    bad.append(crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True))
+            del POLICY_RULINGS[switch]
+            unruled = crank_write_problem(f_sw, W, v_sw, dd_sw, ROOT, gas_ok=True)
         finally:
             POLICY_SWITCHES[switch] = saved_sw
-            if saved_c is None:
-                POLICY_CITATIONS.pop(switch, None)
-            else:
-                POLICY_CITATIONS[switch] = saved_c
-        cases.append((label, None, None, None, off is not None and on is None and all(b_ is not None for b_ in bad)))
+            POLICY_RULINGS[switch] = saved_r
+        cases.append((label, None, None, None, off is not None and on is None and unruled is not None))
     f_b = {"write_leaves": {W: {"G.x": e(value=["SV:gasleft"])}}, "midday_writes": {W: {}}, "inputs": {},
            "nocrank_writes": {}, GAS_ROUTES_FIELD: {f"main:{W}": {"G.x": ["meter", "bounty"]}}}
-    sw_case("switch bounty-route (USER 12-16, on by default): the bounty gas route refuses while off, passes when on "
-            "with the ruling's citation, and refuses with an empty or wrong citation", "bounty-route",
+    sw_case("switch bounty-route (USER 12-16, on by default): the bounty gas route refuses while off, passes when on, "
+            "and refuses without its ruling", "bounty-route",
             f_b, "G.x", None, allc | {GAS_ROUTES_FIELD})
     f_m = {"write_leaves": {W: {"G.x": e(control=["G.r"])}}, "midday_writes": {W: {"G.r": e(control=["SV:msg.sender"])}},
            "inputs": {}, "nocrank_writes": {}}
     sw_case("switch midday-caller-hops (USER 12-16, on by default): a write reading a midday entry's caller refuses "
-            "while off, passes when on with the ruling's citation, refuses with an empty or wrong citation",
+            "while off, passes when on, refuses without its ruling",
             "midday-caller-hops", f_m, "G.x", None, allc)
     f_t = {"write_leaves": {W: {"G.x": e(control=["GAME.prizePoolsPacked"])}}, "midday_writes": {W: {}},
            "inputs": {"GAME.prizePoolsPacked": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {},
@@ -7425,36 +6536,29 @@ def _caller_split_self_test():
              "key_inputs": ["GAME.rngWordCurrent"], "value_inputs": []}
     cf_t = allc | {"in_window_guard_leaves", "action_phases", "selection_storage", "key_inputs", "value_inputs"}
     sw_case("switch purchase-timeout-guard (USER 12-16, on by default): the guard leaf copied into a write refuses "
-            "while off, passes when on with the ruling's citation, refuses with an empty or wrong citation",
+            "while off, passes when on, refuses without its ruling",
             "purchase-timeout-guard", f_t, "G.x", dd_in, cf_t)
     POLICY_SWITCHES["purchase-timeout-guard"] = True
-    try:
-        CREDIT_FIELDS = cf_t
-        f_tv = dict(f_t, write_leaves={W: {"G.x": e(value=["GAME.prizePoolsPacked"])}})
-        cases.append(("8b G7 switch on: the guard leaf as a VALUE leaf still refuses (only the guard's control is excused)",
-                      None, None, None, crank_write_problem(f_tv, W, "G.x", dd_in, ROOT) is not None))
-        cases.append(("8b G7 switch on: a decision not reached only in-window still refuses", None, None, None,
-                      crank_write_problem(f_t, W, "G.x", dict(dd_in, action_phases=["IN_WINDOW", "PRE_REQUEST"]),
-                                          ROOT) is not None))
-        cases.append(("8b G7 switch on: a leaf the guard facts do not list still refuses", None, None, None,
-                      crank_write_problem(dict(f_t, in_window_guard_leaves={}), W, "G.x", dd_in, ROOT) is not None))
-        cases.append(("8b G7 recheck: a guard leaf the miner's selection does not read (not the liveness guard's "
-                      "selector path) still refuses", None, None, None,
-                      crank_write_problem(dict(f_t, selection_storage=[]), W, "G.x", dd_in, ROOT) is not None))
-        cases.append(("8b G7 recheck: a stored-selection decision (not this session's word) still refuses", None, None,
-                      None, crank_write_problem(f_t, W, "G.x", dict(dd_in, key_inputs=["GAME.rngWordByDay"]), ROOT)
-                      is not None))
-    finally:
-        POLICY_SWITCHES["purchase-timeout-guard"] = True
+    CREDIT_FIELDS = cf_t
+    f_tv = dict(f_t, write_leaves={W: {"G.x": e(value=["GAME.prizePoolsPacked"])}})
+    cases.append(("8b G7 switch on: the guard leaf as a VALUE leaf still refuses (only the guard's control is excused)",
+                  None, None, None, crank_write_problem(f_tv, W, "G.x", dd_in, ROOT) is not None))
+    cases.append(("8b G7 switch on: a decision not reached only in-window still refuses", None, None, None,
+                  crank_write_problem(f_t, W, "G.x", dict(dd_in, action_phases=["IN_WINDOW", "PRE_REQUEST"]),
+                                      ROOT) is not None))
+    cases.append(("8b G7 switch on: a leaf the guard facts do not list still refuses", None, None, None,
+                  crank_write_problem(dict(f_t, in_window_guard_leaves={}), W, "G.x", dd_in, ROOT) is not None))
+    cases.append(("8b G7 recheck: a guard leaf the miner's selection does not read (not the liveness guard's "
+                  "selector path) still refuses", None, None, None,
+                  crank_write_problem(dict(f_t, selection_storage=[]), W, "G.x", dd_in, ROOT) is not None))
+    cases.append(("8b G7 recheck: a stored-selection decision (not this session's word) still refuses", None, None,
+                  None, crank_write_problem(f_t, W, "G.x", dict(dd_in, key_inputs=["GAME.rngWordByDay"]), ROOT)
+                  is not None))
     f_t2 = {"write_leaves": {W: {"G.x": e(control=["GAME.otherPlayerVar"])}}, "midday_writes": {W: {}},
             "inputs": {"GAME.otherPlayerVar": {"player": ["GAME.purchase()"]}}, "nocrank_writes": {}}
-    POLICY_SWITCHES["purchase-timeout-guard"] = True
-    try:
-        CREDIT_FIELDS = allc
-        cases.append(("switch purchase-timeout-guard on: another copied player leaf still refuses", None, None, None,
-                      crank_write_problem(f_t2, W, "G.x", {"id": "d", "inputs": []}, ROOT) is not None))
-    finally:
-        POLICY_SWITCHES["purchase-timeout-guard"] = True
+    CREDIT_FIELDS = allc
+    cases.append(("switch purchase-timeout-guard on: another copied player leaf still refuses", None, None, None,
+                  crank_write_problem(f_t2, W, "G.x", {"id": "d", "inputs": []}, ROOT) is not None))
     CREDIT_FIELDS = allc
     cases.append(("switch midday-caller-hops on (default): the caller in a main-view write still refuses", None, None,
                   None, crank_write_problem({"write_leaves": {W: {"G.x": e(control=["SV:msg.sender"])}},
@@ -7489,20 +6593,20 @@ def _caller_split_self_test():
              {"write_leaves": {W: {"G.x": e(control=[stake]), stake: e(key=["SV:msg.sender"])}},
               "midday_writes": {W: {}}, "bounty_writes": {W: {}}, "inputs": {}, "nocrank_writes": {}}, False)]:
         cases.append((lbl_, None, None, None, (crank_write_problem(f_b2, W, "G.x", None, ROOT) is None) == want_b))
-    saved_b = POLICY_CITATIONS["bounty-route"]
-    POLICY_CITATIONS["bounty-route"] = "wrong-ruling"
+    saved_b = POLICY_SWITCHES["bounty-route"]
+    POLICY_SWITCHES["bounty-route"] = False
     try:
-        cases.append(("bounty-route with a wrong citation: the bounty stake read downstream refuses", None, None, None,
+        cases.append(("bounty-route off: the bounty stake read downstream refuses", None, None, None,
                       crank_write_problem(bfx("bounty_writes", stake), W, "G.x", None, ROOT) is not None))
     finally:
-        POLICY_CITATIONS["bounty-route"] = saved_b
+        POLICY_SWITCHES["bounty-route"] = saved_b
     CREDIT_FIELDS = allc
     cases.append(("USER 11-04 still binds with both ruled switches on: unrouted gas in a write refuses", None, None,
                   None, crank_write_problem({"write_leaves": {W: {"G.x": e(value=["SV:gasleft"])}},
                                              "midday_writes": {W: {}}, "inputs": {}, "nocrank_writes": {},
                                              GAS_ROUTES_FIELD: {f"main:{W}": {"G.x": ["none"]}}},
                                             W, "G.x", None, ROOT) is not None))
-    # 7b-4: with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
+    # with the miner's sites reviewed (chunk leaves exempt), a leaf listed as both chunk and
     # abort is no chunk-only leaf unless it is the crank's gas
     global miner_sites_problem
     real_msp = miner_sites_problem
@@ -7525,37 +6629,32 @@ def _caller_split_self_test():
     ok = True
     for label, cf, facts_, v, want in cases:
         if cf is None:                      # judged above, in its own tree
-            print(f"{GREEN + 'PASS' if want else RED + 'FAIL'}{NC} self-test: {label}")
-            ok = ok and want
+            ok = _report(label, want) and ok
             continue
         CREDIT_FIELDS = cf
         why = crank_write_problem(facts_, W, v, None, ROOT)
         hit = (why is None) if want is True else (why is not None and (want is False or want in why))
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        if not hit:
-            print("   ", why)
-        ok = ok and hit
+        ok = _report(label, hit, why) and ok
     CREDIT_FIELDS = saved
     return ok
 
 
 def _tree_binding_self_test():
     """Facts bind to the tree they describe (facts_tree_problem; the digest rng_flow.py stamps)."""
-    import hashlib as _h
     ok = True
     cases = []
     # rng_gates.facts_digest is rng_flow.source_digest: run that function's own text on this tree
     src = (ROOT / "scripts" / "lib" / "rng_flow.py")
     if src.is_file():
         m = re.search(r"^def source_digest\(.*?(?=^\S)", src.read_text(), re.S | re.M)
-        ns = {"Path": Path, "hashlib": _h, "__file__": str(src)}
+        ns = {"Path": Path, "hashlib": hashlib, "__file__": str(src)}
         exec(m.group(0), ns) if m else None
         cases.append(("the gate's facts digest is rng_flow.py's source_digest on this tree",
                       bool(m) and ns["source_digest"](ROOT) == rng_gates.facts_digest(ROOT)))
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         for rel, txt in (("contracts/A.sol", "contract A {}"), ("scripts/lib/rng_flow.py", "# analysis"),
-                         ("deployments/eip170.json", "{}"), ("scripts/layout/golden/A.json", "{}")):
+                         ("scripts/check-slither.py", "# loader"), ("deployments/eip170.json", "{}"), ("scripts/layout/golden/A.json", "{}")):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(txt)
         good = {"digest": rng_gates.facts_digest(root)}
@@ -7564,17 +6663,19 @@ def _tree_binding_self_test():
         (root / "contracts/A.sol").write_text("contract A { uint x; }")
         cases += [("facts of other contract sources fail (--facts from another tree)", facts_tree_problem(good, root) is not None)]
     for label, hit in cases:
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+        ok = _report(label, hit) and ok
     return ok
 
 
 def _namespace_self_test():
     """ERC-7201 namespaces: rows come from solc's layout file (scripts/layout/namespaced/<KEY>.json)
     only while the source declares the recorded root constant and struct definitions."""
-    import tempfile
-    import copy
     rg = rng_gates
+
+    def reset():
+        """Drop the path-keyed layout caches, so the next read sees the edited files."""
+        for cache in (rg._NS, rg._GOLDEN, rg._EXTRA, _LAYOUTS):
+            cache.clear()
     src = ("contract N {\n    struct S { uint256 a; mapping(uint32 => uint256) m;"
            " mapping(uint32 => mapping(uint32 => uint256)) nest; }\n"
            "    bytes32 private constant N_ROOT = 0x%064x;\n}\n")
@@ -7634,42 +6735,32 @@ def _namespace_self_test():
          rg.chain_ok(r_, ["NS"], hex(base + 1), [("0" * 64, rg.ARRAY_STEP | 1)]), False),
         ("namespace: a chain offset past an elementary value is refused",
              rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 1)]), False)]
-        # 8b G4: rows edited with the binding fields intact (two member slots swapped) no longer bind
+        # rows edited with the binding fields intact (two member slots swapped) no longer bind
         swapped = copy.deepcopy(doc)
         swapped["rows"][1]["slot"], swapped["rows"][2]["slot"] = swapped["rows"][2]["slot"], swapped["rows"][1]["slot"]
         (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(swapped))
-        rg._NS.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
+        reset()
         cases += [("8b G4 namespace: rows edited behind an intact binding (member slots swapped) attribute nothing",
                    storage_var(r_, "NS", hex(base + 1)), None)]
         (r_ / "scripts/layout/namespaced/NS.json").write_text(json.dumps(doc))
-        rg._NS.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
         # a wrong namespace constant in the source: the recorded layout no longer binds
         (r_ / "contracts/N.sol").write_text(src % (base + 0x100))
-        rg._NS.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
+        reset()
         cases += [("namespace: a source whose root constant differs from the recorded one attributes nothing",
                    (storage_var(r_, "NS", hex(base)), rg.chain_ok(r_, ["NS"], hex(base + 1), [(k7, 0)])), (None, False))]
         (r_ / "contracts/N.sol").write_text((src % base).replace("uint256 a;", "uint128 a;"))
-        rg._NS.clear()
-        rg._GOLDEN.clear()
+        reset()
         cases += [("namespace: a changed struct definition (layout not regenerated) attributes nothing",
                    storage_var(r_, "NS", hex(base)), None)]
-        rg._NS.clear()
-        rg._GOLDEN.clear()
+        reset()
     # a contract with no golden layout: solc's layout in scripts/layout/extra/, pinned by source sha
-    import hashlib as _hl
     with tempfile.TemporaryDirectory() as d:
         r_ = Path(d)
         (r_ / "contracts").mkdir()
         (r_ / "scripts/layout/extra").mkdir(parents=True)
         (r_ / "contracts/X.sol").write_text("contract X { mapping(uint256 => address) _owners; uint32 nextSerial; }\n")
         doc = {"key": "X", "contract": "X", "source": "contracts/X.sol",
-               "sources_sha256": {"contracts/X.sol": _hl.sha256((r_ / "contracts/X.sol").read_bytes()).hexdigest()},
+               "sources_sha256": {"contracts/X.sol": hashlib.sha256((r_ / "contracts/X.sol").read_bytes()).hexdigest()},
                "rows": [{"label": "_owners", "slot": "0", "offset": 0, "bytes": "32", "encoding": "mapping",
                          "typeLabel": "mapping(uint256 => address)"},
                         {"label": "nextSerial", "slot": "1", "offset": 0, "bytes": "4", "encoding": "inplace",
@@ -7680,32 +6771,21 @@ def _namespace_self_test():
                            ("8b G4 extra layout: a pin list without the contract's own source attributes nothing",
                             dict(doc, sources_sha256={"contracts/Y.sol": "0" * 64}))):
             (r_ / "scripts/layout/extra/X.json").write_text(json.dumps(bad_))
-            rg._EXTRA.clear()
-            rg._GOLDEN.clear()
-            _LAYOUTS.clear()
+            reset()
             cases.append((lbl_, storage_var(r_, "X", "0x1"), None))
         (r_ / "scripts/layout/extra/X.json").write_text(json.dumps(doc))
-        rg._EXTRA.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
+        reset()
         got1 = (storage_var(r_, "X", "0x1"), rg.chain_ok(r_, ["X"], "0x0", [(f"{7:064x}", 0)]))
         (r_ / "contracts/X.sol").write_text("contract X { uint256 pad; mapping(uint256 => address) _owners; uint32 nextSerial; }\n")
-        rg._EXTRA.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
+        reset()
         got2 = (storage_var(r_, "X", "0x1"), rg.chain_ok(r_, ["X"], "0x0", [(f"{7:064x}", 0)]))
-        rg._EXTRA.clear()
-        rg._GOLDEN.clear()
-        _LAYOUTS.clear()
+        reset()
     cases += [("extra layout: a contract without a golden layout is attributed from solc's pinned layout",
                got1, ("X.nextSerial", True)),
               ("extra layout: a changed pinned source (stale sha) attributes nothing", got2, (None, False))]
     for label, got, want in cases:
         hit = got == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        if not hit:
-            print("   ", got)
-        ok = ok and hit
+        ok = _report(label, hit, got) and ok
     return ok
 
 
@@ -7713,7 +6793,7 @@ def _chunk_evidence_self_test():
     """Chunk evidence read from Foundry-shaped traces (rng_gates.extract_evidence and
     chunk_variants, the runner's reader) and judged by the gate (chunk_row_evidence_problem,
     chunk_resume_problem, miner_held_problem). The real nesting: GAME.mineRun delegatecalls the
-    miner module, which dispatches each worker. Cases P1-P11 are reviewer 6b's probes."""
+    miner module, which dispatches each worker."""
     global CREDIT_FIELDS
     saved = CREDIT_FIELDS
     CREDIT_FIELDS = frozenset({"crank_reach", "swallow_sites", "swallow_arm", "chunk_local_reach", "chunk_head_workers",
@@ -7876,7 +6956,7 @@ def _chunk_evidence_self_test():
         ("chunk evidence: the miner inlined in the Game (no module frame): the Game frame's dispatches are the stops",
          rowp(chunks([M(1), {"to": "GAME", "data": g.calldata(MINE, 0), "sub": [wk("GAME_TICKET_MODULE", TICK, True, False)]},
                       mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
-        # 6a F9: every worker a head lists must show its own resumption
+        # every worker a head lists must show its own resumption
         ("resumption: every worker the head lists needs its own stop and resumption (6a F9)",
          resp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
                       mine([wk("GAME_TICKET_MODULE", TICK, True, True)]), OK(1)])[0], rres(),
@@ -7896,7 +6976,6 @@ def _chunk_evidence_self_test():
                       mine([dict(wk("GAME_TICKET_MODULE", TICK, True, True), out="0x")]), OK(1)])[0], rres()), False),
     ]
 
-    # round 16 (reviewer 6b re-check R1-R5, 6a F9)
     def store_(key, slot=5, val=1):
         return {"to": g.CHEATCODE, "data": g.calldata("store(address,bytes32,bytes32)", int(ad[key], 16), slot, val)}
 
@@ -7909,8 +6988,8 @@ def _chunk_evidence_self_test():
     def chunks_setup(frames, setup):
         x = g.extract_evidence(g.synth_traces(ad, frames, setup=setup), ad)
         return {"variants": g.chunk_variants({"passed": True, "addresses": ad, **x}, crank, ROOT)}
-    ev_r5, x_r5 = chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), player,
-                          mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
+    _, x_r5 = chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), player,
+                      mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])
     for c_ in x_r5["calls"]:
         if c_["sel"] == S("deposit(uint256)"):
             c_["from"], c_["from_keys"] = ad["GAME"], ["GAME"]       # vm.prank(address(game))
@@ -7954,9 +7033,7 @@ def _chunk_evidence_self_test():
         ("R4 a `*` stop's run after an input that follows the next call fails",
          rowp(chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK)]), mine([wk("GAME_BOON_MODULE", INNER)]), player,
                       mine([wk("GAME_TICKET_MODULE", TICK), wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row(["*"], [DEG])), False),
-        ("R5 control: an outside player call between the calls is no `*` stop",
-         rowp(ev_r5, row(["*"], [DEG])), False),
-        ("R5 the same call pranked as a protocol address (from GAME) is still an input: no `*` stop",
+        ("R5 a player call pranked as a protocol address (from GAME) is still an input: no `*` stop",
          rowp(ev_r5p, row(["*"], [DEG])), False),
         ("6a F9: a stop at a worker the run list names needs a later call that ran that worker, not another listed one",
          rowp(chunks([M(1), stopT, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
@@ -7965,13 +7042,10 @@ def _chunk_evidence_self_test():
          rowp(chunks([M(1), stopT, mine([wk("GAME_TICKET_MODULE", TICK)]), OK(1)])[0], row([TICK], [TICK, DEG])), True),
         ("6a F9: a stop at a worker the run list does not name fails, whatever listed worker runs later",
          rowp(chunks(two)[0], row([TICK], [DEG, INNER])), False),
-        ("6a F9: a stop at a listed worker followed only by other listed workers fails (the stopped worker must run)",
-         rowp(chunks([M(1), stopT, mine([wk("GAME_DEGENERETTE_MODULE", DEG)]), OK(1)])[0], row([TICK], [TICK, DEG])),
-         False),
         ("evidence without the quiet segment (`seg`) fails closed",
          rowp({"variants": [dict(v, calls=[{k: x for k, x in c.items() if k != "seg"} for c in v["calls"]])
                             for v in chunks(two)[0]["variants"]]}, row([TICK], [TICK, DEG])), False),
-        # 6b R6 (third check item 6): a `*` run on the miner's bounty arm is met only by a call that paid
+        # a `*` run on the miner's bounty arm is met only by a call that paid
         ("the miner's bounty arm is read from the source (blocks around the Coinflip credit, the function body left out)",
          bool(arm) and all(a < b for a, b in arm) and _star_route(ARM) == "bounty" and _star_route(MF) == "any", True),
         ("6b R6: a `*` run on a bounty-arm decision, a stop in a worker, then a later mining call that paid no bounty "
@@ -8003,7 +7077,7 @@ def _chunk_evidence_self_test():
                             for v in chunks([M(1), mine([wk("GAME_TICKET_MODULE", TICK, True, False)]),
                                              mine([wk("GAME_TICKET_MODULE", TICK), pay]), OK(1)])[0]["variants"]]},
               row([TICK], ["*"], ARM)), False),
-        # 6a third check: a stop at a worker the run list does not name passes only through a `*` entry the
+        # a stop at a worker the run list does not name passes only through a `*` entry the
         # miner's own frame meets
         ("6a: a stop at an unlisted worker with run `*` on a decision outside the miner's dispatch function fails "
          "(the `*` entry proves nothing there)",
@@ -8015,10 +7089,8 @@ def _chunk_evidence_self_test():
          rowp(chunks(two)[0], row([TICK], ["*"], dict(MF, function="GameMiner._minerActivity(address)"))), False),
     ]
 
-    # 6b #5: the bounty role holds only in the miner or the Coinflip credit's closure, as an amount
-    class _G:
-        root, dec, f = ROOT, {}, {"decisions": []}
-    gq = _G()
+    # the bounty role holds only in the miner or the Coinflip credit's closure, as an amount
+    gq = SimpleNamespace(root=ROOT, dec={}, f={"decisions": []})
     lab = "GameMiner._mineFlip:unpaidAttemptGas"
     roles = {lab: "bounty"}
     store = {"id": "s", "kind": "store", "level": "W", "chunk_miner_roles": roles, "amount_sink": True,
@@ -8046,8 +7118,7 @@ def _chunk_evidence_self_test():
     ok = True
     for label, got, want in cases:
         hit = got == want
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+        ok = _report(label, hit) and ok
     CREDIT_FIELDS = saved
     return ok
 
@@ -8056,7 +7127,6 @@ def _account_key_self_test():
     """ACCOUNT-KEY on the home function per profile, whole-calldata forwards, and the shapes that
     must not authorize; RULED-GIFT's pinned GNRUS donate form."""
     global WITNESS_EVIDENCE
-    from types import SimpleNamespace
     ok = True
     saved_ev = WITNESS_EVIDENCE
     rid = ("    function _rid(uint32 id) internal view returns (uint32) {\n        if (id == 0) return _walletIdOf(msg.sender);\n"
@@ -8208,39 +7278,29 @@ def _account_key_self_test():
         (root / "contracts/P.sol").write_text(src["P.sol"].replace("buyerId == GNRUS_WALLET_ID", "buyerId == OTHER_ID"))
         # fresh evidence for the edited sources, so the case below fails on the branch alone
         WITNESS_EVIDENCE = rng_gates.synthetic_evidence(root, gnrus_refs, [PO], _enum_names(root))
-        for k_ in [k_ for k_ in list(_SRC) if k_ == str(root)]:
-            _SRC.pop(k_)
-        for cache in (_MODEL, _CHAIN, _KIDS, _AUTH, _WCLOS):
+        _SRC.pop(str(root), None)
+        for cache in (_MODEL, _CHAIN, _KIDS, _WCLOS):
             for k_ in [k_ for k_ in list(cache) if str(root) in str(k_)]:
                 cache.pop(k_)
         _AUTH.clear()
         cases.append(("gift (GNRUS donate form): a branch on another constant fails", gift() is not None))
     WITNESS_EVIDENCE = saved_ev
     for label, hit in cases:
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+        ok = _report(label, hit) and ok
     return ok
 
 
 def _source_checks_self_test(admin_src):
-    """Dead-branch line containment and constants by value, const-arm writes, the wallet table's
-    extsload reader by use, the stall guard's nesting and reassignment, signature-string dispatch,
-    and the review pins of windows and key roles."""
-    from types import SimpleNamespace
+    """Const-arm writes, the wallet table's extsload reader by use, the stall guard's nesting and
+    reassignment, the completeness of call sites (sender guards, selector and signature-string
+    dispatch) and of literal arguments, tuple writes, and the review pins of windows and key roles."""
     ok = True
     cases = []
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "contracts/libraries").mkdir(parents=True)
         (root / "contracts/K.sol").write_text(
-            "contract K {\n    uint8 private constant MODE_A = 1;\n    uint8 private constant MODE_B = 1;\n"
-            "    uint8 private constant MODE_C = 2;\n"
-            "    function _one(uint256 a, bool p) internal {\n        if (p) { a = 1; } else { a = 2; }\n        a = 3;\n    }\n"
-            "    function one() external { _one(1, false); }\n"
-            "    function _md(uint256 a, uint8 m) internal {\n        if (m == MODE_B) {\n            a = 5;\n        }\n    }\n"
-            "    function md() external { _md(1, MODE_A); }\n"
-            "    function _mc(uint256 a, uint8 m) internal {\n        if (m == MODE_C) {\n            a = 6;\n        }\n    }\n"
-            "    function mc() external { _mc(1, MODE_A); }\n"
+            "contract K {\n"
             "    function _ca(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
             "        w %= 3;\n    }\n"
             "    function _cb(uint256 s) private returns (uint32 w) {\n        if (s != 0) {\n            w = _pick(s);\n        }\n"
@@ -8251,7 +7311,17 @@ def _source_checks_self_test(admin_src):
             "        w = 0;\n    }\n"
             "    function _lit(uint256 a) internal { a = 1; }\n    function l1() external { _lit(1); }\n"
             "    function _lit2(uint256 a) internal { a = 1; }\n    function l2() external { _lit2(1); }\n"
-            "    function l3() external { (bool ok, ) = address(this).call(abi.encodeWithSignature(\"_lit2(uint256)\", 7)); }\n}\n")
+            "    function l3() external { (bool ok, ) = address(this).call(abi.encodeWithSignature(\"_lit2(uint256)\", 7)); }\n"
+            "    function sg(uint256 a) external {\n        if (msg.sender != ContractAddresses.GAME) revert E();\n    }\n"
+            "    modifier onlyGame() {\n        if (msg.sender != ContractAddresses.GAME) revert E();\n        _;\n    }\n"
+            "    function md(uint256 a) external onlyGame { a = 1; }\n"
+            "    function open(uint256 a) external {}\n"
+            "    function nested(uint256 a) external {\n        if (a > 9) {\n            if (msg.sender != ContractAddresses.GAME) revert E();\n        }\n    }\n"
+            "    function weak(uint256 a) external {\n        if (msg.sender != ContractAddresses.GAME && a > 5) revert E();\n    }\n"
+            "    function _sel(uint256 a) internal { a = 1; }\n    function sl() external { _sel(1); bytes4 x = IX._sel.selector; }\n"
+            "    function _dup(uint256 a) internal { a = 2; }\n    function _dup(uint256 a, bool b) internal { a = 3; }\n"
+            "    function d1() external { _dup(1); /* _dup(y) in a comment */ string memory t = \"_dup(z)\"; }\n"
+            "    function d2() external { _dup(2); _dup(5, true); }\n}\n")
         (root / "contracts/A.sol").write_text(
             "contract DegenerusAffiliate {\n    function code(bytes32 c) external view returns (uint256) {\n"
             "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n        return 1;\n    }\n"
@@ -8259,18 +7329,7 @@ def _source_checks_self_test(admin_src):
             "        return uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) % uint256(c);\n    }\n}\n"
             "contract Elsewhere {\n    function code(bytes32 c) external view returns (uint256) {\n"
             "        if (uint256(game.extsload_g2807007(bytes32(WalletTableLib.OWNERS_SLOT))) <= uint256(c)) return 0;\n    }\n}\n")
-        k_ = (root / "contracts/K.sol").read_text().split("\n")
-        ln = lambda t: next(i + 1 for i, x in enumerate(k_) if t in x)
-        f1, fm, fc = resolve_fn(root, "K._one"), resolve_fn(root, "K._md"), resolve_fn(root, "K._mc")
         cases += [
-            ("dead branch: a live arm on the same line as the dead arm is not dead",
-             dead_block_problem(root, f1, "p", "false", ln("if (p) { a = 1; }")) is not None),
-            ("dead branch: two constant names of one value compare equal (the block is live)",
-             dead_block_problem(root, fm, "m", "MODE_A", ln("a = 5;")) is not None),
-            ("dead branch: constants of different values make the block dead",
-             dead_block_problem(root, fc, "m", "MODE_A", ln("a = 6;")) is None),
-            ("dead branch: a name whose value is unknown decides nothing",
-             _eval_cond("m==MODE_X", "m", "MODE_Y", root) is None),
             ("const-arm: a compound `%=` definition outside the arm fails", const_arm_ok(root, "K._ca", "w") is not None),
             ("const-arm: an assembly `:=` definition fails", const_arm_ok(root, "K._cb", "w") is not None),
             ("const-arm: an increment outside the arm fails", const_arm_ok(root, "K._cc", "w") is not None),
@@ -8279,6 +7338,24 @@ def _source_checks_self_test(admin_src):
              _sites_complete(root, resolve_fn(root, "K._lit")) is None),
             ("literal-arg: a call by a signature string makes the call sites incomplete",
              _sites_complete(root, resolve_fn(root, "K._lit2")) is not None),
+            ("call sites: an external function behind a sender revert is complete",
+             _sites_complete(root, resolve_fn(root, "K.sg")) is None),
+            ("call sites: an external function behind a sender modifier is complete",
+             _sites_complete(root, resolve_fn(root, "K.md")) is None),
+            ("call sites: an unguarded external function is incomplete",
+             _sites_complete(root, resolve_fn(root, "K.open")) is not None),
+            ("call sites: a sender guard nested in a branch does not guard",
+             _sites_complete(root, resolve_fn(root, "K.nested")) is not None),
+            ("call sites: a sender guard weakened by && does not guard",
+             _sites_complete(root, resolve_fn(root, "K.weak")) is not None),
+            ("call sites: a selector dispatch makes them incomplete",
+             _sites_complete(root, resolve_fn(root, "K._sel")) is not None),
+            ("call sites: a signature picks the overload, and comments and strings are not calls",
+             resolve_fn(root, "K._dup") is None and len(call_sites(root, "K._dup(uint256)")) == 2),
+            ("literal: an enum member and a cast are literals, a call is not",
+             all(LITERAL.fullmatch(x) for x in ("IsDGNRS.Pool.Reward", "uint256(7)")) and not LITERAL.fullmatch("_mk(5)")),
+            ("writes: a tuple assignment naming the variable is a write",
+             _writes_of("{ bool p = a == 0; uint256 x; (p, x) = _pair(); }", "p") == 2),
         ]
         ext = lambda body: (lambda r_: ((r_ / "contracts").mkdir(parents=True), (r_ / "contracts/A.sol").write_text(body),
                                         registry_extsload_use_ok(r_))[2])(root / f"ex{abs(hash(body)) % 10 ** 8}")
@@ -8349,8 +7426,7 @@ def _source_checks_self_test(admin_src):
         cases.append(("review pin: --pin adopts the live pin after review",
                       n_ == 1 and not any(f_["code"] == "I-07" for f_ in fails)))
     for label, hit in cases:
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+        ok = _report(label, hit) and ok
     return ok
 
 
@@ -8405,8 +7481,7 @@ def _witness_leg_self_test():
         cases.append(("gate leg: the mutant tree carries scripts/ and test/",
                       "scripts" in rm_.COPY and "test" in rm_.COPY + rm_.LINK and "scripts/layout/golden" not in rm_.COPY))
     for label, hit in cases:
-        print(f"{GREEN + 'PASS' if hit else RED + 'FAIL'}{NC} self-test: {label}")
-        ok = ok and hit
+        ok = _report(label, hit) and ok
     return ok
 
 
@@ -8426,7 +7501,8 @@ _STATE_DECL = re.compile(r"\b(?:internal|private|public)\s+(?!(?:constant|immuta
 def shifts_layout(edits):
     """A seeded bug that adds or removes a state variable declaration (a visibility keyword and a
     name, never a constant or immutable): storage slots after it move."""
-    return any(len(_STATE_DECL.findall(_strip_comments(new))) != len(_STATE_DECL.findall(_strip_comments(old)))
+    return any(len(_STATE_DECL.findall(rng_gates.strip_comments_strings(new)))
+               != len(_STATE_DECL.findall(rng_gates.strip_comments_strings(old)))
                for _rel, old, new in edits)
 
 
@@ -8438,7 +7514,7 @@ def slot_hardcoded(root: Path, rel: str, _seen=None):
     if p in seen or not p.is_file():
         return False
     seen.add(p)
-    text = _strip_comments(p.read_text(errors="replace"))
+    text = rng_gates.strip_comments_strings(p.read_text(errors="replace"))
     if re.search(r"\bvm\s*\.\s*(?:load|store)\s*\(", text):
         return True
     raw = p.read_text(errors="replace")
@@ -8513,6 +7589,10 @@ def witness_campaign(work: Path, only=None):
     import shutil
     import subprocess
     import rng_mutants as rm
+    unknown = set(only or ()) - {m for m, *_ in rm.MUTANTS + WITNESS_MUTANTS}
+    if unknown:
+        print(f"{RED}FAIL{NC} unknown mutant id(s): {', '.join(sorted(unknown))}")
+        return 1
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     sfile = work / "witness-summary.json"

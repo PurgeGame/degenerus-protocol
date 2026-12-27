@@ -3,22 +3,11 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 
 /// @dev Production facade plus a native `runDailyPhase_g2582` seam (one daily stage per call) and
 ///      read-only views of the BAF work record and pools.
-contract BafRebuyHost is DegenerusGame {
-    function brDaily(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance));
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
-    }
-
+contract BafRebuyHost is NativeStageHost {
     /// @dev True when the next daily phase is the consolidation (the advance selector's order).
     function brConsolidationNext() external view returns (bool) {
         return !_jackpotBattlePending() && !phaseTransitionActive && jackpotWork.kind == 0
@@ -63,14 +52,11 @@ contract BafRebuyHost is DegenerusGame {
 /// @dev Deploys the full protocol via DeployProtocol. The level-10 transition word is forced odd
 ///      (winning flip), so the BAF fires rather than skips.
 contract BafRebuyReconciliationTest is DeployProtocol {
-    /// @dev Storage slot of prizePoolsPacked in DegenerusGameStorage (confirmed via forge inspect).
-    ///      Layout: [upper 128 bits: futurePrizePool] [lower 128 bits: nextPrizePool]
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     bytes32 private constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
     bytes32 private constant ETH_SIG = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
     bytes32 private constant CREDIT_SIG = keccak256("PlayerCredited(uint32,uint256)");
     bytes32 private constant SKIPPED_SIG = keccak256("BafSkipped(uint24,uint24)");
+    bytes32 private constant SKIM_SIG = keccak256("PoolSkimApplied(uint24,uint256,uint256)");
     uint8 private constant STAGE_ENTERED_JACKPOT = 7;
     uint8 private constant STAGE_JACKPOT_BAF_AWARDS = 19;
     uint16 private constant BAF_TRAIT_SENTINEL = 420;
@@ -99,7 +85,7 @@ contract BafRebuyReconciliationTest is DeployProtocol {
 
     /// @notice The level-10 BAF reserves its schedule at consolidation and reconciles the
     ///         residue at the stage's completion, then the game completes the level.
-    function testBafRebuyContributionPreserved() public {
+    function testLevelTenBafReservesAndReconciles() public {
         uint256 simTime = block.timestamp; // starts at 86400 (deploy time)
 
         for (uint256 day = 0; day < 600; day++) {
@@ -111,8 +97,8 @@ contract BafRebuyReconciliationTest is DeployProtocol {
             simTime += 1 days + 1;
             vm.warp(simTime);
 
-            _seedNextPrizePool(49.9 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(49.9 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
 
             // Inject the buyer as the bracket-10 top bettor during level 10's purchase phase.
             if (currentLevel == 9) _injectBafTop(buyer, 10);
@@ -134,12 +120,6 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         emit log_named_uint("Final level reached", finalLevel);
         assertTrue(stageChecked, "the level-10 BAF consolidation and award stage were observed");
         assertGt(finalLevel, 10, "Game advanced past level 10 (BAF trigger level)");
-
-        // After the BAF, the residue return and the drawdown to the next pool, the future pool
-        // keeps the bulk of the seeded 100 ETH.
-        uint256 postFuture = _readFuturePrizePool();
-        emit log_named_uint("Post-BAF futurePrizePool (after drawdown)", postFuture);
-        assertGt(postFuture, 10 ether, "futurePrizePool retains significant value (> 10 ETH) after BAF cycle");
     }
 
     /// @dev From the level-10 last-purchase lock: advance one engine step at a time until the
@@ -163,16 +143,17 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         BafRebuyHost host = BafRebuyHost(payable(address(game)));
         // The engine step that enters the jackpot phase can also carry the daily legs before
         // the consolidation (the purchase battle); run those first, one phase per call.
-        for (uint256 k; k < 16 && !host.brConsolidationNext(); ++k) host.brDaily{gas: 90_000_000}(WIDE_ALLOWANCE);
+        for (uint256 k; k < 16 && !host.brConsolidationNext(); ++k) host.dailyWith{gas: 90_000_000}(WIDE_ALLOWANCE);
         assertTrue(host.brConsolidationNext(), "the consolidation is the next daily phase");
         // Seed futurePrizePool to exactly 100 ether right before the BAF draws from it.
-        _seedFuturePrizePool(100 ether);
+        _setFuturePool(100 ether);
 
         // Consolidation: reserve the schedule's ETH term.
+        (, uint256 futureBefore,,,,) = host.brPools();
         vm.recordLogs();
-        host.brDaily{gas: 90_000_000}(WIDE_ALLOWANCE);
+        host.dailyWith{gas: 90_000_000}(WIDE_ALLOWANCE);
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        assertEq(_lastStage(logs), STAGE_ENTERED_JACKPOT, "the consolidation entered the jackpot phase");
+        assertEq(_lastAdvanceStage(logs), STAGE_ENTERED_JACKPOT, "the consolidation entered the jackpot phase");
         assertEq(_count(logs, SKIPPED_SIG), 0, "the winning flip resolves the bracket");
         (uint128 pool, uint128 reserve, uint32 n, uint24 wl, uint16 cursor, uint8 kind) = host.brWork();
         assertEq(kind, 7, "the award stage is armed");
@@ -180,6 +161,7 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         assertEq(n, 2 * ROUNDS + 3, "99 award positions");
         assertEq(cursor, 0, "nothing paid at consolidation");
         assertEq(reserve, _reserve(pool), "the reservation is the schedule's ETH term");
+        _checkFutureDebit(host, logs, futureBefore, pool, reserve);
         emit log_named_uint("BAF pool", pool);
         emit log_named_uint("BAF reservation", reserve);
 
@@ -192,10 +174,10 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         (uint256 next0, uint256 future0, uint256 current0, uint256 claimable0, uint256 pending0, bool frozen0) =
             host.brPools();
         vm.recordLogs();
-        host.brDaily{gas: 90_000_000}(WIDE_ALLOWANCE);
+        host.dailyWith{gas: 90_000_000}(WIDE_ALLOWANCE);
         logs = vm.getRecordedLogs();
         assertEq(_count(logs, ADVANCE_SIG), 1, "one daily stage ran");
-        assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the award stage ran");
+        assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the award stage ran");
         (,,,,, kind) = host.brWork();
         assertEq(kind, 0, "the stage completed and cleared its record");
 
@@ -227,6 +209,23 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         assertEq(jackpots.bafHeadWinner(10, word, 0), 0, "finalizeBaf cleared the board");
     }
 
+    /// @dev The consolidation's future-pool debit: the BAF pool is a tenth of the future pool
+    ///      after the next-pool skim, the reservation leaves it, then 15% of the rest moves to next.
+    function _checkFutureDebit(
+        BafRebuyHost host,
+        Vm.Log[] memory logs,
+        uint256 futureBefore,
+        uint256 pool,
+        uint256 reserve
+    ) internal view {
+        assertEq(_count(logs, SKIM_SIG), 1, "one next-to-future skim");
+        uint256 skimmed = futureBefore + _sum(logs, SKIM_SIG);
+        assertEq(pool, skimmed / 10, "the BAF pool is a tenth of the skimmed future pool");
+        uint256 left = skimmed - reserve;
+        (, uint256 futureAfter,,,,) = host.brPools();
+        assertEq(futureAfter, left - (left * 15) / 100, "the reservation and the drawdown leave the future pool");
+    }
+
     /// @dev The schedule's ETH term: 48 rounds of (best (P/2)/48, second ((P*30)/100)/48) with
     ///      the small leg ETH when round and rank parity agree, then P/10, P/20, P/20 half ETH.
     function _reserve(uint256 pool) internal pure returns (uint256 reserve) {
@@ -242,15 +241,6 @@ contract BafRebuyReconciliationTest is DeployProtocol {
                 reserve += a;
             } else if (a > LOOTBOX_CLAIM_THRESHOLD) {
                 reserve += a % HALF_WHALE_PASS_PRICE;
-            }
-        }
-    }
-
-    function _lastStage(Vm.Log[] memory logs) internal view returns (uint8 stage) {
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == ADVANCE_SIG) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
             }
         }
     }
@@ -271,30 +261,6 @@ contract BafRebuyReconciliationTest is DeployProtocol {
 
     // ==================== Internal Helpers ====================
 
-    /// @notice Read futurePrizePool (future half, bits 128-255 of slot 2).
-    function _readFuturePrizePool() internal view returns (uint256) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        return (packed >> 128) & ((uint256(1) << 128) - 1);
-    }
-
-    /// @notice Seed the next prize pool (low 128 bits of slot 2) to accelerate level transitions.
-    /// @dev Preserves the future half.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = currentPacked & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (currentPacked & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    /// @notice Seed futurePrizePool (future half, bits 128-255 of slot 2) to a known value.
-    /// @dev Preserves the next half.
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 newPacked = (currentPacked & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
     /// @notice Inject buyer into the BAF leaderboard at level.
     /// @dev Uses vm.prank(coinflip) to call recordBafFlip (onlyCoin gate, coinflip-only).
     ///      The buyer gets a large BAF stake so they hold the #1 position (head slot 0: 10%).
@@ -304,29 +270,6 @@ contract BafRebuyReconciliationTest is DeployProtocol {
         uint32 id = _giveWalletId(who);
         vm.prank(address(coinflip));
         jackpots.recordBafFlip(id, lvl, 1000 ether);
-    }
-
-    /// @notice Buy tickets for the buyer at the current price.
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-
-        if (who.balance < cost) {
-            vm.deal(who, cost + 10 ether);
-        }
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(
-            0,
-            qty,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth, false
-        ) {} catch {}
     }
 
     /// @notice Check for pending VRF request and fulfill it with a deterministic random word.

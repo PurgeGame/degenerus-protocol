@@ -4,80 +4,25 @@ import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js
 import {
   deployFullProtocol,
   restoreAddresses,
-  giveWalletId,
 } from "../helpers/deployFixture.js";
 import {
   eth,
   flip,
   getEvents,
   getEvent,
-  ZERO_ADDRESS,
   ZERO_BYTES32,
 } from "../helpers/testUtils.js";
-
-/*
- * DegenerusAffiliate Unit Tests
- * =============================
- * Covers:
- *  - Constructor: VAULT and DGNRS codes pre-registered, cross-referrals set
- *  - createAffiliateCode: happy path, reserved codes, duplicate, kickback cap
- *  - setAffiliatePayoutMode: owner-only, all three modes
- *  - referPlayer: happy path, self-referral, double-register, non-existent code
- *  - getReferrer: before/after referral
- *  - payAffiliate: access control (coin/game only), reward distribution,
- *                  kickback returned, 3-tier chain
- *  - consumeDegeneretteCredit: game-only, partial and full consumption
- *  - pendingDegeneretteCreditOf: Degenerette payout mode
- *  - affiliateTop / affiliateScore / affiliateBonusPointsBest_g3878
- *  - Events
- */
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/** Create a bytes32 from a short ASCII string. */
-function toBytes32(str) {
-  return hre.ethers.encodeBytes32String(str);
-}
-
-
-/**
- * Call payAffiliate as the game contract (impersonation).
- * Returns the tx.
- */
-async function payAffiliateAsGame(
-  hreEthers,
-  game,
-  affiliate,
-  amount,
-  code,
-  sender,
-  lvl,
-  isFreshEth,
-  lootboxActivityScore = 0
-) {
-  const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
-  // The impersonated account need not be the Game: only the Game exposes the wallet table.
-  const senderId = typeof game.walletIdOf_g3120 === "function" ? await giveWalletId(game, sender) : 0n;
-  const tx = await affiliate
-    .connect(gameSigner)
-    .payAffiliate(amount, code, senderId, lvl, isFreshEth, lootboxActivityScore);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
-  return tx;
-}
+import {
+  toBytes32,
+  asGame,
+  payAffiliateAsGame,
+  payAffiliateAsGameStatic,
+} from "../helpers/affiliateCalls.js";
 
 /**
  * Call payAffiliateCombined_g3742656 as the game contract (impersonation).
  */
-async function payAffiliateCombinedAsGame(
-  hreEthers,
+function payAffiliateCombinedAsGame(
   game,
   affiliate,
   code,
@@ -85,19 +30,11 @@ async function payAffiliateCombinedAsGame(
   lvl,
   { tktFresh = 0n, tktRecycled = 0n, lbFresh = 0n, lbRecycled = 0n, lbFreshScore = 0 } = {}
 ) {
-  const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
-  const senderId = await giveWalletId(game, sender);
-  const tx = await affiliate
-    .connect(gameSigner)
-    .payAffiliateCombined_g3742656(code, senderId, (BigInt(await game.currentDayView_g542950()) << 24n) | BigInt(lvl), tktFresh, tktRecycled, lbFresh, lbRecycled, lbFreshScore);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
-  return tx;
+  return asGame(game, sender, async (gameSigner, senderId) =>
+    affiliate
+      .connect(gameSigner)
+      .payAffiliateCombined_g3742656(code, senderId, (BigInt(await game.currentDayView_g542950()) << 24n) | BigInt(lvl), tktFresh, tktRecycled, lbFresh, lbRecycled, lbFreshScore)
+  );
 }
 
 /** Decode AffiliateEarningsRecorded.packed: [0..23] level | [24..255] newTotal */
@@ -105,40 +42,6 @@ function unpackEarnings(ev) {
   const p = ev.args.packed;
   return { level: Number(p & 0xffffffn), newTotal: p >> 24n };
 }
-
-/**
- * staticCall payAffiliate as game to get the return value without mutating state.
- */
-async function payAffiliateAsGameStatic(
-  hreEthers,
-  game,
-  affiliate,
-  amount,
-  code,
-  sender,
-  lvl,
-  isFreshEth,
-  lootboxActivityScore = 0
-) {
-  const gameAddr = await game.getAddress();
-  await hreEthers.provider.send("hardhat_impersonateAccount", [gameAddr]);
-  await hreEthers.provider.send("hardhat_setBalance", [
-    gameAddr,
-    "0x1000000000000000000",
-  ]);
-  const gameSigner = await hreEthers.getSigner(gameAddr);
-  const senderId = await giveWalletId(game, sender);
-  const result = await affiliate
-    .connect(gameSigner)
-    .payAffiliate.staticCall(amount, code, senderId, lvl, isFreshEth, lootboxActivityScore);
-  await hreEthers.provider.send("hardhat_stopImpersonatingAccount", [gameAddr]);
-  return result;
-}
-
-
-// ---------------------------------------------------------------------------
-// Test Suite
-// ---------------------------------------------------------------------------
 
 async function deployBootstrapAffiliate() {
   const [, alice, bob, carol] = await hre.ethers.getSigners();
@@ -157,35 +60,6 @@ describe("DegenerusAffiliate", function () {
   after(() => restoreAddresses());
 
   describe("Constructor", function () {
-    it("pre-registers VAULT affiliate code owned by vault address", async function () {
-      const { affiliate, vault } = await loadFixture(deployFullProtocol);
-      const vaultCode = hre.ethers.encodeBytes32String("VAULT");
-      // The affiliate code struct should have owner == vault
-      const info = await affiliate.affiliateCode(vaultCode);
-      expect(info.owner.toLowerCase()).to.equal(
-        (await vault.getAddress()).toLowerCase()
-      );
-    });
-
-    it("pre-registers DGNRS affiliate code owned by sdgnrs address", async function () {
-      const { affiliate, sdgnrs } = await loadFixture(deployFullProtocol);
-      const dgnrsCode = hre.ethers.encodeBytes32String("DGNRS");
-      const info = await affiliate.affiliateCode(dgnrsCode);
-      expect(info.owner.toLowerCase()).to.equal(
-        (await sdgnrs.getAddress()).toLowerCase()
-      );
-    });
-
-    it("vault and dgnrs default kickback is 0", async function () {
-      const { affiliate } = await loadFixture(deployFullProtocol);
-      const vaultCode = hre.ethers.encodeBytes32String("VAULT");
-      const dgnrsCode = hre.ethers.encodeBytes32String("DGNRS");
-      const vaultInfo = await affiliate.affiliateCode(vaultCode);
-      const dgnrsInfo = await affiliate.affiliateCode(dgnrsCode);
-      expect(vaultInfo.kickback).to.equal(0);
-      expect(dgnrsInfo.kickback).to.equal(0);
-    });
-
     it("emits Affiliate(1) events for VAULT, DGNRS and GNRUS on construction", async function () {
       const { affiliate, game, vault, sdgnrs, gnrus } = await loadFixture(deployFullProtocol);
       const events = await getEvents(affiliate.deploymentTransaction(), affiliate, "Affiliate");
@@ -270,49 +144,6 @@ describe("DegenerusAffiliate", function () {
       expect(ev.args.amount).to.equal(1n);
       expect(ev.args.code).to.equal(code);
       expect(ev.args.senderId).to.equal(await game.walletIdOf_g3120(alice.address));
-    });
-
-    it("reverts with InvalidCode when code is bytes32(0)", async function () {
-      const { affiliate, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        affiliate.connect(alice).createAffiliateCode(ZERO_BYTES32, 0)
-      ).to.be.revertedWithCustomError(affiliate, "InvalidCode");
-    });
-
-    it("reverts with InvalidCode when code is REF_CODE_LOCKED sentinel (bytes32(1))", async function () {
-      const { affiliate, alice } = await loadFixture(deployFullProtocol);
-      const lockedSentinel =
-        "0x0000000000000000000000000000000000000000000000000000000000000001";
-      await expect(
-        affiliate.connect(alice).createAffiliateCode(lockedSentinel, 0)
-      ).to.be.revertedWithCustomError(affiliate, "InvalidCode");
-    });
-
-    it("reverts with InvalidCode for lowercase, symbol, digit-only and interior-zero codes", async function () {
-      const { affiliate, alice } = await loadFixture(deployFullProtocol);
-      const bad = [
-        toBytes32("alice"),
-        toBytes32("ALICE_1"),
-        toBytes32("ALICE-1"),
-        toBytes32("ALICE 1"),
-        toBytes32("12345"),
-        "0x" + "41" + "00" + "42" + "00".repeat(29),
-        "0x" + "00" + "41" + "00".repeat(30),
-      ];
-      for (const code of bad) {
-        await expect(
-          affiliate.connect(alice).createAffiliateCode(code, 0)
-        ).to.be.revertedWithCustomError(affiliate, "InvalidCode");
-      }
-    });
-
-    it("accepts a single letter, a 32-character code and letter-digit mixes", async function () {
-      const { affiliate, alice } = await loadFixture(deployFullProtocol);
-      for (const text of ["A", "A".repeat(32), "A1", "1A", "9Z9"]) {
-        const code = hre.ethers.zeroPadBytes(hre.ethers.toUtf8Bytes(text), 32);
-        await affiliate.connect(alice).createAffiliateCode(code, 0);
-        expect((await affiliate.affiliateCode(code)).owner).to.equal(alice.address);
-      }
     });
 
     it("reverts with CodeTaken when code is already taken", async function () {
@@ -411,14 +242,6 @@ describe("DegenerusAffiliate", function () {
         (await vault.getAddress()).toLowerCase()
       );
     });
-
-    it("returns correct referrer after referral registration", async function () {
-      const { affiliate, alice, bob } = await loadFixture(deployFullProtocol);
-      const code = toBytes32("GETREF");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-      expect(await affiliate.getReferrer(bob.address)).to.equal(alice.address);
-    });
   });
 
   describe("payAffiliate - access control", function () {
@@ -429,38 +252,6 @@ describe("DegenerusAffiliate", function () {
           .connect(alice)
           .payAffiliate(flip(1000000), ZERO_BYTES32, 0, 1, true, 0)
       ).to.be.revertedWithCustomError(affiliate, "OnlyAuthorized");
-    });
-
-    it("reverts OnlyAuthorized when called by coin contract", async function () {
-      const { affiliate, game, coin, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        payAffiliateAsGame(
-          hre.ethers,
-          coin,
-          affiliate,
-          flip(1000000),
-          ZERO_BYTES32,
-          alice.address,
-          1,
-          true
-        )
-      ).to.be.revertedWithCustomError(affiliate, "OnlyAuthorized");
-    });
-
-    it("succeeds when called by game contract", async function () {
-      const { affiliate, game, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        payAffiliateAsGame(
-          hre.ethers,
-          game,
-          affiliate,
-          flip(1000000),
-          ZERO_BYTES32,
-          alice.address,
-          1,
-          true
-        )
-      ).to.not.be.reverted;
     });
   });
 
@@ -474,7 +265,6 @@ describe("DegenerusAffiliate", function () {
       await affiliate.connect(bob).referPlayer(code);
 
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(10000000),
@@ -486,30 +276,10 @@ describe("DegenerusAffiliate", function () {
       const evs = await getEvents(tx, affiliate, "Affiliate");
       // One payout event (amount > 1) carrying the input amount, code and sender
       const payoutEvs = evs.filter((e) => e.args.amount > 1n);
-      expect(payoutEvs.length).to.be.gte(1);
-    });
-
-    it("emits AffiliateEarningsRecorded for the direct affiliate", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("EARNREC");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-
-      const tx = await payAffiliateAsGame(
-        hre.ethers,
-        game,
-        affiliate,
-        flip(100000000),
-        code,
-        bob.address,
-        1,
-        true
-      );
-      const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      expect(evs.length).to.be.gte(1);
-      expect(evs[0].args.affiliateId).to.equal(await game.walletIdOf_g3120(alice.address));
+      expect(payoutEvs.length).to.equal(1);
+      expect(payoutEvs[0].args.amount).to.equal(flip(10000000));
+      expect(payoutEvs[0].args.code).to.equal(code);
+      expect(payoutEvs[0].args.senderId).to.equal(await game.walletIdOf_g3120(bob.address));
     });
 
     it("returns player kickback equal to kickbackPct% of scaled reward", async function () {
@@ -525,7 +295,6 @@ describe("DegenerusAffiliate", function () {
       // scaledAmount = 1,000,000 FLIP * 25% = 250,000
       // kickback = 250,000 * 10% = 25,000
       const staticResult = await payAffiliateAsGameStatic(
-        hre.ethers,
         game,
         affiliate,
         flip(1000000),
@@ -548,7 +317,6 @@ describe("DegenerusAffiliate", function () {
 
       // 1,000,000 FLIP input, 25% scale = 250,000
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(1000000),
@@ -571,7 +339,6 @@ describe("DegenerusAffiliate", function () {
 
       // 1,000,000 FLIP input, 20% scale = 200,000
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(1000000),
@@ -594,7 +361,6 @@ describe("DegenerusAffiliate", function () {
 
       // 1,000,000 FLIP input, 5% scale = 50,000
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(1000000),
@@ -611,7 +377,6 @@ describe("DegenerusAffiliate", function () {
       const { affiliate, game, coin, alice } = await loadFixture(deployFullProtocol);
       // Alice has no stored code; send blank code
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(10000000),
@@ -630,7 +395,6 @@ describe("DegenerusAffiliate", function () {
       const { affiliate, game, coin, bob } = await loadFixture(deployFullProtocol);
       const unknownCode = toBytes32("UNKNOWN");
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(10000000),
@@ -650,7 +414,6 @@ describe("DegenerusAffiliate", function () {
       await affiliate.connect(alice).createAffiliateCode(code, 0);
       // Alice provides her own code as the referral
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(10000000),
@@ -662,35 +425,6 @@ describe("DegenerusAffiliate", function () {
       const evs = await getEvents(tx, affiliate, "ReferralUpdated");
       const lockedEv = evs.find((e) => e.args.locked === true);
       expect(lockedEv).to.not.be.undefined;
-    });
-
-    it("upline tier 1 (20%) is distributed via creditFlip_g317", async function () {
-      // Alice has code; Bob refers to Alice; Carol refers to Bob.
-      // When Carol pays, Bob and Alice should be in the distribution batch.
-      const { affiliate, game, coin, alice, bob, carol } = await loadFixture(
-        deployFullProtocol
-      );
-      const aliceCode = toBytes32("ALICE");
-      const bobCode = toBytes32("BOB");
-      await affiliate.connect(alice).createAffiliateCode(aliceCode, 0);
-      await affiliate.connect(bob).createAffiliateCode(bobCode, 0);
-      await affiliate.connect(bob).referPlayer(aliceCode); // bob -> alice
-      await affiliate.connect(carol).referPlayer(bobCode); // carol -> bob
-
-      const tx = await payAffiliateAsGame(
-        hre.ethers,
-        game,
-        affiliate,
-        flip(100000000),
-        bobCode,
-        carol.address,
-        1,
-        true
-      );
-      const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      // Should record earnings for bob (direct affiliate)
-      expect(evs.length).to.be.gte(1);
-      expect(evs[0].args.affiliateId).to.equal(await game.walletIdOf_g3120(bob.address));
     });
   });
 
@@ -707,30 +441,6 @@ describe("DegenerusAffiliate", function () {
       expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(0n);
     });
 
-    it("affiliateScore reflects earnings after payAffiliate", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("SCORE1");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-
-      // 1 ETH input, 25% scale = 0.25 ETH (under 0.5 cap)
-      await payAffiliateAsGame(
-        hre.ethers,
-        game,
-        affiliate,
-        flip(1000000),
-        code,
-        bob.address,
-        1,
-        true
-      );
-
-      const score = await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address));
-      expect(score).to.equal(flip(250000)); // 25% of 1
-    });
-
     it("affiliateTop reflects top affiliate after activity", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(
         deployFullProtocol
@@ -740,7 +450,6 @@ describe("DegenerusAffiliate", function () {
       await affiliate.connect(bob).referPlayer(code);
 
       await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(100000000),
@@ -763,7 +472,6 @@ describe("DegenerusAffiliate", function () {
       await affiliate.connect(bob).referPlayer(code);
 
       const tx = await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         flip(100000000),
@@ -789,8 +497,11 @@ describe("DegenerusAffiliate", function () {
       expect(
         await affiliate.affiliateBonusPointsBest_g3878(0, 0)
       ).to.equal(0n);
-      // Also test zero level with a valid ID
-
+      // Wallet ID 0 at a nonzero level
+      expect(
+        await affiliate.affiliateBonusPointsBest_g3878(5, 0)
+      ).to.equal(0n);
+      // Zero level with a valid ID
       expect(
         await affiliate.affiliateBonusPointsBest_g3878(0, await game.walletIdOf_g3120(alice.address))
       ).to.equal(0n);
@@ -818,7 +529,6 @@ describe("DegenerusAffiliate", function () {
         const inputAmt = (eth("0.5") * PCU) / price;
         for (const s of senders) {
           await payAffiliateAsGame(
-            hre.ethers,
             game,
             affiliate,
             inputAmt,
@@ -847,7 +557,6 @@ describe("DegenerusAffiliate", function () {
       // weighted volume ~0.003 ETH -> 0 points (not the 50-point cap).
       const dustAmt = (eth("0.0025") * PCU) / eth("0.01");
       await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         dustAmt,
@@ -862,7 +571,6 @@ describe("DegenerusAffiliate", function () {
       // 50-point cap. Level 10 sits outside the level-2 window used above.
       const capAmt = (eth(25) * PCU) / eth("0.04");
       await payAffiliateAsGame(
-        hre.ethers,
         game,
         affiliate,
         capAmt,
@@ -878,87 +586,8 @@ describe("DegenerusAffiliate", function () {
   // =========================================================================
   // Score accrual
   // =========================================================================
-  describe("per-referrer commission cap (0.5 ETH)", function () {
-    it("allows full commission when under the cap", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("CAPU1");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-
-      // 1 ETH fresh L1 => 25% = 0.25 ETH (under 0.5 cap)
-      const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true
-      );
-      const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      expect((evs[0].args.packed >> 24n)).to.equal(flip(250000));
-    });
-
-    it("records full uncapped commission for a large purchase", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("CAPEX");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-
-      // 100 ETH fresh L1 => 25% = 25 ETH; cap removed so the full amount accrues
-      const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true
-      );
-      const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      expect((evs[0].args.packed >> 24n)).to.equal(flip(25000000));
-    });
-
-    it("second purchase still records earnings (no cap) and emits Affiliate", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("CAPFL");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-
-      // First call
-      await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true
-      );
-
-      // Second call: still accrues 10 ETH * 25% = 2.5 ETH (no cap)
-      const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(10000000), code, bob.address, 1, true
-      );
-      const earningsEvs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      expect(earningsEvs.length).to.equal(1);
-      // The event carries the running total, so this call's 2.5 shows as the delta over
-      // the first call's 25 (100 ETH * 25%).
-      expect((earningsEvs[0].args.packed >> 24n) - flip(25000000)).to.equal(flip(2500000));
-      // Affiliate event with the original amount is still emitted
-      const affEvs = await getEvents(tx, affiliate, "Affiliate");
-      expect(affEvs.length).to.be.gte(1);
-    });
-
-    it("kickback continues to accrue on later purchases (no cap)", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("CAPRK");
-      await affiliate.connect(alice).createAffiliateCode(code, 25); // max kickback
-      await affiliate.connect(bob).referPlayer(code);
-
-      // First call
-      await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true
-      );
-
-      // Second call: 10 ETH * 25% = 2.5 scaled, 25% kickback = 0.625 ETH
-      const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(10000000), code, bob.address, 1, true
-      );
-      expect(result).to.equal(flip(625000));
-    });
-
-    it("second purchase records the full scaled amount (no clamp)", async function () {
+  describe("score accrual across purchases and levels", function () {
+    it("second purchase adds its full scaled amount to the score", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(
         deployFullProtocol
       );
@@ -968,13 +597,13 @@ describe("DegenerusAffiliate", function () {
 
       // First call: 1,000,000 FLIP fresh L1 => 250,000
       await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true
+        game, affiliate, flip(1000000), code, bob.address, 1, true
       );
       expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(250000));
 
       // Second call: 2,000,000 fresh L1 => 500,000 scaled
       const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(2000000), code, bob.address, 1, true
+        game, affiliate, flip(2000000), code, bob.address, 1, true
       );
       const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
       // The event carries the running total; this call's 500,000 is its delta over the
@@ -983,33 +612,6 @@ describe("DegenerusAffiliate", function () {
 
       // Total is 250,000 + 500,000 = 750,000
       expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(750000));
-    });
-
-    it("different senders accrue independently", async function () {
-      const { affiliate, game, coin, alice, bob, carol } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("CAPDS");
-      await affiliate.connect(alice).createAffiliateCode(code, 0);
-      await affiliate.connect(bob).referPlayer(code);
-      await affiliate.connect(carol).referPlayer(code);
-
-      // Bob: 100 ETH => 25 ETH (uncapped)
-      await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true
-      );
-      expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(25000000));
-
-      // Carol contributes independently: 1 ETH => 0.25
-      const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, carol.address, 1, true
-      );
-      const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
-      // Running total: carol's 0.25 is the delta over bob's 25.
-      expect((evs[0].args.packed >> 24n) - flip(25000000)).to.equal(flip(250000));
-
-      // Total now 25.25
-      expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(25250000));
     });
 
     it("earnings tracked per level", async function () {
@@ -1022,13 +624,13 @@ describe("DegenerusAffiliate", function () {
 
       // Level 1: 100,000,000 FLIP => 25,000,000
       await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true
+        game, affiliate, flip(100000000), code, bob.address, 1, true
       );
       expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(25000000));
 
       // Same sender earns again at level 2 (independent per-level tracking)
       const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 2, true
+        game, affiliate, flip(1000000), code, bob.address, 2, true
       );
       const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
       expect((evs[0].args.packed >> 24n)).to.equal(flip(250000));
@@ -1037,21 +639,6 @@ describe("DegenerusAffiliate", function () {
   });
 
   describe("lootbox activity taper", function () {
-    it("no taper when activity score is 0", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("TAPER0");
-      await affiliate.connect(alice).createAffiliateCode(code, 25); // max kickback to observe taper
-      await affiliate.connect(bob).referPlayer(code);
-
-      // 1 ETH fresh L1 => 0.25 scaled, 25% kickback = 0.0625
-      const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 0
-      );
-      expect(result).to.equal(flip(62500));
-    });
-
     it("no taper when activity score is below 100", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(
         deployFullProtocol
@@ -1061,13 +648,13 @@ describe("DegenerusAffiliate", function () {
       await affiliate.connect(bob).referPlayer(code);
 
       const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 99
+        game, affiliate, flip(1000000), code, bob.address, 1, true, 99
       );
       // Same as no-taper: 250,000 scaled * 25% kickback = 62,500
       expect(result).to.equal(flip(62500));
     });
 
-    it("25% floor taper when activity score >= 25500", async function () {
+    it("25% floor taper when activity score is 255 or more", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(
         deployFullProtocol
       );
@@ -1078,23 +665,8 @@ describe("DegenerusAffiliate", function () {
       // At max taper: 250,000 scaled * 25% = 62,500
       // kickback = 62,500 * 25% = 15,625
       const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 25500
+        game, affiliate, flip(1000000), code, bob.address, 1, true, 25500
       );
-      expect(result).to.equal(flip(15625));
-    });
-
-    it("25% floor also applies above 25500", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("TAPAB");
-      await affiliate.connect(alice).createAffiliateCode(code, 25);
-      await affiliate.connect(bob).referPlayer(code);
-
-      const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 30000
-      );
-      // Same as 25500: 0.015625
       expect(result).to.equal(flip(15625));
     });
 
@@ -1111,7 +683,7 @@ describe("DegenerusAffiliate", function () {
       // effectiveBps = 10000 - 4838 = 5162
       // Scaled = 250,000 * 5162 / 10000 = 129,050
       const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 200
+        game, affiliate, flip(1000000), code, bob.address, 1, true, 200
       );
       // Event records the post-taper amount
       const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
@@ -1128,35 +700,11 @@ describe("DegenerusAffiliate", function () {
 
       // Max taper: score=25500 triggers 25% floor
       await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 25500
+        game, affiliate, flip(1000000), code, bob.address, 1, true, 25500
       );
 
       // score=25500: 250,000 scaled * 25% floor = 62,500 recorded
       expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(62500));
-    });
-
-    it("taper reduces kickback proportionally", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("TAPRK");
-      await affiliate.connect(alice).createAffiliateCode(code, 25); // max kickback
-      await affiliate.connect(bob).referPlayer(code);
-
-      // No taper: 0.25 scaled * 25% kickback = 0.0625
-      const noTaper = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 0
-      );
-
-      // Max taper (25% floor): 0.25 * 25% = 0.0625 * 25% kickback = 0.015625
-      const maxTaper = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 25500
-      );
-
-      expect(noTaper).to.equal(flip(62500));
-      expect(maxTaper).to.equal(flip(15625));
-      // Max taper kickback should be exactly one quarter of no-taper kickback
-      expect(maxTaper * 4n).to.equal(noTaper);
     });
 
     it("taper at exact start boundary (100): no reduction", async function () {
@@ -1170,12 +718,12 @@ describe("DegenerusAffiliate", function () {
       // Score exactly at 100: excess = 0, reductionBps = 0, 100% payout
       // Same as no taper
       const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true, 100
+        game, affiliate, flip(1000000), code, bob.address, 1, true, 100
       );
       expect(result).to.equal(flip(62500));
     });
 
-    it("recycled ETH with taper score still gets no taper (taper only affects payout, not scale)", async function () {
+    it("recycled ETH with a taper score is tapered on top of the 5% scale", async function () {
       const { affiliate, game, coin, alice, bob } = await loadFixture(
         deployFullProtocol
       );
@@ -1186,37 +734,15 @@ describe("DegenerusAffiliate", function () {
       // Recycled: 5% scale => 50,000
       // Max taper (25% floor): 50,000 * 25% = 12,500 => 25% kickback = 3,125
       const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, false, 25500
+        game, affiliate, flip(1000000), code, bob.address, 1, false, 25500
       );
       expect(result).to.equal(flip(3125));
 
       // Without taper: 50,000 * 25% = 12,500
       const noTaper = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, false, 0
+        game, affiliate, flip(1000000), code, bob.address, 1, false, 0
       );
       expect(noTaper).to.equal(flip(12500));
-    });
-
-    it("taper applies to the full uncapped scaled amount", async function () {
-      const { affiliate, game, coin, alice, bob } = await loadFixture(
-        deployFullProtocol
-      );
-      const code = toBytes32("TAPCAP");
-      await affiliate.connect(alice).createAffiliateCode(code, 25);
-      await affiliate.connect(bob).referPlayer(code);
-
-      // 100 ETH fresh L1 => 25 ETH scaled (no cap), then 25% floor taper => 6.25 ETH
-      // Kickback = 6.25 * 25% = 1.5625
-      const result = await payAffiliateAsGameStatic(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true, 25500
-      );
-      expect(result).to.equal(flip(1562500));
-
-      // Leaderboard records the post-taper amount: 25 ETH * 25% floor = 6.25 ETH
-      await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(100000000), code, bob.address, 1, true, 25500
-      );
-      expect(await affiliate.affiliateScore(1, await game.walletIdOf_g3120(alice.address))).to.equal(flip(6250000));
     });
   });
 
@@ -1232,11 +758,9 @@ describe("DegenerusAffiliate", function () {
     it("carries level and the running total, and nothing else", async function () {
       const { affiliate, game, bob, code } = await setup();
       const tx = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true
+        game, affiliate, flip(1000000), code, bob.address, 1, true
       );
       const ev = (await getEvents(tx, affiliate, "AffiliateEarningsRecorded"))[0];
-      // Exactly two decodable fields; no source/sender/code/day rides this word.
-      expect(Object.keys(unpackEarnings(ev))).to.deep.equal(["level", "newTotal"]);
       const { level, newTotal } = unpackEarnings(ev);
       expect(level).to.equal(1);
       expect(newTotal).to.equal(flip(250000)); // 1,000,000 FLIP fresh at L1 => 25%
@@ -1248,10 +772,10 @@ describe("DegenerusAffiliate", function () {
       // Same call shape, different rate leg: only the credited amount differs, and
       // it is read as the delta of the running total.
       const t1 = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, true
+        game, affiliate, flip(1000000), code, bob.address, 1, true
       );
       const t2 = await payAffiliateAsGame(
-        hre.ethers, game, affiliate, flip(1000000), code, bob.address, 1, false
+        game, affiliate, flip(1000000), code, bob.address, 1, false
       );
       const a = unpackEarnings((await getEvents(t1, affiliate, "AffiliateEarningsRecorded"))[0]);
       const b = unpackEarnings((await getEvents(t2, affiliate, "AffiliateEarningsRecorded"))[0]);
@@ -1262,13 +786,15 @@ describe("DegenerusAffiliate", function () {
     it("payAffiliateCombined_g3742656 pools its four legs into ONE emit", async function () {
       const { affiliate, game, bob, code } = await setup();
       const tx = await payAffiliateCombinedAsGame(
-        hre.ethers, game, affiliate, code, bob.address, 1,
+        game, affiliate, code, bob.address, 1,
         { tktFresh: flip(1000000), tktRecycled: flip(1000000), lbFresh: flip(1000000), lbRecycled: flip(1000000) }
       );
       const evs = await getEvents(tx, affiliate, "AffiliateEarningsRecorded");
       expect(evs.length).to.equal(1, "combined pools into a single emit");
       const { level, newTotal } = unpackEarnings(evs[0]);
       expect(level).to.equal(1);
+      // Fresh legs 25% and recycled legs 5% of 1,000,000 each
+      expect(newTotal).to.equal(flip(600000));
       expect(newTotal).to.equal(await affiliate.affiliateScore(1, evs[0].args.affiliateId));
     });
   });

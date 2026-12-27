@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -11,13 +11,8 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @dev Etched over the Game only to seed an outstanding claimable and loan collateral; the real runtime
 ///      is restored straight after. Backing ETH is dealt to the Game by the caller.
-contract StethLossSeeder is DegenerusGameStorage {
+contract StethLossSeeder is ClaimableCreditSeeder {
     function seedLevel(uint32 id, uint24 lvl, uint32 entries) external { _queueEntries(id, lvl, entries, false); }
-
-    function credit(uint32 id, uint256 amount) external {
-        _creditClaimable(id, amount);
-        claimablePool += uint128(amount);
-    }
 
     /// @dev Up to `limit` created terminal-level tickets of wallet `id`, as claimDeadVrf references.
     function deadRefs(uint32 id, uint256 limit) external view returns (uint256[] memory refs) {
@@ -95,7 +90,6 @@ contract StethLossLiveness is RedemptionFixture {
     /// @dev A hard-stall ending credits the fixed pot ticket by ticket, on claim (claimDeadVrf). A loss that
     ///      lands after the latch meets those credits only once the tickets are claimed.
     bool private claimDeadShares;
-    uint256 private paidClaims;
 
     function test_stethLoss10Percent_midGame() public { _scenario(1_000, MID_GAME); }
 
@@ -180,13 +174,13 @@ contract StethLossLiveness is RedemptionFixture {
         // Outstanding player claimable: the driver's real jackpot wins, plus a bystander who holds
         // only a credit. The credit is ETH-backed at the Game (obligations stay covered).
         bystanderId = _giveWalletId(bystander);
-        _seeder(bystanderId, 0, 0, 25 ether, 0);
+        _seeder(bystanderId, 0, 0, 25 ether);
 
         // An open loan: the borrower holds far-future tickets; the sDGNRS account lends.
         borrowerId = _giveWalletId(borrower);
         loanDue = game.currentLvl() + 2;
-        _seeder(borrowerId, uint24(loanDue + 4), 600, 0, 0);
-        _seeder(SDGNRS_ID, 0, 0, 100 ether, 0);
+        _seeder(borrowerId, uint24(loanDue + 4), 600, 0);
+        _seeder(SDGNRS_ID, 0, 0, 100 ether);
         DegenerusGameLens.LoanQuote memory q = lens.previewBorrow(address(game), borrowerId, loanDue, type(uint256).max);
         assertTrue(q.eligible, "fixture: the loan must be borrowable");
         assertGt(q.principal, 0, "fixture: the loan must have a principal");
@@ -206,7 +200,7 @@ contract StethLossLiveness is RedemptionFixture {
         game.subscribe(0, true, 1, seat);
 
         // A pending sDGNRS redemption batch: alice burns, the batch stays open.
-        redemptionBatch = _openBatchId();
+        redemptionBatch = _openBatch();
         _burn(alice, _minimumLiveBurn());
         assertGt(_claimTokens(alice, redemptionBatch), 0, "fixture: alice has a pending redemption");
         assertGt(game.claimableWinningsOf(bystander), 1, "fixture: outstanding player claimable");
@@ -217,20 +211,16 @@ contract StethLossLiveness is RedemptionFixture {
         uint256 reserve = game.claimablePoolView();
         uint256 free = address(game).balance > reserve ? address(game).balance - reserve : 0;
         if (free > 1 ether) {
-            vm.prank(_vaultOwner());
+            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
             game.adminStakeEthForStEth(free * 8 / 10);
         }
         assertGt(mockStETH.balanceOf(address(game)), 20 ether, "fixture: the Game must hold real stETH");
     }
 
-    function _vaultOwner() private view returns (address) {
-        return ContractAddresses.OWNER_GOVERNANCE;
-    }
-
     uint32 private constant SDGNRS_ID = 2;
 
     /// @dev Seed collateral entries at `lvl` (if `entries != 0`) and a backed claimable credit.
-    function _seeder(uint32 id, uint24 lvl, uint32 entries, uint256 claimable, uint256) private {
+    function _seeder(uint32 id, uint24 lvl, uint32 entries, uint256 claimable) private {
         bytes memory real = address(game).code;
         vm.etch(address(game), type(StethLossSeeder).runtimeCode);
         if (entries != 0) StethLossSeeder(address(game)).seedLevel(id, lvl, entries);
@@ -317,9 +307,8 @@ contract StethLossLiveness is RedemptionFixture {
             if (claimDeadShares) _claimDeadShares(who[i]);
             uint256 owed = game.claimableWinningsOf(who[i]);
             vm.prank(who[i]);
-            try game.claimClaimable(0) {
-                ++paidClaims;
-            } catch (bytes memory reason) {
+            try game.claimClaimable(0) {}
+            catch (bytes memory reason) {
                 bytes4 sel = bytes4(reason);
                 assertTrue(sel != PANIC, "a claim PANICKED after an stETH loss");
                 // The documented shortfall error. NothingToClaim is an empty balance, not a shortfall.
@@ -344,7 +333,7 @@ contract StethLossLiveness is RedemptionFixture {
         // The pending redemption batch: settled by the miner during the run (nothing left to claim), or
         // still claimable at the terminal value, paid from sDGNRS's own holdings.
         uint256 pending = _claimTokens(alice, redemptionBatch);
-        emit log_named_uint("redemption roll", _rollOf(redemptionBatch));
+        emit log_named_uint("redemption roll", _batchRoll(redemptionBatch));
         emit log_named_uint("redemption pending tokens", pending);
         if (pending != 0) {
             vm.prank(alice);

@@ -3,27 +3,25 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {TicketLevelPrep} from "../helpers/TicketLevelPrep.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-contract TicketQueueRingHarness is TicketLevelPrep, WalletSeed {
+contract TicketQueueRingHarness is DegenerusGameStorage, WalletSeed {
     function currentLvl() external view returns (uint24) { return level; }
     function setLevel(uint24 lvl) external { level = lvl; jackpotPhaseFlag = false; }
     function enqueue(address player, uint24 lvl, uint32 n) external { _queueEntries(_seedWallet(player), lvl, n, false); }
     function append(uint24 key, uint32 pos) external { _tqAppend(key, pos); }
     function release(uint24 key) external { _releaseTicketQueue(key); }
     function writeKey(uint24 lvl) external view returns (uint24) { return _tqWriteKey(lvl); }
-    function farKey(uint24 lvl) external pure returns (uint24) { return _tqFarFutureKey(lvl); }
     function physical(uint24 key) external pure returns (uint24) { return _ticketQueueStorageKey(key); }
     function count(uint24 key) external view returns (uint256) { return _ticketQueueLength(key); }
     function owed(uint24 key, address player) external view returns (uint80) { return _owedOf(key, player); }
     function position(uint24 key, address player) external view returns (uint32) { return _walletIdOf(player); }
-    function prepare(uint24 lvl) external returns (bool) { return _prepareTicketLevel(lvl); }
+    function prepare(uint24 lvl) external returns (bool) { return _prepareTicketLevelAfterFoil(lvl); }
     function flip() external { ticketWriteSlot = !ticketWriteSlot; }
     function reveal(uint24 key, uint8 trait) external {
         uint24 lvl = key & 0x3fffff;
-        require(_prepareTicketLevel(lvl), "blocked");
+        require(_prepareTicketLevelAfterFoil(lvl), "blocked");
         uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
         uint256 n = _ticketQueueLength(key);
         for (uint256 i; i < n; ++i) {

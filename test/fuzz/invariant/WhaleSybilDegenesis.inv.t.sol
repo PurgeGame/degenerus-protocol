@@ -25,7 +25,6 @@ contract WhaleSybilDegenesis is WhaleSybilInvariant, DegenesisWeekOpening {
     }
 
     function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
         assertGt(wsHandler.ghost_initialBacking(), 0, "real opening deposits precede the handler");
         assertEq(wsHandler.ghost_initialBacking(), SolvencyObligations.backing(game));
         assertEq(wsHandler.ghost_whaleDeposited() + wsHandler.ghost_sybilDeposited(), 0);

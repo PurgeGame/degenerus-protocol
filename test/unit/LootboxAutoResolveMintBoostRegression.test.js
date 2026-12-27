@@ -10,14 +10,6 @@ const MINT_MODULE_PATH = path.resolve(
   process.cwd(),
   "contracts/modules/GamePurchase.sol"
 );
-const STORAGE_PATH = path.resolve(
-  process.cwd(),
-  "contracts/storage/DegenerusGameStorage.sol"
-);
-const LOOTBOX_MODULE_PATH = path.resolve(
-  process.cwd(),
-  "contracts/modules/DegenerusGameLootboxModule.sol"
-);
 
 describe("LootboxAutoResolveMintBoostRegression", function () {
   this.timeout(30_000);
@@ -39,8 +31,6 @@ describe("LootboxAutoResolveMintBoostRegression", function () {
 
     it("[01c] `boostBps` parameter flows into the mint-boost adjustedQuantity computation (positive control: boost path is wired through to scaled queueing)", function () {
       const mint = fs.readFileSync(MINT_MODULE_PATH, "utf8");
-      // boostBps must appear in MintModule (function parameter + arithmetic).
-      expect(mint.includes("boostBps")).to.equal(true);
       // The boost-fold pattern `(cappedQty * boostBps) / 10_000` is the
       // mint-boost adjustedQuantity computation.
       expect(

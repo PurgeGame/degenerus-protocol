@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
+import {IDegenerusGameMinerModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 
 /// @title AdvanceStageStream — attribute the engine's logs to the daily stage that produced them.
 /// @notice mineRun composes every admitted checkpoint into one call, so a call boundary does not
@@ -57,7 +58,13 @@ abstract contract AdvanceStageStream is DeployProtocol {
                 }
                 return true;
             }
-            if (bytes4(err) != MineFlipGas.InsufficientExecutionGas.selector) return false;
+            bytes4 sel = bytes4(err);
+            if (sel == IDegenerusGameMinerModule.NoWork.selector || sel == IDegenerusGameMinerModule.RngNotReady.selector) {
+                return false;
+            }
+            if (sel != MineFlipGas.InsufficientExecutionGas.selector) {
+                assembly ("memory-safe") { revert(add(err, 32), mload(err)) }
+            }
         }
         revert("stream: no realistic allowance admits the next action");
     }
@@ -141,10 +148,15 @@ abstract contract AdvanceStageStream is DeployProtocol {
         return false;
     }
 
-    /// @dev Logs in [from, to] whose first topic is `sig`.
-    function _streamCount(uint256 from, uint256 to, bytes32 sig) internal view returns (uint256 n) {
-        for (uint256 i = from; i <= to; ++i) {
-            if (streamLogs[i].topics.length != 0 && streamLogs[i].topics[0] == sig) ++n;
+    /// @dev Appends `w` at `n` and reports whether it was unseen among the first `n`.
+    function _pushDistinct(address[] memory arr, uint256 n, address w) internal pure returns (bool fresh) {
+        fresh = true;
+        for (uint256 j; j < n && j < arr.length; ++j) {
+            if (arr[j] == w) {
+                fresh = false;
+                break;
+            }
         }
+        if (n < arr.length) arr[n] = w;
     }
 }

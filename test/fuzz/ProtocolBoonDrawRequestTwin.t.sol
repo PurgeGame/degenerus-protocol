@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfterRequestBase} from "./helpers/AfterRequestBase.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -37,7 +37,7 @@ interface ICrapsDoors {
 ///         whale pass for the lazy pass), the FLIP redemption (its window is closed under the lock),
 ///         the growth bet (open only in a jackpot phase) and the sDGNRS redemption claim (only after
 ///         game over).
-contract ProtocolBoonDrawRequestTwin is DeployProtocol {
+contract ProtocolBoonDrawRequestTwin is AfterRequestBase {
     bytes32 private constant AWARDED = keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)");
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant TRAITS_GENERATED = keccak256("TraitsGenerated(uint32,uint256,uint32)");
@@ -74,9 +74,9 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
             game.purchaseOrderFor{value: 1 ether}(
                 0, 400, BoxOrderLib.boCustomFloor(0), bytes32(0), MintPaymentKind.DirectEth, false);
         }
-        _completeWork();
+        _mineToIdle();
         _stageCraps();
-        _completeWork();
+        _mineToIdle();
     }
 
     /// @dev Craps state the doors act on: two normal pass credits for each of bettors 0..2 (a whale
@@ -111,7 +111,6 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
     }
 
     uint8 private constant MODE_SMITE = 1;
-    uint8 private constant MODE_BUY = 2;
     uint8 private constant MODE_DECURSE = 3;
     uint8 private constant MODE_DOOR0 = 4;
 
@@ -166,7 +165,7 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
 
     function _twin(bool cursedAtEntry, uint8 firstMode, uint8 lastMode) private {
         uint24 day = _enterAndRequest(cursedAtEntry);
-        bytes32 entriesAtRequest = _entries(day);
+        bytes32 entriesAtRequest = _boonEntries(lens, day);
         uint256 snap = vm.snapshotState();
 
         // Twin A: the word arrives with nothing in between.
@@ -189,17 +188,17 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
             if (mode == MODE_DECURSE && !cursedAtEntry) continue;
             assertTrue(vm.revertToState(snap));
             _moveScores(mode, 0);
-            assertEq(_entries(day), entriesAtRequest, "stored entries and scores are untouched before the word");
+            assertEq(_boonEntries(lens, day), entriesAtRequest, "stored entries and scores are untouched before the word");
             mockVRF.fulfillRandomWords(_knownReq, KNOWN_WORD);
             _moveScores(mode, 1);
-            assertEq(_entries(day), entriesAtRequest, "stored entries and scores are untouched after the word");
+            assertEq(_boonEntries(lens, day), entriesAtRequest, "stored entries and scores are untouched after the word");
             for (uint256 i; i < BETTORS && mode < MODE_DOOR0; ++i) {
                 (uint256 scoreNow,) = game.playerActivityScore(bettors[i]);
                 if (mode == MODE_SMITE) assertLt(scoreNow, scoreAtEntry[i], "smites lowered the live score");
                 else if (mode == MODE_DECURSE) assertGt(scoreNow, scoreAtEntry[i], "the cure raised the live score");
                 else assertGe(scoreNow, scoreAtEntry[i], "the deposits did not lower the live score");
             }
-            (bytes32 moved, uint256 movedAwards) = _finish();
+            (bytes32 moved, uint256 movedAwards) = _finish(true);
             _logFirstDifference(mode, quietRun);
             assertEq(movedAwards, quietAwards, "same number of awards");
             assertEq(_awardDigest, quietAwardDigest, "the draw awards the same boons to the same players");
@@ -624,7 +623,6 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
     uint8 private constant DOORS = 24;
 
     bytes4 private constant LANDED = bytes4(0);
-    bytes4 private constant UNPINNED = bytes4(0xdeadbeef);
     bytes4 private constant SKIPPED = bytes4(0x00000002);
     bytes4 private constant NO_EFFECT = bytes4(0x00000003);
 
@@ -774,28 +772,6 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         return uint256(customSlot) - (uint256(1) << 40);
     }
 
-    function _isProtocol(address a) private pure returns (bool) {
-        address[40] memory set = [
-            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
-            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
-            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
-            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
-            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
-            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
-            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
-            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
-            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
-            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
-            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
-            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
-            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
-            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
-            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE
-        ];
-        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
-        return a == ContractAddresses.OWNER_GOVERNANCE;
-    }
-
     /// @dev The Vault's own pause (subscribe with quantity zero) through the owner's direct route.
     function _directAction(uint32) private returns (bytes4) {
         address owner = ContractAddresses.CREATOR;
@@ -828,7 +804,6 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
                 emit log_named_uint("bettor", i);
                 emit log_named_bytes32("outcome (zero: landed)", bytes32(got));
                 bytes4 want = _expectedOutcome(door, round, i);
-                if (want == UNPINNED) continue;
                 if (got != want) {
                     emit log_named_bytes32("MISMATCH, pinned", bytes32(want));
                     pinned = false;
@@ -881,23 +856,8 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         return bytes4(keccak256(bytes(sig)));
     }
 
-    function _entries(uint24 day) private view returns (bytes32 acc) {
-        address[2] memory issuers = [address(vault), address(sdgnrs)];
-        for (uint256 k; k < 2; ++k) {
-            uint32 count = lens.protocolBoonPool(address(game), issuers[k], day).entryCount;
-            acc = keccak256(abi.encode(acc, count, lens.protocolBoonPool(address(game), issuers[k], day).totalWeight));
-            for (uint32 i; i < count; ++i) {
-                acc = keccak256(abi.encode(acc, lens.protocolBoonEntryAt(address(game), issuers[k], day, i)));
-            }
-        }
-    }
-
     function _deliverAndFinish(uint256 word) private returns (bytes32 digest, uint256 awards) {
         mockVRF.fulfillRandomWords(_knownReq, word);
-        return _finish(true);
-    }
-
-    function _finish() private returns (bytes32 digest, uint256 awards) {
         return _finish(true);
     }
 
@@ -964,26 +924,12 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         }
     }
 
-    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
-    ///      update's credit and running total, a coinflip claim state's claimable and carry (its
-    ///      cursor day is compared), the Craps comp lane's balance after an accrual (the accrual is
-    ///      compared), and an sDGNRS transfer's amount. Their topics (the account, the day, the
-    ///      pool) are compared.
-    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
+    /// @dev The shared amount words, a coinflip claim state's claimable and carry (its cursor day is
+    ///      compared) and the Craps comp lane's balance after an accrual (the accrual is compared).
+    function _otherAmountMask(address emitter, bytes32 topic0) internal pure override returns (uint256) {
         if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipClaimState(uint32,uint128,uint128,uint24)")) return 0x3;
         if (emitter == ContractAddresses.COIN && topic0 == keccak256("CrapsCompsAccrued(uint256,uint256)")) return 0x2;
-        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
-        return 0;
-    }
-
-    function _zeroWords(bytes memory data, uint256 mask) private pure returns (bytes memory kept) {
-        kept = bytes.concat(data);
-        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
-            if (mask & (uint256(1) << w) == 0) continue;
-            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
-        }
+        return super._otherAmountMask(emitter, topic0);
     }
 
     function _answerStale() private {
@@ -993,18 +939,5 @@ contract ProtocolBoonDrawRequestTwin is DeployProtocol {
         if (!fulfilled && !game.rngLocked()) {
             mockVRF.fulfillRandomWords(id, _knownReq != 0 && id > _knownReq ? _laterWord(id) : 777);
         }
-    }
-
-    function _completeWork() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

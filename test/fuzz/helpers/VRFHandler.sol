@@ -16,6 +16,9 @@ contract VRFHandler is Test {
     /// @notice Ghost variable tracking successful VRF fulfillments
     uint256 public ghost_vrfFulfillments;
 
+    /// @notice Ghost variable counting fulfillments whose callback reverted (must stay zero)
+    uint256 public ghost_vrfCallbackFailures;
+
     constructor(MockVRFCoordinator vrf_, DegenerusGame game_) {
         vrf = vrf_;
         game = game_;
@@ -33,13 +36,13 @@ contract VRFHandler is Test {
         try vrf.fulfillRandomWords(reqId, randomWord) {
             ghost_vrfFulfillments++;
         } catch {
-            // Ignore errors (e.g., callback reverts)
+            ghost_vrfCallbackFailures++;
         }
     }
 
     /// @notice Warp past the VRF retry timeout (20 hours + 1 second)
     function warpPastVrfTimeout() external {
-        vm.warp(block.timestamp + 18 hours + 1);
+        vm.warp(block.timestamp + 20 hours + 1);
     }
 
     /// @notice Warp time by a bounded delta

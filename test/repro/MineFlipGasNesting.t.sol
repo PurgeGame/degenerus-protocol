@@ -189,12 +189,6 @@ contract MineFlipGasNestingTest is Test {
         w = s.worker();
     }
 
-    function _cfg(uint32 mult, uint256 unitGas, uint256 maxUnits, bool ext, uint256 prelude, uint256 rootTail)
-        private pure returns (NestingStack.Run memory c)
-    {
-        c = NestingStack.Run(mult, unitGas, maxUnits, ext, prelude, rootTail);
-    }
-
     function _try(NestingStack.Run memory c, uint256 g) private returns (bool ok, bytes memory err) {
         (ok, err) = address(s).call{gas: g}(abi.encodeCall(NestingStack.root, (c)));
     }
@@ -264,20 +258,20 @@ contract MineFlipGasNestingTest is Test {
     ///      not admit groups down to its own tail and leave the 1.5M seal out of gas. Each leaf
     ///      unit is 1M; the seal (1.5M) exceeds the 1/64 call retention at every gas up to 16.7M.
     function test_FirstModeLeafLeavesSealTail_SweepMonotonic() public {
-        Sweep memory r = _monotonic(_cfg(10_000, 1_000_000, 50, false, 20_000, 0));
+        Sweep memory r = _monotonic(NestingStack.Run(10_000, 1_000_000, 50, false, 20_000, 0));
         assertGt(r.maxUnits, 10, "non-vacuous: many units after the first");
         assertGt(r.multiUnitRuns, 50, "non-vacuous: most sweeps ran past the first unit");
         assertLt(r.firstOk, 3_200_000, "first unit plus the declared tails is enough gas");
     }
 
     function test_FirstModeLeafLeavesSealTail_CalibratedSweepMonotonic() public {
-        Sweep memory r = _monotonic(_cfg(15_000, 1_000_000, 50, false, 20_000, 0));
+        Sweep memory r = _monotonic(NestingStack.Run(15_000, 1_000_000, 50, false, 20_000, 0));
         assertGt(r.maxUnits, 5, "non-vacuous: many units after the first");
     }
 
     /// @dev Calibration so large every estimate fails: one mandatory unit, the seal, no more.
     function test_ExtremeCalibrationRunsOneUnitThenTail() public {
-        NestingStack.Run memory c = _cfg(type(uint32).max, 1_000_000, 50, false, 20_000, 0);
+        NestingStack.Run memory c = NestingStack.Run(type(uint32).max, 1_000_000, 50, false, 20_000, 0);
         for (uint256 g = 3_000_000; g <= CAP; g += 1_000_000) {
             uint256 snap = vm.snapshotState();
             (bool ok,) = _try(c, g);
@@ -292,7 +286,7 @@ contract MineFlipGasNestingTest is Test {
     /// @dev Same property across a CALL boundary: the first action is an external worker
     ///      running many units, and the root then owes a 1.5M mandatory tail.
     function test_FirstModeExternalWorkerLeavesRootTail_SweepMonotonic() public {
-        Sweep memory r = _monotonic(_cfg(10_000, 1_000_000, 50, true, 20_000, 1_500_000));
+        Sweep memory r = _monotonic(NestingStack.Run(10_000, 1_000_000, 50, true, 20_000, 1_500_000));
         assertGt(r.maxUnits, 10, "non-vacuous: many units after the first");
     }
 
@@ -304,7 +298,7 @@ contract MineFlipGasNestingTest is Test {
     ///      WB+tail+12k, so the worker can start with allowance 0, or below its own prelude.
     ///      It must return no progress, never WorkGasBound, keeping the committed first action.
     function test_SecondWorkerInAdmissionBandNeverReverts() public {
-        NestingStack.Run memory c = _cfg(10_000, 200_000, 1, false, 20_000, 0);
+        NestingStack.Run memory c = NestingStack.Run(10_000, 200_000, 1, false, 20_000, 0);
         uint256 zero;
         uint256 tiny;
         uint256 progressed;
@@ -395,7 +389,7 @@ contract MineFlipGasNestingTest is Test {
         assertFalse(bounded);
         assertLe(floor, before - allowance, "floor from the entry gas");
         assertGe(floor, afterStart - allowance);
-        assertGt(floor, 1_000_000, "first mode no longer zeroes the floor");
+        assertGt(floor, 1_000_000, "first mode keeps a floor");
         // An allowance at or above the frame's gas leaves no floor.
         (,floor,,,) = w.probe{gas: 3_000_000}(MineFlipGas.budget(5_000_000, 10_000, true));
         assertEq(floor, 0);

@@ -148,12 +148,12 @@ GAME.mineRun(uint32)	PLAYER	test:test/fuzz/handlers/AnyInputHandler.sol::_mineWi
 GAME.minerAction()	NO-EFFECT	restricted	
 GAME.payRecordSdgnrs(uint32,uint256)	CONTRACT:COINFLIP	restricted	
 GAME.playerActivityScoreCached(address)	PLAYER	test:test/fuzz/GameWalletIdViews.t.sol::test_ActivityScoreCachedReturnsIdOnBothPaths	
-GAME.playerActivityScoreCachedById_g975(uint32)	PLAYER	test:test/fuzz/WWXRPDailyDraw.t.sol::test_EnterAppliesActivityMultiplier	
+GAME.playerActivityScoreCachedById_g975(uint32)	PLAYER	test:test/fuzz/R2ADrawWeights.t.sol::_act	
 GAME.pullAfkingSteth(uint32,address,uint256)	CONTRACT:GAME	restricted	
 GAME.purchaseDegenesisBox(uint32,uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::g_buyDegenesisBox;test/fuzz/handlers/AnyInputHandler.sol::gd_buyDegenesisBox	
 GAME.purchaseDeityPass(uint32,uint8,bytes32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::g_purchaseDeityPass	
 GAME.purchaseLazyPass(uint32,bytes32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::g_purchaseLazyPass	
-GAME.purchaseOrderFor(uint32,uint256,uint256,bytes32,MintPaymentKind,bool)	PLAYER	test:test/fuzz/TicketLifecycle.t.sol::testRngLockedBlocksFFPurchase	
+GAME.purchaseOrderFor(uint32,uint256,uint256,bytes32,MintPaymentKind,bool)	PLAYER	test:test/fuzz/AccountRuleGame.t.sol::test_OperatorPurchaseForAccount_EthAndOverpayToCaller	
 GAME.purchaseWhalePass(uint32,uint256,bytes32)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::g_purchaseWhalePass	
 GAME.rawFulfillRandomWords(uint256,uint256[])	STORAGE:vrfCoordinator	restricted	
 GAME.receive()	PLAYER	test:test/fuzz/OverpayToAfking.t.sol::test_PlainSendCreditsAfking	
@@ -263,8 +263,8 @@ WWXRP.mintPrize(address,uint256)	CONTRACT:COINFLIP+CONTRACT:GAME+CONTRACT:JACKPO
 WWXRP.resolveIncinerator(uint24,uint256)	CONTRACT:GAME	restricted	
 WWXRP.setGameMintScale(uint256)	ROLE:vaultOwner.isVaultOwner	restricted	
 WWXRP.setTrustedMinter(address,bool)	ROLE:vaultOwner.isVaultOwner	restricted	
-WWXRP.transfer(address,uint256)	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_vault_erc20_guards	
-WWXRP.transferFrom(address,address,uint256)	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_vault_erc20_guards	
+WWXRP.transfer(address,uint256)	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_wwxrp_erc20_guards	
+WWXRP.transferFrom(address,address,uint256)	PLAYER	test:test/fuzz/CoverageGap222.t.sol::test_gap_wwxrp_erc20_guards	
 WWXRP.vaultMintTo(address,uint256)	CONTRACT:VAULT+ROLE:vaultOwner.isVaultOwner	restricted	
 WWXRP.withdraw(uint32,uint256)	PLAYER	test:test/fuzz/WwxrpClaimable.t.sol::test_ScaleFreezesAtCreditAndWithdrawalDoesNotRescale	
 WWXRP.withdrawAcquired(uint32)	PLAYER	test:test/fuzz/AccountLoans.t.sol::testFuzz_LaterAwardsRemainCollectibleByAuthorizedCaller	

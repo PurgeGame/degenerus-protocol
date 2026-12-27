@@ -61,14 +61,6 @@ contract CompositionInvariant is DeployProtocol {
         );
     }
 
-    /// @notice Canary: composition handler is properly deployed and targeted
-    function invariant_compositionCanary() public view {
-        assertTrue(
-            address(compositionHandler) != address(0),
-            "CompositionHandler not deployed"
-        );
-    }
-
     /// @notice Non-vacuity: the campaign must have actually driven the protocol, not just reverted through it.
     /// @dev Measured minima over 4 x 256 default-depth runs (seed 0xdeadbeef): 88 successful purchases,
     ///      3 whale-pass purchases, 26 successful mineFlips, 6 VRF fulfillments (max level reached was 0 in

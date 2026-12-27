@@ -65,11 +65,6 @@ contract CrapsNewcomerTest is CrapsPins {
         assertEq(table.entryPrice(player, 500_000), 500_000);
     }
 
-    function test_activityScoreDoesNotQualifyANewcomer() public {
-        game.setScore(player, type(uint256).max);
-        assertEq(table.entryPrice(player, 500_000), 525_000);
-    }
-
     function test_levelIsNotReadForEstablishedDeityOrUnmintedAccounts() public {
         vm.mockCallRevert(ContractAddresses.GAME, abi.encodeWithSignature("currentLvl()"), "unnecessary level read");
         game.setMintHistory(player, uint256(3) << 24);
@@ -96,10 +91,14 @@ contract CrapsNewcomerTest is CrapsPins {
         vm.prank(player);
         uint256 id = table.enterBattle(slot, uint32(0), 1);
         assertEq(flip.burned(player), 945);
-        assertEq((table.betWordOf(id) >> 190) & 0xFFFF, 0);
+        assertEq(table.betWordOf(id), _idFor(player), "the stored word is the owner alone: no score");
         vm.prank(player);
         table.amendSlip(id, uint32(1));
-        assertEq((table.betWordOf(id) >> 190) & 0xFFFF, 0);
+        assertEq(
+            table.betWordOf(id),
+            uint256(_idFor(player)) | (uint256(1) << table.BET_CHIPS_SHIFT()),
+            "amendment stores the owner and the new chips alone"
+        );
         assertEq(flip.burned(player), 945);
     }
 

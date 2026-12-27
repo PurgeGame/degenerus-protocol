@@ -6,6 +6,7 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
+import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -56,9 +57,6 @@ contract DegeneretteCallbackMint {
 ///         award). The record-bounty chain's IDegenerusCoin.mintForGame_g152734 is driven by
 ///         BigRecordArming.
 contract DegeneretteSweep is DeployProtocol {
-    uint256 private constant LR_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 private constant LR_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-    uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
     uint256 private constant QUEUE_SLOT = GameSlots.DEGENERETTE_QUEUE; // degeneretteQueue mapping root
     uint256 private constant FROZEN_BIT = uint256(1) << 208; // slot 0, byte 26
 
@@ -85,7 +83,7 @@ contract DegeneretteSweep is DeployProtocol {
         bob = makeAddr("sweepBob");
         vm.deal(alice, 1_000 ether);
         vm.deal(bob, 1_000 ether);
-        _setActiveIndex(IDX);
+        RecyclingState.seedWriteBuffer(address(game), IDX);
         _setFuturePool(1_000_000 ether);
         vm.startPrank(address(game));
         coin.mintForGame_g152734(alice, 1_000_000);
@@ -96,10 +94,6 @@ contract DegeneretteSweep is DeployProtocol {
     // =========================================================================
     // Helpers
     // =========================================================================
-
-    function _setActiveIndex(uint48 idx) private {
-        RecyclingState.seedWriteBuffer(address(game), idx);
-    }
 
     /// @dev Deliver and publish `word` for the sealed cohort at `idx`, as a fulfilled mid-day
     ///      request leaves it. The day itself is already sealed (dailyIdx = today, tickets drained),
@@ -129,21 +123,8 @@ contract DegeneretteSweep is DeployProtocol {
     /// @dev Find the smallest funded first checkpoint by bisection over the same state.
     ///      Re-measure after each bet: setup and warm-storage costs change between calls.
     function _crankOneBet() private returns (uint256 resolved, uint256 supplied) {
-        uint256 lo = 300_000;
-        uint256 hi = 30_000_000;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            uint256 snap = vm.snapshotState();
-            vm.recordLogs();
-            vm.prank(makeAddr("sweepCrank"));
-            (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            uint256 n = ok ? _countResolved(vm.getRecordedLogs()) : 0;
-            vm.revertToStateAndDelete(snap);
-            if (n != 0) hi = mid;
-            else lo = mid;
-        }
-        supplied = hi;
-        resolved = _crankWith(hi);
+        supplied = DQ.oneBetAllowance(vm, address(game), makeAddr("sweepCrank"));
+        resolved = _crankWith(supplied);
     }
 
     function _crankWith(uint256 supplied) private returns (uint256 resolved) {
@@ -151,12 +132,6 @@ contract DegeneretteSweep is DeployProtocol {
         vm.prank(makeAddr("sweepCrank"));
         game.mineRun{gas: supplied}(0);
         resolved = _countResolved(vm.getRecordedLogs());
-    }
-
-    function _setFuturePool(uint256 future) private {
-        uint256 pools = uint256(vm.load(address(game), bytes32(PRIZE_POOLS_SLOT)));
-        pools = (pools & ((uint256(1) << 128) - 1)) | (future << 128);
-        vm.store(address(game), bytes32(PRIZE_POOLS_SLOT), bytes32(pools));
     }
 
     function _place(address who, uint8 currency, uint128 perSpin, uint8 spins) private {
@@ -209,24 +184,12 @@ contract DegeneretteSweep is DeployProtocol {
         assertEq(a.bobDgnrs, b.bobDgnrs, "bob sDGNRS");
     }
 
-    /// @dev Resolve the whole queue at IDX in one full-budget sweep call — the only surviving
-    ///      resolution entry point. Used as the one-shot reference against which a many-call,
-    ///      small-budget sweep is compared for budget-split invariance.
-    function _resolveAllInOneSweep() private {
-        _resolveCohort();
-    }
-
-    /// @dev Resolved (betId => totalPayout) pairs in log order.
-    function _resolvedPayouts(Vm.Log[] memory logs) private pure returns (uint256[] memory out) {
+    /// @dev Resolved bet ids in log order.
+    function _resolvedIds(Vm.Log[] memory logs) private pure returns (uint256[] memory out) {
+        out = new uint256[](_countResolved(logs));
         uint256 n;
-        for (uint256 i; i < logs.length; ++i) if (logs[i].topics[0] == RESOLVED_SIG) ++n;
-        out = new uint256[](n * 2);
-        n = 0;
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != RESOLVED_SIG) continue;
-            (uint256 total,,) = abi.decode(logs[i].data, (uint256, uint32, bytes));
-            out[n++] = uint256(logs[i].topics[3]);
-            out[n++] = total;
+            if (logs[i].topics[0] == RESOLVED_SIG) out[n++] = uint256(logs[i].topics[3]);
         }
     }
 
@@ -292,10 +255,10 @@ contract DegeneretteSweep is DeployProtocol {
 
         vm.recordLogs();
         _resolveCohort();
-        uint256[] memory swept = _resolvedPayouts(vm.getRecordedLogs());
+        uint256[] memory swept = _resolvedIds(vm.getRecordedLogs());
 
-        assertEq(swept.length, 12, "six resolved bets, id+payout pairs");
-        for (uint256 i; i < 6; ++i) assertEq(swept[i * 2], i + 1, "resolved in queue order");
+        assertEq(swept.length, 6, "six resolved bets");
+        for (uint256 i; i < 6; ++i) assertEq(swept[i], i + 1, "resolved in queue order");
         for (uint64 id = 1; id <= 6; ++id) assertEq(game.degeneretteBetInfo(IDX, id), 0, "bet retired");
         assertTrue(game.boxIndexComplete(IDX), "frontier passed the index");
     }
@@ -305,7 +268,7 @@ contract DegeneretteSweep is DeployProtocol {
         _landWord(IDX, uint256(keccak256("sweep_resume_word")));
 
         uint256 snap = vm.snapshotState();
-        _resolveAllInOneSweep();
+        _resolveCohort();
         Fingerprint memory handPrint = _fingerprint();
         vm.revertToState(snap);
 
@@ -349,11 +312,11 @@ contract DegeneretteSweep is DeployProtocol {
             assertEq(uint256(logs[i].topics[2]), IDX, "index topic");
             assertEq(uint256(logs[i].topics[3]), 1, "bet id topic");
             (, uint32 resultTraits, bytes memory spins) = abi.decode(logs[i].data, (uint256, uint32, bytes));
-            assertEq(resultTraits, Ref.house(word, uint32(IDX), 0, false), "spin-0 house traits");
+            assertEq(resultTraits, Ref.house(word, 0), "spin-0 house traits");
             assertEq(spins.length, 25 * 5, "five bytes per spin");
             for (uint8 s; s < 25; ++s) {
-                uint32 p = Ref.player(word, uint32(IDX), SYMBOL, s, false);
-                (uint8 score, uint8 wilds) = Ref.score(p, Ref.house(word, uint32(IDX), s, false));
+                uint32 p = Ref.player(word, SYMBOL, s);
+                (uint8 score, uint8 wilds) = Ref.score(p, Ref.house(word, s));
                 uint256 o = uint256(s) * 5;
                 uint32 packedTraits = (uint32(uint8(spins[o])) << 24) | (uint32(uint8(spins[o + 1])) << 16)
                     | (uint32(uint8(spins[o + 2])) << 8) | uint32(uint8(spins[o + 3]));
@@ -434,36 +397,15 @@ contract DegeneretteSweep is DeployProtocol {
     // 5. Keeper path and the reached callees
     // =========================================================================
 
-    /// @dev A word whose spin 0 scores at least `minScore` for SYMBOL.
-    function _wordScoring(uint8 minScore) private pure returns (uint256 word) {
-        for (uint256 k; k < 200_000; ++k) {
-            word = uint256(keccak256(abi.encodePacked("sweep_high_score", k)));
-            (uint8 s,) = Ref.score(
-                Ref.player(word, uint32(IDX), SYMBOL, 0, false), Ref.house(word, uint32(IDX), 0, false));
-            if (s >= minScore) return word;
-        }
-        revert("no word");
-    }
-
     function testHighScoreEthSpinReachesAffiliateAndDgnrsLegs() public {
         _place(alice, ETH, 0.01 ether, 1);
-        _landWord(IDX, _wordScoring(7));
+        _landWord(IDX, Ref.wordScoring("sweep_high_score", SYMBOL, 7));
         uint256 dgnrsBefore = sdgnrs.balanceOf(alice);
         vm.expectCall(address(sdgnrs), abi.encodeWithSelector(sdgnrs.poolBalance.selector));
         vm.expectCall(address(coinflip), abi.encodeWithSelector(coinflip.creditFlip_g317.selector));
         _resolveCohort();
         assertGt(sdgnrs.balanceOf(alice), dgnrsBefore, "S>=7 transferFromPool_g106128 paid sDGNRS");
         assertEq(game.degeneretteBetInfo(IDX, 1), 0, "resolved by the sweep");
-    }
-
-    function testFlipWinFlushesThroughMintForGame() public {
-        _place(bob, FLIP, 1_000, 1);
-        _landWord(IDX, _wordScoring(4));
-        uint256 before = coin.balanceOf(bob);
-        _resolveCohort();
-        // The survival flip may zero the payout; either way the queue drains once.
-        assertEq(game.degeneretteBetInfo(IDX, 1), 0, "resolved");
-        assertGe(coin.balanceOf(bob), before, "mintForGame_g152734 never debits");
     }
 
     /// @dev 30+ minutes into the sealed day, with the delivered cohort's read consumers as the only

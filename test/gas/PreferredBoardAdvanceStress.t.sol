@@ -35,7 +35,7 @@ contract PreferredBoardAdvanceStress is PurchaseDailyFixture, FreshWordLeg {
 
     function setUp() public {
         PurchaseDailySeeder.Shape memory s =
-            _shape(MAIN_HOLDERS, BONUS_HOLDERS, 0, NEXT_POOL_QUIET, PREV_POOL_AWARD_CAP);
+            _shape(MAIN_HOLDERS, KEEP_DEITIES, 0, NEXT_POOL_QUIET, PREV_POOL_AWARD_CAP);
         _seedFresh(s);
         bytes memory gameCode = address(game).code;
         vm.etch(address(game), type(PreferredFieldSeeder).runtimeCode);
@@ -51,7 +51,7 @@ contract PreferredBoardAdvanceStress is PurchaseDailyFixture, FreshWordLeg {
     }
 
     function test_ReachableExpensiveSavedBoardAdvance() public {
-        _applyWord(false, EIP7825_TX_GAS_CAP);
+        _applyWord();
         IJackpotBattle battle = IJackpotBattle(address(crapsBattle));
         uint256 steps;
         uint256 entries;

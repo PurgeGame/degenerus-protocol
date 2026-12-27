@@ -5,16 +5,10 @@ import {GasDeclarations} from "./GasDeclarations.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
+import {touchedState} from "./BoundedGasProbe.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 abstract contract MinerloopGasProbe is GasDeclarations {
-    function _repriceProbe(uint256 used, VmSafe.AccountAccess[] memory acc, address target)
-        internal
-        returns (GlamsterdamReprice.Result memory)
-    {
-        return _repriceDeclared(used, acc, target);
-    }
-
     function _tableTranscript(Vm.Log[] memory logs) private pure returns (bytes32 digest) {
         // MinerWork reports measured gas; coinflip flushes can interleave differently
         // with seats. Table outcomes retain their canonical order across those splits.
@@ -22,14 +16,6 @@ abstract contract MinerloopGasProbe is GasDeclarations {
             digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
     }
 
-    function _poststate(VmSafe.AccountAccess[] memory acc) private view returns (bytes32 digest) {
-        for (uint256 i; i < acc.length; ++i) {
-            for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
-                VmSafe.StorageAccess memory a = acc[i].storageAccesses[j];
-                digest = keccak256(abi.encode(digest, a.account, a.slot, vm.load(a.account, a.slot)));
-            }
-        }
-    }
     /// @dev The self-call is the isolated transaction; lastCallGas describes its nested
     /// production frame and excludes transaction intrinsic gas and fixture overhead.
     function minerloopMeasured(address target, address sender, bytes calldata data, uint256 cap)
@@ -76,36 +62,14 @@ abstract contract MinerloopGasProbe is GasDeclarations {
         emit log_named_uint("osaka_cold_measured", used);
         emit log_named_uint("osaka_cold_rebuilt", rebuilt);
         if (rebuilt > used) used = rebuilt;
-        r = _repriceProbe(used, acc, target);
+        r = _repriceDeclared(used, acc, target);
         _logRaised(r);
         vm.stopMappingRecording();
-        if (vm.envOr("PESSIMAL_DETAIL", false)) _logFirstWrites(acc);
-        bytes32 replayState = _poststate(acc);
+        bytes32 replayState = touchedState(vm, acc);
         assertTrue(vm.revertToState(coldPost));
-        assertEq(_poststate(acc), replayState, "cold and recorded replay: all touched storage agrees");
+        assertEq(touchedState(vm, acc), replayState, "cold and recorded replay: all touched storage agrees");
         vm.deleteStateSnapshot(coldPost);
         vm.deleteStateSnapshot(snap);
-    }
-
-    /// @dev The first SSTORE to each slot in the recorded frames, with the value it found.
-    function _logFirstWrites(VmSafe.AccountAccess[] memory acc) private {
-        bytes32[] memory seen = new bytes32[](4096);
-        uint256 n;
-        for (uint256 i; i < acc.length; ++i) {
-            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
-            for (uint256 j; j < sa.length; ++j) {
-                if (!sa[j].isWrite) continue;
-                bytes32 key = keccak256(abi.encode(sa[j].account, sa[j].slot));
-                bool dup;
-                for (uint256 k; k < n; ++k) if (seen[k] == key) { dup = true; break; }
-                if (dup) continue;
-                seen[n++] = key;
-                emit log_named_address("first_write_account", sa[j].account);
-                emit log_named_bytes32("  slot", sa[j].slot);
-                emit log_named_bytes32("  found", sa[j].previousValue);
-                emit log_named_bytes32("  wrote", sa[j].newValue);
-            }
-        }
     }
 
     function _report(string memory label, GlamsterdamReprice.Result memory r, uint256 bound) internal {

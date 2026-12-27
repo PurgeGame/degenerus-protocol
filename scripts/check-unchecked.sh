@@ -31,7 +31,7 @@ RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; NC=$'\033[0m'
 run_gate() {
   [[ -f "$MANIFEST_FILE" ]] || { printf "ERROR: no manifest %s\n" "$MANIFEST_FILE" >&2; return 2; }
   local live man; live="$(mktemp)"; man="$(mktemp)"
-  # Extractor: file(1) function(2) ordinal(3) head(4) lineno(5) ops(6)
+  # Extractor: file(1) function(2) ordinal(3) head(4) lineno(5)
   CONTRACTS_DIR="$CONTRACTS_DIR" SCOPE_FILES="${SCOPE_FILES:-}" python3 "$EXTRACT" \
     | awk -F'\t' '{print $1"|"$2"|"$3"|"$4}' | sort -u > "$live"
   # Manifest: class(1) file(2) function(3) ordinal(4) head(5) rationale(6)

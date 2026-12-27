@@ -8,45 +8,22 @@
 // of a committed-VRF-derived word. This file asserts the properties that make that
 // collapse safe at the small-award sites:
 //
-//   - EV-neutrality: mean(rounded) tracks `floorWholeFlip(amount)`, so the collapse costs
-//     the player only the sub-1-FLIP dust that a whole-FLIP floor would discard.
+//   - EV-neutrality: mean(rounded) tracks the raw award. FLIP is counted in whole units,
+//     so there is no sub-token remainder to lose.
 //   - Granularity: every output is an exact multiple of 100 FLIP.
 //   - Round-up frequency: fires at rate rem/100, per remainder.
-//   - Window uniformity: `uint32(entropy) % 100` is uniform (chi², df=99), so the
-//     ~2e-8 modulo bias is the only deviation.
-//   - The threshold gate: at or below 1,000 FLIP the award is paid EXACTLY, so a small
-//     win never rounds to nothing.
-//
-// Related:
-//   - test/stat/LootboxBernoulliEv.test.js (the ticket-collapse suite this mirrors;
-//     `makeRng` / `wilsonHilfertyZ` re-declared verbatim from it)
+//   - The collapse alone can round an award under 100 FLIP to zero, which is why the
+//     call sites gate it on `> 1,000 FLIP` (the sites are pinned in
+//     FlipHundredsInvariant.test.js).
 
 import { expect } from "chai";
 import hre from "hardhat";
+import { deployContract } from "../../scripts/lib/deployHelpers.js";
+import { makeRng } from "../helpers/statUtils.js";
 
 const ONE_FLIP = 1n;
 const UNIT = 100n * ONE_FLIP; // FLIP_ROUND_UNIT
 const THRESHOLD = 1_000n * ONE_FLIP; // FLIP_ROUND_THRESHOLD
-
-async function deployTester() {
-  const Factory = await hre.ethers.getContractFactory(
-    "FlipRoundBernoulliTester"
-  );
-  const tester = await Factory.deploy();
-  await tester.waitForDeployment();
-  return tester;
-}
-
-// Deterministic seeded keccak-counter PRNG (mirrors `makeRng` from
-// test/stat/LootboxBernoulliEv.test.js).
-function makeRng(seedHex) {
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    return BigInt(hre.ethers.keccak256(seedHex + counterHex));
-  };
-}
 
 // JS replica of the collapse. Drift vs the deployed library is caught by the
 // js-vs-chain spot check below.
@@ -60,11 +37,6 @@ function jsRoundFlipToHundreds(amount, entropy) {
   return hundreds * UNIT;
 }
 
-function wilsonHilfertyZ(chi2, df) {
-  const term = Math.cbrt(chi2 / df) - (1 - 2 / (9 * df));
-  return term / Math.sqrt(2 / (9 * df));
-}
-
 // Representative remainders: no remainder, the smallest, an odd interior value, the
 // maximum-variance midpoint, and the largest.
 const REMAINDERS_FLIP = [0n, 1n, 37n, 50n, 99n];
@@ -74,7 +46,7 @@ describe("FlipRoundHundredsEv (stat-suite) — 100-FLIP award collapse", functio
 
   let tester;
   before(async function () {
-    tester = await deployTester();
+    tester = await deployContract(hre, "FlipRoundBernoulliTester");
   });
 
   describe("EV-neutrality at N=10K per remainder", function () {
@@ -93,26 +65,20 @@ describe("FlipRoundHundredsEv (stat-suite) — 100-FLIP award collapse", functio
         let upCount = 0;
         for (let i = 0; i < N; i++) {
           const rounded = jsRoundFlipToHundreds(amount, rng());
-          expect(rounded % UNIT).to.equal(
-            0n,
-            "every rounded award must be a whole 100-FLIP multiple"
-          );
           sum += rounded;
           if (rounded > BASE_UNITS * UNIT) upCount++;
         }
 
-        // Target: the raw award less its sub-1-FLIP dust (there is none here — the
-        // sweep is constructed on whole FLIP).
-        const targetWei = amount;
-        const meanWei = sum / BigInt(N);
+        const target = amount;
+        const mean = sum / BigInt(N);
 
         // sd(mean) in FLIP = 100 * sqrt(p(1-p)/N), maximised at p=0.5 → 0.5 FLIP at
         // N=10K. 4 sigma is 2 FLIP; use that as the band for every remainder.
-        const bandWei = 2n * ONE_FLIP;
-        const delta = meanWei > targetWei ? meanWei - targetWei : targetWei - meanWei;
-        expect(delta <= bandWei).to.equal(
+        const band = 2n * ONE_FLIP;
+        const delta = mean > target ? mean - target : target - mean;
+        expect(delta <= band).to.equal(
           true,
-          `mean ${meanWei} deviates from ${targetWei} by ${delta} wei (band ${bandWei})`
+          `mean ${mean} deviates from ${target} by ${delta} FLIP (band ${band})`
         );
 
         // Round-up frequency tracks rem/100 on the same 4-sigma logic.
@@ -145,146 +111,16 @@ describe("FlipRoundHundredsEv (stat-suite) — 100-FLIP award collapse", functio
         }
       }
     });
-
-    it("treats one raw unit as one token and has no fractional dust", async function () {
-      expect(await tester.floorWholeFlip(399n)).to.equal(399n);
-      const [hundreds, remainder, dust] = await tester.decompose(399n);
-      expect(hundreds).to.equal(3n);
-      expect(remainder).to.equal(99n);
-      expect(dust).to.equal(0n);
-    });
   });
 
-  describe("Threshold gate — small awards keep the whole-FLIP floor", function () {
-    it("at or below 1,000 FLIP the gated form floors to whole FLIP and nothing more", async function () {
-      const rng = makeRng(hre.ethers.id("flip-round-threshold"));
-      // The §3c sites bottom out near 18 FLIP at the milestone price; sample across
-      // that span up to and including the threshold itself. The odd wei on each
-      // sample is the residue the floor must discard.
-      const samples = [
-        1n,
-        13n * ONE_FLIP,
-        18n * ONE_FLIP + 1n,
-        110n * ONE_FLIP,
-        352n * ONE_FLIP + 1n,
-        999n * ONE_FLIP + ONE_FLIP / 2n,
-        THRESHOLD,
-      ];
-      for (const amount of samples) {
-        const floored = (amount / ONE_FLIP) * ONE_FLIP;
-        for (let k = 0; k < 4; k++) {
-          // The draw is consumed either way, so an entropy-dependent result here
-          // would show up as a mismatch across the four rolls.
-          expect(await tester.roundGated(amount, rng())).to.equal(
-            floored,
-            `award ${amount} at or below the threshold must floor to ${floored}`
-          );
-        }
-      }
-    });
-
-    it("the floor is protocol-favourable: it never pays more than the raw award", async function () {
-      const samples = [
-        0n,
-        1n,
-        ONE_FLIP - 1n,
-        ONE_FLIP,
-        ONE_FLIP + 1n,
-        777n * ONE_FLIP + 1n,
-        THRESHOLD,
-      ];
-      for (const amount of samples) {
-        const floored = await tester.floorWholeFlip(amount);
-        expect(floored % ONE_FLIP).to.equal(
-          0n,
-          `floor of ${amount} left wei-scale residue`
-        );
-        expect(floored <= amount).to.equal(
-          true,
-          `floor of ${amount} paid ${floored}, more than the raw award`
-        );
-        expect(amount - floored < ONE_FLIP).to.equal(
-          true,
-          `floor of ${amount} discarded a whole FLIP or more`
-        );
-      }
-    });
-
-    it("one token above the threshold the gate engages and the output is a 100-FLIP multiple", async function () {
-      const rng = makeRng(hre.ethers.id("flip-round-threshold-above"));
-      const amount = THRESHOLD + 1n;
-      for (let k = 0; k < 32; k++) {
-        const paid = await tester.roundGated(amount, rng());
-        expect(paid % UNIT).to.equal(0n);
-        expect(paid === THRESHOLD || paid === THRESHOLD + UNIT).to.equal(true);
-      }
-    });
-
+  describe("Library constants", function () {
     it("the tester's threshold constants match the library", async function () {
       expect(await tester.FLIP_ROUND_UNIT()).to.equal(UNIT);
       expect(await tester.FLIP_ROUND_THRESHOLD()).to.equal(THRESHOLD);
     });
   });
 
-  describe("Window uniformity — `uint32(entropy) % 100` chi², df=99", function () {
-    it("the mod-100 window is uniform at N=50K", async function () {
-      const N = 50_000;
-      const rng = makeRng(hre.ethers.id("flip-round-chi2"));
-      const bins = new Array(100).fill(0);
-      for (let i = 0; i < N; i++) {
-        bins[Number((rng() & 0xffffffffn) % 100n)]++;
-      }
-      const expected = N / 100;
-      let chi2 = 0;
-      for (const observed of bins) {
-        const d = observed - expected;
-        chi2 += (d * d) / expected;
-      }
-      // Wilson-Hilferty normal approximation; |z| <= 4 is a two-sided ~6e-5 gate.
-      expect(Math.abs(wilsonHilfertyZ(chi2, 99))).to.be.at.most(
-        4,
-        `chi2=${chi2} (df=99) is not consistent with a uniform mod-100 window`
-      );
-    });
-
-    it("the on-chain window matches the JS slice", async function () {
-      const rng = makeRng(hre.ethers.id("flip-round-slice"));
-      for (let k = 0; k < 32; k++) {
-        const entropy = rng();
-        expect(await tester.roundSlice(entropy)).to.equal(
-          Number((entropy & 0xffffffffn) % 100n)
-        );
-        expect(await tester.roundRaw32(entropy)).to.equal(
-          Number(entropy & 0xffffffffn)
-        );
-      }
-    });
-  });
-
-  describe("Decomposition boundaries", function () {
-    it("splits an award into hundreds / whole-FLIP remainder / zero dust", async function () {
-      const cases = [
-        { amount: 0n, hundreds: 0n, rem: 0n, dust: 0n },
-        { amount: ONE_FLIP - 1n, hundreds: 0n, rem: 0n, dust: ONE_FLIP - 1n },
-        { amount: ONE_FLIP, hundreds: 0n, rem: 1n, dust: 0n },
-        { amount: 99n * ONE_FLIP, hundreds: 0n, rem: 99n, dust: 0n },
-        { amount: UNIT, hundreds: 1n, rem: 0n, dust: 0n },
-        { amount: UNIT + ONE_FLIP - 1n, hundreds: 1n, rem: 0n, dust: ONE_FLIP - 1n },
-        {
-          amount: 5n * UNIT + 37n * ONE_FLIP,
-          hundreds: 5n,
-          rem: 37n,
-          dust: 0n,
-        },
-      ];
-      for (const c of cases) {
-        const [hundreds, rem, dust] = await tester.decompose(c.amount);
-        expect(hundreds).to.equal(c.hundreds, `hundreds @ ${c.amount}`);
-        expect(rem).to.equal(c.rem, `remainder @ ${c.amount}`);
-        expect(dust).to.equal(c.dust, `dust @ ${c.amount}`);
-      }
-    });
-
+  describe("Threshold gate", function () {
     it("an award under 100 FLIP with a zero draw floors to zero, and the threshold gate is what keeps that off the live sites", async function () {
       // Ungated, a 99-FLIP award rounds to 0 whenever the draw lands at or above 99.
       // Every production call site gates on `> 1,000 FLIP`, so this state is

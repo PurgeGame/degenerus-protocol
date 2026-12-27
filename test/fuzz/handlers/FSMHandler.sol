@@ -7,6 +7,7 @@ import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 
 /// @title FSMHandler -- Handler that snapshots game FSM state for invariant testing
 /// @notice Wraps purchase/mineFlip/VRF operations while tracking FSM ghost state.
@@ -18,7 +19,6 @@ contract FSMHandler is Test, ChainCallJudge {
     MockVRFCoordinator public vrf;
 
     // --- FSM Ghost variables (existing) ---
-    uint256 public ghost_maxLevel;
     bool public ghost_everGameOver;
     uint256 public ghost_levelDecreaseCount;
     uint256 public ghost_gameOverRevival;
@@ -57,13 +57,6 @@ contract FSMHandler is Test, ChainCallJudge {
     address public immutable driver = address(0xF5D21);
     uint256 internal constant DRIVE_BOX = 60 ether;
     uint256 internal constant DRIVE_MAX_DAYS = 30;
-    uint256 public openingLevel;
-
-    // --- Call counters ---
-    uint256 public calls_purchase;
-    uint256 public calls_advanceGame;
-    uint256 public calls_fulfillVrf;
-    uint256 public calls_recover;
 
     // --- Actor management ---
     address[] public actors;
@@ -89,8 +82,6 @@ contract FSMHandler is Test, ChainCallJudge {
     function scriptedOpening(uint24 target) external {
         vm.deal(driver, 1_000_000 ether);
         for (uint256 d; d < 3 * DRIVE_MAX_DAYS && game.currentLvl() < target && !game.gameOver(); ++d) _driveDay(d);
-        openingLevel = game.currentLvl();
-        ghost_maxLevel = openingLevel;
         ghost_lastVrfSeen = game.lastVrfProcessed();
     }
 
@@ -118,14 +109,8 @@ contract FSMHandler is Test, ChainCallJudge {
             } catch {}
         }
         for (uint256 j; j < 80; ++j) {
-            uint256 reqId = vrf.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(salt, j, reqId)))) {
-                        ghost_vrfFulfillments++;
-                    } catch {}
-                }
+            if (OpenVrfRequest.tryAnswer(vrf, uint256(keccak256(abi.encode(salt, j, vrf.lastRequestId()))))) {
+                ghost_vrfFulfillments++;
             }
             vm.prank(driver);
             (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
@@ -139,8 +124,6 @@ contract FSMHandler is Test, ChainCallJudge {
         uint256 qty,
         uint256 lootboxAmt
     ) external useActor(actorSeed) {
-        calls_purchase++;
-
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();
 
@@ -175,8 +158,6 @@ contract FSMHandler is Test, ChainCallJudge {
     /// @dev Runs even after gameOver so the post-gameover final-sweep path is exercised and the
     ///      terminal-freeze ghost can catch any illegal post-gameover level mutation.
     function mineFlip(uint256 actorSeed) external useActor(actorSeed) {
-        calls_advanceGame++;
-
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();
 
@@ -189,20 +170,10 @@ contract FSMHandler is Test, ChainCallJudge {
 
     /// @notice Fulfill VRF while tracking FSM state
     function fulfillVrf(uint256 randomWord) external {
-        calls_fulfillVrf++;
-
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();
 
-        uint256 reqId = vrf.lastRequestId();
-        if (reqId != 0) {
-            (, , bool fulfilled) = vrf.pendingRequests(reqId);
-            if (!fulfilled) {
-                try vrf.fulfillRandomWords(reqId, randomWord) {
-                    ghost_vrfFulfillments++;
-                } catch {}
-            }
-        }
+        if (OpenVrfRequest.tryAnswer(vrf, randomWord)) ghost_vrfFulfillments++;
 
         _postAction(levelBefore, gameOverBefore);
     }
@@ -217,8 +188,6 @@ contract FSMHandler is Test, ChainCallJudge {
     ///      Exhausting the cap asserts nothing: a large legitimate owed-day backlog can outlast any gas-safe cap.
     /// @param word VRF word to feed any pending requests during the crank.
     function recoverAndDrain(uint256 word) external {
-        calls_recover++;
-
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();
 
@@ -226,17 +195,7 @@ contract FSMHandler is Test, ChainCallJudge {
         for (uint256 i; i < RECOVER_CRANK_CAP; i++) {
             if (game.gameOver()) break;
 
-            if (game.rngLocked()) {
-                uint256 reqId = vrf.lastRequestId();
-                if (reqId != 0) {
-                    (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                    if (!fulfilled) {
-                        try vrf.fulfillRandomWords(reqId, word) {
-                            ghost_vrfFulfillments++;
-                        } catch {}
-                    }
-                }
-            }
+            if (game.rngLocked() && OpenVrfRequest.tryAnswer(vrf, word)) ghost_vrfFulfillments++;
 
             // Caught up: no owed work and not waiting on VRF.
             if (!game.advanceDue() && !game.rngLocked()) break;
@@ -253,7 +212,7 @@ contract FSMHandler is Test, ChainCallJudge {
     function warpPastVrfTimeout() external {
         uint256 levelBefore = game.currentLvl();
         bool gameOverBefore = game.gameOver();
-        vm.warp(block.timestamp + 18 hours + 1);
+        vm.warp(block.timestamp + 20 hours + 1);
         _postAction(levelBefore, gameOverBefore);
     }
 
@@ -277,11 +236,6 @@ contract FSMHandler is Test, ChainCallJudge {
         }
         if (levelAfter > levelBefore) ghost_levelUps++;
         if (gameOverBefore) ghost_postGameOverActions++;
-
-        // Track max level.
-        if (levelAfter > ghost_maxLevel) {
-            ghost_maxLevel = levelAfter;
-        }
 
         // gameOver terminality violations.
         if (gameOverBefore && !gameOverAfter) {

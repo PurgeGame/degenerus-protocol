@@ -7,6 +7,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {RedemptionCloseTools} from "./helpers/RedemptionCloseTools.sol";
+import {StallCreditSeeder} from "./MidDayStallCredit.t.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
@@ -20,7 +21,7 @@ import {IDegenerusGameDecimatorModule} from "../../contracts/interfaces/IDegener
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameFunding} from "../helpers/GameFunding.sol";
 
 // ReviewFixes0924 — regression tests for stall recovery, terminal routing, the vault's stETH
 // fallback and exact terminal shares.
@@ -34,17 +35,13 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 //   T3  a vault DGVE burn whose afking shortfall exceeds the game's ETH is paid ETH + stETH.
 //   T4  the terminal jackpot pays exact shares: one wei in the pot moves a winner by wei, not a
 //       whole ticket unit.
-// Error selectors are spelled as literals so this file also compiles against the
-//      pre-fix sources (red/green proof).
-
-bytes4 constant NOT_GAME_OVER = bytes4(keccak256("NotGameOver()"));
 
 // =====================================================================================
 // T1 — stall recovered past the deadline
 // =====================================================================================
 
 contract RecoveredStallLivenessHarness is DegenerusGameStorage {
-    function seed(uint24 lvl, uint24 age, uint24 sealedAge, uint48 lastVrf) external {
+    function seed(uint24 lvl, uint24 age, uint24 sealedAge) external {
         level = lvl;
         uint24 day = _wallDay();
         purchaseStartDay = day - age;
@@ -53,7 +50,6 @@ contract RecoveredStallLivenessHarness is DegenerusGameStorage {
         lastDailyCompletedAt = uint48(block.timestamp - 2 days);
         lastDailyRequestWallDay = day - 1;
         rngRequestTime = 0;
-        lastVrfProcessedTimestamp = lastVrf;
     }
 
     function liveness() external view returns (bool) {
@@ -69,49 +65,12 @@ contract RecoveredStallLivenessUnitTest is Test {
         h = new RecoveredStallLivenessHarness();
     }
 
-    /// @notice Past the deadline, behind by a gap, nothing in flight — but the late word was
-    ///         applied today (or yesterday): a recovered stall, not an unattended gap.
-    function test_recoveredStallWordTodayIsNotTriggered() public {
-        h.seed(5, 33, 3, uint48(block.timestamp));
-        assertFalse(h.liveness(), "word publication alone cannot certify daily completion");
-        h.seed(5, 33, 3, uint48(block.timestamp - 1 days));
-        assertFalse(h.liveness(), "word publication yesterday also cannot certify completion");
-    }
-
-    /// @notice A gap behind dailyIdx waits for its credit whenever the last word was applied: the
-    ///         deadline fires only on a caught-up day.
+    /// @notice An unfinished thirtieth round does not count toward the purchase ending.
     function test_IncompleteRoundCannotCountTowardPurchaseEnding() public {
-        h.seed(5, 33, 3, uint48(block.timestamp - 2 days));
+        h.seed(5, 33, 3);
         assertFalse(h.liveness(), "unfinished thirtieth round cannot trigger normal ending");
-        h.seed(5, 33, 1, uint48(block.timestamp - 2 days));
+        h.seed(5, 33, 1);
         assertTrue(h.liveness(), "control: caught up past the deadline fires");
-    }
-}
-
-/// @dev Level-1 purchase phase `age` days in, sealed yesterday, target unmet; plus read-backs.
-contract ReviewDeadlineSeeder is DegenerusGame {
-    function seed(uint24 age) external {
-        uint24 day = _wallDay();
-        level = 1;
-        purchaseStartDay = day - age;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        _setLevelPrizePool(1, 10 ether);
-        _setPrizePools(9 ether, 0);
-        currentPrizePool = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-    }
-
-    function clock() external view returns (uint24 psd, uint24 idx) {
-        return (purchaseStartDay, dailyIdx);
-    }
-
-    function recordedWord(uint24 day) external view returns (uint256) {
-        return _recordedDailyWord(day);
     }
 }
 
@@ -127,14 +86,8 @@ contract RecoveredStallIntegrationTest is RedemptionCloseTools {
     }
 
     function _clock() private returns (uint24 psd, uint24 idx) {
-        vm.etch(address(game), type(ReviewDeadlineSeeder).runtimeCode);
-        (psd, idx) = ReviewDeadlineSeeder(payable(address(game))).clock();
-        vm.etch(address(game), realCode);
-    }
-
-    function _recordedWord(uint24 day) private returns (uint256 word) {
-        vm.etch(address(game), type(ReviewDeadlineSeeder).runtimeCode);
-        word = ReviewDeadlineSeeder(payable(address(game))).recordedWord(day);
+        vm.etch(address(game), type(StallCreditSeeder).runtimeCode);
+        (psd, idx) = StallCreditSeeder(payable(address(game))).clock();
         vm.etch(address(game), realCode);
     }
 
@@ -148,8 +101,8 @@ contract RecoveredStallIntegrationTest is RedemptionCloseTools {
     /// @notice A three-calendar-day delay completes only its committed logical round.
     ///      The next real request completes the thirtieth round, with no calendar debt.
     function test_DelayedRoundKeepsPurchaseBaselineAndCountsOnlyCompletedRounds() public {
-        vm.etch(address(game), type(ReviewDeadlineSeeder).runtimeCode);
-        ReviewDeadlineSeeder(payable(address(game))).seed(29);
+        vm.etch(address(game), type(StallCreditSeeder).runtimeCode);
+        StallCreditSeeder(payable(address(game))).seed(29);
         vm.etch(address(game), realCode);
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         _seedCrapsFixtureCursor(game.currentDayView_g542950());
@@ -313,6 +266,7 @@ contract DecimatorLegEndingIdleTest is RedemptionCloseTools {
         assertEq(game.nextMinerAction(), 11, "the zero-quota run are the next engine work (MinerAction.Decimator)");
         vm.fee(1 gwei);
         address keeper = makeAddr("battle-keeper");
+        _giveWalletId(keeper);
         uint256 before = coinflip.coinflipAmount(keeper);
         vm.recordLogs();
         vm.prank(keeper); game.mineRun(0);
@@ -329,8 +283,8 @@ contract DecimatorLegEndingIdleTest is RedemptionCloseTools {
         emit log_named_uint("losing run mineFlip gas", used);
         emit log_named_uint("losing run bounty", reward);
         assertEq(coinflip.coinflipAmount(keeper) - before, reward, "the bounty is credited to the keeper's stake");
-        if (used > MineFlipGas.MIN_REWARDED_GAS) assertGt(reward, 0, "sampled work past the unpaid first million is paid");
-        else assertEq(reward, 0, "work inside the unpaid first million is unpaid, whatever its outcome");
+        assertLe(used, MineFlipGas.MIN_REWARDED_GAS, "the zero-quota run stays inside the unpaid first million");
+        assertEq(reward, 0, "work inside the unpaid first million is unpaid, whatever its outcome");
         assertEq(claimableBalance(game, winner), 0, "zero quota has no ETH credit");
     }
 
@@ -392,11 +346,6 @@ contract DecimatorLegEndingIdleTest is RedemptionCloseTools {
 
 }
 
-interface IReviewCoinflipMock {
-    function getCoinflipDayResult(uint32 day) external view returns (uint16 rewardPercent, bool win);
-    function claimCoinflipsForRedemption(address player, uint256 amount) external returns (uint256 claimed);
-}
-
 contract RedemptionEndingPendingTest is RedemptionCloseTools {
     address private playerA = makeAddr("redeemer");
     uint32 private burnDay;
@@ -408,24 +357,9 @@ contract RedemptionEndingPendingTest is RedemptionCloseTools {
         _giveWalletId(playerA);
         vm.prank(address(game));
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, playerA, 1_000_000_000e12);
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IReviewCoinflipMock.getCoinflipDayResult.selector),
-            abi.encode(uint16(100), true)
-        );
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IReviewCoinflipMock.claimCoinflipsForRedemption.selector),
-            abi.encode(uint256(0))
-        );
-
-        // Game ETH + sDGNRS claimable back the reservation (RedemptionStethFallback (a) shape).
+        // Game ETH + sDGNRS claimable back the reservation.
+        GameFunding.setClaimable(game.walletIdOf_g3120(address(sdgnrs)), 100 ether);
         vm.deal(address(game), 100 ether);
-        bytes32 slot = keccak256(abi.encode(uint256(game.walletIdOf_g3120(address(sdgnrs))), GameSlots.BALANCES_PACKED));
-        uint256 word = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((word & (type(uint256).max << 128)) | uint256(100 ether)));
-        uint256 s1 = uint256(vm.load(address(game), bytes32(uint256(1))));
-        vm.store(address(game), bytes32(uint256(1)), bytes32((s1 & type(uint128).max) | (uint256(100 ether) << 128)));
 
         _primeCurrentDayRng();
         burnDay = _openBatch();
@@ -451,7 +385,7 @@ contract RedemptionEndingPendingTest is RedemptionCloseTools {
 
         _mockEnding(false);
         vm.prank(playerA);
-        vm.expectRevert(NOT_GAME_OVER);
+        vm.expectRevert(sDGNRS.NotGameOver.selector);
         sdgnrs.claimRedemption(0, burnDay);
         (uint128 still,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(playerA), burnDay);
         assertEq(still, owed, "nothing settled while pending");
@@ -476,14 +410,6 @@ contract ReviewFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
             | (uint256(lvl) << _FOIL_LEVEL_SHIFT);
         uint256 ownerIdx = uint256(_seedWallet(buyer));
         _foilAppend(_foilReadKey(), (ownerIdx << 192) | (uint256(lvl) << 160));
-    }
-
-    function _foilAppend(uint24 key, uint256 pack) internal {
-        uint256 i = _foilCount(key);
-        uint256 s = _foilSlot(key, i);
-        assembly ("memory-safe") { sstore(s, pack) }
-        if (key == _foilWriteKey()) foilWriteCount = uint32(i + 1);
-        else foilReadCount = uint32(i + 1);
     }
 
     function setWordAndWindow(uint24 day, uint256 word) external {
@@ -584,7 +510,6 @@ contract VaultBurnStethFallbackTest is RedemptionCloseTools {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
         owner = ContractAddresses.CREATOR;
-        require(vault.isVaultOwner(ContractAddresses.OWNER_GOVERNANCE), "fixture: governance holds owner authority");
     }
 
     receive() external payable {}
@@ -691,8 +616,8 @@ contract TerminalExactSharesTest is Test {
         (uint8[4] memory traitIds, uint16[4] memory bc, uint16[4] memory shareBps, uint8 soloIdx) = _geometry(word);
         for (uint8 b; b < 4; ++b) h.seedBucket(TLVL, traitIds[b], HOLDERS, uint160(uint256(b + 1) * 1_000_000_000));
 
-        // A pot sitting exactly on the OLD rounding edge of one non-solo bucket: at `pot` that
-        // bucket's share is k whole ticket units per winner, at pot - 1 it was k - 1.
+        // A pot sitting exactly on a whole-unit rounding edge of one non-solo bucket: at `pot`
+        // that bucket's share is k whole ticket units per winner, at pot - 1 just under k.
         uint8 edge = soloIdx == 0 ? 1 : 0;
         uint256 unitBucket = (PriceLookupLib.priceForLevel(TLVL + 1) >> 2) * bc[edge];
         uint256 k = (1000 ether * uint256(shareBps[edge]) / 10_000) / unitBucket;

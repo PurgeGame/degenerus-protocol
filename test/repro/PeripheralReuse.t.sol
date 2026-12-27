@@ -13,9 +13,6 @@ contract PeripheralReuseTest is DeployProtocol {
         _deployProtocol();
         id = _giveWalletId(ALICE);
     }
-    function _map(uint256 key, uint256 root) private pure returns (bytes32) {
-        return keccak256(abi.encode(key, root));
-    }
     function _level(uint24 lvl) private {
         uint256 word = uint256(vm.load(address(game), bytes32(0)));
         vm.store(address(game), bytes32(0), bytes32((word & ~(uint256(type(uint24).max) << 96)) | (uint256(lvl) << 96)));
@@ -102,7 +99,7 @@ contract PeripheralReuseTest is DeployProtocol {
         vm.prank(address(game)); coinflip.armBafDraw(day);
         vm.prank(ALICE); coinflip.playCoinflip(0, 100);
         vm.prank(ALICE); coinflip.playCoinflip(0, 200);
-        bytes32 slot = _map(0, 8);
+        bytes32 slot = keccak256(abi.encode(0, 8));
         vm.store(address(coinflip), slot, bytes32(type(uint256).max));
         // Deposits target the next logical round: advance the Game-owned request mirror.
         vm.prank(address(game)); coinflip.onDailyRequest(day);

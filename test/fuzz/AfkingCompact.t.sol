@@ -65,16 +65,6 @@ contract AfkingCompactTest is DeployProtocol {
         game.claimAfkingFlip(ids);
     }
 
-    function _flags() private view returns (uint8) {
-        uint256 word = uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS)));
-        return uint8(word >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET));
-    }
-
-    function _endpoint() private view returns (uint24) {
-        uint256 word = uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY)));
-        return uint24(word >> (8 * GameSlots.AFKING_ENDPOINT_DAY_OFFSET));
-    }
-
     function _price() private view returns (uint256) {
         return PriceLookupLib.priceForLevel(game.currentLvl() + 1);
     }
@@ -87,7 +77,7 @@ contract AfkingCompactTest is DeployProtocol {
 
     function test_SignupBuysNothingAndCreditsFromTheNextCompletedPass() public {
         uint24 today = game.currentDayView_g542950();
-        assertEq(_endpoint(), today, "the deploy day is the first endpoint");
+        assertEq(_fixtureEndpointDay(), today, "the deploy day is the first endpoint");
         uint32 id = _subscribe(ALICE, false, 1, 1 ether);
 
         assertEq(_fixtureAfking(id), 1 ether, "signup buys nothing");
@@ -115,7 +105,7 @@ contract AfkingCompactTest is DeployProtocol {
         assertEq(_flip(id) - before, 100, "player paid its own reward");
         assertEq(_flip(VAULT_ID) - vaultBefore, 35, "no-referrer base split to the Vault");
         assertEq(_flip(SDGNRS_ID) - sdgnrsBefore, 35, "and to sDGNRS");
-        assertEq(_info(id).checkpointDay, _endpoint(), "checkpoint moved to the endpoint");
+        assertEq(_info(id).checkpointDay, _fixtureEndpointDay(), "checkpoint moved to the endpoint");
         assertEq(_info(id).checkpointStreak, s.checkpointStreak + 1, "the day folded into the streak");
 
         before = _flip(id);
@@ -224,7 +214,11 @@ contract AfkingCompactTest is DeployProtocol {
         assertFalse(_info(id).member, "the unfunded member expired");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool expired;
+        bytes32 stake = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
         for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(coinflip) && logs[i].topics[0] == stake) {
+                assertTrue(uint32(uint256(logs[i].topics[1])) != id, "the expiry pass credits the member nothing");
+            }
             if (logs[i].topics[0] == keccak256("SubscriptionExpired(uint32,uint8)")
                 && uint32(uint256(logs[i].topics[1])) == id) {
                 assertEq(abi.decode(logs[i].data, (uint8)), 1, "reason: unfunded");
@@ -277,7 +271,7 @@ contract AfkingCompactTest is DeployProtocol {
         vm.prank(VAULT_OP);
         game.subscribe(VAULT_ID, false, 0, 0);
         assertGe(_flip(VAULT_ID) - before, 100, "the pause settles first");
-        assertEq(_flags() & 4, 4, "owner pause set");
+        assertEq(_protocolFlags() & 4, 4, "owner pause set");
         uint256 prepaid = _fixtureAfking(VAULT_ID);
         uint256 streak = _info(VAULT_ID).checkpointStreak;
         uint256 members = game.subscriberSetLength();
@@ -293,9 +287,9 @@ contract AfkingCompactTest is DeployProtocol {
 
         vm.prank(VAULT_OP);
         game.subscribe(VAULT_ID, false, 1, 0);
-        assertEq(_flags() & 4, 0, "resumed");
-        assertEq(_info(VAULT_ID).checkpointDay, _endpoint(), "paused days are never credited");
-        assertEq(_info(VAULT_ID).runStartDay, _endpoint(), "the draw age restarts");
+        assertEq(_protocolFlags() & 4, 0, "resumed");
+        assertEq(_info(VAULT_ID).checkpointDay, _fixtureEndpointDay(), "paused days are never credited");
+        assertEq(_info(VAULT_ID).runStartDay, _fixtureEndpointDay(), "the draw age restarts");
         _nextDay();
         assertEq(_info(VAULT_ID).owedFlip, 100, "earning again from the resume");
     }
@@ -314,17 +308,17 @@ contract AfkingCompactTest is DeployProtocol {
         _setBalances(VAULT_ID, 0, 1);
         vm.recordLogs();
         _nextDay();
-        assertEq(_flags() & 12, 8, "unfunded pause");
+        assertEq(_protocolFlags() & 12, 8, "unfunded pause");
         _assertPauseLogs(1, true);
 
         vm.prank(VAULT_OP);
         game.subscribe(VAULT_ID, false, 0, 0);
-        assertEq(_flags() & 12, 12, "both reasons");
+        assertEq(_protocolFlags() & 12, 12, "both reasons");
         _assertPauseLogs(0, true);
 
         vm.prank(VAULT_OP);
         game.subscribe(VAULT_ID, false, 1, 0);
-        assertEq(_flags() & 12, 8, "still unfunded");
+        assertEq(_protocolFlags() & 12, 8, "still unfunded");
         assertTrue(_info(VAULT_ID).paused);
         _assertPauseLogs(0, false);
 
@@ -360,7 +354,7 @@ contract AfkingCompactTest is DeployProtocol {
         _setBalances(SDGNRS_ID, 0, 1);
         uint256 before = _flip(SDGNRS_ID);
         _nextDay();
-        assertEq(_flags() & 16, 16, "unfunded pause");
+        assertEq(_protocolFlags() & 16, 16, "unfunded pause");
         assertGe(_flip(SDGNRS_ID) - before, 100, "settled through its last bought day");
         assertEq(_info(SDGNRS_ID).owedFlip, 0);
         _nextDay();
@@ -368,8 +362,8 @@ contract AfkingCompactTest is DeployProtocol {
 
         game.depositAfkingFunding{value: 10 ether}(SDGNRS_ID);
         _nextDay();
-        assertEq(_flags() & 16, 0, "back to quantity 1 once it can pay");
-        assertEq(_flags() & 2, 2, "and it bought into the cohort");
+        assertEq(_protocolFlags() & 16, 0, "back to quantity 1 once it can pay");
+        assertEq(_protocolFlags() & 2, 2, "and it bought into the cohort");
         assertEq(_info(SDGNRS_ID).owedFlip, 100, "the resume day is its first credited day");
     }
 
@@ -422,7 +416,8 @@ contract AfkingCompactTest is DeployProtocol {
         uint32[] memory ids = new uint32[](3);
         (ids[0], ids[1], ids[2]) = (a, b, c);
         game.claimAfkingFlip(ids);
-        assertGt(_flip(ownerId) - ownerBefore, 0, "both of ALPHA's runs paid its owner");
+        // Each run's base is 70; the owner keeps 70 - 14 (20% upline) - 3 (5% upline) = 53.
+        assertEq(_flip(ownerId) - ownerBefore, 2 * 53, "both of ALPHA's runs paid its owner");
         assertEq(_info(a).owedFlip + _info(b).owedFlip + _info(c).owedFlip, 0, "every sub settled");
     }
 

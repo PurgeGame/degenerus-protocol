@@ -5,7 +5,7 @@ import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ForkDeployProtocol} from "./ForkDeployProtocol.sol";
 import {ForkPins} from "./ForkPins.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -149,7 +149,7 @@ contract ForkVrfTest is ForkDeployProtocol {
         assertEq(r.callbackGas, 150_000, "callback gas");
         assertEq(r.numWords, 1, "numWords");
         assertEq(r.extraArgs, abi.encodeWithSelector(EXTRA_ARGS_V1_TAG, true), "extraArgs = V1{nativePayment:true}");
-        assertEq(uint64(r.id), _storedRequestId(), "the game stored the real id's low 64 bits");
+        assertEq(uint64(r.id), GameSlotKeys.vrfRequestId(address(game)), "the game stored the real id's low 64 bits");
         assertEq(_pendingRequest(), r.id, "the stored bits identify the real request");
         assertTrue(coordinator.s_requestCommitments(r.id) != bytes32(0), "commitment recorded");
         assertTrue(coordinator.pendingRequestExists(subId), "pending on the subscription");
@@ -202,7 +202,6 @@ contract ForkVrfTest is ForkDeployProtocol {
         Request memory first = _dailyRequest();
         vm.warp(vm.getBlockTimestamp() + 20 hours);
         vm.recordLogs();
-        vm.prank(_vaultOwner());
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         Request[] memory retried = _decodeRequests(vm.getRecordedLogs());
         assertEq(retried.length, 1, "one retry request");
@@ -309,14 +308,12 @@ contract ForkVrfTest is ForkDeployProtocol {
         assertFalse(game.rngLocked(), "the day settled on the replacement subscription");
 
         // Recovery: refused while the retired request is pending, then cancel + forward.
-        vm.prank(_vaultOwner());
         vm.expectRevert(bytes4(keccak256("PendingRequestExists()")));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (ForkPins.VRF_COORDINATOR, subId)), 0);
         // The retired request is answered late (the game ignores it: a different request id).
         uint48 processed = game.lastVrfProcessed();
         _fulfillOn(subId, stalled.id, 0xDEAD);
         assertEq(game.lastVrfProcessed(), processed, "late answer on the retired subscription ignored");
-        vm.prank(_vaultOwner());
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (ForkPins.VRF_COORDINATOR, subId)), 0);
         (,newBal,,,) = coordinator.getSubscription(newSub);
         assertEq(newBal, 50 ether, "the retired native ETH funds the live subscription");
@@ -406,7 +403,6 @@ contract ForkVrfTest is ForkDeployProtocol {
         assertEq(owner, address(admin), "still owned by the Admin");
 
         uint256 vaultNative = ContractAddresses.VAULT.balance;
-        vm.prank(_vaultOwner());
         vm.expectRevert(bytes4(keccak256("PendingRequestExists()")));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (ForkPins.VRF_COORDINATOR, subId)), 0);
 
@@ -415,7 +411,6 @@ contract ForkVrfTest is ForkDeployProtocol {
             if (coordinator.s_requestCommitments(all[i].id) != bytes32(0)) _fulfill(all[i].id, 0xD00D + i);
         }
         assertFalse(coordinator.pendingRequestExists(subId));
-        vm.prank(_vaultOwner());
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (ForkPins.VRF_COORDINATOR, subId)), 0);
         assertEq(ContractAddresses.VAULT.balance - vaultNative, 60 ether, "recovered to the vault");
     }

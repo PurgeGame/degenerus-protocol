@@ -4,19 +4,14 @@ pragma solidity 0.8.38;
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 contract LapseArmHarness is CrapsViews {
-    function fieldOf(bytes32 key) external view returns (uint256 entrants, uint256 resolved) {
-        uint256 g = _loadBattle(key);
-        return (g & _MASK32, (g >> _BG_RESOLVED_SHIFT) & _MASK32);
-    }
-
     function stakeUnitsOf(uint64 slot) external view returns (uint256) {
         return _slotWindow(slot).stakeUnits;
     }
@@ -52,9 +47,6 @@ contract CrapsLapsedDayArmTest is CrapsPins {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(dave, floor_);
         flip.setCompLane(100_000_000);
     }
 
@@ -63,32 +55,12 @@ contract CrapsLapsedDayArmTest is CrapsPins {
             | (uint256(count) << 200);
     }
 
-    function _slotAt(uint24 day, uint256 period) internal view returns (uint64) {
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
-    function _countSig(Vm.Log[] memory logs, bytes32 sig) internal pure returns (uint256 n) {
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == sig) ++n;
-        }
-    }
-
     function _finalizedPot(Vm.Log[] memory logs) internal pure returns (uint256 pot, bool found) {
         bytes32 sig = keccak256("CrapsBattleFinalized(bytes32,uint8,uint64,uint256,uint256,uint256,uint256)");
         for (uint256 i = 0; i < logs.length; ++i) {
             if (logs[i].topics.length != 2 || logs[i].topics[0] != sig) continue;
             (,,,,, pot) = abi.decode(logs[i].data, (uint8, uint64, uint256, uint256, uint256, uint256));
             found = true;
-        }
-    }
-
-    function _passesCreditedTo(Vm.Log[] memory logs, address who) internal view returns (uint256 n) {
-        bytes32 sig = keccak256("CrapsPassesCredited(uint32,bool,uint256)");
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics.length != 2 || logs[i].topics[0] != sig) continue;
-            if (uint256(logs[i].topics[1]) != uint256(game.walletIdOf_g3120(who))) continue;
-            (, uint256 count) = abi.decode(logs[i].data, (bool, uint256));
-            n += count;
         }
     }
 
@@ -101,7 +73,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
     function test_unopenedDayWindowCannotArm() public {
         uint24 today = craps.currentDayIndex();
         uint24 dayG = today + 1;
-        uint64 slot = _slotAt(dayG, 1);
+        uint64 slot = _slotAt(craps, dayG, 1);
         uint64 daySlotG = uint64(uint256(dayG) * craps.BONUS_SLOTS_PER_DAY());
 
         // Alice's day-lane reservation on G, paid with a pass credit.
@@ -121,13 +93,8 @@ contract CrapsLapsedDayArmTest is CrapsPins {
 
         // THE STALL: G never opens. The clock lands on G+1; the advance backfills G's word and
         // opens G+1 only (openBonusDay opens the wall day alone).
-        vm.warp(vm.getBlockTimestamp() + 2 days);
+        _lapse(dayG);
         assertEq(craps.currentDayIndex(), dayG + 1, "the clock did not land on G+1");
-        _setDailyWord(dayG, uint256(keccak256("gap-day-word")));
-        _setDailyWord(dayG + 1, PLAIN_WORD);
-        vm.prank(ContractAddresses.GAME);
-        craps.openBonusDay();
-        assertEq(craps.boostBudgetOf(dayG), 0, "the stalled day opened");
         assertTrue(craps.dailyWordAt(dayG) != 0, "the stalled day has no backfilled word");
         assertTrue(craps.boostBudgetOf(dayG + 1) != 0, "the wall day did not open");
 
@@ -148,23 +115,12 @@ contract CrapsLapsedDayArmTest is CrapsPins {
         assertEq(craps.bonusCursorOf(slot), 1, "the window cursor did not walk dave's seat");
 
         // The sweep left the window's field and dave's seat untouched.
-        (uint256 entrantsBefore,) = craps.fieldOf(bytes32(uint256(slot)));
-        assertEq(entrantsBefore, 1, "the sweep cleared the comped window field");
+        assertEq(craps.battleOf(bytes32(uint256(slot))).entrants, 1, "the sweep cleared the comped window field");
         assertEq(craps.slotIndexOf(slot), 0, "the window is already armed");
 
-        // THE ARM on the lapsed day's comped window is now refused. It must not bind a table or
-        // credit any FLIP for it.
-        uint256 aliceStakeBefore = coinflip.staked(alice);
-        uint256 daveStakeBefore = coinflip.staked(dave);
-        vm.recordLogs();
+        // THE ARM on the lapsed day's comped window is refused.
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         craps.armWindow(slot);
-        Vm.Log[] memory armLogs = vm.getRecordedLogs();
-        (, bool finalized) = _finalizedPot(armLogs);
-        assertFalse(finalized, "the refused arm still finalized a pot");
-        assertEq(craps.slotIndexOf(slot), 0, "the refused arm bound a table anyway");
-        assertEq(coinflip.staked(alice), aliceStakeBefore, "alice was credited FLIP off a refused arm");
-        assertEq(coinflip.staked(dave), daveStakeBefore, "dave was credited FLIP off a refused arm");
     }
 
     /// @dev The other order: try to arm the comped window FIRST, before the keeper ever sweeps
@@ -174,7 +130,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
     function test_unopenedDayWindowCannotArmBeforeSweep() public {
         uint24 today = craps.currentDayIndex();
         uint24 dayG = today + 1;
-        uint64 slot = _slotAt(dayG, 1);
+        uint64 slot = _slotAt(craps, dayG, 1);
         uint64 daySlotG = uint64(uint256(dayG) * craps.BONUS_SLOTS_PER_DAY());
 
         vm.prank(ContractAddresses.GAME);
@@ -184,17 +140,11 @@ contract CrapsLapsedDayArmTest is CrapsPins {
         vm.prank(ContractAddresses.VAULT);
         craps.vaultComp(_code(KIND_WINDOW_AHEAD, dave, false, dayG, 1) | (uint256(1) << 208));
 
-        vm.warp(vm.getBlockTimestamp() + 2 days);
-        _setDailyWord(dayG, uint256(keccak256("gap-day-word")));
-        _setDailyWord(dayG + 1, PLAIN_WORD);
-        vm.prank(ContractAddresses.GAME);
-        craps.openBonusDay();
-        assertEq(craps.boostBudgetOf(dayG), 0, "the stalled day opened");
+        _lapse(dayG);
 
         // THE ARM, attempted before the sweep even runs.
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         craps.armWindow(slot);
-        assertEq(craps.slotIndexOf(slot), 0, "the refused arm bound a table anyway");
 
         // Now the keeper sweeps G as lapsed and refunds the seat the refused arm never touched.
         for (uint256 i = 0; i < 8 && craps.minerSlot() < daySlotG + 8; ++i) {
@@ -211,7 +161,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
     function test_openedDayWindowStillArms() public {
         uint24 today = craps.currentDayIndex();
         uint24 dayG = today + 1;
-        uint64 slot = _slotAt(dayG, 1);
+        uint64 slot = _slotAt(craps, dayG, 1);
 
         // Alice's day-lane reservation on G, paid with a pass credit.
         vm.prank(ContractAddresses.GAME);
@@ -241,7 +191,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
 
         uint48 index = craps.armWindow(slot);
         assertTrue(craps.slotIndexOf(slot) != 0, "the opened day's window did not arm");
-        (uint256 entrants,) = craps.fieldOf(bytes32(uint256(slot)));
+        uint256 entrants = craps.battleOf(bytes32(uint256(slot))).entrants;
         assertEq(entrants, daySeats + 1, "the arm must fold all day tickets into Dave's window seat");
 
         uint256 stakeUnits = craps.stakeUnitsOf(slot);
@@ -249,7 +199,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
 
         _setWord(index, uint256(keccak256("settling-word-control")));
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory settleLogs = vm.getRecordedLogs();
 
         assertEq(craps.bonusCursorOf(slot), entrants, "every seat must settle on the opened day's window");
@@ -264,7 +214,7 @@ contract CrapsLapsedDayArmTest is CrapsPins {
     ///      straight to the seat's winner.
     function test_lapsedWindowAheadOpenerRefundsToTheCompLane() public {
         uint24 dayG = craps.currentDayIndex() + 1;
-        uint64 slot = _slotAt(dayG, 0);
+        uint64 slot = _slotAt(craps, dayG, 0);
         uint64 daySlotG = uint64(uint256(dayG) * craps.BONUS_SLOTS_PER_DAY());
 
         vm.prank(ContractAddresses.VAULT);

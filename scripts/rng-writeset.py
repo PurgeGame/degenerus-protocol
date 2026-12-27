@@ -60,14 +60,6 @@ def tool_digest():
     return h.hexdigest()
 
 
-def root_of(label: str) -> str:
-    """The declared variable a label belongs to (a namespace member for ns(...) labels)."""
-    m = re.match(r"(ns\(\w+\)\.\w+)", label)
-    if m:
-        return m.group(1)
-    return re.split(r"[\[.~]", label)[0]
-
-
 def run_big(fn, *a):
     """Run fn on a thread with a large stack (the analysis recurses through deep call chains)."""
     box = {}
@@ -93,10 +85,6 @@ def classes_from_facts(path):
     return {e["entry"]: e["class"] for e in d.get("entries", [])}
 
 
-FACT_ALIAS = {"DGVE": "VAULT.ethShare", "DGVF": "VAULT.flipShare",
-              "DEGENERUSVAULTSHARE_INSTANCES": "VAULT.*Share"}
-
-
 def class_of(classes, name):
     """The caller class rng_flow gave an entry (its names DGVE/DGVF for the Vault's shares)."""
     if name in classes:
@@ -107,12 +95,7 @@ def class_of(classes, name):
     return "unclassified"
 
 
-def fact_entry(name):
-    c, rest = name.split(".", 1)
-    return FACT_ALIAS.get(c, c) + "." + rest
-
-
-def analyse(profile, root, classes, log=print):
+def analyse(profile, root, classes):
     b = wb.build(root, profile, WORK)
     prog = ws.Program(b["output"], Path(b["tree"]), b["deployments"]["deployments"])
     an, res, rows = ws.analyze_profile(prog)
@@ -148,7 +131,7 @@ def analyse(profile, root, classes, log=print):
     for name, e in entries.items():
         for c, labels in e["writes"].items():
             for lb in labels:
-                writers[f"{c}.{root_of(lb)}"][lb].append(name)
+                writers[f"{c}.{ws.root_of(lb)}"][lb].append(name)
         for c, why, _ in e["top_writes"]:
             if name not in top_writers[c]:
                 top_writers[c].append(name)
@@ -191,7 +174,7 @@ def cmd_build(args):
             for name, e in sorted(t["entries"].items()):
                 for c, labels in e["writes"].items():
                     for lb, (how, n, ss) in labels.items():
-                        fh.write(f"{p}\t{name}\t{e['class']}\t{e['mutability']}\t{c}\t{root_of(lb)}\t{lb}\t{how}\t{n}\t"
+                        fh.write(f"{p}\t{name}\t{e['class']}\t{e['mutability']}\t{c}\t{ws.root_of(lb)}\t{lb}\t{how}\t{n}\t"
                                  f"{';'.join(ss[:3])}\n")
                 for c, why, ss in e["top_writes"]:
                     fh.write(f"{p}\t{name}\t{e['class']}\t{e['mutability']}\t{c}\t*TOP*\t*TOP*\t{why}\t{len(ss)}\t"
@@ -330,7 +313,6 @@ def cmd_dyn(args):
     print(f"{len(logs)} log files")
     # the protocol's runtime code at each address, from the tree's Foundry artifacts: a test that
     # etches other bytes there runs its own code until it etches these back
-    import hashlib
     expected = {}
     for key, inst in table["instances"].items():
         a = addresses.get(key) or addresses.get({"VAULT.ethShare": "DGVE", "VAULT.flipShare": "DGVF"}.get(key, ""))
@@ -365,9 +347,8 @@ def cmd_dyn(args):
 def why_chains(prog, an, res, entry_key, container, label, limit=1):
     """Call chains (function by function, frame by frame) from an entry's context to a context
     that writes `label` (or a label under it) in `container`: breadth first, shortest first."""
-    import collections as _c
     par = {entry_key: None}
-    q = _c.deque([entry_key])
+    q = collections.deque([entry_key])
     hits = []
     while q and len(hits) < limit:
         k = q.popleft()

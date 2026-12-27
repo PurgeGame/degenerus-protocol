@@ -1,10 +1,11 @@
 import { expect } from "chai";
 import hre from "hardhat";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AbiCoder, Interface } from "ethers";
+import { addressesFile, restoreAddressesFile, startSource } from "../helpers/contractAddressesFile.js";
 import { restoreAddresses } from "../helpers/deployFixture.js";
 import { DEPLOY_ORDER, JACKPOT_RESET_TIME, computeDeployDayBoundary } from "../../scripts/lib/predictAddresses.js";
 import { ETHEREUM_VRF_KEY } from "../../scripts/lib/vrfNativeConfig.js";
@@ -24,12 +25,6 @@ import { main as deploy } from "../../scripts/deploy.js";
 // fallback of genesisGasLimit runs either way.
 
 const root = new URL("../..", import.meta.url).pathname;
-const addressesFile = join(root, "contracts/ContractAddresses.sol");
-const startSource = readFileSync(addressesFile, "utf8");
-function restoreAddressesFile() {
-  if (readFileSync(addressesFile, "utf8") !== startSource) writeFileSync(addressesFile, startSource);
-}
-process.once("exit", restoreAddressesFile);
 
 /**
  * Run the script with the stubs above. `onSend(forward, n)` handles the run's n-th transaction and

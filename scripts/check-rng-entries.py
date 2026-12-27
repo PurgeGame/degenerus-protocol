@@ -102,8 +102,6 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         refs = cov.split(":", 1)[1].split(";")
         for ref in refs:
             ok = test_calls(root, ref, e["signature"], e["contract"])
-            if cov.startswith("doors:"):
-                ok = ok or _door_ok(root, ref, e)
             if not ok:
                 fails.append(f"E-05 {name}: {ref} does not exist or does not call {e['signature']}")
     if not quiet:
@@ -112,11 +110,6 @@ def check(facts, manifest: Path, root=ROOT, quiet=False):
         w = sum(1 for e in live.values() if e["class"] == "PLAYER" and e["writes_input"])
         print(f"entries: {len(live)} ({dict(c)}); PLAYER entries writing an identity input: {w}")
     return fails
-
-
-def _door_ok(root, ref, e):
-    doors = door_calls(root)
-    return ref in doors.get((e["contract"], e["signature"]), [])
 
 
 def write(facts, manifest: Path, root=ROOT):
@@ -141,7 +134,10 @@ def self_test():
             ' function g_buy(uint256 a) external { _call(1, address(game), 0, abi.encodeWithSignature("buy(uint32)", 1)); }\n'
             ' function f_send(uint256 a) external { _call(2, COIN, 0, abi.encodeWithSignature("send(address)", a)); }\n}\n')
         (root / "test/x.t.sol").write_text('contract T { function test_claim() public { game.claim(1); } '
-                                          'function test_other() public { coin.claim(1); } }\n')
+                                          'function test_other() public { coin.claim(1); } '
+                                          'function test_raw() public { address(game).call(abi.encodeWithSignature("claim(uint32)", 1)); } '
+                                          'function test_rawOther() public { address(coin).call(abi.encodeWithSignature("claim(uint32)", 1)); } '
+                                          'function test_mocked() public { vm.mockCall(address(game), abi.encodeWithSignature("claim(uint32)", 1), ""); } }\n')
         facts = {"entries": [
             {"entry": "GAME.buy(uint32)", "contract": "GAME", "signature": "buy(uint32)", "class": "PLAYER", "writes_input": True},
             {"entry": "COIN.send(address)", "contract": "COIN", "signature": "send(address)", "class": "PLAYER", "writes_input": True},
@@ -167,6 +163,12 @@ def self_test():
                       lambda t: t.replace("test:test/x.t.sol::test_claim", "test:test/x.t.sol::test_none"), "E-05"))
         cases.append(("test calling the name on another contract caught",
                       lambda t: t.replace("test:test/x.t.sol::test_claim", "test:test/x.t.sol::test_other"), "E-05"))
+        cases.append(("low-level call to the entry's contract passes",
+                      lambda t: t.replace("x.t.sol::test_claim", "x.t.sol::test_raw"), None))
+        cases.append(("low-level call of the signature on another contract caught",
+                      lambda t: t.replace("x.t.sol::test_claim", "x.t.sol::test_rawOther"), "E-05"))
+        cases.append(("test that only mocks the entry caught",
+                      lambda t: t.replace("x.t.sol::test_claim", "x.t.sol::test_mocked"), "E-05"))
         cases.append(("cleared entry that writes an input caught",
                       lambda t: t.replace("test:test/x.t.sol::test_claim", "cleared:no-identity-input"), "E-06"))
         base = good.read_text()
@@ -210,7 +212,10 @@ def main():
         recs = []
         for f in fails:
             code, _, rest = f.partition(" ")
-            name = rest.split(":")[0].split(" (")[0].strip()
+            if code in ("E-01", "E-02"):  # the entry name follows the message
+                name = rest.split(": ", 1)[1].split(" (")[0]
+            else:
+                name = rest.removeprefix("class mismatch for ").split(":")[0]
             recs.append({"code": code, "d": name, "v": "", "w": "", "text": f})
         Path(args.json_out).write_text(json.dumps({"failures": recs}))
     for f in fails:

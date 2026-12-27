@@ -8,7 +8,6 @@ import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -16,19 +15,15 @@ import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegeneretteMathHarness} from "../../contracts/mocks/DegeneretteMathHarness.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @title DegeneretteFreezeResolutionTest -- Proves the Degenerette `resolveBets` write-batching
+/// @title DegeneretteFreezeResolutionTest -- Proves the Degenerette bet resolver's write batching
 ///        is payout-IDENTICAL to per-spin behavior.
 ///
-/// @notice (tests 4-7): the resolver accumulates ETH/FLIP
-///         payouts CROSS-BET into a `ResolveAcc` memory struct and flushes ONCE
-///         per currency (one mint per currency, one claimable+claimablePool write,
-///         one pool write, one box per betId). The HARD floor is "same results" —
-///         byte-identical to-the-wei vs a per-spin baseline, rebuilt as described in
-///         the PORT NOTE below by replaying the exact arithmetic the batching touched —
-///         the 3-tier ETH split + the running-pool-local cap (the per-N payout TABLES
-///         are unchanged by the batching and are NOT recomputed here; only the
-///         AGGREGATION the batching changed is replayed). Any divergence by even one
-///         wei is surfaced as a real regression, never adjusted away.
+/// @notice (tests 4-7): the resolver accumulates ETH/FLIP payouts CROSS-BET in a `ResolveAcc`
+///         memory struct and flushes them once per owner (one FLIP mint, one
+///         claimable+claimablePool write), with one pool write per call and one box per betId.
+///         The HARD floor is "same results": to-the-wei equality with a per-spin replay of the
+///         3-tier ETH split and the running-pool-local cap. Any divergence by even one wei is
+///         surfaced as a real regression, never adjusted away.
 ///         - Tier-1 (additive): FLIP mint + ETH claimable + nested box WWXRP.
 ///         - Tier-2 (running-pool-local): the ETH cap binds on the IDENTICAL spin.
 ///         - lootbox-share summed PER betId (one box per bet).
@@ -43,14 +38,12 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///      resolved. The "pending bet is not settled post-game-over" invariant is held by
 ///      testResolveBetsRevertsPostGameOver_InsolvencyReproClosed: once `_livenessTriggered()`, no
 ///      read stage is eligible and the engine's only work is the terminal path.
-///      The per-spin `DegeneretteResult` event is gone, replaced by ONE `DegeneretteResolved`
-///      per bet carrying every spin's (playerTraits, score, house wilds) as packed bytes
-///      (see test/helpers/DegeneretteQueue.sol `spinAt`). Per-spin RAW payouts (before the ETH
-///      3-tier split / pool cap and before the FLIP survival flip / 100-FLIP rounding) are
-///      recomputed off-chain via `DegeneretteMathHarness.payout(score, wilds, currency, stake,
-///      activity)`, reading stake/activity from `game.degeneretteBetInfo` BEFORE resolving (the
-///      word zeroes after). The cross-bet aggregation math (3-tier split, running-pool cap,
-///      survival flip, 100-FLIP rounding) is unchanged and stays byte-identical.
+///      Each bet emits one `DegeneretteResolved` carrying every spin's (playerTraits, score,
+///      house wilds) as packed bytes (see test/helpers/DegeneretteQueue.sol `spinAt`). Per-spin
+///      RAW payouts (before the ETH 3-tier split / pool cap and before the FLIP survival flip /
+///      100-FLIP rounding) are recomputed via `DegeneretteMathHarness.payout(score, wilds,
+///      currency, stake, activity)`, reading stake/activity from `game.degeneretteBetInfo` BEFORE
+///      resolving (the word zeroes after).
 contract DegeneretteFreezeResolutionTest is DeployProtocol {
     DegeneretteMathHarness private math;
 
@@ -60,17 +53,8 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     uint256 private constant SLOT_0 = 0;
     uint256 private constant FROZEN_BIT_SHIFT = 208;
 
-    /// @dev prizePoolsPacked: [upper 128: futurePrizePool] [lower 128: nextPrizePool]
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     /// @dev prizePoolPendingPacked: [upper 128: futurePending] [lower 128: nextPending]
     uint256 private constant PENDING_PACKED_SLOT = GameSlots.PRIZE_POOL_PENDING_PACKED;
-
-    /// @dev lootboxRngWordByIndex mapping root slot (post Stage-B game-storage repack: was 36).
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-
-    /// @dev lootboxRngPacked at slot 34 (post Stage-B game-storage repack: was 35); lootboxRngIndex is the low 48 bits.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
 
     /// @dev Numeric RNG domains of the FLIP survival flip and the 100-FLIP award collapse
     ///      (RngTags BET_SURVIVAL / BET_ROUND); both are hash(tag, rngWord, betId).
@@ -79,20 +63,12 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
     // --- same-results constants ---
 
-    /// @dev claimablePool (uint128) lives in slot 1, byte 16.
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL;
-    /// @dev FLIP.balanceOf mapping root slot.
-    uint256 private constant FLIP_BALANCEOF_SLOT = 1;
-
     /// @dev Degenerette bet currencies (`GameDegeneretteBet` currency constants).
     uint8 private constant CURRENCY_ETH = 0;
     uint8 private constant CURRENCY_FLIP = 1;
 
     /// @dev ETH win pool cap: 10% of futurePool (`ETH_WIN_CAP_BPS` in `DegenerusGameDegeneretteModule`).
     uint256 private constant ETH_WIN_CAP_BPS = 1_000;
-    /// @dev Per-currency minimum bets (`MIN_BET_ETH` / `MIN_BET_FLIP` in `GameDegeneretteBet`).
-    uint256 private constant MIN_BET_ETH = 5 ether / 1000;
-    uint256 private constant MIN_BET_FLIP = 100;
 
     /// @dev PayoutCapped topic0 — one per ETH spin that flipped into the lootbox. Event shape
     ///      is unchanged: PayoutCapped(address indexed player, uint256 cappedEthPayout, uint256 excessConverted).
@@ -102,8 +78,12 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     bytes32 private constant BOX_SPIN_SIG =
         keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
 
+    bytes32 private constant BOX_OPENED_SIG =
+        keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+    bytes32 private constant BOX_DGNRS_SIG = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
+    bytes32 private constant BOX_PASSES_SIG = keccak256("LootBoxCrapsPasses(uint32,uint32,uint32,uint24)");
+
     address private player;
-    uint32 private playerId;
 
     function setUp() public {
         _deployProtocol();
@@ -114,22 +94,13 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
         player = makeAddr("degen_freeze_player");
         vm.deal(player, 1000 ether);
-        playerId = _giveWalletId(player);
+        _giveWalletId(player);
 
         // Fund the game contract with ETH to back the pool injections
         vm.deal(address(game), 500 ether);
 
-        // betDegenerette reverts with E() when lootboxRngIndex == 0.
-        // Seed it to 1 so the bet check passes. The word at index 1 starts
-        // as 0 (no pending RNG), which is the required state for bet placement.
-        // lootboxRngIndex is the low 48 bits of lootboxRngPacked (slot 34).
-        uint256 lrPacked = uint256(vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT))));
+        // Bets go into write buffer 1.
         RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
     }
 
     // =========================================================================
@@ -144,16 +115,16 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         assertFalse(_readFrozen(), "Should start unfrozen");
 
         // Seed live futurePrizePool
-        _seedFuturePrizePool(100 ether);
+        _setFuturePool(100 ether);
 
-        uint256 preLiveFuture = _readFuturePrizePool();
+        uint256 preLiveFuture = game.futurePrizePoolView();
         uint256 prePendingFuture = _readPendingFuture();
 
         // Find a winning combo for a winning resolve
         uint48 index = 1;
         uint32 customTraits;
         uint256 winningRngWord;
-        (customTraits, winningRngWord) = _findWinningCombo(index);
+        (customTraits, winningRngWord) = _findWinningCombo();
 
         // Place bet (goes to live pools since not frozen)
         uint128 betAmount = 0.01 ether;
@@ -161,7 +132,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(customTraits & 7));
 
         // Live pools should have increased (unfrozen path uses _setPrizePools)
-        uint256 postBetLiveFuture = _readFuturePrizePool();
+        uint256 postBetLiveFuture = game.futurePrizePoolView();
         assertEq(postBetLiveFuture, preLiveFuture + betAmount,
             "Unfrozen: live future should increase by bet amount");
 
@@ -175,7 +146,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         _resolveCohort();
 
         // Live future should have decreased (debited by ETH payout)
-        uint256 postResolveLiveFuture = _readFuturePrizePool();
+        uint256 postResolveLiveFuture = game.futurePrizePoolView();
         assertLt(postResolveLiveFuture, postBetLiveFuture,
             "Unfrozen: live future should decrease after winning resolve");
 
@@ -197,18 +168,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     // Test 4: Tier-1 additive equivalence (mixed-currency multi-bet batch)
     // =========================================================================
 
-    /// @notice Prove the cross-bet flush is ADDITIVE — byte-identical to a per-spin
-    ///         baseline. Places mixed ETH and FLIP bets within their spin caps,
-    ///         resolves them in ONE resolveBets call, and asserts:
-    ///           - FLIP balance delta == Σ (every FLIP spin's payout)
-    ///           - WWXRP balance delta == sum of nested automatic-spin payouts
-    ///           - claimableWinnings ETH delta == Σ (every ETH spin's ethShare)
-    ///           - claimablePool moved by exactly the same ETH sum (additive)
-    ///         The per-spin payouts are recomputed off each bet's own `DegeneretteResolved`
-    ///         event via `DegeneretteMathHarness.payout`; the ETH ethShare is the 3-tier split of
-    ///         each spin's raw payout (a LARGE pool is seeded so the 10% cap never
-    ///         binds in this Tier-1 test — Tier-2 owns the cap). Byte-identical (==).
-    /// @dev The §3c award gate as `_resolveBet` applies it: collapse onto a whole 100-FLIP
+    /// @dev The award gate as `_resolveBet` applies it: collapse onto a whole 100-FLIP
     ///      multiple above the threshold, floor to whole FLIP at or below it.
     function _gateFlipAward(uint256 amount, uint256 entropy)
         private
@@ -220,63 +180,20 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
             : amount;
     }
 
-    /// @notice ETH and FLIP players share the result board for the same RNG period: the same
-    ///         symbol at the same index/word produces identical player traits, score and wilds
-    ///         per spin regardless of owner, currency or queue position. (Doors removal: the
-    ///         sweep always walks the queue in ascending position, so "which id resolves first"
-    ///         is no longer caller-selectable; the shared-board claim itself — the part this
-    ///         test actually proves — is unaffected and is proven here off a single sweep call.)
-    function test_SharedBoardAcrossPlayersCurrenciesAndBets() public {
-        uint256 word = uint256(keccak256("shared-period-board"));
-        while (!_spin0Pays(1, word)) ++word;
-        uint32 pick = _winningTicketFor(1, word);
-        address firstPlayer = player;
-        uint64 first = _placeBet(CURRENCY_ETH, 0.01 ether, 3, pick);
-        address secondPlayer = makeAddr("second_board_player");
-        player = secondPlayer;
-        _fundFlip(player, 10_000);
-        _placeBet(CURRENCY_FLIP, 100, 1, pick); // decoy bet shifts the queue position
-        uint64 second = _placeBet(CURRENCY_FLIP, 200, 3, pick);
-        _injectLootboxRngWord(1, word);
-
-
-        vm.recordLogs();
-        _resolveCohort();
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-
-        (, uint32 firstResultTraits, bytes memory firstSpins) = _decodeResolved(logs, 1, first);
-        (, uint32 secondResultTraits, bytes memory secondSpins) = _decodeResolved(logs, 1, second);
-        assertEq(firstResultTraits, pick, "shared spin-0 house board matches the picked ticket");
-        assertEq(secondResultTraits, pick, "shared spin-0 house board matches the picked ticket");
-        assertEq(firstSpins.length, 3 * 5, "first bet ran 3 spins");
-        assertEq(secondSpins.length, 3 * 5, "second bet ran 3 spins");
-        _assertSpinsShareBoard(firstSpins, secondSpins);
-        player = firstPlayer;
-    }
-
-    /// @dev Separate frame, one decoded field per pass: all six decoded values together do not fit beside the
-    ///      test's locals under solc 0.8.38 via-IR. The per-spin assertions are unchanged.
-    function _assertSpinsShareBoard(bytes memory firstSpins, bytes memory secondSpins) private pure {
-        for (uint8 s; s < 3; ++s) {
-            (uint32 pt1,,) = DQ.spinAt(firstSpins, s);
-            (uint32 pt2,,) = DQ.spinAt(secondSpins, s);
-            assertEq(pt1, pt2, "same symbol -> identical player traits regardless of owner/currency/order");
-        }
-        for (uint8 s; s < 3; ++s) {
-            (, uint8 sc1,) = DQ.spinAt(firstSpins, s);
-            (, uint8 sc2,) = DQ.spinAt(secondSpins, s);
-            assertEq(sc1, sc2, "every spin uses the shared board (score identical across bets)");
-        }
-        for (uint8 s; s < 3; ++s) {
-            (,, uint8 w1) = DQ.spinAt(firstSpins, s);
-            (,, uint8 w2) = DQ.spinAt(secondSpins, s);
-            assertEq(w1, w2, "house wild counts identical across bets");
-        }
-    }
-
+    /// @notice Prove the cross-bet flush is ADDITIVE — byte-identical to a per-spin
+    ///         baseline. Places mixed ETH and FLIP bets within their spin caps,
+    ///         resolves them in ONE sweep call, and asserts:
+    ///           - FLIP balance delta == Σ (every FLIP spin's payout)
+    ///           - WWXRP balance delta == sum of nested automatic-spin payouts
+    ///           - claimableWinnings ETH delta == Σ (every ETH spin's ethShare)
+    ///           - claimablePool moved by exactly the same ETH sum (additive)
+    ///         The per-spin payouts are recomputed off each bet's own `DegeneretteResolved`
+    ///         event via `DegeneretteMathHarness.payout`; the ETH ethShare is the 3-tier split of
+    ///         each spin's raw payout (a LARGE pool is seeded so the 10% cap never
+    ///         binds in this Tier-1 test — Tier-2 owns the cap). Byte-identical (==).
     function testBatchedPayoutEqualsPerSpinExpectation_Tier1() public {
         // Large unfrozen pool so the ETH 10% cap never binds (cap is Tier-2's job).
-        _seedFuturePrizePool(1_000_000 ether);
+        _setFuturePool(1_000_000 ether);
 
         // Both bets share the seeded lootbox index 1 (placement requires word==0).
         // Word chosen so the FLIP bet (betId 2) WINS its bet-keyed survival flip
@@ -284,21 +201,21 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         // non-vacuously below.
         uint48 index = 1;
         uint256 word = uint256(keccak256("tier1_mixed_batch_word_v3"));
-        while (!_spin0Pays(index, word) || EntropyLib.hash3(BET_SURVIVAL_TAG, word, 2) & 1 == 0) {
+        while (!Ref.spin0Pays(word) || EntropyLib.hash3(BET_SURVIVAL_TAG, word, 2) & 1 == 0) {
             ++word;
         }
 
         // ETH bet: four spins; FLIP bet: three spins. WWXRP can still arise from nested boxes.
         // Use the spin-0 house symbol as the hero for each (a paying spin 0 makes the bet
         // non-vacuous; other spins vary).
-        uint32 ethTicket = _winningTicketFor(index, word);
+        uint32 ethTicket = Ref.house(word, 0);
         uint32 flipTicket = ethTicket;
 
         uint128 ethPerTicket = 0.01 ether;     // >= MIN_BET_ETH
         uint128 flipPerTicket = 2_000;   // >= MIN_BET_FLIP
 
         // Fund the player for the FLIP bet.
-        _fundFlip(player, uint256(flipPerTicket) * 3 + 1);
+        _mintFlipAsGame(player, uint256(flipPerTicket) * 3 + 1);
 
         // Place both bets (ETH=1, FLIP=2).
         uint64 ethBet = _placeBet(CURRENCY_ETH, ethPerTicket, 4, ethTicket);
@@ -312,7 +229,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
         // Pre-resolve balances.
         uint256 preClaimable = claimableBalance(game, player);
-        uint256 preClaimablePool = _readClaimablePool();
+        uint256 preClaimablePool = game.claimablePoolView();
         uint256 preFlip = coin.balanceOf(player);
         uint256 preWwxrp = wwxrp.balanceOf(player);
 
@@ -347,8 +264,6 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         uint256 rawFlipMint = (uint256(
             keccak256(abi.encode(BET_SURVIVAL_TAG, word, flipBet))
         ) & 1 == 1) ? expectedFlip * 2 : 0;
-        assertGt(rawFlipMint, 0, "Tier-1: word must win the FLIP survival flip");
-
         // The award granule then collapses the SURVIVED total onto a whole 100-FLIP
         // multiple. Replicated here from the same inputs the module uses, so this stays a
         // byte-identical amount assertion rather than a tolerance: the collapse is keyed on
@@ -364,17 +279,12 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
             FlipRoundLib.FLIP_ROUND_THRESHOLD,
             "Tier-1: the FLIP payout must clear the granule threshold"
         );
-        assertEq(
-            expectedFlipMint % FlipRoundLib.FLIP_ROUND_UNIT,
-            0,
-            "Tier-1: the collapsed mint must be a whole 100-FLIP multiple"
-        );
 
         // Tier-1 byte-identical assertions.
         uint256 flipDelta = coin.balanceOf(player) - preFlip;
         uint256 wwxrpDelta = wwxrp.balanceOf(player) - preWwxrp;
         uint256 claimableDelta = claimableBalance(game, player) - preClaimable;
-        uint256 claimablePoolDelta = _readClaimablePool() - preClaimablePool;
+        uint256 claimablePoolDelta = game.claimablePoolView() - preClaimablePool;
 
         assertEq(flipDelta, expectedFlipMint,
             "Tier-1: FLIP mint delta == the 100-FLIP collapse of 2x Sum of per-spin FLIP payouts (survival flip won)");
@@ -385,8 +295,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         assertEq(claimablePoolDelta, expectedEthShare,
             "Tier-1: claimablePool moved by exactly the ETH sum (additive, disjoint slot)");
 
-        // Non-vacuity: both manually wagered currencies paid.
-        assertGt(expectedFlip, 0, "Tier-1 non-vacuity: FLIP payout exercised");
+        // Non-vacuity: the ETH bet paid too.
         assertGt(expectedEthShare, 0, "Tier-1 non-vacuity: ETH payout exercised");
 
         emit log_named_uint("tier1_eth_claimable_delta", claimableDelta);
@@ -398,18 +307,18 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     ///         (keccak(BET_SURVIVAL_TAG, word, betId) & 1 == 0) loses mints NOTHING, even though its
     ///         raw spins paid (recomputed per-spin payout sum > 0).
     function testFlipSurvivalFlipLossZeroesMint() public {
-        _seedFuturePrizePool(1_000_000 ether);
+        _setFuturePool(1_000_000 ether);
 
         // Word chosen so betId 1 LOSES the survival flip and spin 0 pays, so the raw
         // per-spin payouts are nonzero.
         uint48 index = 1;
         uint256 word = uint256(keccak256("survival_flip_loss_word_v3"));
-        while (!_spin0Pays(index, word) || EntropyLib.hash3(BET_SURVIVAL_TAG, word, 1) & 1 == 1) {
+        while (!Ref.spin0Pays(word) || EntropyLib.hash3(BET_SURVIVAL_TAG, word, 1) & 1 == 1) {
             ++word;
         }
-        uint32 ticket = _winningTicketFor(index, word);
+        uint32 ticket = Ref.house(word, 0);
 
-        _fundFlip(player, 1_000);
+        _mintFlipAsGame(player, 1_000);
         uint64 betId = _placeBet(CURRENCY_FLIP, 200, 3, ticket);
         assertEq(
             uint256(keccak256(abi.encode(BET_SURVIVAL_TAG, word, betId))) & 1,
@@ -463,12 +372,12 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     function testEthCapBindsOnIdenticalSpin_Tier2() public {
         // Small unfrozen pool: the 10% cap (ETH_WIN_CAP_BPS) binds quickly.
         uint256 smallPool = 0.5 ether;
-        _seedFuturePrizePool(smallPool);
+        _setFuturePool(smallPool);
 
         uint48 index = 1;
         uint256 word = uint256(keccak256("tier2_cap_word"));
-        while (!_spin0Pays(index, word)) ++word;
-        uint32 ticket = _winningTicketFor(index, word);
+        while (!Ref.spin0Pays(word)) ++word;
+        uint32 ticket = Ref.house(word, 0);
 
         // A multi-spin ETH bet with a bet size large enough that each winning spin's
         // ethShare exceeds 10% of the shrinking pool -> cap binds.
@@ -477,7 +386,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         uint64 betId = _placeBet(CURRENCY_ETH, perTicket, spins, ticket);
 
         // Re-seed the small pool AFTER placement (placement adds totalBet to the pool).
-        _seedFuturePrizePool(smallPool);
+        _setFuturePool(smallPool);
         _injectLootboxRngWord(index, word);
 
         // Capture activity BEFORE resolving -- degeneretteBetInfo zeroes after resolve.
@@ -497,7 +406,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         uint256[] memory actualCappedAmounts = _payoutCappedAmounts(logs);
 
         // Replay the running-pool-local cap exactly as _distributePayout does.
-        (uint256 expectedEthCredited, bool[] memory expectedCapped) =
+        (uint256 expectedEthCredited, uint256[] memory expectedCappedAmounts) =
             _replayRunningPoolCap(rawPayouts, perTicket, smallPool);
 
         // (a) byte-identical total ETH credited.
@@ -505,33 +414,17 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         assertEq(claimableDelta, expectedEthCredited,
             "Tier-2: ETH credited == Sum of per-spin capped shares against the running pool");
 
-        // (b) PayoutCapped fired on EXACTLY the predicted spin set, in order, at the
-        // predicted capped amount (identical spin).
-        uint256 pool = smallPool;
-        uint256 seen;
-        uint256 predictedCapCount;
-        for (uint256 i; i < rawPayouts.length; ++i) {
-            if (rawPayouts[i] == 0) continue;
-            uint256 maxEth = (pool * ETH_WIN_CAP_BPS) / 10_000;
-            if (expectedCapped[i]) {
-                assertEq(actualCappedAmounts[seen], maxEth,
-                    "Tier-2: PayoutCapped amount == the predicted capped share for the IDENTICAL spin, in order");
-                ++seen;
-                ++predictedCapCount;
-                pool -= maxEth;
-            } else {
-                pool -= _ethShareOf(rawPayouts[i], perTicket);
-            }
-        }
-        assertEq(seen, actualCappedAmounts.length,
-            "Tier-2: PayoutCapped fired exactly on the predicted capped spins, in order");
+        // (b) PayoutCapped fired once per predicted capped spin, in order, at the predicted
+        // capped amount.
+        assertEq(actualCappedAmounts, expectedCappedAmounts,
+            "Tier-2: PayoutCapped amounts == the predicted capped shares, in spin order");
 
         // Non-vacuity: the cap actually bound on at least one spin.
-        assertGt(predictedCapCount, 0,
+        assertGt(expectedCappedAmounts.length, 0,
             "Tier-2 non-vacuity: the cap must bind on at least one spin (small pool)");
 
         emit log_named_uint("tier2_eth_credited", claimableDelta);
-        emit log_named_uint("tier2_spins_capped", predictedCapCount);
+        emit log_named_uint("tier2_spins_capped", expectedCappedAmounts.length);
     }
 
     // =========================================================================
@@ -544,19 +437,17 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     ///         (small pool -> cap binds on each bet's single spin). Resolving both in
     ///         ONE sweep must produce TWO independent box resolutions — proven
     ///         by the equivalence: resolving the two bets in ONE call yields the
-    ///         IDENTICAL ETH credited + box ticket effects as resolving them in TWO
-    ///         separate calls. A summed-across implementation (one box on share1+share2)
-    ///         would diverge (the box ticket-roll is non-linear in `amount`).
-    /// @dev Doors removal: there is no caller-composed betId list to split into two calls
-    ///      anymore — the engine always walks the queue in order. Run B instead gas-starves the
-    ///      FIRST mineFlip so only bet1 fits (each bet is admitted only while the remaining
-    ///      allowance covers its declared bound), then drains the rest — reproducing "resolve
-    ///      bet1, then bet2, in two separate txs" exactly.
+    ///         IDENTICAL ETH credited + box records (amount, level, tickets, FLIP, spins) as
+    ///         resolving them in TWO separate calls. A summed-across implementation (one box on
+    ///         share1+share2) would diverge.
+    /// @dev The engine always walks the queue in order, so Run B gas-starves the FIRST mineFlip
+    ///      so only bet1 fits (each bet is admitted only while the remaining allowance covers its
+    ///      declared bound), then drains the rest.
     function testLootboxSummedPerBetIdNotAcrossBets() public {
         uint48 index = 1;
         uint256 word = uint256(keccak256("perbetid_word"));
-        while (!_spin0Pays(index, word)) ++word;
-        uint32 ticket = _winningTicketFor(index, word);
+        while (!Ref.spin0Pays(word)) ++word;
+        uint32 ticket = Ref.house(word, 0);
         // A paying spin pays at least 0.225 ETH at minimum activity, above the cap. Both bets stay under the 1 ETH
         // biggest-spin floor so neither arms a record claim: equal declared admissions, so a
         // gas-starved call that admits bet1 cannot also admit bet2.
@@ -566,7 +457,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         // Place TWO same-index single-spin ETH bets (two bet-txs, SAME lootbox index).
         uint64 bet1 = _placeBet(CURRENCY_ETH, perTicket, 1, ticket);
         uint64 bet2 = _placeBet(CURRENCY_ETH, perTicket, 1, ticket);
-        _seedFuturePrizePool(smallPool);
+        _setFuturePool(smallPool);
         _injectLootboxRngWord(index, word);
 
 
@@ -579,24 +470,36 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         _resolveCohort();
 
         uint256 ethCreditedOneCall = claimableBalance(game, player) - preA;
-        // Two bets resolved -> two DegeneretteResolved, two PayoutCapped (one spin each).
-        (uint256 resolvedCount, uint256 cappedCount) = _countResolvedAndCapped(bet1, bet2);
-        assertEq(resolvedCount, 2, "two bets resolved -> two DegeneretteResolved (per-bet unit)");
-        assertEq(cappedCount, 2,
-            "per-betId: each bet's single spin capped independently -> two PayoutCapped");
+        BoxRecords memory oneCall;
+        {
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            _foldBoxRecords(oneCall, logs);
+            // Two bets resolved -> two DegeneretteResolved, two PayoutCapped (one spin each).
+            (uint256 resolvedCount, uint256 cappedCount) = _countResolvedAndCapped(logs, bet1, bet2);
+            assertEq(resolvedCount, 2, "two bets resolved -> two DegeneretteResolved (per-bet unit)");
+            assertEq(cappedCount, 2,
+                "per-betId: each bet's single spin capped independently -> two PayoutCapped");
+        }
 
         // --- Run B: revert to the snapshot, resolve the SAME two bets in TWO calls ---
         // (the per-betId baseline: one box per bet, resolved one at a time).
         vm.revertToState(snap);
         uint256 preB = claimableBalance(game, player);
 
-        // The walk-unit budget is now a gas allowance (60d31f775): the starved first call gets the
-        // smallest allowance that resolves any bet, which admits bet1 and refuses bet2.
-        assertEq(_crankOneBet(), 1, "Run B call 1: exactly one bet fits the starved allowance");
+        // The starved first call gets the smallest allowance that resolves any bet, which admits
+        // bet1 and refuses bet2.
+        BoxRecords memory twoCalls;
+        {
+            Vm.Log[] memory logs = _crankOneBet();
+            assertEq(_countTopic(logs, DQ.RESOLVED_SIG), 1, "Run B call 1: exactly one bet fits the starved allowance");
+            _foldBoxRecords(twoCalls, logs);
+        }
         assertEq(_betPacked(bet1), 0, "Run B call 1: bet1 alone resolved");
         assertGt(_betPacked(bet2), 0, "Run B call 1: bet2 left queued (budget-starved)");
 
+        vm.recordLogs();
         _resolveCohort();
+        _foldBoxRecords(twoCalls, vm.getRecordedLogs());
         assertEq(_betPacked(bet2), 0, "Run B call 2: bet2 resolved");
 
         uint256 ethCreditedTwoCalls = claimableBalance(game, player) - preB;
@@ -606,6 +509,9 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         // summed-across box (one roll on share1+share2) would diverge.
         assertEq(ethCreditedOneCall, ethCreditedTwoCalls,
             "per-betId: one-call == two-call ETH credited (box is per-bet, never summed across)");
+        assertGe(oneCall.count, 2, "each bet's box leaves its own record");
+        assertEq(oneCall.count, twoCalls.count, "per-betId: one-call == two-call box record count");
+        assertEq(oneCall.digest, twoCalls.digest, "per-betId: one-call == two-call box records");
 
         emit log_named_uint("perbetid_eth_one_call", ethCreditedOneCall);
         emit log_named_uint("perbetid_eth_two_calls", ethCreditedTwoCalls);
@@ -629,7 +535,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         uint8 spinCount = 25;
         uint64 betId = _placeBet(CURRENCY_ETH, 1 ether, spinCount, symbol);
         assertEq(DQ.stake(_betPacked(betId)), 1 ether, "unboosted stake reaches the DGNRS cap exactly");
-        _seedFuturePrizePool(1_000_000 ether);
+        _setFuturePool(1_000_000 ether);
         _injectLootboxRngWord(index, word);
 
 
@@ -646,11 +552,11 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
         (, uint32 firstHouse, bytes memory spins) = _decodeResolved(logs, index, betId);
         assertEq(spins.length, uint256(spinCount) * 5, "all committed spins resolved");
-        assertEq(firstHouse, Ref.house(word, uint32(index), 0, false), "independent first house ticket");
+        assertEq(firstHouse, Ref.house(word, 0), "independent first house ticket");
         uint256 qualifiers;
         for (uint8 i; i < spinCount; ++i) {
-            uint32 expectedPlayer = Ref.player(word, uint32(index), symbol, i, false);
-            (uint8 score, uint8 wilds) = Ref.score(expectedPlayer, Ref.house(word, uint32(index), i, false));
+            uint32 expectedPlayer = Ref.player(word, symbol, i);
+            (uint8 score, uint8 wilds) = Ref.score(expectedPlayer, Ref.house(word, i));
             (uint32 actualPlayer, uint8 actualScore, uint8 actualWilds) = DQ.spinAt(spins, i);
             assertEq(actualPlayer, expectedPlayer, "independent player ticket for every spin");
             assertEq(actualScore, score, "independent composite score for every spin");
@@ -712,8 +618,8 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     // =========================================================================
 
     /// @notice Prove the liveness guard (the read-consumer stage selector returns 0 once
-    ///         `_livenessTriggered()`, so mineFlip selects only the terminal path) CLOSES the §1
-    ///         post-game-over unbacked-credit path documented in 323-SOLVENCY-FINDING.md.
+    ///         `_livenessTriggered()`, so mineFlip selects only the terminal path) CLOSES the
+    ///         post-game-over unbacked-credit path.
     ///
     ///         That path: a Degenerette ETH bet placed (and RNG-committed)
     ///         BEFORE game-over, resolved AFTER the game-over drain, would credit
@@ -734,12 +640,12 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     function testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() public {
         // --- Phase 1: place a winning ETH bet pre-game-over, commit its RNG word ---
         // Large unfrozen pool so the win resolves to a real ETH credit pre-GO.
-        _seedFuturePrizePool(1_000 ether);
+        _setFuturePool(1_000 ether);
 
         uint48 index = 1;
         uint256 word = uint256(keccak256("post_gameover_repro_word"));
-        while (!_spin0Pays(index, word)) ++word;
-        uint32 ticket = _winningTicketFor(index, word); // paying spin 0: a real ETH win
+        while (!Ref.spin0Pays(word)) ++word;
+        uint32 ticket = Ref.house(word, 0); // paying spin 0: a real ETH win
 
         assertFalse(game.gameOver(), "precondition: game is live at bet placement");
         assertFalse(game.livenessTriggered(), "precondition: liveness not triggered");
@@ -807,14 +713,6 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
     /// @dev Reward-pool share of the S7 composite score tier.
     uint256 private constant DEGEN_DGNRS_7_BPS = 204;
-    uint256 private constant DEGEN_DGNRS_8_BPS = 466;
-    uint256 private constant DEGEN_DGNRS_9_BPS = 1010;
-
-    /// @dev Read claimablePool (uint128 in slot 1, byte 16 -> high 128 bits).
-    function _readClaimablePool() internal view returns (uint256) {
-        uint256 s1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        return uint256(uint128(s1 >> 128));
-    }
 
     /// @dev Place a Degenerette bet for `player` and return its betId (its queue position + 1
     ///      within whichever index is currently active — index can change as tests
@@ -834,29 +732,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         return RecyclingState.writeBuffer(address(game));
     }
 
-    /// @dev The spin-0 house ticket for (index, word); callers bet its lane-0 symbol as the hero,
-    ///      so the hero lane scores at least 2. `_spin0Pays` selects words where spin 0 pays.
-    function _winningTicketFor(uint48 index, uint256 word) internal pure returns (uint32) {
-        return _resultTicketForSpin(index, word, 0);
-    }
-
-    /// @dev Whether spin 0 pays (S >= 3) for the hero symbol taken from the house's lane 0.
-    function _spin0Pays(uint48 index, uint256 word) internal pure returns (bool) {
-        uint32 house = _resultTicketForSpin(index, word, 0);
-        (uint8 score,) = Ref.score(Ref.player(word, uint32(index), uint8(house & 7), 0, false), house);
-        return score >= 3;
-    }
-
-    /// @dev Reproduce the on-chain per-spin result ticket (_resolveBet).
-    function _resultTicketForSpin(uint48 index, uint256 word, uint8 spinIdx)
-        internal
-        pure
-        returns (uint32)
-    {
-        return Ref.house(word, uint32(index), spinIdx, false);
-    }
-
-    /// @dev The 3-tier ETH split (_distributePayout:778-794), cap-free. The cap is
+    /// @dev The 3-tier ETH split of _distributePayout, cap-free. The cap is
     ///      replayed separately in _replayRunningPoolCap (Tier-2). ethShare =
     ///      payout if payout <= 3*bet else max(2.5*bet, payout/4).
     function _ethShareOf(uint256 payout, uint128 betAmount) internal pure returns (uint256) {
@@ -892,11 +768,19 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         internal
         returns (uint256[] memory payouts)
     {
-        uint256 n = spins.length / 5;
-        payouts = new uint256[](n);
-        for (uint256 i; i < n; ++i) {
+        // Decoded first, then priced in place: one loop doing both is one slot too deep for the stack.
+        payouts = _scoresAndWilds(spins);
+        for (uint256 i; i < payouts.length; ++i) {
+            payouts[i] = math.payout(uint8(payouts[i] >> 8), uint8(payouts[i]), currency, stake, activity);
+        }
+    }
+
+    /// @dev Each spin's score (bits 8-15) and house wilds (bits 0-7).
+    function _scoresAndWilds(bytes memory spins) private pure returns (uint256[] memory packed) {
+        packed = new uint256[](spins.length / 5);
+        for (uint256 i; i < packed.length; ++i) {
             (, uint8 score, uint8 wilds) = DQ.spinAt(spins, i);
-            payouts[i] = math.payout(score, wilds, currency, stake, activity);
+            packed[i] = (uint256(score) << 8) | wilds;
         }
     }
 
@@ -944,31 +828,53 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     function _replayRunningPoolCap(uint256[] memory rawPayouts, uint128 betAmount, uint256 pool)
         internal
         pure
-        returns (uint256 ethCredited, bool[] memory capped)
+        returns (uint256 ethCredited, uint256[] memory cappedAmounts)
     {
-        capped = new bool[](rawPayouts.length);
+        cappedAmounts = new uint256[](rawPayouts.length);
+        uint256 count;
         for (uint256 i; i < rawPayouts.length; ++i) {
             if (rawPayouts[i] == 0) continue;
             uint256 ethShare = _ethShareOf(rawPayouts[i], betAmount);
             uint256 maxEth = (pool * ETH_WIN_CAP_BPS) / 10_000;
             if (ethShare > maxEth) {
                 ethShare = maxEth;
-                capped[i] = true;
+                cappedAmounts[count++] = maxEth;
             }
             pool -= ethShare;
             ethCredited += ethShare;
         }
+        assembly ("memory-safe") { mstore(cappedAmounts, count) }
     }
 
-    /// @dev Drain the recorded logs and count DegeneretteResolved + PayoutCapped. Nested box
+    /// @dev Ordered digest of the Game's box settlement records.
+    struct BoxRecords {
+        bytes32 digest;
+        uint256 count;
+    }
+
+    /// @dev Append every box settlement record in `logs` to `acc`: each box roll emits
+    ///      LootBoxOpened or BoxSpin, with batched DGNRS and Craps-pass awards beside them.
+    function _foldBoxRecords(BoxRecords memory acc, Vm.Log[] memory logs) internal view {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length == 0) continue;
+            bytes32 t0 = logs[i].topics[0];
+            if (
+                t0 != BOX_OPENED_SIG && t0 != BOX_SPIN_SIG && t0 != BOX_DGNRS_SIG && t0 != BOX_PASSES_SIG
+            ) continue;
+            acc.digest = keccak256(abi.encode(acc.digest, logs[i].topics, logs[i].data));
+            ++acc.count;
+        }
+    }
+
+    /// @dev Count DegeneretteResolved + PayoutCapped in `logs`. Nested box
     ///      spins (a bet's lootbox-share recirculating) emit BoxSpin, never DegeneretteResolved,
     ///      so only the two real player bets under test can match; the id filter is kept anyway
     ///      for robustness.
-    function _countResolvedAndCapped(uint64 betA, uint64 betB)
+    function _countResolvedAndCapped(Vm.Log[] memory logs, uint64 betA, uint64 betB)
         internal
+        pure
         returns (uint256 resolved, uint256 capped)
     {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].topics.length == 0) continue;
             bytes32 t0 = logs[i].topics[0];
@@ -991,35 +897,18 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         for (uint256 i; i < n; ++i) {
             (, uint8 score,) = DQ.spinAt(spins, i);
             if (score < 7) continue;
-            uint256 bps = score == 7 ? DEGEN_DGNRS_7_BPS : score == 8 ? DEGEN_DGNRS_8_BPS : DEGEN_DGNRS_9_BPS;
-            uint256 reward = runningPool * bps / 10_000;
+            uint256 reward = runningPool * DEGEN_DGNRS_7_BPS / 10_000;
             awards[count++] = reward;
             perSpinSum += reward;
             runningPool -= reward;
-            staleSum += poolStart * bps / 10_000;
+            staleSum += poolStart * DEGEN_DGNRS_7_BPS / 10_000;
         }
         assembly ("memory-safe") { mstore(awards, count) }
     }
 
     // =========================================================================
-    // Token funding helpers (game-gated mints)
-    // =========================================================================
-
-    /// @dev Mint FLIP to `who` via the GAME-gated mintForGame_g152734 (keeps supply consistent).
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
-
-    // =========================================================================
     // Internal Helpers
     // =========================================================================
-
-    /// @notice Read futurePrizePool from packed slot (future half, bits 128-255 of prizePoolsPacked, slot 2).
-    function _readFuturePrizePool() internal view returns (uint256) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        return (packed >> 128) & ((uint256(1) << 128) - 1);
-    }
 
     /// @notice Read pending future from packed slot (bits 128-254 of prizePoolPendingPacked; bit 255 is the sentinel).
     function _readPendingFuture() internal view returns (uint256) {
@@ -1031,14 +920,6 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     function _readFrozen() internal view returns (bool) {
         uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(SLOT_0))));
         return ((s0 >> FROZEN_BIT_SHIFT) & 0xFF) != 0;
-    }
-
-    /// @notice Seed futurePrizePool (future half, bits 128-255 of prizePoolsPacked, slot 2).
-    /// @dev Preserves the next half.
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 newPacked = (currentPacked & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
     }
 
     /// @notice Inject a lootbox RNG word for a given index.
@@ -1061,69 +942,28 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         game.mineRun(0);
     }
 
-    /// @dev One mineFlip given the smallest allowance that still resolves a bet: the engine admits a
-    ///      bet only while the remaining allowance covers its declared bound, so at the minimum the
-    ///      call resolves exactly the next bet. Found by bisection over snapshots of the same state.
-    function _crankOneBet() internal returns (uint256 resolved) {
-        uint256 lo = 300_000;
-        uint256 hi = 30_000_000;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            uint256 snap = vm.snapshotState();
-            vm.recordLogs();
-            vm.prank(makeAddr("degen_freeze_crank"));
-            (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            uint256 n = ok ? _countTopic(vm.getRecordedLogs(), DQ.RESOLVED_SIG) : 0;
-            vm.revertToStateAndDelete(snap);
-            if (n != 0) hi = mid;
-            else lo = mid;
-        }
+    /// @dev One mineFlip at the smallest allowance that still resolves a bet, so the call resolves
+    ///      exactly the next bet.
+    function _crankOneBet() internal returns (Vm.Log[] memory logs) {
+        address crank = makeAddr("degen_freeze_crank");
+        uint256 allowance = DQ.oneBetAllowance(vm, address(game), crank);
         vm.recordLogs();
-        vm.prank(makeAddr("degen_freeze_crank"));
-        game.mineRun{gas: hi}(0);
-        resolved = _countTopic(vm.getRecordedLogs(), DQ.RESOLVED_SIG);
+        vm.prank(crank);
+        game.mineRun{gas: allowance}(0);
+        logs = vm.getRecordedLogs();
     }
 
     function _countTopic(Vm.Log[] memory logs, bytes32 topic) internal pure returns (uint256 n) {
         for (uint256 i; i < logs.length; ++i) if (logs[i].topics.length != 0 && logs[i].topics[0] == topic) ++n;
     }
 
-    /// @notice Find a (customTraits, rngWord) pair that guarantees >= 2 matches.
-    /// @dev Tries RNG words in sequence, computing the result ticket for spin 0
-    ///      (index 1) using the same derivation as _resolveBet. Returns
-    ///      when a combination with >= 2 matches is found.
-    ///
-    ///      The spin-0 result ticket is derived via
-    ///      `DegenerusTraitUtils.packedTraitsDegenerette` (the Degenerette-specific
-    ///      derivation _resolveBet uses) — NOT `packedTraitsFromSeed`
-    ///      (the mint derivation). Using the wrong derivation would produce a "winning"
-    ///      ticket that the on-chain path never actually matches.
-    function _findWinningCombo(uint48 index) internal pure returns (uint32 customTraits, uint256 rngWord) {
+    /// @notice The first candidate RNG word whose spin 0 pays, with the spin-0 house ticket to bet.
+    function _findWinningCombo() internal pure returns (uint32 customTraits, uint256 rngWord) {
         for (uint256 attempt; attempt < 1000; attempt++) {
             rngWord = uint256(keccak256(abi.encode("freeze_test_rng", attempt)));
-
-            // Replicate the result ticket derivation from _resolveBet (spin 0)
-            uint32 resultTicket = Ref.house(rngWord, uint32(index), 0, false);
-
-            // Use the result ticket AS the custom ticket -- guarantees 8/8 matches (jackpot).
-            // This is valid because custom ticket format matches result ticket format.
-            customTraits = resultTicket;
-
-            // Verify matches (should be 8 since they're identical)
-            uint8 matches = _countMatchesLocal(customTraits, resultTicket);
-            if (matches >= 2 && _spin0Pays(index, rngWord)) return (customTraits, rngWord);
+            if (Ref.spin0Pays(rngWord)) return (Ref.house(rngWord, 0), rngWord);
         }
         revert("Could not find winning combo in 1000 attempts");
-    }
-
-    /// @notice Local match counting (mirrors DegeneretteModule._countMatches).
-    function _countMatchesLocal(uint32 a, uint32 b) internal pure returns (uint8 matches) {
-        for (uint8 q; q < 4; q++) {
-            uint8 aQuad = uint8(a >> (q * 8));
-            uint8 bQuad = uint8(b >> (q * 8));
-            if (((aQuad >> 3) & 7) == ((bQuad >> 3) & 7)) matches++; // color
-            if ((aQuad & 7) == (bQuad & 7)) matches++;                // symbol
-        }
     }
 
     /// @dev Read the queued bet word at (index 1, betId); 0 == resolved/nonexistent.

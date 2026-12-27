@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -11,7 +10,6 @@ import {BudgetReadFixture} from "../repro/MineFlipWorkerBudget.t.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DecimatorBattleHarness} from "../fuzz/helpers/DecimatorBattleHarness.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DecimatorSampleReference as Sample} from "../helpers/DecimatorSamplingReference.sol";
 import {Test} from "forge-std/Test.sol";
 
@@ -37,11 +35,11 @@ contract NativeAtomicDegeneretteTest is DeployProtocol {
         host.fundFuture();
     }
 
-    function _winningWord(uint32 index, uint8 minimum, bool flip) private view returns (uint256 word) {
+    function _winningWord(uint8 minimum, bool flip) private view returns (uint256 word) {
         uint32 playerId = game.walletIdOf_g3120(PLAYER);
         for (uint256 nonce;; ++nonce) {
             word = uint256(keccak256(abi.encode("native atomic bet", nonce)));
-            (uint8 score,) = Ref.score(Ref.player(word, index, 9, 0, false), Ref.house(word, index, 0, false));
+            (uint8 score,) = Ref.score(Ref.player(word, 9, 0), Ref.house(word, 0));
             if (score >= minimum && (!flip || uint256(keccak256(abi.encode(
                 word, uint256(playerId), uint256(1), uint256(0x446567656e537572766976616c)
             ))) & 1 == 1)) return word;
@@ -49,8 +47,7 @@ contract NativeAtomicDegeneretteTest is DeployProtocol {
     }
 
     function _measure(uint8 currency, uint128 stake, uint8 spins, uint8 minimum) private returns (uint256 used) {
-        uint32 index = uint32(RecyclingState.writeBuffer(address(game)));
-        uint256 word = _winningWord(index, minimum, currency == 1);
+        uint256 word = _winningWord(minimum, currency == 1);
         vm.prank(PLAYER);
         game.betDegenerette{value: currency == 0 ? uint256(stake) * spins : 0}(0, currency, stake, spins, 9);
         host.publishRead();
@@ -113,7 +110,7 @@ contract NativeAtomicDecimatorTest is Test {
           bytes32 seed = keccak256(abi.encode(uint256(45), word));
           rolls = 0;
           for (uint64 i; i < 99; ++i) {
-            uint64 id = Sample.at(word, 5, 200, i);
+            uint64 id = Sample.at(word, 200, i);
             (uint32 chips, uint256 named) = _board(id);
             Craps.SlipResult memory run = CrapsEngine(ContractAddresses.CRAPS_ENGINE).settleSlipBounded(
                 chips, 60, uint256(keccak256(abi.encode(uint256(44), word, uint256(id)))),
@@ -137,7 +134,7 @@ contract NativeAtomicDecimatorTest is Test {
             host.runDecimatorWork{gas: 15_000_000}(runAllowance);
         }
         assertEq(host.roundOf(5).cursor, longestStratum);
-        assertEq(Sample.at(word, 5, 200, longestStratum), longest);
+        assertEq(Sample.at(word, 200, longestStratum), longest);
         vm.cool(address(host)); vm.cool(ContractAddresses.CRAPS_ENGINE);
         uint256 beforeGas = gasleft();
         MineFlipGas.Result memory result = host.runDecimatorWork{gas: 15_000_000}(runAllowance);

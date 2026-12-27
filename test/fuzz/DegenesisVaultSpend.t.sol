@@ -66,7 +66,6 @@ contract DegenesisVaultSpend is DegenesisFixture {
         internal returns (uint256 cost)
     {
         vm.recordLogs();
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (recipient, whale, quantity, boxOrder, maxCost)), 0);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 n;
@@ -204,8 +203,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
     function test_NoSentinel_MaxCostEqualsCost_Reverts() public {
         _clearVaultClaimable();
         uint256 cost = 10 * game.mintPrice();
-        vm.prank(owner);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("Insolvent()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, false, 4000, 0, cost)), 0);
     }
 
@@ -221,17 +219,17 @@ contract DegenesisVaultSpend is DegenesisFixture {
     function test_NonVaultCaller_DirectGame_Reverts() public {
         address stranger = _player("stranger", 0);
         vm.prank(stranger);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.spendDegenesis(0, false, 4000, 0, 0.1 ether);
         vm.prank(owner);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.spendDegenesis(0, false, 4000, 0, 0.1 ether);
         assertEq(_vaultBudget(), budget, "budget intact");
     }
 
     function test_NonVaultCaller_DirectModule_Reverts() public {
         vm.prank(ContractAddresses.VAULT);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         degenesisModule.spendDegenesis(0, false, 4000, 0, 0.1 ether);
         assertEq(_vaultBudget(), budget, "budget intact");
     }
@@ -239,36 +237,25 @@ contract DegenesisVaultSpend is DegenesisFixture {
     function test_NonOwner_VaultEntry_Reverts() public {
         address stranger = _player("stranger2", 0);
         vm.prank(stranger);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("NotVaultOwner()")));
         vault.spendDegenesis(0, false, 4000, 0, 0.1 ether);
-    }
-
-    function test_MaxCostBelowCost_Reverts() public {
-        uint256 cost = 10 * game.mintPrice();
-        vm.prank(owner);
-        vm.expectRevert();
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, false, 4000, 0, cost - 1)), 0);
     }
 
     /// @notice The Vault's own winnings cannot top up a short maxCost.
     function test_MaxCostBelowCost_RevertsEvenWithVaultWinnings() public {
         _seedClaimable(VAULT_ID, 1 ether);
         uint256 cost = 10 * game.mintPrice();
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("DegenesisMaxCostExceeded()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, false, 4000, 0, cost - 1)), 0);
-        vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("DegenesisMaxCostExceeded()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, false, 4000, 0, 0)), 0);
     }
 
     function test_MaxCostAboveBudget_Reverts() public {
-        vm.prank(owner);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, false, 4000, 0, budget + 1)), 0);
-        vm.prank(owner);
-        vm.expectRevert();
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, true, 3, 0, budget + 1)), 0); // three whale passes cost 7.2 ETH > 5 ETH
+        vm.expectRevert(bytes4(keccak256("Insolvent()")));
+        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.spendDegenesis, (0, true, 3, 0, budget)), 0); // three whale passes cost 7.2 ETH > 5 ETH
     }
 
     function _recipient() internal returns (address who, uint32 id) {
@@ -278,10 +265,6 @@ contract DegenesisVaultSpend is DegenesisFixture {
         _seedClaimable(id, 1 ether);
         vm.prank(who);
         game.depositAfkingFunding{value: 1 ether}(id);
-    }
-
-    function _credit(uint32 id) internal view returns (uint256) {
-        return uint256(vm.load(address(game), keccak256(abi.encode(id, GameSlots.DEGENESIS_CREDIT))));
     }
 
     function _boon(uint32 id) internal pure returns (bytes32) {
@@ -298,7 +281,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
 
     function _giftProduct(uint8 product) internal {
         (address who, uint32 id) = _recipient();
-        uint256 credit = _credit(id);
+        uint256 credit = _creditOfId(id);
         assertGt(credit, 0, "pre-existing credit during sale");
         uint256 balance = _packed(id);
         uint256 native = who.balance;
@@ -313,7 +296,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         _assertExactSpend(before, cost);
         assertEq(_packed(id), balance, "recipient ETH ledgers untouched");
         assertEq(who.balance, native, "recipient native ETH untouched");
-        assertEq(_credit(id), credit, "restricted spend adds no DeGenesis credit");
+        assertEq(_creditOfId(id), credit, "restricted spend adds no DeGenesis credit");
         if (quantity != 0) assertGt(game.entriesOwedView(1, who), entries, "recipient tickets");
         if (whale) {
             uint256 mint = uint256(vm.load(address(game), keccak256(abi.encode(id, GameSlots.MINT_PACKED))));
@@ -392,7 +375,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
             assertFalse(ok, "module needs Game context");
         }
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         vault.spendDegenesis(type(uint32).max, false, 400, 0, budget);
         _assertExactSpend(before, 0);
     }
@@ -478,14 +461,14 @@ contract DegenesisVaultSpend is DegenesisFixture {
         vm.store(address(game), _boon(id), bytes32(recipientBoon));
         vm.store(address(game), _boon(VAULT_ID), bytes32((day << 200) | (uint256(1) << 248)));
         bytes32 vaultBoon = vm.load(address(game), _boon(VAULT_ID));
-        uint256 credit = _credit(id);
+        uint256 credit = _creditOfId(id);
         Snap memory before = _snap();
         uint256 cost = 2.4 ether * 65 / 100;
         _spendFor(id, true, 1, type(uint256).max, budget);
         _assertExactSpend(before, cost);
         assertEq(vm.load(address(game), _boon(VAULT_ID)), vaultBoon);
         assertEq(uint8(uint256(vm.load(address(game), _boon(id))) >> 248) & 3, 0);
-        assertEq(_credit(id), credit);
+        assertEq(_creditOfId(id), credit);
         assertEq(_lastBox(id).boBoostBps(), 2500, "recipient bundled box boosted");
         assertGt(sdgnrs.balanceOf(who), 0);
     }
@@ -515,7 +498,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         uint256 entries = game.entriesOwedView(1, who);
         uint256 tokens = sdgnrs.balanceOf(who);
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("DegenesisMaxCostExceeded()")));
         vault.spendDegenesis(id, true, 1, 0, 1 ether);
         _assertExactSpend(before, 0);
         assertEq(_packed(id), recipientBalance);
@@ -526,16 +509,16 @@ contract DegenesisVaultSpend is DegenesisFixture {
 
     function test_VaultTicketEarnsNoCredit_FoilRetainsCredit() public {
         _seedClaimable(VAULT_ID, 1 ether);
-        uint256 vaultCredit = _credit(VAULT_ID);
+        uint256 vaultCredit = _creditOfId(VAULT_ID);
         uint256 price = game.mintPrice();
         vm.prank(address(vault));
         game.purchaseOrderFor(0, 400, 0, bytes32(0), MintPaymentKind.Claimable, false);
-        assertEq(_credit(VAULT_ID), vaultCredit, "a protocol body earns no credit");
+        assertEq(_creditOfId(VAULT_ID), vaultCredit, "a protocol body earns no credit");
         (address who, uint32 id) = _recipient();
-        uint256 credit = _credit(id);
+        uint256 credit = _creditOfId(id);
         vm.prank(who);
         game.purchaseOrderFor{value: price * 11}(id, 400, 0, bytes32(0), MintPaymentKind.DirectEth, true);
-        assertEq(_credit(id) - credit, price * 11 / 4, "Foil and adapter retain credit");
+        assertEq(_creditOfId(id) - credit, price * 11 / 4, "Foil and adapter retain credit");
     }
 
     function test_PostSaleGiftStillAvailable_GameOverRejects() public {
@@ -546,9 +529,10 @@ contract DegenesisVaultSpend is DegenesisFixture {
         assertGt(game.entriesOwedView(1, who), before);
         _warpDay(43, 1 hours);
         assertTrue(game.livenessTriggered());
+        uint256 remaining = _vaultBudget();
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        vm.expectRevert();
-        vault.spendDegenesis(id, true, 1, 0, budget);
+        vm.expectRevert(bytes4(keccak256("GameOver()")));
+        vault.spendDegenesis(id, true, 1, 0, remaining);
     }
     function test_AcquiredRecipient_WhaleRewardUsesCurrentOwner() public {
         (address seller, uint32 id) = _recipient();
@@ -558,11 +542,11 @@ contract DegenesisVaultSpend is DegenesisFixture {
         assertEq(game.acquiredBuyer(id), VAULT_ID);
         uint256 buyerTokens = sdgnrs.balanceOf(address(vault));
         uint256 sellerTokens = sdgnrs.balanceOf(seller);
-        uint256 credit = _credit(id);
+        uint256 credit = _creditOfId(id);
         _spendFor(id, true, 1, 0, budget);
         assertGt(sdgnrs.balanceOf(address(vault)), buyerTokens);
         assertEq(sdgnrs.balanceOf(seller), sellerTokens);
-        assertEq(_credit(id), credit);
+        assertEq(_creditOfId(id), credit);
         _lastBox(id);
     }
 
@@ -573,9 +557,9 @@ contract DegenesisVaultSpend is DegenesisFixture {
         uint256 shift = GameSlots.LEVEL_OFFSET * 8;
         vm.store(address(game), bytes32(GameSlots.LEVEL), bytes32((packed & ~(uint256(type(uint24).max) << shift)) | (uint256(99) << shift)));
         vm.startPrank(ContractAddresses.OWNER_GOVERNANCE);
-        vm.expectRevert(); vault.spendDegenesis(id, true, 0, 0, budget);
-        vm.expectRevert(); vault.spendDegenesis(id, true, 1001, 0, budget);
-        vm.expectRevert(); vault.spendDegenesis(id, true, 1, 0, budget);
+        vm.expectRevert(bytes4(keccak256("InvalidQuantity()"))); vault.spendDegenesis(id, true, 0, 0, budget);
+        vm.expectRevert(bytes4(keccak256("InvalidQuantity()"))); vault.spendDegenesis(id, true, 1001, 0, budget);
+        vm.expectRevert(bytes4(keccak256("MinQuantityRequired()"))); vault.spendDegenesis(id, true, 1, 0, budget);
         vm.stopPrank();
         vm.store(address(game), _boon(id), bytes32((uint256(game.currentDayView_g542950()) << 200) | (uint256(3) << 248)));
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
@@ -603,7 +587,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         (address who, uint32 id) = _recipient();
         assertEq(affiliate.getReferrerIdById(id), VAULT_ID);
         uint256 stake = coinflip.coinflipAmount(who);
-        uint256 credit = _credit(id);
+        uint256 credit = _creditOfId(id);
         uint256 cost = 100 * game.mintPrice();
         Snap memory before = _snap();
         vm.expectCall(address(quests), abi.encodeWithSelector(IDegenerusQuests.handlePurchase_g23478.selector, _fixtureGameDay(), id));
@@ -611,7 +595,7 @@ contract DegenesisVaultSpend is DegenesisFixture {
         vm.expectCall(address(coinflip), abi.encodeWithSelector(coinflip.armRecord.selector, RECORD_KIND_BUY, id, uint256(100)));
         _spendFor(id, false, 40_000, 0, budget);
         assertGt(coinflip.coinflipAmount(who), stake, "normal FLIP reward retained");
-        assertEq(_credit(id), credit);
+        assertEq(_creditOfId(id), credit);
         _assertExactSpend(before, cost);
     }
 

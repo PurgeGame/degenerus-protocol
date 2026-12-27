@@ -40,61 +40,31 @@ contract VaultAccountWrappersTest is SeatFixture {
         vm.expectCall(target, data, 1);
     }
 
+    /// @dev `playerAction` under owner authority; returns the forwarded call's return data.
+    function _act(address target, bytes memory data, uint256 ethValue, uint256 msgValue)
+        private
+        returns (bytes memory)
+    {
+        return abi.decode(
+            OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (target, data, ethValue)), msgValue),
+            (bytes)
+        );
+    }
+
+    /// @dev `_act` with no ETH.
+    function _act(address target, bytes memory data) private returns (bytes memory) {
+        return _act(target, data, 0, 0);
+    }
+
     // ═══════════════ Game forwarding ═══════════════
-
-    function test_forwardGameDepositAfkingFundingNamesWalletIdOne() public {
-        vm.deal(address(vault), 3 ether);
-        uint256 before = game.afkingFundingOf(address(vault));
-        vm.expectCall(address(game), 1.5 ether, abi.encodeCall(IDegenerusGame.depositAfkingFunding, (uint32(1))), 1);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.GAME,
-            abi.encodeWithSignature("depositAfkingFunding(uint32)", 1),
-            1 ether
-        )), 0.5 ether), (bytes));
-        assertEq(game.afkingFundingOf(address(vault)), before + 1.5 ether, "the vault's bucket (ID 1) credited");
-    }
-
-    function test_recoverAfkingFundingWithdrawsTheWholeBucketAsSelf() public {
-        vm.deal(address(vault), 2 ether);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether)), 0), (bytes));
-        uint256 bucket = game.afkingFundingOf(address(vault));
-        uint256 bal0 = address(vault).balance;
-
-        vm.expectCall(address(game), abi.encodeCall(IDegenerusGame.withdrawAfkingFunding, (uint32(0), bucket)), 1);
-        uint256 recoverAmount0 = game.afkingFundingOf(address(vault));
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.GAME,
-            abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, recoverAmount0),
-            0
-        )), 0), (bytes));
-        assertEq(game.afkingFundingOf(address(vault)), 0, "bucket emptied");
-        assertEq(address(vault).balance, bal0 + bucket, "paid to the vault");
-    }
 
     /// @notice With the bucket empty, the Game's `withdrawAfkingFunding(0, 0)` is a no-op.
     function test_zeroWithdrawalIsANoOp() public {
-        if (game.afkingFundingOf(address(vault)) != 0) {
-            uint256 recoverAmount1 = game.afkingFundingOf(address(vault));
-            vm.prank(owner);
-            abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-                ContractAddresses.GAME,
-                abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, recoverAmount1),
-                0
-            )), 0), (bytes));
-        }
+        assertEq(game.afkingFundingOf(address(vault)), 0, "fixture: the bucket is empty");
         uint256 bal0 = address(vault).balance;
         vm.recordLogs();
         vm.expectCall(address(game), abi.encodeCall(IDegenerusGame.withdrawAfkingFunding, (uint32(0), uint256(0))), 1);
-        uint256 recoverAmount2 = game.afkingFundingOf(address(vault));
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.GAME,
-            abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, recoverAmount2),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", 0, 0));
         assertEq(address(vault).balance, bal0, "nothing moved");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
@@ -112,21 +82,20 @@ contract VaultAccountWrappersTest is SeatFixture {
         );
         vm.mockCall(address(game), data, "");
         vm.expectCall(address(game), 0.3 ether, data, 1);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.GAME,
             abi.encodeWithSignature(
                 "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
                 0, 800, 0.02 ether, code, MintPaymentKind.Combined, false
             ),
-            0
-        )), 0.3 ether), (bytes));
+            0,
+            0.3 ether
+        );
     }
 
     function test_forwardGamePurchaseTicketsFlipActsAsSelf() public {
         _expectOnce(address(game), abi.encodeCall(IDegenerusGame.redeemFlip, (uint32(0), uint256(1200))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("redeemFlip(uint32,uint256)", 0, 1200), 0)), 0), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("redeemFlip(uint32,uint256)", 0, 1200));
     }
 
     function test_forwardGameDegeneretteBetActsAsSelf() public {
@@ -135,12 +104,10 @@ contract VaultAccountWrappersTest is SeatFixture {
             abi.encodeCall(IDegenerusGame.betDegenerette, (uint32(0), uint8(1), uint128(5e18), uint8(3), uint8(7))),
             ""
         );
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.GAME,
-            abi.encodeWithSignature("betDegenerette(uint32,uint8,uint128,uint8,uint8)", 0, 1, 5e18, 3, 7),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("betDegenerette(uint32,uint8,uint128,uint8,uint8)", 0, 1, 5e18, 3, 7)
+        );
     }
 
     /// @notice The vault's own approval lands on wallet ID 1 and emits the ID.
@@ -152,12 +119,10 @@ contract VaultAccountWrappersTest is SeatFixture {
         vm.expectCall(address(game), abi.encodeCall(IDegenerusGame.setOperatorApproval, (uint32(0), op, true)), 1);
         vm.expectEmit(true, true, false, true, address(game));
         emit OperatorApproval(1, op, true);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.GAME,
-            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, true),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, true)
+        );
 
         assertEq(uint256(vm.load(address(game), slot)), 1, "operatorApprovals[1][op]");
         (address key, address payee, bool authorized) = game.resolveAccount_g7029(VAULT_ID, op);
@@ -167,12 +132,10 @@ contract VaultAccountWrappersTest is SeatFixture {
 
         vm.expectEmit(true, true, false, true, address(game));
         emit OperatorApproval(1, op, false);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.GAME,
-            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, false),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, false)
+        );
         assertEq(uint256(vm.load(address(game), slot)), 0, "revoked");
     }
 
@@ -187,12 +150,7 @@ contract VaultAccountWrappersTest is SeatFixture {
 
     function test_forwardCrapsSetPreferredBoardActsAsSelf() public {
         _expectOnce(CRAPS, abi.encodeWithSignature("setPreferredBoard(uint32,uint32)", uint32(0), uint32(0x01020304)), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.CRAPS,
-            abi.encodeWithSignature("setPreferredBoard(uint32,uint32)", 0, 0x01020304),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.CRAPS, abi.encodeWithSignature("setPreferredBoard(uint32,uint32)", 0, 0x01020304));
     }
 
     function test_forwardCrapsEnterBattleActsAsSelf() public {
@@ -201,88 +159,60 @@ contract VaultAccountWrappersTest is SeatFixture {
             abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", uint32(0), uint64(9), uint32(55), uint16(3)),
             abi.encode(uint256(77))
         );
-        vm.prank(owner);
-        uint256 betId = abi.decode(abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        uint256 betId = abi.decode(_act(
             ContractAddresses.CRAPS,
-            abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", 0, 9, 55, 3),
-            0
-        )), 0), (bytes)), (uint256));
+            abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", 0, 9, 55, 3)
+        ), (uint256));
         assertEq(betId, 77, "bet ID passed through");
     }
 
     function test_forwardCrapsAmendSlipActsAsSelf() public {
         _expectOnce(CRAPS, abi.encodeWithSignature("amendSlip(uint32,uint256,uint32)", uint32(0), uint256(41), uint32(66)), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.CRAPS,
-            abi.encodeWithSignature("amendSlip(uint32,uint256,uint32)", 0, 41, 66),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.CRAPS, abi.encodeWithSignature("amendSlip(uint32,uint256,uint32)", 0, 41, 66));
     }
 
     // ═══════════════ Coinflip / FLIP / sDGNRS forwarding ═══════════════
 
     function test_forwardCoinDepositCoinflipActsAsSelf() public {
         _expectOnce(address(coinflip), abi.encodeCall(ICoinflip.playCoinflip, (uint32(0), uint256(500e18))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.COINFLIP,
-            abi.encodeWithSignature("playCoinflip(uint32,uint256)", 0, 500e18),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.COINFLIP, abi.encodeWithSignature("playCoinflip(uint32,uint256)", 0, 500e18));
     }
 
     function test_forwardCoinClaimCoinflipsActsAsSelf() public {
         _expectOnce(
             address(coinflip), abi.encodeCall(ICoinflip.claimCoinflips, (uint32(0), uint256(9e18))), abi.encode(uint256(8e18))
         );
-        vm.prank(owner);
-        uint256 claimed = abi.decode(abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        uint256 claimed = abi.decode(_act(
             ContractAddresses.COINFLIP,
-            abi.encodeWithSignature("claimCoinflips(uint32,uint256)", 0, 9e18),
-            0
-        )), 0), (bytes)), (uint256));
+            abi.encodeWithSignature("claimCoinflips(uint32,uint256)", 0, 9e18)
+        ), (uint256));
         assertEq(claimed, 8e18, "claimed amount passed through");
     }
 
     function test_forwardCoinDecimatorBurnActsAsSelf() public {
         _expectOnce(address(coin), abi.encodeCall(IDegenerusCoin.decimatorBurn, (uint32(0), uint256(3e18), uint32(12))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.COIN,
-            abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", 0, 3e18, 12),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.COIN, abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", 0, 3e18, 12));
     }
 
     function test_forwardCoinSetAutoRebuyActsAsSelf() public {
         _expectOnce(address(coinflip), abi.encodeCall(ICoinflip.setCoinflipAutoRebuy, (uint32(0), true, uint256(7e18))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.COINFLIP,
-            abi.encodeWithSignature("setCoinflipAutoRebuy(uint32,bool,uint256)", 0, true, 7e18),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("setCoinflipAutoRebuy(uint32,bool,uint256)", 0, true, 7e18)
+        );
     }
 
     function test_forwardCoinSetAutoRebuyTakeProfitActsAsSelf() public {
         _expectOnce(address(coinflip), abi.encodeCall(ICoinflip.setCoinflipAutoRebuyTakeProfit, (uint32(0), uint256(11e18))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
+        _act(
             ContractAddresses.COINFLIP,
-            abi.encodeWithSignature("setCoinflipAutoRebuyTakeProfit(uint32,uint256)", 0, 11e18),
-            0
-        )), 0), (bytes));
+            abi.encodeWithSignature("setCoinflipAutoRebuyTakeProfit(uint32,uint256)", 0, 11e18)
+        );
     }
 
     function test_forwardSdgnrsClaimRedemptionActsAsSelf() public {
         _expectOnce(address(sdgnrs), abi.encodeCall(IsDGNRS.claimRedemption, (uint32(0), uint32(5))), "");
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.SDGNRS,
-            abi.encodeWithSignature("claimRedemption(uint32,uint32)", 0, 5),
-            0
-        )), 0), (bytes));
+        _act(ContractAddresses.SDGNRS, abi.encodeWithSignature("claimRedemption(uint32,uint32)", 0, 5));
     }
 
     /// @notice The permissionless DGVF burn claims the vault's coinflip winnings as itself.
@@ -321,8 +251,7 @@ contract VaultAccountWrappersTest is SeatFixture {
     function test_burnEthClaimsWinningsThenWithdrawsTheShortfall() public {
         // Empty the vault's own ETH so both legs run; afking 2 ETH, claimable 1 ETH.
         vm.deal(address(vault), 2 ether);
-        vm.prank(owner);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether)), 0), (bytes));
+        _act(ContractAddresses.GAME, abi.encodeWithSignature("depositAfkingFunding(uint32)", 1), 2 ether, 0);
         vm.deal(address(vault), 0);
         uint256 c0 = game.claimableWinningsOf(address(vault));
         _seedClaimable(VAULT_ID, 1 ether);

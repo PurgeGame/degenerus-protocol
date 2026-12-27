@@ -111,14 +111,6 @@ contract MockVRFCoordinator {
         require(ok, "VRF callback failed");
     }
 
-    /// @dev Reset the fulfilled flag for a request so it can be reused in multi-day
-    ///      test sequences where the game may reuse the same VRF request slot.
-    function resetFulfilled(uint256 requestId) external {
-        PendingRequest storage req = pendingRequests[requestId];
-        if (req.fulfilled) ++pendingCount[req.subId];
-        req.fulfilled = false;
-    }
-
     function fulfillRandomWordsRaw(
         uint256 requestId,
         address consumer,
@@ -149,11 +141,6 @@ contract MockVRFCoordinator {
         require(subs[subId].owner != address(0), "invalid subscription");
         require(msg.value <= type(uint96).max, "oversized funding");
         subs[subId].balance += uint96(msg.value);
-    }
-
-    /// @dev Simulate the native bill in lifecycle tests without needing an oracle proof.
-    function chargeNative(uint256 subId, uint96 amount) external {
-        subs[subId].balance -= amount;
     }
 
     /// @dev Unanswered requests per subscription; v2.5 refuses cancellation while any exist.

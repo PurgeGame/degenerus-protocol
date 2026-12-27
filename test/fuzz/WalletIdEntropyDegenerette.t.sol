@@ -36,9 +36,7 @@ contract WalletIdEntropyDegeneretteTest is DeployProtocol {
         keeper = makeAddr("wallet_id_entropy_keeper");
         vm.deal(address(game), 500 ether);
         math = new DegeneretteMathHarness();
-        uint256 lrPacked = uint256(vm.load(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED)));
         RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED), bytes32(lrPacked));
         uint256 pools = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
         pools = (pools & ~(((uint256(1) << 128) - 1) << 128)) | (uint256(1_000_000 ether) << 128);
         vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32(pools));
@@ -52,7 +50,7 @@ contract WalletIdEntropyDegeneretteTest is DeployProtocol {
     function _payout(uint256 word, uint16 activity) private view returns (uint256 total) {
         for (uint8 s; s < SPINS; ++s) {
             (uint8 score, uint8 wilds) =
-                Ref.score(Ref.player(word, uint32(INDEX), HERO, s, false), Ref.house(word, uint32(INDEX), s, false));
+                Ref.score(Ref.player(word, HERO, s), Ref.house(word, s));
             total += math.payout(score, wilds, CURRENCY_FLIP, FLIP_PER_SPIN, activity);
         }
     }
@@ -76,10 +74,7 @@ contract WalletIdEntropyDegeneretteTest is DeployProtocol {
 
     /// @dev Resolve the queued bet on `word`; returns the settled payout from its event.
     function _resolve(uint256 word, uint64 betId) private returns (uint256 settled) {
-        RecyclingState.seedWord(address(game), INDEX, bytes32(word));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(0)));
-        slot0 = (slot0 & ~(uint256(0xFFFFFF) << 24)) | (uint256(game.currentDayView_g542950()) << 24) | (uint256(1) << 192);
-        vm.store(address(game), bytes32(0), bytes32(slot0));
+        _landSealedDayWord(INDEX, word);
         RecyclingState.seedWriteBuffer(address(game), INDEX ^ 1);
         vm.recordLogs();
         vm.prank(keeper);
@@ -134,19 +129,7 @@ contract WalletIdEntropyDegeneretteTest is DeployProtocol {
     /// @dev The record-bounty spin chain shares the bet's committed bet ID.
     function test_RecordSpinSeedUsesOnlyTheBetIdentity() public view {
         string memory src = vm.readFile("contracts/modules/DegenerusGameDegeneretteModule.sol");
-        assertTrue(_contains(src, "EntropyLib.hash3(RngTags.BET_RECORD, c.rngWord, c.betId)"));
-        assertFalse(_contains(src, "uint160(player), betId"));
-    }
-
-    function _contains(string memory hay, string memory needle) private pure returns (bool) {
-        bytes memory h = bytes(hay);
-        bytes memory n = bytes(needle);
-        if (n.length > h.length) return false;
-        for (uint256 i; i <= h.length - n.length; ++i) {
-            bool ok = true;
-            for (uint256 j; j < n.length && ok; ++j) ok = h[i + j] == n[j];
-            if (ok) return true;
-        }
-        return false;
+        assertTrue(vm.contains(src, "EntropyLib.hash3(RngTags.BET_RECORD, c.rngWord, c.betId)"));
+        assertFalse(vm.contains(src, "uint160(player), betId"));
     }
 }

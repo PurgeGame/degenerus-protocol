@@ -2,14 +2,14 @@
 pragma solidity 0.8.38;
 
 import {RecyclingState} from "../helpers/RecyclingState.sol";
-import {MiddayFrozenPoolLatch} from "./MiddayFrozenPoolLatch.t.sol";
+import {MiddayFrozenPoolRig} from "./MiddayFrozenPoolLatch.t.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @dev Real request, fulfilment and unaided production keeper routing across midnight.
-contract SerializedMidnightProgressTest is MiddayFrozenPoolLatch {
+contract SerializedMidnightProgressTest is MiddayFrozenPoolRig {
     address private constant MINER = address(0xC4A9);
     uint256 private constant SUBSCRIBERS_LOW_GAS = 1998;
     /// @dev lootboxRngPacked (scripts/layout/golden/DegenerusGame.json); low 48 bits = miner clock.
@@ -106,14 +106,6 @@ contract SerializedMidnightProgressTest is MiddayFrozenPoolLatch {
         if (numerator < (denominator - 1) / 1e18 + 1) return 0;
         uint256 reward = numerator / denominator;
         return reward == 0 ? 1 : reward;
-    }
-
-    /// @dev The miner clock: the later of the last accepted callback and the current day reset.
-    function _rewardDueAt() private view returns (uint256 due) {
-        due = uint48(uint256(vm.load(address(game), bytes32(0))) >> 48);
-        uint256 ts = vm.getBlockTimestamp();
-        uint256 reset = ts - (ts - 82_620) % 1 days;
-        if (reset > due) due = reset;
     }
 
     /// @dev Smallest allowance on the ladder that admits the next chunk (probed on a snapshot).
@@ -253,7 +245,7 @@ contract SerializedMidnightProgressTest is MiddayFrozenPoolLatch {
     }
 
     function test_MidnightCommitsFinalTicketLatchBeforeWaitingForBoxes() public { _crossMidnight(0); }
-    function test_LowGasMidnightDrainsWithoutPayingBounty() public { _crossMidnightLowGas(SUBSCRIBERS_LOW_GAS); }
+    function test_LowGasMidnightPaysOnlyAboveTheUnpaidFloor() public { _crossMidnightLowGas(SUBSCRIBERS_LOW_GAS); }
     function test_AdminPreservesVaultOwnerForStalledRequestRetry() public {
         vm.pauseGasMetering();
         _latchMiddayAfterTarget(false);

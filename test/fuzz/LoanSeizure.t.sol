@@ -3,20 +3,20 @@ pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {DegenerusDeityPass} from "../../contracts/DegenerusDeityPass.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
+import {LoanDoors} from "../helpers/LoanDoors.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 /// @dev Etched over the Game: fund lenders, seed collateral, end the game, or jump to a due level
 ///      and arm its seizure exactly as `prepareRequestBoundary` does.
-contract SeizureSeeder is DegenerusGameStorage {
+contract SeizureSeeder is LoanDoors {
     function fund(uint32 id, uint128 claimable) external {
         balancesPacked[id] += claimable;
         claimablePool += claimable;
@@ -28,29 +28,9 @@ contract SeizureSeeder is DegenerusGameStorage {
         claimablePool = claimablePool - oldBacked + newBacked;
         balancesPacked[id] = (old >> 128 << 128) | claimable;
     }
-    function setBalances(uint32 id, uint128 claimable, uint128 afking) external {
-        uint256 old = balancesPacked[id];
-        uint128 oldBacked = uint128(old) > 1 ? uint128(old) - 1 : 0;
-        uint128 newBacked = claimable > 1 ? claimable - 1 : 0;
-        claimablePool = claimablePool - oldBacked - uint128(old >> 128) + newBacked + afking;
-        balancesPacked[id] = (uint256(afking) << 128) | claimable;
-    }
     function seedLevel(uint32 id, uint24 level_, uint32 entries) external { _queueEntries(id, level_, entries, false); }
     function end() external { gameOver = true; }
-    function enterDue(uint24 due) external {
-        level = due;
-        if (_loansDueCount[due] != 0) {
-            _setLoansDuePending(true);
-            loanSeizeCursor = 0;
-        }
-    }
     function pending() external view returns (bool, uint32) { return (_loansDuePending(), loanSeizeCursor); }
-    function seize() external {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-    }
     /// @dev The production worker under an explicit budget word; returns the cursor it left.
     function seizeWith(uint256 budget) external returns (uint32) {
         (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
@@ -66,7 +46,6 @@ contract SeizureSeeder is DegenerusGameStorage {
 ///         Game-over settlement shares its runner (TerminalLoanSettlement.t.sol).
 ///         Pins for the advance-call manifest: IsDGNRS.burnForLiquidation and IDeityPassSeize.seize.
 contract LoanSeizureTest is DeployProtocol {
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
     uint8 private constant ACTION_WAIT = 2;
     uint8 private constant ACTION_SEIZE_LOANS = 19;
     bytes32 private constant LOAN_SEIZED_SIG = keccak256("LoanSeized(uint32,uint32)");
@@ -125,29 +104,10 @@ contract LoanSeizureTest is DeployProtocol {
         game.purchaseDeityPass{value: 200 ether}(id, symbol, bytes32(0));
     }
 
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(GameSlots.PRIZE_POOLS_PACKED))));
-        if ((packed & POOL_HALF_MASK) >= targetNext) return;
-        vm.store(address(game), bytes32(uint256(GameSlots.PRIZE_POOLS_PACKED)),
-            bytes32((packed & ~POOL_HALF_MASK) | targetNext));
-    }
-
-    function _buyTickets(address who, uint256 qty) private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
     function _fulfillVrfIfPending() private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
+        OpenVrfRequest.answer(
+            mockVRF, uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), mockVRF.lastRequestId())))
+        );
     }
 
     /// @dev Drive the real engine until the transition request that enters `target` has run, and
@@ -157,8 +117,8 @@ contract LoanSeizureTest is DeployProtocol {
         for (uint256 day; day < 60; ++day) {
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(500 ether);
+            _tryBuyTickets(buyer, 4000, 0);
             for (uint256 j; j < 80; ++j) {
                 if (game.currentLvl() >= target) return;
                 _fulfillVrfIfPending();
@@ -169,10 +129,6 @@ contract LoanSeizureTest is DeployProtocol {
             }
         }
         fail("transition not reached");
-    }
-
-    function _seizedCount(Vm.Log[] memory logs) private pure returns (uint256 n) {
-        return _count(logs, LOAN_SEIZED_SIG);
     }
 
     function _count(Vm.Log[] memory logs, bytes32 sig) private pure returns (uint256 n) {
@@ -202,7 +158,7 @@ contract LoanSeizureTest is DeployProtocol {
         assertFalse(fulfilled, "the word has not arrived");
         vm.recordLogs();
         game.mineRun(0);
-        assertEq(_seizedCount(vm.getRecordedLogs()), 1);
+        assertEq(_count(vm.getRecordedLogs(), LOAN_SEIZED_SIG), 1);
         assertEq(_payee(root), address(sdgnrs), "the lender took the account");
         assertEq(game.acquiredBuyer(root), 2);
         assertEq(sdgnrs.balanceOf(borrower), 0, "burnForLiquidation burned the borrower wallet's sDGNRS");
@@ -257,7 +213,7 @@ contract LoanSeizureTest is DeployProtocol {
             game.mineRun{gas: 1_000_000}(0);
         }
         assertGt(calls, 1, "a capped call cannot take every loan: the stage resumes from its cursor");
-        assertEq(_seizedCount(vm.getRecordedLogs()), n, "each loan seized exactly once");
+        assertEq(_count(vm.getRecordedLogs(), LOAN_SEIZED_SIG), n, "each loan seized exactly once");
         for (uint256 i; i < n; ++i) assertEq(_payee(ids[i]), address(sdgnrs));
         assertTrue(game.nextMinerAction() != ACTION_SEIZE_LOANS);
     }
@@ -410,14 +366,14 @@ contract LoanSeizureTest is DeployProtocol {
         _buyDeity(borrower, root, 5);
         _etch(); SeizureSeeder(address(game)).setClaimable(2, 1 ether); _unetch();
         _fund(1, 100 ether);
-        vm.prank(ContractAddresses.CREATOR); OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 1 ether)), 0);
+        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 1 ether)), 0);
         _borrow(borrower, root, 1);
         _setBalances(root, 0, 0); // the deity purchase's change would otherwise repay
         _enterDue(1);
         game.mineRun(0);
         assertEq(deityPass.ownerOf(5), address(vault), "the pass went to the Vault with its account");
         assertEq(game.acquiredBuyer(root), 1);
-        vm.prank(ContractAddresses.CREATOR); vm.expectRevert(bytes4(keccak256("Soulbound()")));
+        vm.expectRevert(bytes4(keccak256("Soulbound()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (address(deityPass), ContractAddresses.CREATOR, 5)), 0);
     }
 

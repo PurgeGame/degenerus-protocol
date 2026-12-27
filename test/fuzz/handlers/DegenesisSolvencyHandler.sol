@@ -13,6 +13,7 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {IStETH} from "../../../contracts/interfaces/IStETH.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {DegenesisReference as Ref} from "../helpers/DegenesisReference.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
@@ -45,7 +46,6 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
     uint256 internal constant UNIT = 0.0001 ether;
     uint256 internal constant MAX_DAY = 17;
     uint256 internal constant N_ACTORS = 6;
-    uint32 internal constant SDGNRS_ID = 2;
 
     bytes32 internal constant SIG_RESOLVED =
         keccak256("DegenesisOrderResolved(uint32,uint8,uint32,uint256,uint256,uint256,uint256,uint32,uint32)");
@@ -82,7 +82,6 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
     uint256 public runningClosed;
 
     // ---- FLIP ghosts ----
-    mapping(uint256 => uint256) public cohortFlipValue;
     uint256 public ghost_flipValue; // Σ FLIP value (coin credit + passes at pass units)
     uint256 public ghost_flipCeiling; // Σ per-order max-rung ceilings
     uint256 public ghost_flipCredited; // Σ coin credit the Coinflip ledger accepted for those orders
@@ -90,11 +89,9 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
     // ---- progress ghosts (non-vacuity) ----
     uint256 public ghost_buys;
     uint256 public ghost_internalBuys; // buys that drew claimable or AFKing
-    uint256 public ghost_creditBuys;
     uint256 public ghost_flipRedeems;
     uint256 public ghost_claims;
     uint256 public ghost_vaultSpends;
-    uint256 public ghost_mines;
     uint256 public ghost_resolved;
     uint256 public ghost_refChecked;
     uint256 public ghost_refSkipped;
@@ -102,8 +99,7 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
     uint256 public ghost_closes;
     uint256 public ghost_endings;
     int256 public ghost_vaultSpendDrift; // backing minus obligations moved by Vault spends
-    int256 public ghost_mineDrift; // backing minus obligations moved by live engine calls
-    uint256 public ghost_mineDriftCalls;
+    uint256 public ghost_mineDriftCalls; // live engine calls that moved backing minus obligations
     uint256 public ghost_terminalDriftCalls;
     uint256 public ghost_revertedMines; // engine calls that reverted (logs discarded)
     uint256 public openedAt; // observed timestamp of the last fresh logical request
@@ -185,11 +181,6 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         return uint256(vm.load(address(game), GameSlotKeys.balances(id)));
     }
 
-    /// @dev Game backing minus its canonical obligations.
-    function surplus() public view returns (int256) {
-        return int256(SolvencyObligations.backing(game)) - int256(SolvencyObligations.obligations(game));
-    }
-
     function _flag(string memory why) internal {
         if (violations == 0) firstViolation = why;
         ++violations;
@@ -216,7 +207,6 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         vm.prank(a);
         try game.purchaseOrderFor{value: value}(0, qty, BoxOrderLib.boCustom(box), bytes32(0), MintPaymentKind.DirectEth, false) {
             ghost_deposited += value;
-            ++ghost_creditBuys;
         } catch {}
     }
 
@@ -256,10 +246,10 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         uint256 index = uint32(hdr >> 48);
         uint256 wordBefore = c >= 1 && c <= 7 ? orderWord(c, index) : 0;
         uint256 poolBefore = game.claimablePoolView();
-        int256 surplusBefore = surplus();
+        int256 surplusBefore = SolvencyObligations.surplus(game);
         vm.prank(a);
         try game.purchaseDegenesisBox{value: value}(0, amount) {
-            if (surplus() != surplusBefore) _flag("a Degenesis buy moved backing minus obligations");
+            if (SolvencyObligations.surplus(game) != surplusBefore) _flag("a Degenesis buy moved backing minus obligations");
             if (c < 1 || c > 7) {
                 _flag("a Degenesis buy landed outside the sale days");
                 return;
@@ -346,13 +336,13 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         uint256 maxCost = cost + bound(extraSeed, 0, 0.05 ether);
         if (maxCost > budget) return;
         uint256 poolBefore = game.claimablePoolView();
-        int256 surplusBefore = surplus();
+        int256 surplusBefore = SolvencyObligations.surplus(game);
         vm.recordLogs();
         uint32 recipient = extraSeed % 3 == 0 ? 0 : game.walletIdOf_g3120(_actor(extraSeed));
         vm.prank(ContractAddresses.VAULT);
         try game.spendDegenesis(recipient, false, qty, box == 0 ? 0 : BoxOrderLib.boCustom(box), maxCost) {
             ++ghost_vaultSpends;
-            if (surplus() != surplusBefore) ghost_vaultSpendDrift += surplus() - surplusBefore;
+            if (SolvencyObligations.surplus(game) != surplusBefore) ghost_vaultSpendDrift += SolvencyObligations.surplus(game) - surplusBefore;
             Vm.Log[] memory logs = vm.getRecordedLogs();
             uint256 spent;
             for (uint256 i; i < logs.length; ++i) {
@@ -417,17 +407,8 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         uint24 boonTypes;
     }
 
-    function _fulfill(uint256 word) internal {
-        uint256 req = vrf.lastRequestId();
-        if (req == 0) return;
-        (,, bool fulfilled) = vrf.pendingRequests(req);
-        if (!fulfilled) {
-            try vrf.fulfillRandomWords(req, word | 1) {} catch {}
-        }
-    }
-
     function _mineOnce(uint256 gasSeed, uint256 word) internal returns (bool ran) {
-        _fulfill(word);
+        OpenVrfRequest.tryAnswer(vrf, word | 1);
         uint256[6] memory budgets = [uint256(700_000), 1_200_000, 2_500_000, 6_000_000, 16_000_000, 30_000_000];
         uint256 g = budgets[gasSeed % 6];
         uint256 wordBefore = degWord();
@@ -435,12 +416,11 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         uint256 poolBefore = degPool();
         bool overBefore = game.gameOver();
         bool livenessBefore = game.livenessTriggered();
-        int256 surplusBefore = surplus();
+        int256 surplusBefore = SolvencyObligations.surplus(game);
         uint256 requestedBefore = dayIndex();
         vm.recordLogs();
         // The budgets include values below some first-unit bounds, so a gas refusal is legitimate.
         (ran,) = _mine(address(game), g, OK_ALL, 1);
-        if (ran) ++ghost_mines;
         Vm.Log[] memory logs = vm.getRecordedLogs();
         // Recorded logs survive a reverted call (an engine call that ran out of gas); a revert
         // has no state effect, so its logs are discarded unread.
@@ -452,10 +432,9 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         // A live engine call moves ETH and obligations together. The terminal transition changes
         // the obligation set itself (SolvencyObligations drops the dead live pools at game over),
         // so calls that end the game or run after liveness are tallied apart.
-        int256 drift = surplus() - surplusBefore;
+        int256 drift = SolvencyObligations.surplus(game) - surplusBefore;
         if (drift != 0) {
             if (!overBefore && !livenessBefore && !game.gameOver() && !game.livenessTriggered()) {
-                ghost_mineDrift += drift;
                 ++ghost_mineDriftCalls;
             } else {
                 ++ghost_terminalDriftCalls;
@@ -583,7 +562,7 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
                 continue;
             }
             Ref.Outcome memory r = Ref.outcome(w, p.c, p.index, lane(p.c, p.index), uint48(header(p.c)), pricedQ[p.c]);
-            if (p.boonTypes != BoonRef.selected(p.amount, BoonRef.root(w,p.c,p.index)))
+            if (p.boonTypes != BoonRef.selected(p.amount, BoonRef.root(w,p.index)))
                 _flag("boon draws differ from committed order reference");
             ++ghost_refChecked;
             if (r.id != p.id || r.amount != p.amount || r.flip != p.flip || r.dgnrs != p.dgnrs || r.wwxrp != p.wwxrp
@@ -606,7 +585,6 @@ contract DegenesisSolvencyHandler is Test, ChainCallJudge {
         uint256 hdr = header(p.c);
         uint256 ceiling = Ref.orderFlipValueCeiling(p.amount / UNIT, p.c, uint48(hdr));
         if (v > ceiling) _flag("an order's FLIP value is above the top-rung ceiling");
-        cohortFlipValue[p.c] += v;
         ghost_flipValue += v;
         ghost_flipCeiling += ceiling;
         uint256 l = lane(p.c, p.index);

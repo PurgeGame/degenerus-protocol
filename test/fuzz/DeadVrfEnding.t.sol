@@ -6,15 +6,15 @@ import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {DeadVrfFixture} from "./helpers/DeadVrfFixture.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
-import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 import {DeadVrfSeeder} from "./helpers/DeadVrfSeeder.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -104,6 +104,7 @@ contract DeadVrfLivenessTest is Test {
         h.seed(5, 32, sent, 3, 0, 0);
         assertFalse(h.liveness(), "past the deadline but behind: the deadline waits");
         vm.warp(uint256(sent) + 14 days - 1);
+        assertFalse(h.vrfDead(), "the request is still inside its window");
         assertTrue(h.liveness(), "prior completion hard deadline precedes the later request timeout");
         vm.warp(uint256(sent) + 14 days);
         assertTrue(h.vrfDead(), "14 days unanswered");
@@ -116,9 +117,11 @@ contract DeadVrfLivenessTest is Test {
         h.markRetrySpent();
         assertFalse(h.liveness(), "a spent retry does not end the grace");
         vm.warp(uint256(sent) + 14 days - 1);
+        assertFalse(h.vrfDead(), "the request is still inside its window");
         assertTrue(h.liveness(), "retry cannot extend the prior completion deadline");
         vm.warp(uint256(sent) + 14 days);
-        assertTrue(h.liveness(), "the window runs from the original send");
+        assertTrue(h.vrfDead(), "the window runs from the original send");
+        assertTrue(h.liveness(), "VRF dead ends the game");
     }
 
     function test_backlogWordIsNeverDead() public {
@@ -181,13 +184,12 @@ contract DeadVrfLivenessTest is Test {
     }
 }
 
-contract DeadVrfEndingTest is DeployProtocol {
+contract DeadVrfEndingTest is DeadVrfFixture {
     uint24 private constant LVL = 5000; // purchase phase: the terminal ticket level is LVL + 1 (no genesis passes reach it)
     uint24 private constant TLVL = LVL + 1;
     bytes32 private constant PAYOUT_FIXED_SIG =
         keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)");
 
-    bytes private realCode;
     address private alice = makeAddr("alice");
     address private bob = makeAddr("bob");
     address private carol = makeAddr("carol");
@@ -200,23 +202,9 @@ contract DeadVrfEndingTest is DeployProtocol {
     uint24 private foilDay;
     uint256 private foilIdx;
 
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 200 days);
-        vm.deal(address(game), 100 ether);
-        realCode = address(game).code;
-    }
-
     function _seeder() private returns (DeadVrfSeeder s) {
         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
         s = DeadVrfSeeder(payable(address(game)));
-    }
-
-    function _restore() private {
-        vm.etch(address(game), realCode);
-        uint256 packed = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(address(coinflip), bytes32(uint256(4)), bytes32((packed & ~(uint256(0xffffff) << 176)) | (uint256(game.currentDayView_g542950()) << 176)));
     }
 
     function _seedHoldings() private {
@@ -232,16 +220,6 @@ contract DeadVrfEndingTest is DeployProtocol {
         // Uncreated: frank's foil pack, resolve day never worded.
         foilDay = uint24(block.timestamp / 1 days);
         foilIdx = s.seedFoil(TLVL, foilDay, frank);
-        _restore();
-    }
-
-    function _endGame() private {
-        for (uint256 i; i < 20 && !game.gameOver(); ++i) game.mineRun(0);
-        assertTrue(game.gameOver(), "dead ending reached game over");
-    }
-
-    function _state() private returns (uint256 pot, uint256 total, uint256 created, uint256 uncreated, uint256 traits, uint256 left) {
-        (pot, total, created, uncreated, traits, left) = _seeder().deadState();
         _restore();
     }
 
@@ -422,9 +400,7 @@ contract DeadVrfEndingTest is DeployProtocol {
     function test_wordDeliveredAfterTheWindowIsDiscarded() public {
         // A live level-1 purchase phase, sealed yesterday (setUp's warp alone would trip the
         // 30-day deadman before the stall begins).
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(5);
-        _restore();
+        _seedDeadline(5);
         // The synthetic 200-day setup also owes expired scheduled-day maintenance (one engine
         // checkpoint per call) before the daily commitment, as in test_swapDefersTheDailyRetry.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
@@ -446,9 +422,7 @@ contract DeadVrfEndingTest is DeployProtocol {
     /// @notice The dead-VRF latch clears the request ID, so the unanswered request's answer,
     ///         arriving afterwards, is a silent no-op.
     function test_fulfilmentAfterTheDeadLatchIsANoOp() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(5);
-        _restore();
+        _seedDeadline(5);
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
         uint24 r = game.currentDayView_g542950();
         uint256 req = mockVRF.lastRequestId();
@@ -467,10 +441,10 @@ contract DeadVrfEndingTest is DeployProtocol {
         assertEq(game.rngWordForDay(r), 0, "the late word was never applied");
     }
 
-    /// @dev A day stuck in processing (VRF fine) until the 30-day deadman: the ending must draw
-    ///      on a terminal word it requests itself, never on the stuck day's word. `applied`
-    ///      false = the stuck transaction was the one that would have applied the word.
-    function _stuckDayEndsOnAFreshWord(bool applied) private {
+    /// @dev A day stuck in processing (VRF fine) past the 14-day completion deadline: the ending
+    ///      is the deterministic one, so it requests no new word and leaves the stuck day's word
+    ///      as it was. `applied` false = the stuck transaction was the one that would have applied it.
+    function _stuckDayEndsWithoutANewRequest(bool applied) private {
         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
         uint24 s = DeadVrfSeeder(payable(address(game))).seedStuckDay(LVL, 0x57AC, applied);
         _restore();
@@ -479,14 +453,7 @@ contract DeadVrfEndingTest is DeployProtocol {
 
         uint256 before = mockVRF.lastRequestId();
         vm.recordLogs();
-        for (uint256 i; i < 20 && !game.gameOver(); ++i) {
-            game.mineRun(0);
-            uint256 id = mockVRF.lastRequestId();
-            if (id != before) {
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (!done) mockVRF.fulfillRandomWords(id, 0xF00D);
-            }
-        }
+        for (uint256 i; i < 20 && !game.gameOver(); ++i) game.mineRun(0);
         assertTrue(game.gameOver(), "ended");
         assertTrue(_sawPayoutFixed(vm.getRecordedLogs()), "hard progress expiry uses deterministic payout");
         assertEq(mockVRF.lastRequestId(), before, "hard ending never requests a replacement outcome");
@@ -497,30 +464,12 @@ contract DeadVrfEndingTest is DeployProtocol {
         assertEq(result, 0, "terminal never synthesizes a calendar-gap result");
     }
 
-    function _assertCoinflipResult(uint24 day, uint256 word) private view {
-        _assertCoinflipResult(day, word, word & 1 != 0);
+    function test_stuckDayWithAppliedWordEndsWithoutANewRequest() public {
+        _stuckDayEndsWithoutANewRequest(true);
     }
 
-    function _assertGapCoinflipResult(uint24 day, bool expectedWin) private view {
-        (uint16 actual, bool win) = coinflip.getCoinflipDayResult(day);
-        assertEq(actual, expectedWin ? 100 : 1);
-        assertEq(win, expectedWin);
-    }
-
-    function _assertCoinflipResult(uint24 day, uint256 word, bool expectedWin) private view {
-        (uint16 actual, bool win) = coinflip.getCoinflipDayResult(day);
-        uint256 hash = uint256(keccak256(abi.encodePacked(keccak256("degenerus.coinflip.reward-percent"), word, day)));
-        uint16 expected = !expectedWin ? 1 : hash % 20 == 0 ? 50 : hash % 20 == 1 ? 150 : uint16(hash % 38 + 78);
-        assertEq(actual, expected);
-        assertEq(win, expectedWin);
-    }
-
-    function test_stuckDayWithAppliedWordEndsOnAFreshWord() public {
-        _stuckDayEndsOnAFreshWord(true);
-    }
-
-    function test_stuckDayWithDeliveredWordEndsOnAFreshWord() public {
-        _stuckDayEndsOnAFreshWord(false);
+    function test_stuckDayWithDeliveredWordEndsWithoutANewRequest() public {
+        _stuckDayEndsWithoutANewRequest(false);
     }
 
     function _vrfDeadView() private returns (bool dead) {
@@ -548,9 +497,7 @@ contract DeadVrfEndingTest is DeployProtocol {
     ///      request. If that mid-day request never answers, its day already has a daily word;
     ///      the terminal path must still declare it dead after 14 days and keep liveness latched.
     function test_unansweredMiddayRequestAtDeadlineEndsDeterministically() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(30); // target unmet on the deadline day
-        _restore();
+        _seedDeadline(30); // target unmet on the deadline day
 
         // The synthetic 200-day setup owes expired scheduled-day maintenance first.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
@@ -595,16 +542,13 @@ contract DeadVrfEndingTest is DeployProtocol {
     ///      owner's retry and a coordinator swap inside the window do not end it, a buyer can
     ///      still meet the target during the stall, and once VRF recovers the level carries on.
     function test_stallAcrossDeadlineKeepsTheLevelRescuable() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(30); // today is the deadline day
-        _restore();
+        _seedDeadline(30); // today is the deadline day
 
         // The synthetic 200-day setup owes expired scheduled-day maintenance first.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
         assertTrue(game.rngLocked(), "deadline day requested; VRF stalls");
 
         vm.warp(block.timestamp + 21 hours);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0); // the vault owner's single retry (20h)
         vm.warp(block.timestamp + 1 days);
         assertFalse(game.livenessTriggered(), "past the deadline, behind, inside the window");
@@ -614,11 +558,7 @@ contract DeadVrfEndingTest is DeployProtocol {
         vm.prank(buyer);
         game.purchaseOrderFor{value: 2 ether}(0, 0, BoxOrderLib.boCustom(2 ether), bytes32(0), MintPaymentKind.DirectEth, false);
 
-        MockVRFCoordinator fresh = new MockVRFCoordinator();
-        uint256 sub = fresh.createSubscription();
-        fresh.addConsumer(sub, address(game));
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(fresh), sub, bytes32(uint256(1)), 300_000);
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
         assertFalse(game.livenessTriggered(), "a swap never ends the grace");
 
         uint256 t = block.timestamp;
@@ -628,11 +568,7 @@ contract DeadVrfEndingTest is DeployProtocol {
                 assertFalse(game.gameOver(), "rescued level must not end");
                 _answer(fresh); // the swap re-sent the request: answer it first
                 game.mineRun(0);
-                uint256 id = fresh.lastRequestId();
-                if (id != 0) {
-                    (,, bool done) = fresh.pendingRequests(id);
-                    if (!done) fresh.fulfillRandomWords(id, uint256(keccak256(abi.encode(id))));
-                }
+                _answer(fresh);
                 if (!game.rngLocked() && !game.advanceDue()) break;
             }
             t += 1 days;
@@ -662,23 +598,12 @@ contract DeadVrfEndingTest is DeployProtocol {
         if (!done) vrf.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, "word"))));
     }
 
-    function _freshCoordinator() private returns (MockVRFCoordinator fresh) {
-        fresh = new MockVRFCoordinator();
-        uint256 sub = fresh.createSubscription();
-        fresh.addConsumer(sub, address(game));
-        fresh.fundSubscription(sub, 100e18);
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(fresh), sub, bytes32(uint256(1)), 300_000);
-    }
-
     /// @dev A lootbox-only mid-day request (no ticket cohort swapped) sent on the deadline day
     ///      and never answered by the old coordinator. Governance swaps in a working one: the
     ///      swap must re-issue that request, so the ending is the normal VRF one rather than
     ///      the deterministic one 14 days later.
     function test_lootboxOnlyMiddayRequestIsReissuedBySwap() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(30);
-        _restore();
+        _seedDeadline(30);
         _runDay(mockVRF);
         assertFalse(game.rngLocked(), "deadline day sealed");
         // lootbox-only: a box with no ticket leg, so nothing is queued to swap. Its value sits
@@ -700,7 +625,7 @@ contract DeadVrfEndingTest is DeployProtocol {
         game.mineRun(0);
         assertFalse(game.gameOver(), "the ending waits on the request in flight");
 
-        MockVRFCoordinator fresh = _freshCoordinator();
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
         assertEq(fresh.lastRequestId(), 1, "the swap re-issued the mid-day request");
 
         vm.recordLogs();
@@ -713,9 +638,7 @@ contract DeadVrfEndingTest is DeployProtocol {
     ///      calendar credit: the logical day stays on the sealed one, and the ending draws on one
     ///      word requested after the freeze, recorded for the following day.
     function test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(30);
-        _restore();
+        _seedDeadline(30);
         _runDay(mockVRF);
         uint24 completed = game.currentDayView_g542950();
         vm.warp(vm.getBlockTimestamp() + 2 days);
@@ -734,19 +657,16 @@ contract DeadVrfEndingTest is DeployProtocol {
     ///      retry clock: the owner cannot follow the swap with a retry that discards the new
     ///      coordinator's first answer.
     function test_swapDefersTheDailyRetry() public {
-        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-        DeadlineSeeder(payable(address(game))).seed(5);
-        _restore();
+        _seedDeadline(5);
         // The synthetic 200-day setup also owes expired scheduled-day maintenance.
         // Wait for the actual daily commitment before testing its retry allowance.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) game.mineRun(0);
         assertTrue(game.rngLocked(), "daily request stalls");
 
         vm.warp(block.timestamp + 13 hours);
-        MockVRFCoordinator fresh = _freshCoordinator();
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
         assertEq(fresh.lastRequestId(), 1, "the swap re-sent the daily request");
 
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(bytes4(keccak256("RngNotReady()")));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0); // not due until 20 hours after the swap
         assertEq(fresh.lastRequestId(), 1, "no retry right after the swap");
@@ -867,8 +787,10 @@ contract DeadVrfEndingTest is DeployProtocol {
         _restore();
     }
 
-    function _sealedDay() private returns (uint24 idx) {
-        idx = _seeder().sealedDay();
+    /// @dev Etch `DeadlineSeeder`, seed a purchase phase `age` days in, and restore the Game.
+    function _seedDeadline(uint24 age) private {
+        vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
+        DeadlineSeeder(payable(address(game))).seed(age);
         _restore();
     }
 
@@ -883,24 +805,12 @@ contract DeadVrfEndingTest is DeployProtocol {
 }
 
 /// @dev Level-1 purchase-phase state `age` days into its purchase window, sealed yesterday.
-contract DeadlineSeeder is DegenerusGame {
+contract DeadlineSeeder is DegenerusGame, GameStateSeeds {
     function seed(uint24 age) external {
         // Entering this purchase phase means the prior level's queues, including
         // its frozen level-2 pool, have already materialized.
         TQ.retireCompleted(address(this), 2);
-        uint24 day = _wallDay();
-        level = 1;
-        purchaseStartDay = day - age;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
+        _seedLivePurchase(age);
         _setRngComplete(true);
-        _setLevelPrizePool(1, 10 ether);
-        _setPrizePools(9 ether, 0);
-        currentPrizePool = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
     }
 }

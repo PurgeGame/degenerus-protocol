@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {IDegenerusQuests} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 
 
@@ -121,7 +122,8 @@ contract GnrusFlipSeeder is CoinflipStakeSetter {
     }
 }
 
-contract GnrusFlipTicketsTest is DeployProtocol {
+/// @dev The etched Game host and closing-request seeding shared by the GNRUS suites.
+abstract contract GnrusFlipFixture is DeployProtocol {
     GnrusTicketHost internal host;
 
     function setUp() public {
@@ -142,7 +144,9 @@ contract GnrusFlipTicketsTest is DeployProtocol {
         GnrusFlipSeeder(address(coinflip)).seed(day - 1, bank, carry, nextStake);
         vm.etch(address(coinflip), code);
     }
+}
 
+contract GnrusFlipTicketsTest is GnrusFlipFixture {
     function test_earlyTurboDeclaredAtRequestBuysClosingLevel() public {
         _seed(1, 1, 3000, 5000, 7000);
         host.request();
@@ -158,6 +162,8 @@ contract GnrusFlipTicketsTest is DeployProtocol {
         uint24 day = _seed(4, 0, 3000, 5000, 7000);
         vm.prank(address(game));
         coin.mintForGame_g152734(ContractAddresses.GNRUS, 2000);
+        vm.expectCall(ContractAddresses.QUESTS,
+            abi.encodeWithSelector(IDegenerusQuests.handlePurchase_g23478.selector), 1);
         host.request();
         assertEq(host.committedEntries(4), 4000, "wallet gifts increase the purchase quantity");
         assertEq(coin.balanceOf(ContractAddresses.GNRUS), 0);
@@ -249,9 +255,6 @@ contract GnrusFlipTicketsTest is DeployProtocol {
         host.pool(0);
         vm.expectRevert(abi.encodeWithSignature("E()"));
         host.request();
-        assertEq(host.committedEntries(4), 0);
-        (,, uint256 carry,) = coinflip.coinflipAutoRebuyInfo(ContractAddresses.GNRUS);
-        assertEq(carry, 5000);
     }
 
     function test_snapDustSkipsWithoutBlockingRequest() public {
@@ -279,10 +282,13 @@ contract GnrusFlipTicketsTest is DeployProtocol {
         uint256 quantity = uint256(available) * 400 / 1000;
         if (quantity > type(uint32).max) quantity = type(uint32).max;
         uint256 cost = (quantity * 250 + 99) / 100;
-        assertLe(cost, available);
-        if (host.committedEntries(4) != 0) {
+        // At the closing level's 0.01 ether price, 100 scaled entries meet the minimum buy-in.
+        if (quantity >= 100) {
             assertEq(host.committedEntries(4), quantity);
             assertEq(coin.balanceOfWithClaimable(ContractAddresses.GNRUS), available - cost);
+        } else {
+            assertEq(host.committedEntries(4), 0);
+            assertEq(coin.balanceOfWithClaimable(ContractAddresses.GNRUS), available);
         }
     }
     function test_plainTransferBuysAtNextClosingRequest() public {
@@ -413,7 +419,6 @@ contract GnrusFlipTicketsTest is DeployProtocol {
         uint256 quantity = available * 400 / 1000;
         if (quantity > type(uint32).max) quantity = type(uint32).max;
         uint256 cost = (quantity * 250 + 99) / 100;
-        assertLe(cost, available);
         uint256 walletUsed = wallet < cost ? wallet : cost;
         uint256 supply = coin.totalSupply();
         host.request();

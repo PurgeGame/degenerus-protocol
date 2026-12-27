@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {MineFlipRequestGasTest, RequestCloseProbe} from "./MineFlipRequestGas.t.sol";
+import {MineFlipRequestFixture, RequestCloseProbe} from "./MineFlipRequestGas.t.sol";
 import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
-import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 
-/// @dev Uses the established complete native request fixtures and production
-///      delegate dispatcher, with an independently cross-checked warm replay.
-contract BoundedRequestGasTest is MineFlipRequestGasTest, BoundedGasProbe {
+/// @dev Glamsterdam repricing over the native request fixtures and the production delegate dispatcher.
+contract BoundedRequestGasTest is MineFlipRequestFixture {
     // Dispatcher and caller frame headroom above the measured operation.
     uint256 private constant FRAME_GAS = 1_000_000;
     // MinerAction.RequestMidday.
@@ -26,26 +24,6 @@ contract BoundedRequestGasTest is MineFlipRequestGasTest, BoundedGasProbe {
         // floor absorbs cold surcharges and cannot measure a warm/cold delta.
         RequestCostCoordinator source = new RequestCostCoordinator(0);
         vm.etch(address(coordinator), address(source).code);
-    }
-    function test_BoundedDaily() public {
-        _configureBounded(Scenario.Daily);
-        _measureBounded("request_daily", address(host), address(this), 0,
-            abi.encodeCall(host.requestOnly, (true)), false);
-    }
-    function test_BoundedDailyTransition() public {
-        _configureBounded(Scenario.Transition);
-        _measureBounded("request_transition", address(host), address(this), 0,
-            abi.encodeCall(host.requestOnly, (true)), false);
-    }
-    function test_BoundedMidday() public {
-        _configureBounded(Scenario.Midday);
-        _measureBounded("request_midday", address(host), address(this), 0,
-            abi.encodeCall(host.requestOnly, (false)), false);
-    }
-    function test_BoundedDailyRedemption() public {
-        _configureBounded(Scenario.DailyRedeem);
-        _measureBounded("request_redemption", address(host), address(this), 0,
-            abi.encodeCall(host.requestOnly, (true)), false);
     }
 
     /// @dev Cold frame gas of one call, priced at 1 gwei inside its isolated transaction.

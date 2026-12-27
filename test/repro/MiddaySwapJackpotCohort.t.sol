@@ -6,6 +6,7 @@ import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -44,6 +45,10 @@ abstract contract MiddaySwapHarness is DeployProtocol {
 
     uint256 internal simTime;
 
+    /// @dev Length of the level + 1 read queue just after a same-day mid-day request, and after its drain.
+    uint256 internal awardQueueAtRequest;
+    uint256 internal awardQueueAfterDrain;
+
     uint24 internal constant TICKET_SLOT_BIT = uint24(1) << 23;
     uint24 internal constant TICKET_FAR_FUTURE_BIT = uint24(1) << 22;
     uint8 internal constant FIRST_DAY_COUNTER = 1;
@@ -76,16 +81,10 @@ abstract contract MiddaySwapHarness is DeployProtocol {
 
     function _toLivenessCrossing() internal returns (uint24 L) {
         vm.pauseGasMetering();
-        (L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        (L, ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
         _buyTickets();
         assertGt(_queueLen(_writeKeyOf(L + 1)), 0, "harness: a live write cohort exists");
-        {
-            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-            uint256 pools = uint256(vm.load(address(game), poolSlot));
-            vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
-            uint256 header = uint256(vm.load(address(game), bytes32(0)));
-            vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
-        }
+        _emptyNextPoolAndClearTargetLatch();
         _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
         // Settle the day in flight, then cross one boundary without delivering any word.
         _settleIdle();
@@ -207,8 +206,6 @@ abstract contract MiddaySwapHarness is DeployProtocol {
     ///      from there on. With `tryWriters`, every ticket writer is tried (and must be refused)
     ///      between two mining calls of the drain; `tries` counts those rounds.
     function _finishTerminal(bool tryWriters) internal returns (bytes32 digest, uint256 count, uint256 left, uint256 tries) {
-        delete _trail;
-        delete _heads;
         for (uint256 i; i < 600 && !game.gameOver(); ++i) {
             vm.recordLogs();
             _fulfillPending();
@@ -217,26 +214,25 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game)) continue;
                 digest = keccak256(abi.encode(digest, logs[j].topics, logs[j].data));
-                _trail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
-                _heads.push(logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0]);
                 ++count;
             }
             if (!ok) break;
             if (tryWriters && !game.gameOver()) {
-                assertEq(_tryEveryWriter(), 12, "every writer is refused between two calls of the drain");
+                _tryEveryWriter();
                 ++tries;
             }
         }
         assertTrue(game.gameOver(), "the ending ran to game over");
-        left = _queueLen(_level() + 1) + _queueLen((_level() + 1) | TICKET_SLOT_BIT);
+        left = _queueLen(GameSlotKeys.level(address(game)) + 1) + _queueLen((GameSlotKeys.level(address(game)) + 1) | TICKET_SLOT_BIT);
     }
 
-    /// @dev Per-log digests and first topics of the last `_finishTerminal` (diagnostics).
+    /// @dev Per-log digests and first topics of the last `_terminalRun`.
     bytes32[] internal _trail;
     bytes32[] internal _heads;
 
-    /// @dev One attempt of each ticket writer; counts the refusals (the logs it leaves are dropped).
-    function _tryEveryWriter() internal returns (uint256 refused) {
+    /// @dev One attempt of each ticket writer, each refused by its own gate (the logs it leaves are
+    ///      dropped).
+    function _tryEveryWriter() internal {
         vm.deal(buyer, buyer.balance + 1_000 ether);
         uint32 buyerId = game.walletIdOf_g3120(buyer);
         bytes[9] memory calls;
@@ -252,7 +248,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         calls[3] = abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(7), bytes32(0));
         values[3] = 100 ether;
         calls[4] = abi.encodeWithSignature("claimWhalePass(uint32)", buyerId);
-        calls[5] = abi.encodeWithSignature("borrow(uint32,uint24,uint256,uint256)", buyerId, uint24(_level() + 2), uint256(1 ether), uint256(0));
+        calls[5] = abi.encodeWithSignature("borrow(uint32,uint24,uint256,uint256)", buyerId, uint24(GameSlotKeys.level(address(game)) + 2), uint256(1 ether), uint256(0));
         calls[6] = abi.encodeWithSignature("redeemFlip(uint32,uint256)", buyerId, uint256(4000));
         calls[7] = abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", buyerId, uint256(1), uint256(0));
         {
@@ -261,13 +257,13 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             for (uint256 i; i < 8; ++i) {
                 vm.prank(buyer);
                 (bool ok, bytes memory err) = address(game).call{value: values[i]}(calls[i]);
-                if (_refusedWith(ok, err, gate[i], i)) ++refused;
+                _refusedWith(ok, err, gate[i], i);
             }
         }
         // The Vault owner's direct route to the same purchase.
-        if (_vaultDirectRefused()) ++refused;
+        _vaultDirectRefused();
         // The redemption claim, refused until game over.
-        if (_claimRedemptionIsRefused()) ++refused;
+        _claimRedemptionIsRefused();
         vm.getRecordedLogs();
         // The foil leg of an order: a foil pack alone, and tickets with a foil pack. Neither moves
         // the foil write counter.
@@ -277,7 +273,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             (bool okFoil, bytes memory errFoil) = address(game).call{value: 10 ether}(abi.encodeWithSignature(
                 "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
                 uint32(0), k == 0 ? uint256(0) : uint256(4000), uint256(0), bytes32(0), uint8(0), true));
-            if (_refusedWith(okFoil, errFoil, k == 0 ? GAME_OVER : E_GATE, 9 + k)) ++refused;
+            _refusedWith(okFoil, errFoil, k == 0 ? GAME_OVER : E_GATE, 9 + k);
         }
         (uint32 writeAfter, uint32 readAfter) = _foilCounts();
         assertEq(writeAfter, writeBefore, "the foil write counter is unchanged");
@@ -304,16 +300,15 @@ abstract contract MiddaySwapHarness is DeployProtocol {
     bytes4 internal constant GAME_OVER = bytes4(keccak256("GameOver()"));
     bytes4 internal constant RNG_LOCKED = bytes4(keccak256("RngLocked()"));
 
-    function _refusedWith(bool ok, bytes memory err, bytes4 want, uint256 which) internal returns (bool) {
+    function _refusedWith(bool ok, bytes memory err, bytes4 want, uint256 which) internal {
         assertFalse(ok, string.concat("writer ", vm.toString(which), " is refused"));
         assertEq(bytes4(err), want, string.concat("writer ", vm.toString(which), " is refused by its own gate"));
-        return !ok && bytes4(err) == want;
     }
 
     /// @dev directAction forwarding a Vault ticket purchase is refused like the player's own.
-    function _vaultDirectRefused() internal returns (bool) {
+    function _vaultDirectRefused() internal {
         (bool ok, bytes memory err) = _vaultDirect();
-        return _refusedWith(ok, err, E_GATE, 8);
+        _refusedWith(ok, err, E_GATE, 8);
     }
 
     /// @dev The Vault owner's directAction forwarding a Vault purchase of ten tickets.
@@ -342,7 +337,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
     bytes4 internal constant SDGNRS_NOT_GAME_OVER = bytes4(keccak256("NotGameOver()"));
 
     /// @dev SDGNRS.claimRedemption on the open batch: refused before game over by its own gate.
-    function _claimRedemptionIsRefused() internal returns (bool) {
+    function _claimRedemptionIsRefused() internal {
         (bool okState, bytes memory state) = address(sdgnrs).staticcall(abi.encodeWithSignature("redemptionBatchState()"));
         require(okState, "harness: batch state");
         (uint32 openBatch,,,) = abi.decode(state, (uint32, uint32, uint32, uint256));
@@ -351,7 +346,6 @@ abstract contract MiddaySwapHarness is DeployProtocol {
             abi.encodeWithSignature("claimRedemption(uint32,uint32)", uint32(0), openBatch));
         assertFalse(ok, "claimRedemption is refused before game over");
         assertEq(bytes4(err), SDGNRS_NOT_GAME_OVER, "claimRedemption is refused by its game-over gate");
-        return !ok && bytes4(err) == SDGNRS_NOT_GAME_OVER;
     }
 
     /// @dev Half-passes owed to `id`, written into its wallet element (a vm.store).
@@ -422,7 +416,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         if (!okVault) emit log_named_bytes("directAction refused", errVault);
         assertTrue(okVault, "the Vault's purchase through directAction lands after the request");
         wrote |= 8;
-        assertTrue(_claimRedemptionIsRefused(), "claimRedemption is refused");
+        _claimRedemptionIsRefused();
     }
 
     /// @dev Terminal end-state: the PAYOUT key is fully drained on both parities and
@@ -460,12 +454,11 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         uint8 middayAtCounter,
         uint8 mode,
         bool buyOnMiddayDay
-    ) internal returns (uint24 L, uint256 priceWei, bool swapped) {
+    ) internal returns (uint24 L, bool swapped) {
         _driveToJackpotPhase();
         _drainUntilUnlocked();
         require(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        L = _level();
-        (, , , , priceWei) = game.purchaseInfo_g1027();
+        L = GameSlotKeys.level(address(game));
 
         bool requested;
         for (uint256 d = 0; d < 12 && game.jackpotPhase(); d++) {
@@ -487,7 +480,10 @@ abstract contract MiddaySwapHarness is DeployProtocol {
                 }
                 swapped = _middayRequest();
                 if (mode == MODE_DRAIN_SAME_DAY) {
+                    uint24 awardKey = _readKeyOf(L + 1);
+                    awardQueueAtRequest = _queueLen(awardKey);
                     _drainMidday();
+                    awardQueueAfterDrain = _queueLen(awardKey);
                 } else if (mode == MODE_CROSS_PROMOTED) {
                     // Stall-window buys land after the request, before any word.
                     _buyTickets();
@@ -525,26 +521,13 @@ abstract contract MiddaySwapHarness is DeployProtocol {
     // ---------------------------------------------------------------------
 
     function _fulfillPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
+        OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(simTime, mockVRF.lastRequestId()))));
     }
 
     function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
+        (, , , bool rngLocked_, ) = game.purchaseInfo_g1027();
         if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
+        _buyTicketsUnchecked();
     }
 
     /// @dev Mid-stall purchase: ticket buys stay open under the daily RNG lock and
@@ -650,6 +633,23 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         }
     }
 
+    /// @dev One stalled day of a phase drive: cross the boundary and buy, seeding the next pool
+    ///      from the fifth stalled day on. Returns the new stalled-day count.
+    function _stalledDay(uint256 stalledDays) internal returns (uint256) {
+        simTime += 1 days + 1;
+        vm.warp(simTime);
+        // Cross the target after 4+ purchase days: even slow targets must
+        // select the three-day schedule (counter 0 -> 1 -> 2 -> 3).
+        unchecked {
+            ++stalledDays;
+        }
+        if (stalledDays >= 5) {
+            _raiseNextPool(49.9 ether);
+        }
+        _buyTickets();
+        return stalledDays;
+    }
+
     function _driveToJackpotPhase() internal {
         uint256 stalledDays;
         for (uint256 i = 0; i < 4000; i++) {
@@ -660,17 +660,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
                 abi.encodeWithSignature("mineRun(uint32)", uint32(0))
             );
             if (!ok) {
-                simTime += 1 days + 1;
-                vm.warp(simTime);
-                // Cross the target after 4+ purchase days: even slow targets must
-                // select the three-day schedule (counter 0 -> 1 -> 2 -> 3).
-                unchecked {
-                    ++stalledDays;
-                }
-                if (stalledDays >= 5) {
-                    _seedNextPrizePool(49.9 ether);
-                }
-                _buyTickets();
+                stalledDays = _stalledDay(stalledDays);
             }
         }
         revert("harness: did not reach jackpot phase");
@@ -695,15 +685,7 @@ abstract contract MiddaySwapHarness is DeployProtocol {
                 abi.encodeWithSignature("mineRun(uint32)", uint32(0))
             );
             if (!ok) {
-                simTime += 1 days + 1;
-                vm.warp(simTime);
-                unchecked {
-                    ++stalledDays;
-                }
-                if (stalledDays >= 5) {
-                    _seedNextPrizePool(49.9 ether);
-                }
-                _buyTickets();
+                stalledDays = _stalledDay(stalledDays);
             }
         }
         revert("harness: did not reach the last-purchase-day seal");
@@ -720,23 +702,13 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         }
     }
 
-    /// @dev _levelPrizePool(lvl) — the mapping sits at slot 23; _levelPrizePool(L) is the
-    ///      target the level-(L+1) pool must exceed.
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
+    /// @dev Zero the live next-pool half and clear the target-met latch (slot 0, byte 17).
+    function _emptyNextPoolAndClearTargetLatch() internal {
+        bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
+        uint256 pools = uint256(vm.load(address(game), poolSlot));
+        vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
+        uint256 header = uint256(vm.load(address(game), bytes32(0)));
+        vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
     }
 
     // ---- storage probes ----
@@ -754,30 +726,12 @@ abstract contract MiddaySwapHarness is DeployProtocol {
         return TicketQueueStorage.length(address(game), key);
     }
 
-    /// @dev _owedOf(key, player) >> 8 — the mapping sits at slot 13.
+    /// @dev Whole entries owed to `player` at `key` (the owed word >> 8).
     function _owedOf(
         uint24 key,
         address player
     ) internal view returns (uint256) {
         return uint32(TicketQueueStorage.owed(address(game), key, player) >> 8);
-    }
-
-    /// @dev ticketWriteSlot — slot 0, byte 25.
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 200) & 1) != 0;
-    }
-
-    /// @dev ticketsFullyProcessed — slot 0, byte 24.
-    function _ticketsFullyProcessed() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 192) & 1) != 0;
-    }
-
-    /// @dev level — slot 0, bytes [12:15).
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
     }
 
     /// @dev jackpotCounter — slot 0, byte 16.
@@ -803,7 +757,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         _drainUntilUnlocked();
         _settleIdle();
         assertTrue(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
 
         // Award tickets queued at level + 1. Main daily awards materialize directly into the
         // live level + 1 buffer and the miner's own mid-day request may already have
@@ -850,14 +804,11 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     // B. Regression: the penultimate-day request
     // ---------------------------------------------------------------------
 
-    /// ONE permissionless mid-day request on the penultimate jackpot day — the original
-    /// defect's trigger: the probe hardcoded level + 1, the swap flipped the routed cohort
-    /// out of reach, the final day's swap flipped it further, and the transition retired the
-    /// level's keys for good. The windowed sweep drains every committed key, so nothing
-    /// strands.
-    function testSingleMiddayRequestOnThePenultimateJackpotDayStrandsTheCohort() public {
+    /// ONE permissionless mid-day request on the penultimate jackpot day: the windowed sweep
+    /// drains every committed key, so nothing strands at the finished level.
+    function testSingleMiddayRequestOnThePenultimateJackpotDayStrandsNothing() public {
         vm.pauseGasMetering();
-        (uint24 L, uint256 priceWei, ) = _runJackpotPhase(
+        (uint24 L, ) = _runJackpotPhase(
             PENULTIMATE_DAY_COUNTER,
             MODE_DRAIN_SAME_DAY,
             true
@@ -865,19 +816,6 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
 
         uint256 strandedA = _queueLen(L);
         uint256 strandedB = _queueLen(L | TICKET_SLOT_BIT);
-        uint256 owedA = _owedOf(L, buyer);
-        uint256 owedB = _owedOf(L | TICKET_SLOT_BIT, buyer);
-
-        emit log_named_uint("stranded queue addresses (slot A)", strandedA);
-        emit log_named_uint("stranded queue addresses (slot B)", strandedB);
-        emit log_named_uint("buyer entries owed (slot A)", owedA);
-        emit log_named_uint("buyer entries owed (slot B)", owedB);
-        emit log_named_uint("whole-ticket price at the level (wei)", priceWei);
-        emit log_named_uint(
-            "buyer face value stranded (wei)",
-            ((owedA + owedB) * priceWei) / 4
-        );
-
         assertEq(
             strandedA + strandedB,
             0,
@@ -894,7 +832,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// the level's keys end empty.
     function testControlWithoutTheMiddayRequestNothingStrands() public {
         vm.pauseGasMetering();
-        (uint24 L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        (uint24 L, ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
 
         assertEq(
             _queueLen(L),
@@ -916,23 +854,23 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// after a penultimate-day mid-day request: nothing may linger at the finished level.
     function testNothingLingersAFurtherFullLevel() public {
         vm.pauseGasMetering();
-        (uint24 L, , ) = _runJackpotPhase(
+        (uint24 L, ) = _runJackpotPhase(
             PENULTIMATE_DAY_COUNTER,
             MODE_DRAIN_SAME_DAY,
             true
         );
 
         // A whole further level: purchase phase to target, then its jackpot phase out.
-        for (uint256 i = 0; i < 60 && _level() <= L + 1; i++) {
+        for (uint256 i = 0; i < 60 && GameSlotKeys.level(address(game)) <= L + 1; i++) {
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(500 ether);
+                _raiseNextPool(500 ether);
             }
             _buyTickets();
             _runFullDay();
             if (game.gameOver()) break;
         }
 
-        assertGt(_level(), L, "harness: the game must have moved past the level");
+        assertGt(GameSlotKeys.level(address(game)), L, "harness: the game must have moved past the level");
         assertEq(
             _queueLen(L) + _queueLen(L | TICKET_SLOT_BIT),
             0,
@@ -953,7 +891,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// strands at the level once the phase runs out.
     function testMiddayRequestOnTheFirstJackpotDayStrandsNothing() public {
         vm.pauseGasMetering();
-        (uint24 L, uint256 priceWei, bool swapped) = _runJackpotPhase(
+        (uint24 L, bool swapped) = _runJackpotPhase(
             1,
             MODE_DRAIN_SAME_DAY,
             true
@@ -961,14 +899,6 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         assertTrue(swapped, "harness: an early-day request must commit the buffer");
 
         uint256 stranded = _queueLen(L) + _queueLen(L | TICKET_SLOT_BIT);
-        uint256 owed = _owedOf(L, buyer) +
-            _owedOf(L | TICKET_SLOT_BIT, buyer);
-        emit log_named_uint("first-day: stranded addresses", stranded);
-        emit log_named_uint("first-day: buyer entries owed", owed);
-        emit log_named_uint(
-            "first-day: buyer face value stranded (wei)",
-            (owed * priceWei) / 4
-        );
 
         assertEq(
             stranded,
@@ -987,21 +917,13 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// still materialize; nothing may strand past the transition.
     function testPenultimateStalledWordPromotionStrandsNothing() public {
         vm.pauseGasMetering();
-        (uint24 L, uint256 priceWei, ) = _runJackpotPhase(
+        (uint24 L, ) = _runJackpotPhase(
             PENULTIMATE_DAY_COUNTER,
             MODE_CROSS_PROMOTED,
             true
         );
 
         uint256 stranded = _queueLen(L) + _queueLen(L | TICKET_SLOT_BIT);
-        uint256 owed = _owedOf(L, buyer) +
-            _owedOf(L | TICKET_SLOT_BIT, buyer);
-        emit log_named_uint("promotion: stranded addresses", stranded);
-        emit log_named_uint("promotion: buyer entries owed", owed);
-        emit log_named_uint(
-            "promotion: buyer face value stranded (wei)",
-            (owed * priceWei) / 4
-        );
 
         assertEq(
             stranded,
@@ -1020,7 +942,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// read slot. Nothing strands once the phase runs out.
     function testMiddayBatchCrossingTheDayBoundaryStrandsNothing() public {
         vm.pauseGasMetering();
-        (uint24 L, uint256 priceWei, bool swapped) = _runJackpotPhase(
+        (uint24 L, bool swapped) = _runJackpotPhase(
             FIRST_DAY_COUNTER,
             MODE_CROSS_FULFILLED,
             true
@@ -1028,14 +950,6 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         assertTrue(swapped, "harness: the non-penultimate flip must fire");
 
         uint256 stranded = _queueLen(L) + _queueLen(L | TICKET_SLOT_BIT);
-        uint256 owed = _owedOf(L, buyer) +
-            _owedOf(L | TICKET_SLOT_BIT, buyer);
-        emit log_named_uint("crossing: stranded addresses", stranded);
-        emit log_named_uint("crossing: buyer entries owed", owed);
-        emit log_named_uint(
-            "crossing: buyer face value stranded (wei)",
-            (owed * priceWei) / 4
-        );
 
         assertEq(
             stranded,
@@ -1053,12 +967,14 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// phase runs out.
     function testAwardsOnlyMiddayRequestStrandsNothing() public {
         vm.pauseGasMetering();
-        (uint24 L, , bool swapped) = _runJackpotPhase(
+        (uint24 L, bool swapped) = _runJackpotPhase(
             FIRST_DAY_COUNTER,
             MODE_DRAIN_SAME_DAY,
             false
         );
         assertTrue(swapped, "harness: the awards-only flip must fire");
+        assertGt(awardQueueAtRequest, 0, "harness: the award queue must be committed to the read side");
+        assertEq(awardQueueAfterDrain, 0, "the mid-day drain clears the award queue at level + 1");
 
         assertEq(
             _queueLen(L) + _queueLen(L | TICKET_SLOT_BIT),
@@ -1084,7 +1000,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         _driveToJackpotPhase();
         _drainUntilUnlocked();
         assertTrue(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
 
         // Reach a day with two swaps still ahead, buying daily so every day has a cohort.
         for (
@@ -1177,7 +1093,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         require(!game.jackpotPhase(), "harness: the purchase phase follows");
         _buyTickets();
         require(_middayRequest(), "harness: the purchase-phase flip must fire");
-        uint24 next = _level() + 1;
+        uint24 next = GameSlotKeys.level(address(game)) + 1;
         address flipper = address(0xB4A5);
         _giveWalletId(flipper);
         vm.prank(address(game));
@@ -1185,26 +1101,18 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         uint256 readLenNext = _queueLen(_readKeyOf(next));
         emit log_named_uint("next pool before the FLIP buy", game.nextPrizePoolView());
         emit log_named_uint("prize target", game.prizePoolTargetView());
-        if (game.nextPrizePoolView() <= game.prizePoolTargetView()) {
-            vm.prank(flipper);
-            (bool okShut, bytes memory errShut) = address(game).call(
-                abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
-            assertFalse(okShut, "the FLIP buy is refused while the prize target is unmet");
-            assertEq(bytes4(errShut), E_GATE, "the FLIP buy is refused by its pool gate");
-            _seedNextPrizePool(game.prizePoolTargetView() + 25 ether);
-        } else {
-            // The pool is over the target already: empty the next pool for one attempt (a
-            // vm.store), which the gate refuses, then restore it.
+        if (game.nextPrizePoolView() > game.prizePoolTargetView()) {
+            // Already over the target: empty the next pool for the refused attempt (a vm.store).
             bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
             bytes32 pools = vm.load(address(game), poolSlot);
             vm.store(address(game), poolSlot, bytes32(uint256(pools) & ~((uint256(1) << 128) - 1)));
-            vm.prank(flipper);
-            (bool okShut, bytes memory errShut) = address(game).call(
-                abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
-            assertFalse(okShut, "the FLIP buy is refused while the prize target is unmet");
-            assertEq(bytes4(errShut), E_GATE, "the FLIP buy is refused by its pool gate");
-            vm.store(address(game), poolSlot, pools);
         }
+        vm.prank(flipper);
+        (bool okShut, bytes memory errShut) = address(game).call(
+            abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
+        assertFalse(okShut, "the FLIP buy is refused while the prize target is unmet");
+        assertEq(bytes4(errShut), E_GATE, "the FLIP buy is refused by its pool gate");
+        _raiseNextPool(game.prizePoolTargetView() + 25 ether);
         vm.prank(flipper);
         (bool okFlip, bytes memory errFlip) = address(game).call(
             abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(4000)));
@@ -1269,7 +1177,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         _driveToJackpotPhase();
         _drainUntilUnlocked();
         require(game.jackpotPhase(), "harness: must be inside the jackpot phase");
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
 
         // Run the jackpot phase out; the transition completes during the last day, so
         // the current sealed day IS purchaseStartDay (tomorrow has purchaseDays == 1).
@@ -1278,20 +1186,20 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             _runFullDay();
         }
         require(!game.jackpotPhase(), "harness: the phase must have transitioned");
-        uint24 building = _level() + 1;
+        uint24 building = GameSlotKeys.level(address(game)) + 1;
 
         // Fresh-phase evening: pre-request cohort, latched mid-day request, buys after
         // it, and a pool seeded over the next target so tomorrow is turbo-armable.
         _buyTickets();
         require(_middayRequest(), "harness: the purchase-phase flip must fire");
         _buyTickets();
-        _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
+        _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
 
         // Cross without fulfilling: the promotion resolves the stalled request.
         _runPromotedCrossingDay();
 
         // Run the building level's phase out on its selected one- or three-day schedule.
-        for (uint256 d = 0; d < 15 && !(_level() >= building && !game.jackpotPhase()); d++) {
+        for (uint256 d = 0; d < 15 && !(GameSlotKeys.level(address(game)) >= building && !game.jackpotPhase()); d++) {
             _buyTickets();
             _runFullDay();
             require(!game.gameOver(), "harness: gameOver before the level completed");
@@ -1323,7 +1231,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// instead of grinding thirty live days.
     function testTerminalFreshWordClearsEverythingInOneCohort() public {
         vm.pauseGasMetering();
-        (uint24 L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        (uint24 L, ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
 
         // Purchase phase: queue a live cohort, then age the level past the purchase deadline
         // and let days complete with VRF fully working (every request fulfilled).
@@ -1336,13 +1244,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         // The target stays unmet through those days: the next pool is empty and the target-met
         // latch is clear (the fixture's own AFKing buyers would otherwise meet the target and
         // promote the level every few days).
-        {
-            bytes32 poolSlot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-            uint256 pools = uint256(vm.load(address(game), poolSlot));
-            vm.store(address(game), poolSlot, bytes32(pools & ~((uint256(1) << 128) - 1)));
-            uint256 header = uint256(vm.load(address(game), bytes32(0)));
-            vm.store(address(game), bytes32(0), bytes32(header & ~(uint256(0xff) << 136)));
-        }
+        _emptyNextPoolAndClearTargetLatch();
         _setRequestedFixtureDay(game.currentDayView_g542950() + 31);
         for (uint256 d = 0; d < 8 && !game.gameOver(); d++) {
             _runFullDay();
@@ -1359,7 +1261,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// key, where the tally counted them, and are claimed as uncreated entries.
     function testTerminalDeadVrfLeavesBothCohortsQueuedForClaims() public {
         vm.pauseGasMetering();
-        (uint24 L, , ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
+        (uint24 L, ) = _runJackpotPhase(MIDDAY_NEVER, MODE_DRAIN_SAME_DAY, true);
 
         // Evening buys -> next day's request fires and swaps them committed; the
         // word never arrives; stall-window buys land on the fresh write side.
@@ -1375,7 +1277,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         require(game.rngLocked(), "harness: the daily request must be in flight");
         // A target met at the evening seal makes this request the level transition. Until
         // the final jackpot request, tickets keep routing to the promoted level L + 1.
-        assertEq(_level(), L + 1, "harness: this request must promote L + 1");
+        assertEq(GameSlotKeys.level(address(game)), L + 1, "harness: this request must promote L + 1");
         // Stall-window cohort: the daily lock does not block ticket buys (they land
         // on the fresh write buffer), so bypass the checked helper's lock-skip.
         uint256 stallWriteBefore = _owedOf(_writeKeyOf(L + 1), buyer);
@@ -1422,9 +1324,8 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
     /// The deterministic ending latches only when no terminal word exists. A prepaid AFKing balance
     /// of sDGNRS counts toward distributable funds; with a word present it changes nothing, and
     /// with no word the ending takes the dead path whether or not it is funded.
-    function testR3ATerminalDrainNoWord() public {
-        uint24 L = _toTerminalRequest();
-        L;
+    function testTerminalDrainNoWord() public {
+        _toTerminalRequest();
         uint256 snap = vm.snapshotState();
 
         // Word present: the terminal request is answered.
@@ -1480,15 +1381,14 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         // Twin B: every writer is tried before and after the word, and each is refused.
         assertTrue(vm.revertToState(snap));
         uint256 lenBefore = _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1));
-        uint256 refused = _tryEveryWriter();
-        assertEq(refused, 12, "every writer is refused before the word");
+        _tryEveryWriter();
         assertEq(
             _queueLen(_writeKeyOf(L + 1)) + _queueLen(_readKeyOf(L + 1)),
             lenBefore,
             "the attempts leave the queues alone"
         );
         _fulfillPending();
-        assertEq(_tryEveryWriter(), 12, "every writer is refused after the word");
+        _tryEveryWriter();
         (bytes32 attempted, uint256 attemptedLogs, uint256 attemptedLeft, uint256 tries) = _finishTerminal(true);
         emit log_named_uint("writer rounds between two calls of the drain", tries);
         assertGt(tries, 0, "the writers were tried between two calls of the drain");
@@ -1518,7 +1418,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
 
         // Observe the untouched cohort before the ordinary target-met daily request.
         // That request's jackpot must leave it waiting through the last-purchase seal.
-        uint24 programLevel = _level();
+        uint24 programLevel = GameSlotKeys.level(address(game));
         uint24 ffKey = (programLevel + 2) | TICKET_FAR_FUTURE_BIT;
 
         // Non-vacuity: the deploy-time perpetual seeding guarantees far-future
@@ -1547,7 +1447,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
                 if (!okMine) break;
             }
             require(game.rngLocked(), "harness: the level-promoting request is in flight");
-            assertEq(_level(), programLevel + 1, "harness: the request promoted the level");
+            assertEq(GameSlotKeys.level(address(game)), programLevel + 1, "harness: the request promoted the level");
             uint256 ffLen = _queueLen(ffKey);
             address[5] memory who = [buyer, address(0xB4A2), address(0xB4A3), address(0xB4A4), address(vault)];
             uint256[5] memory ffOwed;
@@ -1589,7 +1489,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             _runFullDay();
         }
         require(game.jackpotPhase(), "harness: the phase must have transitioned");
-        uint24 L = _level();
+        uint24 L = GameSlotKeys.level(address(game));
         assertEq(L, programLevel + 1, "harness: the level must have promoted exactly once");
 
         assertEq(
@@ -1600,9 +1500,9 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
 
         // Drive the following level with daily buys and lootbox purchases (whose award
         // rolls exercise the near-offset routing): the crossed key must never refill.
-        for (uint256 i = 0; i < 12 && _level() <= L; i++) {
+        for (uint256 i = 0; i < 12 && GameSlotKeys.level(address(game)) <= L; i++) {
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(500 ether);
+                _raiseNextPool(500 ether);
             }
             _buyTickets();
             vm.prank(buyer);
@@ -1622,7 +1522,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
             );
             if (game.gameOver()) break;
         }
-        assertGt(_level(), L, "harness: the game must have moved past the level");
+        assertGt(GameSlotKeys.level(address(game)), L, "harness: the game must have moved past the level");
 
         // The barrier moved exactly one level: the NEXT crossing key (L's own seal,
         // one full purchase phase later) drained at the next transition.

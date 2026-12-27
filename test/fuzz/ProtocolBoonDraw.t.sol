@@ -12,6 +12,7 @@ import {stdError} from "forge-std/StdError.sol";
 import {ActivityCurveLib} from "../../contracts/libraries/ActivityCurveLib.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {EtchedGameTest} from "./DeityPerpetualTickets.t.sol";
 
 contract RejectingBoonRecipient {
     fallback() external { revert("recipient callback forbidden"); }
@@ -54,7 +55,7 @@ contract ProtocolBoonFixture is DegenerusGameStorage, WalletSeed {
     function heroWeight(uint24 day, uint8 symbol) external view returns (uint32) {
         return uint32(_dailyHeroWagerWord(day, symbol >> 3) >> ((symbol & 7) * 32));
     }
-    function openIndex() external { rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12); }
+    function openIndex() external { rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16(1) << 12); }
     function clearDeity(uint8 symbol) external { deityBySymbol[symbol] = 0; }
     function seedBoon(address player, uint24 day) external {
         boonPacked[_seedWallet(player)].slot1 = (uint256(3) | (uint256(day) << BP_LANE_DAY_SHIFT)) << BP_DEGEN_LANE0_SHIFT;
@@ -95,11 +96,49 @@ contract ProtocolBoonFixture is DegenerusGameStorage, WalletSeed {
     }
 }
 
-contract ProtocolBoonDrawTest is DeployProtocol {
+/// @dev The draw's event, the daily advance and the award check, shared by both suites below.
+abstract contract ProtocolBoonDrawBase is DeployProtocol {
+    bytes32 internal constant AWARDED_SIG =
+        keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)");
+
+    address internal bettor;
+    uint24 internal day;
+
+    /// @dev Run the engine until today's daily word is recorded and the lock is released. Any
+    ///      outstanding request (the day's, or a trailing mid-day word a shut craps window rides)
+    ///      is answered with `seed`; mineFlip runs only while it reports work (it reverts NoWork /
+    ///      RngNotReady when idle or waiting).
+    /// @param minDay The logical day the advance must have reached (a request opens it).
+    function _finishDailyAdvance(uint256 seed, uint24 minDay) internal {
+        _finishReadConsumers();
+        for (uint256 i; i < 150; ++i) {
+            uint256 request = mockVRF.lastRequestId();
+            if (request != 0) {
+                (,, bool done) = mockVRF.pendingRequests(request);
+                if (!done) mockVRF.fulfillRandomWords(request, seed);
+            }
+            if (!game.rngLocked() && game.currentDayView_g542950() >= minDay && game.rngWordForDay(game.currentDayView_g542950()) != 0) return;
+            if (game.advanceDue()) game.mineRun(0);
+        }
+        fail("daily advance must finish after the boon stage");
+    }
+
+    function _assertBettorAwards(Vm.Log[] memory logs, uint256 expected) internal view {
+        uint256 issued;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics[0] != AWARDED_SIG) continue;
+            assertEq(logs[i].emitter, address(game));
+            assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(bettor));
+            assertEq(uint256(logs[i].topics[3]), day);
+            ++issued;
+        }
+        assertEq(issued, expected);
+    }
+}
+
+contract ProtocolBoonDrawTest is ProtocolBoonDrawBase, EtchedGameTest {
     DegenerusGameLens private lens;
     ProtocolBoonFixture private fixture;
-    address private bettor;
-    uint24 private day;
 
     function setUp() public {
         _deployProtocol();
@@ -118,13 +157,7 @@ contract ProtocolBoonDrawTest is DeployProtocol {
     function _bet(uint8 symbol, uint128 amount) private {
         game.betDegenerette{value: amount}(0, 0, amount, 1, symbol);
     }
-    function _fixtureCall(bytes memory data) private {
-        bytes memory original = address(game).code;
-        vm.etch(address(game), address(fixture).code);
-        (bool ok, bytes memory result) = address(game).call(data);
-        vm.etch(address(game), original);
-        if (!ok) assembly { revert(add(result, 32), mload(result)) }
-    }
+    function _fixtureCall(bytes memory data) private { _etchedCall(address(fixture), data); }
     function _resolve() private {
         _fixtureCall(abi.encodeCall(ProtocolBoonFixture.resolve, (address(boonModule), day + 1)));
     }
@@ -142,37 +175,8 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         _advanceDays(1);
         _fixtureCall(abi.encodeCall(ProtocolBoonFixture.word, (day + 1, uint256(987654321))));
     }
-    /// @dev Run the engine until today's daily word is recorded and the lock is released. Any
-    ///      outstanding request (the day's, or a trailing mid-day word a shut craps window rides)
-    ///      is answered with `seed`; mineFlip runs only while it reports work (it reverts NoWork /
-    ///      RngNotReady when idle or waiting).
     function _finishDailyAdvance(uint256 seed) private {
         _finishDailyAdvance(seed, 0);
-    }
-    /// @dev `minDay`: the logical day the advance must have reached (a request opens it).
-    function _finishDailyAdvance(uint256 seed, uint24 minDay) private {
-        _finishReadConsumers();
-        for (uint256 i; i < 150; ++i) {
-            uint256 request = mockVRF.lastRequestId();
-            if (request != 0) {
-                (,, bool done) = mockVRF.pendingRequests(request);
-                if (!done) mockVRF.fulfillRandomWords(request, seed);
-            }
-            if (!game.rngLocked() && game.currentDayView_g542950() >= minDay && game.rngWordForDay(game.currentDayView_g542950()) != 0) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        fail("daily advance must finish after the boon stage");
-    }
-    function _assertBettorAwards(Vm.Log[] memory logs, uint256 expected) private view {
-        uint256 issued;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)")) continue;
-            assertEq(logs[i].emitter, address(game));
-            assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(bettor));
-            assertEq(uint256(logs[i].topics[3]), day);
-            ++issued;
-        }
-        assertEq(issued, expected);
     }
     function testPaidEthWeightTruncatedAndEachIssuerIsolated() public {
         _score(bettor, 400);
@@ -219,8 +223,8 @@ contract ProtocolBoonDrawTest is DeployProtocol {
             vm.record();
             vm.prank(bettor); _bet(0, 0.005 ether);
             (, bytes32[] memory writes) = vm.accesses(address(game));
-            bytes32 poolSlot = bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(uint32(1)) == 1 ? 0 : 2) + (uint256(day & 1) & 1));
-            bytes32 entryRoot = bytes32(uint256(GameSlots.PROTOCOL_BOON_ENTRIES) + (uint256(uint32(1)) == 1 ? 0 : 2) + (uint256(day & 1) & 1));
+            bytes32 poolSlot = bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + uint256(day & 1));
+            bytes32 entryRoot = bytes32(uint256(GameSlots.PROTOCOL_BOON_ENTRIES) + uint256(day & 1));
             bytes32 entrySlot = keccak256(abi.encode(i, entryRoot));
             uint256 headerWrites;
             uint256 entryWrites;
@@ -245,7 +249,9 @@ contract ProtocolBoonDrawTest is DeployProtocol {
             vm.prank(bettor); _bet(6, 0.005 ether);
             _ready();
             _resolve();
-            _resolve(); // same-day retry cannot issue twice
+            vm.recordLogs();
+            _resolve();
+            assertEq(_countAwards(vm.getRecordedLogs()), 0, "same-day retry issued again");
             assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, 7);
             assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).awardedMask, 7);
             (,, uint8 used,,) = game.deityBoonData(address(vault));
@@ -281,9 +287,8 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         _resolve();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 issued;
-        bytes32 sig = keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)");
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != sig) continue;
+            if (logs[i].topics[0] != AWARDED_SIG) continue;
             (uint8 slot, uint32 index,) = abi.decode(logs[i].data, (uint8, uint32, uint8));
             assertEq(index, indices[slot]);
             assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(winners[slot]));
@@ -338,46 +343,6 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, 7);
         assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).awardedMask, 7);
     }
-    function testEthEntriesStayOpenBeforeAndAfterDailyVrfFulfillmentWhileLockedOnTheFixture() public {
-        for (uint256 i; i < 150 && !game.rngLocked(); ++i) game.mineRun(0);
-        assertTrue(game.rngLocked());
-        // The request opened the logical day the entries below belong to.
-        day = game.currentDayView_g542950();
-        assertEq(game.rngWordForDay(day), 0);
-        vm.prank(bettor); _bet(0, 0.005 ether);
-        vm.prank(bettor); _bet(6, 0.005 ether);
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 12345);
-        assertTrue(game.rngLocked());
-        vm.prank(bettor); _bet(0, 0.01 ether);
-        vm.prank(bettor); _bet(6, 0.01 ether);
-        assertEq(lens.protocolBoonPool(address(game), address(vault), day).entryCount, 2);
-        assertEq(lens.protocolBoonPool(address(game), address(sdgnrs), day).entryCount, 2);
-        _finishDailyAdvance(12345);
-        assertEq(lens.protocolBoonPool(address(game), address(vault), day).awardedMask, 0);
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        vm.recordLogs();
-        _finishDailyAdvance(987654321, day + 1);
-        _assertBettorAwards(vm.getRecordedLogs(), 6);
-    }
-    function testManualProtocolBoonsBlockedIncludingApprovedOperatorOnTheFixture() public {
-        _ready();
-        uint32 vaultId = game.walletIdOf_g3120(address(vault));
-        uint32 bettorId = game.walletIdOf_g3120(bettor);
-        vm.prank(address(vault)); game.setOperatorApproval(0, address(this), true);
-        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
-        game.giveBoon(vaultId, bettorId, 0);
-        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
-        vm.prank(address(vault));
-        game.giveBoon(0, bettorId, 0);
-        vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
-        vm.prank(address(sdgnrs));
-        game.giveBoon(0, bettorId, 0);
-        // Issuance is now internal to Game: the Box bundle must expose no bypass.
-        (bool ok,) = address(boonModule).call(
-            abi.encodeWithSelector(game.giveBoon.selector, vaultId, bettorId, uint8(0))
-        );
-        assertFalse(ok, "removed module issuance selector must not be callable");
-    }
     function testRecipientContractCannotRejectAutomaticDelivery() public {
         RejectingBoonRecipient receiver = new RejectingBoonRecipient();
         uint32 receiverId = _giveWalletId(address(receiver));
@@ -389,7 +354,7 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 issued;
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)")) continue;
+            if (logs[i].topics[0] != AWARDED_SIG) continue;
             assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(address(receiver)));
             ++issued;
         }
@@ -678,12 +643,9 @@ contract ProtocolBoonDrawTest is DeployProtocol {
     // Two-day rings: day D's pool and entry slots are reused by day D + 2
     // ---------------------------------------------------------------------
 
-    bytes32 private constant AWARDED_SIG =
-        keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)");
-
     function _poolWord(address issuer, uint24 d) private view returns (uint256) {
         return uint256(vm.load(
-            address(game), bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(game.walletIdOf_g3120(issuer)) == 1 ? 0 : 2) + (uint256(d & 1) & 1))
+            address(game), bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(game.walletIdOf_g3120(issuer)) == 1 ? 0 : 2) + uint256(d & 1))
         ));
     }
 
@@ -759,7 +721,7 @@ contract ProtocolBoonDrawTest is DeployProtocol {
         // Un-draw the stale pools so only the day-tag guard can stop them drawing on x + 3.
         for (uint256 i; i < 2; ++i) {
             address issuer = i == 0 ? address(vault) : address(sdgnrs);
-            bytes32 slot = bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(game.walletIdOf_g3120(issuer)) == 1 ? 0 : 2) + (uint256(x & 1) & 1));
+            bytes32 slot = bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(game.walletIdOf_g3120(issuer)) == 1 ? 0 : 2) + uint256(x & 1));
             vm.store(address(game), slot, bytes32(uint256(vm.load(address(game), slot)) & ~(uint256(0xFF) << 208)));
         }
         uint256 vaultWord = _poolWord(address(vault), x);
@@ -880,10 +842,8 @@ contract ProtocolBoonDrawTest is DeployProtocol {
 /// @dev The request-window witnesses of the boon draw on the real protocol: no etched fixture, no
 ///      stored day header, no mocked score. The real daily request opens the day, the bets and the
 ///      refused manual issuance land after it, and the word's consumption closes the window.
-contract ProtocolBoonDrawWitness is DeployProtocol {
+contract ProtocolBoonDrawWitness is ProtocolBoonDrawBase {
     DegenerusGameLens private lens;
-    address private bettor;
-    uint24 private day;
 
     function setUp() public {
         _deployProtocol();
@@ -900,42 +860,8 @@ contract ProtocolBoonDrawWitness is DeployProtocol {
         game.betDegenerette{value: amount}(0, 0, amount, 1, symbol);
     }
 
-    function _requestInFlight() private {
-        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) vm.warp(block.timestamp + 1 days + 1);
-        }
-        require(game.rngLocked(), "witness: a daily request must be in flight");
-    }
-
-    function _finishDailyAdvance(uint256 seed, uint24 minDay) private {
-        _finishReadConsumers();
-        for (uint256 i; i < 150; ++i) {
-            uint256 request = mockVRF.lastRequestId();
-            if (request != 0) {
-                (,, bool done) = mockVRF.pendingRequests(request);
-                if (!done) mockVRF.fulfillRandomWords(request, seed);
-            }
-            if (!game.rngLocked() && game.currentDayView_g542950() >= minDay && game.rngWordForDay(game.currentDayView_g542950()) != 0) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        fail("daily advance must finish after the boon stage");
-    }
-
-    function _assertBettorAwards(Vm.Log[] memory logs, uint256 expected) private view {
-        uint256 issued;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != keccak256("ProtocolBoonDrawAwarded(uint32,uint32,uint24,uint8,uint32,uint8)")) continue;
-            assertEq(logs[i].emitter, address(game));
-            assertEq(uint32(uint256(logs[i].topics[2])), game.walletIdOf_g3120(bettor));
-            assertEq(uint256(logs[i].topics[3]), day);
-            ++issued;
-        }
-        assertEq(issued, expected);
-    }
-
     function testEthEntriesStayOpenBeforeAndAfterDailyVrfFulfillmentWhileLocked() public {
-        _requestInFlight();
+        _driveToDailyRequest();
         // The request opened the logical day the entries below belong to.
         day = game.currentDayView_g542950();
         assertEq(game.rngWordForDay(day), 0);
@@ -956,7 +882,7 @@ contract ProtocolBoonDrawWitness is DeployProtocol {
     }
 
     function testManualProtocolBoonsBlockedIncludingApprovedOperator() public {
-        _requestInFlight();
+        _driveToDailyRequest();
         uint32 vaultId = game.walletIdOf_g3120(address(vault));
         uint32 bettorId = game.walletIdOf_g3120(bettor);
         vm.prank(address(vault)); game.setOperatorApproval(0, address(this), true);
@@ -968,11 +894,12 @@ contract ProtocolBoonDrawWitness is DeployProtocol {
         vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
         vm.prank(address(sdgnrs));
         game.giveBoon(0, bettorId, 0);
-        // Issuance is internal to Game: the Box bundle exposes no bypass.
-        (bool ok,) = address(boonModule).call(
+        // The module carries the selector but runs only by delegatecall from Game.
+        (bool ok, bytes memory reason) = address(boonModule).call(
             abi.encodeWithSelector(game.giveBoon.selector, vaultId, bettorId, uint8(0))
         );
-        assertFalse(ok, "removed module issuance selector must not be callable");
+        assertFalse(ok, "a direct module call must not issue");
+        assertEq(reason, abi.encodeWithSelector(DegenerusGameStorage.OnlyDelegatecall.selector), "delegatecall guard");
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 12345);
         _finishDailyAdvance(12345, game.currentDayView_g542950());
     }

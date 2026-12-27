@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {GoldenTicketFoilClaimFreezeTest} from "./GoldenTicketCommitmentFreeze.t.sol";
-import {BingoStakeProbe} from "./FlipCreditDuringDailyLock.t.sol";
+import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 
 /// @title FoilGoldClaimDuringDailyLock -- a golden-ticket claim under the daily lock.
@@ -16,15 +16,8 @@ import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
 
-    function _lane(uint24 day, uint32 id) internal returns (uint256 v) {
-        bytes memory code = address(coinflip).code;
-        vm.etch(address(coinflip), type(BingoStakeProbe).runtimeCode);
-        v = BingoStakeProbe(address(coinflip)).lane(day, id);
-        vm.etch(address(coinflip), code);
-    }
-
-    function _lanes(uint24 day) internal returns (uint256 total) {
-        for (uint256 i; i < COHORT; ++i) total += _lane(day, packId[i]);
+    function _lanes(uint24 day) internal view returns (uint256 total) {
+        for (uint256 i; i < COHORT; ++i) total += CoinflipStorage.read(address(coinflip), packId[i], day);
     }
 
     function _finishNextDay() internal returns (bytes32 digest, uint256 count) {
@@ -33,7 +26,7 @@ contract FoilGoldClaimDuringDailyLock is GoldenTicketFoilClaimFreezeTest {
             (bool complete,,) = game.dailySessionState();
             if (complete) break;
             vm.recordLogs();
-            _step();
+            _mineLadderOrRevert();
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;

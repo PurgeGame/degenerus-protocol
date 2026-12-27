@@ -3,8 +3,7 @@ pragma solidity 0.8.38;
 
 import {CrapsPins} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle, IReadCohortLifecycle} from "../../contracts/CrapsBattle.sol";
+import {IReadCohortLifecycle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -21,9 +20,6 @@ contract HottestHarness is CrapsViews {
     }
     function pay(uint64 slot, uint256 winnerId, uint256 pot, uint256 boost, uint256 word) external {
         IReadCohortLifecycle(address(this)).payBattlePot(slot, bytes32(uint256(slot)), winnerId, pot, boost, word);
-    }
-    function heat(uint64 slot) external view returns (uint256) {
-        return (_loadHighField(bytes32(uint256(slot))) >> _HF_HOTTEST_SHIFT) & _HF_HOTTEST_MASK;
     }
     function sideboard(uint64 slot) external view returns (uint256) { return _loadHighField(bytes32(uint256(slot))); }
 }

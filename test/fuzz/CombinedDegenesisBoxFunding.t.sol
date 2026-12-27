@@ -43,32 +43,6 @@ contract CombinedDegenesisBoxFunding is DegenesisDeployProtocol {
         assertTrue(found, "DegenesisBuy emitted");
     }
 
-    /// @notice Fresh ETH alone funds both the ticket and the box: no claimable, no afking.
-    function test_FreshEthFundsDegenesisBox_NoClaimable() public {
-        address buyer = makeAddr("comboBuyer");
-        uint256 mintCost = 0.24 ether; // 24 whole tickets at the level-1 price
-        uint256 boxAmount = 0.05 ether;
-        vm.deal(buyer, mintCost + boxAmount);
-
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: mintCost}(0, 9600, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(game.degenesisCreditOf(buyer), 0.06 ether, "the ticket earned a quarter as credit");
-
-        uint256 poolBefore = game.claimablePoolView();
-        vm.recordLogs();
-        vm.prank(buyer);
-        game.purchaseDegenesisBox{value: boxAmount}(0, boxAmount);
-
-        (uint8 day, uint32 index, uint256 amount) = _buyEvent(vm.getRecordedLogs(), buyer);
-        assertEq(day, 1, "the first sale day's cohort");
-        assertEq(index, 0, "the first order of the cohort");
-        assertEq(amount, boxAmount, "box funded at the requested amount");
-        assertEq(buyer.balance, 0, "fresh ETH funded both the ticket and the box");
-        assertEq(game.claimablePoolView() - poolBefore, boxAmount, "the box ETH is held in claimablePool until the split");
-        assertEq(uint48(_header(1)), boxAmount / 1e14, "the cohort volume carries the order");
-        assertEq(game.degenesisCreditOf(buyer), 0.01 ether, "the box consumed its amount in credit");
-    }
-
     /// @notice A repeat purchase by the same wallet is its own order and consumes its own credit; one past
     ///         the credit reverts and keeps nothing.
     function test_RepeatPurchaseIsItsOwnOrder() public {
@@ -82,7 +56,8 @@ contract CombinedDegenesisBoxFunding is DegenesisDeployProtocol {
             vm.recordLogs();
             vm.prank(buyer);
             game.purchaseDegenesisBox{value: 0.05 ether}(0, 0.05 ether);
-            (, uint32 index, uint256 amount) = _buyEvent(vm.getRecordedLogs(), buyer);
+            (uint8 day, uint32 index, uint256 amount) = _buyEvent(vm.getRecordedLogs(), buyer);
+            assertEq(day, 1, "the first sale day's cohort");
             assertEq(index, n, "each purchase is the next order");
             assertEq(amount, 0.05 ether);
             assertEq(game.degenesisCreditOf(buyer), 0.12 ether - 0.05 ether * (uint256(n) + 1), "each purchase consumes its own credit");

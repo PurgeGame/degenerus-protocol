@@ -7,7 +7,6 @@ import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
 
 /// @title DegeneretteHandler -- Handler for Degenerette slot machine betting in invariant tests
 /// @notice Wraps betDegenerette and resolveBets with bounded inputs, multi-actor support,
@@ -18,25 +17,11 @@ contract DegeneretteHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
 
-    /// @dev Re-attested via game-layout-POST.txt (forge inspect DegenerusGame storageLayout):
-    ///      `lootboxRngPacked` slot 34 (LR_INDEX lives in its low 48 bits) and
-    ///      `lootboxRngWordByIndex` slot 35 (mapping(uint48 => uint256)). betDegenerette
-    ///      gates on (LR_INDEX != 0) AND (_lootboxWord(LR_INDEX) == 0); resolution
-    ///      gates on _lootboxWord(betIndex) != 0. The handler seeds both so the fuzzer
-    ///      reaches a non-vacuous place->resolve sequence regardless of call ordering.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED; // post Stage-B game-storage repack: was 35
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;   // post Stage-B game-storage repack: was 36
-    uint48 private constant SEED_LR_INDEX = 1;
-
     // --- Ghost variables ---
     uint256 public ghost_totalEthWagered;
     uint256 public ghost_totalEthPayout;
-    uint256 public ghost_totalFlipWagered;
-    uint256 public ghost_totalFlipPayout;
     uint256 public ghost_betsPlaced;
     uint256 public ghost_betsResolved;
-    uint256 public ghost_betsFailed;
-    uint256 public ghost_resolvesFailed;
 
     // Track per-actor bets for resolution: a bet is (RNG index, id within that index's queue).
     struct PlacedBet {
@@ -47,11 +32,6 @@ contract DegeneretteHandler is Test, ChainCallJudge {
     /// @dev Last known queue length per index. Placement appends and an index with its word
     ///      unset has no resolved bets, so the new length is found by probing upward.
     mapping(uint48 => uint64) internal knownQueueLen;
-
-    // --- Call counters ---
-    uint256 public calls_placeBet;
-    uint256 public calls_resolveBet;
-    uint256 public calls_fulfillVrf;
 
     // --- Actor management ---
     address[] public actors;
@@ -83,8 +63,6 @@ contract DegeneretteHandler is Test, ChainCallJudge {
         uint8 ticketCount,
         uint8 symbol
     ) external useActor(actorSeed) {
-        calls_placeBet++;
-
         if (game.gameOver()) return;
 
         // Bound inputs
@@ -95,8 +73,8 @@ contract DegeneretteHandler is Test, ChainCallJudge {
         uint256 totalBet = uint256(amountPerSpin) * uint256(ticketCount);
         if (totalBet > currentActor.balance) return;
 
-        // Open the lootbox RNG window so betDegenerette's index-gate is satisfiable.
-        uint48 index = _ensureLootboxIndexOpen();
+        // Placement always joins the write buffer; its previous session is never rewritten.
+        uint48 index = RecyclingState.writeBuffer(address(game));
 
         vm.prank(currentActor);
         try game.betDegenerette{value: totalBet}(0, 0, amountPerSpin, ticketCount, symbol) {
@@ -106,16 +84,12 @@ contract DegeneretteHandler is Test, ChainCallJudge {
             while (game.degeneretteBetInfo(index, len + 1) != 0) ++len;
             knownQueueLen[index] = len;
             actorBets[currentActor].push(PlacedBet(index, len));
-        } catch {
-            ghost_betsFailed++;
-        }
+        } catch {}
     }
 
     /// @notice Resolve pending Degenerette bets for an actor
     /// @param actorSeed Seed for actor selection
     function resolveBets(uint256 actorSeed) external useActor(actorSeed) {
-        calls_resolveBet++;
-
         uint256 count = actorBets[currentActor].length;
         if (count == 0) return;
 
@@ -146,7 +120,6 @@ contract DegeneretteHandler is Test, ChainCallJudge {
 
         // Fill the bet's lootbox word so the sweep can resolve it.
         _fillLootboxWordForResolve(bet.index);
-        _advanceLootboxIndexPast(bet.index);
 
         uint256 claimableBefore = game.claimableWinningsOf(currentActor);
 
@@ -165,16 +138,12 @@ contract DegeneretteHandler is Test, ChainCallJudge {
                 ghost_betsResolved++;
                 actorBets[currentActor].pop();
             }
-        } else {
-            ghost_resolvesFailed++;
         }
     }
 
     /// @notice Fulfill VRF to enable bet resolution
     /// @param randomWord Random word for VRF fulfillment
     function fulfillVrf(uint256 randomWord) external {
-        calls_fulfillVrf++;
-
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return;
 
@@ -190,7 +159,7 @@ contract DegeneretteHandler is Test, ChainCallJudge {
         if (game.gameOver()) return;
 
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 cost = (priceWei * 400) / 400; // 1 full ticket
+        uint256 cost = priceWei; // 1 full ticket
         if (cost == 0 || cost > currentActor.balance) return;
 
         vm.prank(currentActor);
@@ -205,42 +174,13 @@ contract DegeneretteHandler is Test, ChainCallJudge {
         } catch {}
     }
 
-    /// @notice Warp time to advance game state
-    function warpTime(uint256 delta) external {
-        delta = bound(delta, 1 minutes, 1 days);
-        vm.warp(block.timestamp + delta);
-    }
-
-    /// @notice Advance game to progress state machine
-    /// @param actorSeed Seed for actor selection
-    function mineFlip(uint256 actorSeed) external useActor(actorSeed) {
-        if (game.gameOver()) return;
-
-        vm.prank(currentActor);
-        _mine(address(game), 0, OK_IDLE_WAIT, 2);
-    }
-
     // --- Internal helpers ---
-
-    /// @dev Make a Degenerette bet placeable: betDegenerette reverts unless the lootbox
-    ///      RNG index is non-zero AND _lootboxWord(index) is still zero (the open,
-    ///      not-yet-rolled window). The unguided fuzzer drives the game to game-over long before
-    ///      a real purchase opens that window, so without this seed every placeEthBet early-returns
-    ///      and the solvency invariant passes vacuously (betsPlaced stays 0). We force LR_INDEX to a
-    ///      fixed open index (word still zero) so the live betDegenerette path actually executes
-    ///      against real ETH. This is the same mechanism the DegeneretteHeroScore unit harness uses.
-    function _ensureLootboxIndexOpen() private view returns (uint48 index) {
-        // Placement always joins the write buffer; its previous session is never rewritten.
-        return RecyclingState.writeBuffer(address(game));
-    }
 
     /// @dev Make a placed bet resolvable: the sweep reverts (RngNotReady on placement, or simply
     ///      never reaching the index) unless _lootboxWord(index) is non-zero. Fill the
     ///      bet's index word with a deterministic non-zero entropy so the sweep executes its
     ///      live payout + claimable-credit path (exercising the post-resolve solvency leg too).
     function _fillLootboxWordForResolve(uint48 index) private {
-        if (index > 1) return;
-        bytes32 wordSlot = keccak256(abi.encode(uint256(index), LOOTBOX_RNG_WORD_SLOT));
         if (uint256(bytes32(RecyclingState.word(address(game), uint48(index)))) == 0) {
             // seedWord latches the queue counts as the seal does: the bet/box write counts become
             // the read lengths, the new write buffer counts from zero and both cursors restart.
@@ -253,13 +193,4 @@ contract DegeneretteHandler is Test, ChainCallJudge {
             vm.store(address(game), bytes32(0), bytes32(slot0));
         }
     }
-
-    /// @dev Force the active lootbox index past `index` so the sweep's finalized-index frontier
-    ///      (which only opens indices strictly below the active one) can reach a bet queued at
-    ///      `index`. A no-op if the active index has already moved past it.
-    function _advanceLootboxIndexPast(uint48 index) private view {
-        // The isolated resolution fixture seed has already selected this read.
-        require(index == RecyclingState.readBuffer(address(game)), "fixture read tag");
-    }
-
 }

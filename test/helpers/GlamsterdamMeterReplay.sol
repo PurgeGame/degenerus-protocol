@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
 import {PessimalRaise} from "./PessimalRaise.sol";
+import {measuredRecords} from "./BoundedGasProbe.sol";
 
 /// @dev Glamsterdam repricing of calls measured through a meter contract whose first return word
 ///      is the gas it measured around the call. Isolated suites only: every top-level call is its
@@ -71,13 +72,7 @@ abstract contract GlamsterdamMeterReplay is Test {
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
         require(ok, "recorded call");
-        uint256 count;
-        for (uint256 i; i < acc.length; ++i) {
-            if (acc[i].account == address(vm)) continue;
-            if (acc[i].account == address(this) && acc[i].kind != VmSafe.AccountAccessKind.Resume) continue;
-            acc[count++] = acc[i];
-        }
-        assembly ("memory-safe") { mstore(acc, count) }
+        acc = measuredRecords(acc, address(vm), address(this));
         (uint256 surcharge, uint256 bound, uint256 pessimalBound) = _scan(acc);
         p.osaka = abi.decode(ret, (uint256)) + surcharge;
         if (p.osaka + bound <= floor && p.osaka + pessimalBound <= pessimalFloor) return (p, ret);

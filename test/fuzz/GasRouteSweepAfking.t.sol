@@ -76,22 +76,12 @@ contract GasRouteSweepAfkingTest is DeployProtocol, GasRouteSweep {
         uint256 allowance_ = gasAmount > gap ? gasAmount - gap : 0;
         (bool ok, bytes memory out) = address(host).call{gas: gasAmount}(
             abi.encodeCall(AfkingStethHost.subWork, (MineFlipGas.budget(allowance_, mult, must))));
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok && out.length >= 4) {
-            bytes32 w;
-            assembly ("memory-safe") { w := mload(add(out, 32)) }
-            r.selector = bytes4(w);
-        }
+        _setOutcome(r, ok, out);
         r.digest = _digest();
         // The intended outcome: still a member, the shortfall pulled from the member's stETH, no starved call.
         r.canonical = host.memberOf(PLAYER) != 0 && mockStETH.sharesOf(PLAYER) < 1 ether
             && mockStETH.starvedCalls() == 0;
         vm.revertToStateAndDelete(snap);
-    }
-
-    function _multipliers() internal pure returns (uint32[8] memory) {
-        return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
     }
 
     bool internal quick;

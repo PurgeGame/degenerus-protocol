@@ -3,11 +3,9 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AffiliateLevelFixture} from "./AffiliateLevelAllocation.t.sol";
 import {GnrusTicketHost, GnrusFlipSeeder} from "./GnrusFlipTickets.t.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title R2DRequestSnapshots -- decisions made inside a daily request read state that a later
 ///        player action cannot move.
@@ -93,33 +91,7 @@ contract R2DGnrusRequestSnapshots is DeployProtocol {
 
 }
 
-contract R2DAffiliateRequestSnapshots is DeployProtocol {
-    bytes32 private constant TOP_REWARD_SIG = keccak256("AffiliateDgnrsReward(address,uint24,uint256)");
-    bytes32 private constant ALLOCATED_SIG = keccak256("LevelDgnrsAllocated(uint24,uint256)");
-    bytes32 private constant PRIZE_POOLS_SLOT = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
-    bytes32 private constant CODE_ALICE = bytes32("R2DALICE");
-    bytes32 private constant CODE_BOB = bytes32("R2DBOB");
-
-    address private alice;
-    address private bob;
-    address private buyer;
-    uint256 private buyerNonce;
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        alice = makeAddr("r2d_alice");
-        bob = makeAddr("r2d_bob");
-        buyer = makeAddr("r2d_buyer");
-        vm.deal(buyer, 50_000 ether);
-        vm.deal(address(game), 100_000 ether);
-        vm.prank(alice);
-        affiliate.createAffiliateCode(CODE_ALICE, 0);
-        vm.prank(bob);
-        affiliate.createAffiliateCode(CODE_BOB, 0);
-    }
-
+contract R2DAffiliateRequestSnapshots is AffiliateLevelFixture {
     // ------------------------------------------------------------------------------------------
     // Top affiliate reward
     // ------------------------------------------------------------------------------------------
@@ -180,40 +152,6 @@ contract R2DAffiliateRequestSnapshots is DeployProtocol {
         assertEq(affiliate.totalAffiliateScore(1), totalOne, "level 1 total stays frozen through the day");
     }
 
-    function _buyWithCode(bytes32 code) private {
-        address who = address(uint160(0xA11C0000 + buyerNonce++));
-        vm.deal(who, 5 ether);
-        vm.prank(who);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), code, MintPaymentKind.DirectEth, false);
-    }
-
-    function _driveToTheLevelRequest() private {
-        uint256 simTime = block.timestamp;
-        for (uint256 day; day < 500 && game.currentLvl() < 1; ++day) {
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(4000);
-            for (uint256 j; j < 80 && game.currentLvl() < 1; ++j) {
-                _fulfillIfPending();
-                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-    }
-
-    function _finishTheDay() private {
-        for (uint256 j; j < 120; ++j) {
-            _fulfillIfPending();
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        // The loop ends by completion: the day's chain is sealed, not stopped by an early revert.
-        (bool complete,,) = game.dailySessionState();
-        assertTrue(complete && !game.rngLocked(), "the day's chain completed after the word");
-    }
-
     /// @dev Reward and pot events of `lvl` among the recorded logs (the log buffer is drained).
     function _readRewardEvents(uint24 lvl)
         private
@@ -230,29 +168,5 @@ contract R2DAffiliateRequestSnapshots is DeployProtocol {
                 allocation = abi.decode(logs[i].data, (uint256));
             }
         }
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), PRIZE_POOLS_SLOT));
-        if ((packed & POOL_HALF_MASK) >= targetNext) return;
-        vm.store(address(game), PRIZE_POOLS_SLOT, bytes32((packed & ~POOL_HALF_MASK) | targetNext));
-    }
-
-    function _buyTickets(uint256 qty) private {
-        (,,, bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        vm.prank(buyer);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _fulfillIfPending() private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

@@ -38,12 +38,6 @@ contract MintStreakPairCompletion is DeployProtocol {
         game.betDegenerette{value: 2 * price}(0, 0, uint128(2 * price), 1, 9);
     }
 
-    function _ticket(address p) private {
-        vm.deal(p, p.balance + price);
-        vm.prank(p);
-        game.purchaseOrderFor{value: price}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-    }
-
     /// Two small boxes only (2x price, no tickets).
     function _boxesOnly(address p) private {
         vm.deal(p, p.balance + 2 * price);
@@ -133,7 +127,7 @@ contract MintStreakPairCompletion is DeployProtocol {
         (,,,, price) = game.purchaseInfo_g1027();
         address p = makeAddr("ticketPair");
         _bet(p);
-        _ticket(p);
+        _buyOneTicket(p, price);
         uint32 id = game.walletIdOf_g3120(p);
         (bool d0, bool d1) = quests.questCompletionToday(id);
         assertTrue(d0, "primary done");
@@ -166,7 +160,7 @@ contract MintStreakPairCompletion is DeployProtocol {
         (,,,, price) = game.purchaseInfo_g1027();
 
         address ctl = makeAddr("lbCtl");
-        _ticket(ctl);
+        _buyOneTicket(ctl, price);
         uint32 cid = game.walletIdOf_g3120(ctl);
         (uint256 lc, uint256 s) = _streak(cid);
         assertEq(lc, 1, "control records");

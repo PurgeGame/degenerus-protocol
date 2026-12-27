@@ -109,7 +109,7 @@ contract DegenesisMineFlipWalk is DegenesisHarness {
     ///         terminal word instead of applying the stale one, so the bound day is never recorded
     ///         and nothing is copied into degenesisWord: the terminal apply's DAILY_APPLY admission needs no DEGENESIS_WORD_COPY_GAS. The setup forfeits the
     ///         unsettled cohort and releases the Degenesis funds. Every call at the minimum.
-    function test_TerminalAppliesBoundCohortWord_MinimumGas() public {
+    function test_TerminalNeverAppliesBoundCohortWord_MinimumGas() public {
         for (uint256 c = 1; c <= 4; ++c) {
             _warpTo(_dayOf(c), 30 minutes);
             _walkToIdle(true);

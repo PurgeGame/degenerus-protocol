@@ -3,10 +3,9 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title SdgnrsLevelHighPasses -- the house's level cut, banked as high-roller craps passes.
 /// @notice At every level close (`_consolidatePoolsAndRewardJackpots`) sDGNRS is handed a
@@ -15,10 +14,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         only, and no coinflip stake. The table then spends them on its own: the daily seat
 ///         reaches for a banked high pass before FLIP and sits the house at the day's high
 ///         multiple. Driven through the REAL game, the REAL advance and the REAL table.
-///         Test-only: ZERO contracts/*.sol mutation.
 contract SdgnrsLevelHighPasses is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
     uint256 private constant PRICE_COIN_UNIT = 1000;
     uint256 private constant HIGH_ROLLER_DAY_PASS_VALUE = 21 * 24_800;
 
@@ -92,15 +88,16 @@ contract SdgnrsLevelHighPasses is DeployProtocol {
             // The credit lands in the same tx, right before `PoolsSettled` — one log, the high
             // lane. Reading only there keeps a pass sDGNRS won off a lootbox elsewhere in the run
             // out of the count.
-            for (uint256 back = 1; back <= 1 && back <= i; ++back) {
-                Vm.Log memory c = logs[i - back];
+            if (i != 0) {
+                Vm.Log memory c = logs[i - 1];
                 if (
-                    c.emitter != address(crapsBattle) || c.topics[0] != PASSES_CREDITED_SIG
-                        || uint32(uint256(c.topics[1])) != SDGNRS_ID
-                ) break;
-                (bool high, uint256 count) = abi.decode(c.data, (bool, uint256));
-                if (high) creditedHigh += count;
-                else creditedNormal += count;
+                    c.emitter == address(crapsBattle) && c.topics[0] == PASSES_CREDITED_SIG
+                        && uint32(uint256(c.topics[1])) == SDGNRS_ID
+                ) {
+                    (bool high, uint256 count) = abi.decode(c.data, (bool, uint256));
+                    if (high) creditedHigh += count;
+                    else creditedNormal += count;
+                }
             }
         }
         assertGe(settles, 1, "fixture: at least one level closed");
@@ -148,8 +145,8 @@ contract SdgnrsLevelHighPasses is DeployProtocol {
         for (uint256 day = 0; day < 12; ++day) {
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _buyTickets(buyer1, 400);
+            _raiseNextPool(49.9 ether);
+            _tryBuyTickets(buyer1, 400, 50 ether);
             for (uint256 j = 0; j < 40; ++j) {
                 _fulfillVrfIfPending();
                 (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
@@ -163,32 +160,11 @@ contract SdgnrsLevelHighPasses is DeployProtocol {
         }
     }
 
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = currentPacked & POOL_HALF_MASK;
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (currentPacked & ~POOL_HALF_MASK) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 50 ether);
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
     function _fulfillVrfIfPending() internal {
         uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
         uint256 randomWord =
             uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId, blockhash(block.number - 1))));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
+        OpenVrfRequest.answer(mockVRF, randomWord);
     }
 
     function _driveToLevel(uint256 targetLevel) internal {
@@ -202,9 +178,9 @@ contract SdgnrsLevelHighPasses is DeployProtocol {
             if (game.currentLvl() >= targetLevel || game.gameOver()) break;
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(buyer1, 4000);
-            _buyTickets(buyer2, 2000);
+            _raiseNextPool(500 ether);
+            _tryBuyTickets(buyer1, 4000, 50 ether);
+            _tryBuyTickets(buyer2, 2000, 50 ether);
             for (uint256 j = 0; j < 80; j++) {
                 _fulfillVrfIfPending();
                 (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));

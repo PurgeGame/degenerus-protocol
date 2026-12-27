@@ -29,8 +29,4 @@ contract CoinSupplyDegenesis is CoinSupplyInvariant, DegenesisWeekOpening {
         probe = new FlipSupplyProbe(coin, gameHandler, vrfHandler, whaleHandler);
         targetContract(address(probe));
     }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
-    }
 }

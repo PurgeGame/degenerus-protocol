@@ -3,13 +3,12 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {TicketLevelPrep} from "../helpers/TicketLevelPrep.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 /// @dev Setup advances completed levels; admission, lane mutation, tombstones,
 ///      queue release and inventory construction use production primitives.
 ///      This is not a complete engine reachability campaign.
-contract RecordLifetimeHarness is TicketLevelPrep, WalletSeed {
+contract RecordLifetimeHarness is DegenerusGameStorage, WalletSeed {
     function atLevel(uint24 current) external { level = current; }
     function add(address owner, uint24 target, uint32 amount) external { _queueEntries(_seedWallet(owner), target, amount, false); }
     function flip() external { ticketWriteSlot = !ticketWriteSlot; }
@@ -24,7 +23,7 @@ contract RecordLifetimeHarness is TicketLevelPrep, WalletSeed {
     function cancel(uint24 key, address owner) external { _setEntryOwed(key, _walletIdOf(owner), 0); }
     function drain(uint24 key, uint8 trait) external returns (uint256 quantity) {
         uint24 target = key & 0x3fffff;
-        require(_prepareTicketLevel(target), "old paid readers remain");
+        require(_prepareTicketLevelAfterFoil(target), "old paid readers remain");
         uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
         uint256 length = _ticketQueueLength(key);
         for (uint256 i; i < length; ++i) {

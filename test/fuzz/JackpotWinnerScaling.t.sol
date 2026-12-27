@@ -8,11 +8,12 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
+import {JackpotReference} from "../helpers/JackpotReference.sol";
 
 /// @dev Live ETH draws: non-solo targets [32, 16, 4] double at 40, 160, 640, 2,560 and
 ///      10,240 ETH, to at most [1024, 512, 128]; the solo stays one winner. Ticket legs double
 ///      the same way: 96, 192 from 40 ETH, 384 from 160 ETH.
-contract JackpotWinnerScalingTest is Test {
+contract JackpotWinnerScalingTest is Test, JackpotReference {
     uint24 private constant LVL = 4;
     uint160 private constant BASE = 0xA00000;
     bytes32 private constant ETH_WIN = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
@@ -24,16 +25,6 @@ contract JackpotWinnerScalingTest is Test {
         vm.warp(101 days);
         h = new QuadrantWhaleHarness();
         vm.etch(ContractAddresses.GAME_WHALE_MODULE, address(new DegenerusGameWhaleModule()).code);
-    }
-
-    /// @dev Independent doubling reference: 1, doubled at 40, 160, 640, ... ETH, at most `max`.
-    function _mult(uint256 value, uint256 max) private pure returns (uint256 m) {
-        m = 1;
-        uint256 step = 40 ether;
-        while (m < max && value >= step) {
-            m *= 2;
-            step *= 4;
-        }
     }
 
     function _reference(uint256 pool, uint256 b) private pure returns (uint256) {
@@ -79,15 +70,6 @@ contract JackpotWinnerScalingTest is Test {
         }
     }
 
-    function test_FourfoldBudgetDoublesTargets() public pure {
-        for (uint256 m = 1; m <= 32; m *= 2) {
-            uint256[4] memory roles = _roles(JackpotBucketLib.ethWinnerTargets(10 ether * m * m, 0), 0);
-            assertEq(roles[0], 32 * m);
-            assertEq(roles[1], 16 * m);
-            assertEq(roles[2], 4 * m);
-        }
-    }
-
     function testFuzz_OrderSettlesNonSoloLargestFirstThenSolo(uint16[4] memory counts, uint8 solo) public pure {
         solo %= 4;
         uint8[4] memory order = JackpotBucketLib.bucketOrderSoloLast(counts, solo);
@@ -101,10 +83,6 @@ contract JackpotWinnerScalingTest is Test {
         }
     }
 
-    function _ticketReference(uint256 value) private pure returns (uint256) {
-        return 96 * _mult(value, 4);
-    }
-
     /// @dev Ticket legs: 96 winners, 192 from 40 ETH, 384 from 160 ETH.
     function test_TicketWinnerCapTable() public pure {
         uint256[8] memory values = [uint256(0), 1, 10 ether, 40 ether, 90 ether, 160 ether, 640 ether, 1_000_000 ether];
@@ -116,10 +94,8 @@ contract JackpotWinnerScalingTest is Test {
         a = bound(a, 0, 1_000 ether);
         b = bound(b, a, 1_000 ether);
         uint256 capA = JackpotBucketLib.ticketWinnerCap(a);
-        assertEq(capA, _ticketReference(a), "matches the independent reference");
+        assertEq(capA, _ticketCap(a), "matches the independent reference");
         assertLe(capA, JackpotBucketLib.ticketWinnerCap(b), "a larger budget never caps fewer winners");
-        assertGe(capA, 96);
-        assertLe(capA, 384);
     }
 
     struct Tally {

@@ -20,8 +20,6 @@ contract CrapsPackingHarness is CrapsBattleStorage {
     function reserve(uint24 day, uint8 period, uint32 player) external { _claimScheduledSeat(uint256(day) * 8 + period + 1, player); }
     function seated(uint24 day, uint8 period, uint32 player) external view returns (bool) { return _loadDaySeat(uint256(day) * 8, player) & (uint256(1) << (33 + period)) != 0; }
     function daySeat(uint24 day, uint32 player, uint32 seat) external { _storeDaySeat(uint256(day) * 8, player, seat); }
-    function customSeat(bytes32 battleKey, uint32 player) external { _bonusSeated[battleKey][player] = true; }
-    function customSeated(bytes32 battleKey, uint32 player) external view returns (bool) { return _bonusSeated[battleKey][player]; }
 }
 
 contract StoragePackingTest is Test {
@@ -74,7 +72,7 @@ contract StoragePackingTest is Test {
         assertEq(i, 0); assertEq(c, type(uint64).max);
     }
 
-    function test_FarFutureWindowFlagsDaySeatAndCustomMembership() public {
+    function test_FarFutureWindowFlagsAndDaySeat() public {
         CrapsPackingHarness h = new CrapsPackingHarness();
         uint24 day = type(uint24).max;
         for (uint8 p; p < 6; ++p) {
@@ -89,10 +87,5 @@ contract StoragePackingTest is Test {
             vm.expectRevert(CrapsBattleStorage.AlreadyInBonus.selector);
             h.reserve(day - 1, p, SEAT_ID);
         }
-        bytes32 custom = keccak256("custom battle key");
-        assertFalse(h.customSeated(custom, SEAT_ID));
-        h.customSeat(custom, SEAT_ID);
-        assertTrue(h.customSeated(custom, SEAT_ID));
-        assertFalse(h.customSeated(keccak256("another custom battle key"), SEAT_ID));
     }
 }

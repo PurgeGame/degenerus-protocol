@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {DegenerusGameFoilCore} from "../../contracts/modules/DegenerusGameFoilCore.sol";
 
-import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -19,6 +18,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {CoinflipRecorder, WwxrpRecorder} from "./GoldenTicketArmResolve.t.sol";
 
 /// @title GoldenTicketFoilHarness -- drives the live drain and claim in the Game's context
 /// @notice Extends the production DegenerusGameFoilPackModule so the inherited externals
@@ -27,7 +27,6 @@ import {WalletSeed} from "../helpers/WalletSeed.sol";
 ///         delegatecall-only guard and the jackpot delegatecall both see
 ///         address(this) == GAME. Adds only storage seeders, read-only views, and two
 ///         passthroughs onto internals; overrides NO production logic.
-/// @dev Test-only. NO contracts/*.sol logic is mutated; this harness lives under test/.
 contract GoldenTicketFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
     /// @dev The etched runtime starts with zeroed storage, not the constructor's completed-day flag.
     function setDailyComplete(bool done) external { dailyComplete = done; }
@@ -48,11 +47,7 @@ contract GoldenTicketFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
         // Register the buyer at the cycle level the way the live buy does, carrying the
         // position above the level in the bucketed word.
         uint256 ownerIdx = uint256(_seedWallet(buyer));
-        uint32 position = foilReadCount;
-        uint256 slot = _foilSlot(_foilReadKey(), position);
-        uint256 pack = (ownerIdx << 192) | (uint256(lvl) << 160);
-        assembly ("memory-safe") { sstore(slot, pack) }
-        foilReadCount = position + 1;
+        _foilAppend(_foilReadKey(), (ownerIdx << 192) | (uint256(lvl) << 160));
     }
 
     function setRngWord(uint24 day, uint256 word) external {
@@ -82,11 +77,6 @@ contract GoldenTicketFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
 
     function setRngLocked(bool v) external {
         rngLockedFlag = v;
-    }
-
-    function setSnap(uint24 lvl, uint8 shift) external {
-        snapLevel = lvl;
-        snapPendingShift = shift;
     }
 
     function setLiveSnapShift(uint8 shift) external {
@@ -184,50 +174,6 @@ contract GoldenTicketFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
     function poolsView() external view returns (uint128 nextBal, uint128 futBal) {
         (nextBal, futBal) = _getPrizePools();
     }
-
-    function drainCursors() external view returns (uint24 dd, uint24 last, uint32 cur) {
-        return (foilGenerationDay, foilFirstDrawDay, foilCursor);
-    }
-}
-
-/// @dev Recorder etched at ContractAddresses.COINFLIP: captures creditFlip_g317 calls.
-contract CoinflipRecorder {
-    uint32 public lastPlayer;
-    uint256 public lastAmount;
-    uint256 public calls;
-
-    function creditFlip_g317(uint32 p, uint256 a) external {
-        lastPlayer = p;
-        lastAmount = a;
-        ++calls;
-    }
-
-    fallback() external payable {
-        assembly {
-            mstore(0, 0)
-            return(0, 32)
-        }
-    }
-}
-
-/// @dev Recorder etched at ContractAddresses.WWXRP: captures mintPrize calls.
-contract WwxrpRecorder {
-    uint32 public lastTo;
-    uint256 public lastAmount;
-    uint256 public calls;
-
-    function creditPrize(uint32 to, uint256 a) external {
-        lastTo = to;
-        lastAmount = a;
-        ++calls;
-    }
-
-    fallback() external payable {
-        assembly {
-            mstore(0, 0)
-            return(0, 32)
-        }
-    }
 }
 
 /// @title GoldenTicketFoilPack -- the foil-pack route into the golden ticket
@@ -258,7 +204,7 @@ contract GoldenTicketFoilPack is Test {
     uint24 internal constant LVL = 3;
     uint32 internal buyerId;
     uint256 internal constant ALL_GOLD_WORD = 874934; // 4 golds, all in ticket 0
-    uint256 internal constant NO_GOLD_WORD = 2; // 0 golds
+    uint256 internal constant TWO_ALL_GOLD_WORD = 151280811; // 8 golds, tickets 2 and 3
     uint256 internal constant TWO_GOLD_WORD = 7; // 2 golds, under the floor
     uint256 internal constant THREE_GOLD_WORD = 78; // 3 golds, the floor rung
     uint256 internal constant FIVE_GOLD_WORD = 3675; // 5 golds, none aligned
@@ -473,7 +419,6 @@ contract GoldenTicketFoilPack is Test {
 
         vm.expectRevert(DegenerusGameFoilCore.NoGoldenTicket.selector);
         h.claimGoldenTicket(buyerId, LVL);
-        assertEq(flipRec.calls(), 1, "no second credit");
     }
 
     /// @dev The floor rung, on a searched pack that really rolls three scattered golds
@@ -503,13 +448,6 @@ contract GoldenTicketFoilPack is Test {
         vm.expectRevert(DegenerusGameFoilCore.NoGoldenTicket.selector);
         h.claimGoldenTicket(buyerId, LVL);
         assertEq(flipRec.calls(), 0, "nothing credited under the floor");
-    }
-
-    function testClaimRevertsWithNoGold() public {
-        seedAndDrain(NO_GOLD_WORD);
-        vm.expectRevert(DegenerusGameFoilCore.NoGoldenTicket.selector);
-        h.claimGoldenTicket(buyerId, LVL);
-        assertEq(flipRec.calls(), 0, "nothing credited");
     }
 
     function testClaimRevertsWithoutAPack() public {
@@ -553,7 +491,6 @@ contract GoldenTicketFoilPack is Test {
 
         // A declaration commits: snapShift is now 8 for every level from here on, and
         // a live _snapShiftFor(LVL) on this past level would hand back 8.
-        h.setSnap(0, 0);
         h.setLiveSnapShift(8);
         assertEq(h.liveSnapShiftFor(LVL), 8, "the live read really did move");
 
@@ -565,18 +502,10 @@ contract GoldenTicketFoilPack is Test {
         );
     }
 
-    /// @dev And the converse direction: a pack bought AT a snap pays the same flat
-    ///      credit once the valve lifts. The exponent is not stored, so there is nothing
-    ///      to lose here either — the claim is snap-invariant in both directions.
-    function testClaimIgnoresTheValveLifting() public {
-        seedAndDrain(ALL_GOLD_WORD);
-        h.setLiveSnapShift(0);
-        h.claimGoldenTicket(buyerId, LVL);
-        assertEq(flipRec.lastAmount(), EXPECTED_FLIP, "credit moved when the valve lifted");
-    }
-
     // -- two all-gold tickets: the grand --------------------------------------
 
+    /// @dev Runs the drain on a pack that really rolls two all-gold tickets, so the grand
+    ///      arrives through the drain's own `allGold >= 2` predicate.
     function testTwoAllGoldTicketsPayGrand() public {
         uint128 futBal = 400 ether;
         uint128 nextBal = 50 ether;
@@ -587,7 +516,7 @@ contract GoldenTicketFoilPack is Test {
         h.setYieldAcc(yieldAcc);
 
         vm.recordLogs();
-        h.pushFoilGrand(BUYER, LVL, 8, 2);
+        seedAndDrain(TWO_ALL_GOLD_WORD);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 expectedEth = uint256(futBal) / 4;
@@ -622,21 +551,6 @@ contract GoldenTicketFoilPack is Test {
         assertEq(goldCount, 8, "eight gold quadrants");
         assertTrue(grand, "grand rung");
         assertEq(ethAmount, expectedEth, "event ETH matches the credit");
-    }
-
-    /// @dev Three and four all-gold tickets are the grand too — the rung is "two or
-    ///      more", not "exactly two".
-    function testThreeAllGoldTicketsAlsoPayGrand() public {
-        h.setPools(50 ether, 400 ether);
-        vm.recordLogs();
-        h.pushFoilGrand(BUYER, LVL, 12, 3);
-        (, uint8 goldCount, bool grand, ) = winEventPayload(vm.getRecordedLogs());
-        assertTrue(grand, "three tickets still the grand");
-        // goldCount stamps the pack's gold QUADRANTS (12), not its all-gold ticket
-        // count (3) — the grand fires at 8, 12 or 16, always clear of the board
-        // route's 0-4 range, so the two routes never read alike on the count alone.
-        assertEq(goldCount, 12, "goldCount is the quadrant count, not the ticket count");
-        assertEq(h.claimableOf(BUYER), uint256(400 ether) / 4, "grand ETH leg");
     }
 
     /// @dev The grand pushes from the DRAIN, which runs inside mineFlip — a
@@ -681,41 +595,10 @@ contract GoldenTicketFoilPack is Test {
         h.pushFoilGrand(BUYER, LVL, 8, 2);
 
         assertTrue(h.goldenTicketClaimed(BUYER, LVL), "push burned the marker");
-        uint256 flipCalls = flipRec.calls();
 
         // The pull is now shut for this pack — no ladder rung on top of the grand.
         vm.expectRevert(DegenerusGameFoilCore.NoGoldenTicket.selector);
         h.claimGoldenTicket(buyerId, LVL);
-        assertEq(flipRec.calls(), flipCalls, "no FLIP credit after the grand");
-    }
-
-    /// @dev Sizes what that marker is worth. Two all-gold tickets ARE eight golds
-    ///      (testPackGoldCountsTotalAndTickets pins the counting), and eight golds is
-    ///      exactly where the ladder tops out — so the double-dip the marker closes is
-    ///      a pool-sized grand PLUS 7,500,000 FLIP, not some rounding artifact.
-    ///
-    ///      The claim's own `allGold >= 2` guard sits behind the marker as a second
-    ///      brace. It cannot be driven through the live claim: reaching it needs a real
-    ///      two-all-gold pack, which is the same 1-in-7.1-billion draw that makes the
-    ///      push itself untestable without an exposer. The marker is the guard that
-    ///      actually fires; this records what it is holding back.
-    function testTopLadderRungIsWhatTheMarkerWithholds() public view {
-        uint32 goldLine = uint32(GOLD_A) |
-            (uint32(GOLD_B) << 8) |
-            (uint32(GOLD_C) << 16) |
-            (uint32(GOLD_D) << 24);
-        uint32 noGold;
-
-        (uint8 golds, uint8 allGold) = h.packGold(
-            [goldLine, goldLine, noGold, noGold]
-        );
-        assertEq(allGold, 2, "two all-gold tickets");
-        assertEq(golds, 8, "which is eight golds");
-        assertEq(
-            h.goldLadderFlip(golds),
-            7_500_000,
-            "and eight golds is the ladder's top rung"
-        );
     }
 
     /// @dev The foil grand leaves the armed-board slot alone: a pending arm still

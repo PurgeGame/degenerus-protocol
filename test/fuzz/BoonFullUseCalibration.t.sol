@@ -103,9 +103,9 @@ contract BoonFullUseCalibrationTest is Test {
         _check(101, 410_392_156_862_745_098); // level 100
     }
 
-    function test_CapNeverExceedsOneBoon() public pure {
+    function test_CapNeverExceedsOneBoon() public view {
         for (uint24 currentLevel = 1; currentLevel <= 300; ++currentLevel) {
-            assertLe(CAP, _fullUse(currentLevel), "cap at or below one boon's full-use value");
+            assertLe(CAP, boon.expectedPerBoon(currentLevel), "cap at or below one boon's full-use value");
         }
     }
 }

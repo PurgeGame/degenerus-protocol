@@ -3,11 +3,25 @@ pragma solidity 0.8.38;
 import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 
 import {DegenesisDeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {FLIP} from "../../contracts/FLIP.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+
+/// @dev Day stepping shared by the carry suites.
+abstract contract CoinflipCarryFixture is DegenesisDeployProtocol {
+    /// @dev Wall clock just inside GameTimeLib day `d`.
+    function _warpToDay(uint24 d) internal {
+        _setRequestedFixtureDay(d);
+        // These fixtures directly settle daily outcomes; keep the independent progress clock current.
+        uint256 clocks = uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)));
+        uint256 ts = (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_621;
+        vm.store(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT),
+            bytes32((clocks & ~(uint256(type(uint48).max) << 128)) | (ts << 128)));
+
+        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
+    }
+}
 
 /// @title CoinflipCarryClaim — partial carry withdrawal while staying on auto-rebuy
 /// @notice Proves claimCoinflipCarry:
@@ -28,7 +42,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         6. GAMEPLAY BURNS — consumeCoinflipsForBurn takes the bank, then a player's
 ///                       carry only once today's flip is applied; protocol accounts,
 ///                       transfers and claims never reach it.
-contract CoinflipCarryClaim is DegenesisDeployProtocol {
+contract CoinflipCarryClaim is CoinflipCarryFixture {
     address internal constant GAME = ContractAddresses.GAME;
 
     address internal player;
@@ -42,28 +56,6 @@ contract CoinflipCarryClaim is DegenesisDeployProtocol {
         // word has been processed, and deposits from here target day 3 (clear of the
         // day-1/2 seeds). The player holds nothing on day 2, so the resolve is inert for it.
         _resolveDay(2, false);
-    }
-
-    /// @dev Wall clock just inside GameTimeLib day `d`.
-    function _warpToDay(uint24 d) internal {
-        uint256 word = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(address(coinflip), bytes32(uint256(4)),
-            bytes32((word & ~(uint256(0xffffff) << 176)) | (uint256(d) << 176)));
-        uint256 gameWord = uint256(vm.load(address(game), bytes32(0)));
-        vm.store(address(game), bytes32(0),
-            bytes32((gameWord & ~(uint256(0xffffff) << 24)) | (uint256(d) << 24)));
-        // These fixtures directly settle daily outcomes; keep the independent progress clock current.
-        uint256 clocks = uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)));
-        uint256 ts = (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_621;
-        vm.store(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT),
-            bytes32((clocks & ~(uint256(type(uint48).max) << 128)) | (ts << 128)));
-
-        vm.warp(
-            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                1
-        );
     }
 
     /// @dev Resolve day `epoch` as the GAME with a win or loss word, with the wall
@@ -458,7 +450,7 @@ contract CoinflipCarryClaim is DegenesisDeployProtocol {
         assertGt(carry, 0);
 
         vm.prank(player);
-        vm.expectRevert();
+        vm.expectRevert(FLIP.InsufficientBalance.selector);
         coin.transfer(operator, 1);
         vm.prank(player);
         assertEq(coinflip.claimCoinflips(0, type(uint256).max), 0);

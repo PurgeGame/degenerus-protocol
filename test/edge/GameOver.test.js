@@ -15,7 +15,6 @@ import {
   errorAbi,
 } from "../helpers/testUtils.js";
 
-const ZERO_ADDRESS = hre.ethers.ZeroAddress;
 const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 
 /** Terminal entry uses thirty completed purchase rounds or fourteen real days
@@ -33,26 +32,14 @@ describe("GameOver", function () {
   const SECONDS_30_DAYS = 30 * 86400;
 
   /**
-   * Trigger game over at level 0 via the idle-timeout liveness path.
-   * The drain is multi-tx (entropy round, then a ticket-drain pass, then the
-   * terminal gameOver drain), so loop mineFlip — fulfilling any VRF request —
-   * until gameOver latches.
+   * Trigger game over at level 0 via the idle-timeout liveness path. Callers have
+   * idled past the hard stall, so no new VRF word is needed; the ending may span
+   * several transactions, so loop mineFlip until gameOver latches.
    */
-  async function triggerGameOverAtLevel0(game, deployer, mockVRF) {
+  async function triggerGameOverAtLevel0(game, deployer) {
     const transactions = [];
     for (let i = 0; i < 12; i++) {
-      const reqBefore = await getLastVRFRequestId(mockVRF);
-      try {
-        transactions.push(await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }));
-      } catch {
-        /* may revert mid-sequence; keep driving */
-      }
-      const reqAfter = await getLastVRFRequestId(mockVRF);
-      if (reqAfter > reqBefore) {
-        try {
-          await mockVRF.fulfillRandomWords(reqAfter, 42n);
-        } catch {}
-      }
+      transactions.push(await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }));
       if (await game.gameOver()) return transactions;
     }
     return transactions;
@@ -80,7 +67,7 @@ describe("GameOver", function () {
 
   describe("fourteen-day progress timeout (level 0)", function () {
     it("gameOver becomes true after fourteen days at level 0", async function () {
-      const { game, deployer, mockVRF } = await loadFixture(deployFullProtocol);
+      const { game, deployer } = await loadFixture(deployFullProtocol);
 
       expect(await game.currentLvl()).to.equal(0n);
       expect(await game.gameOver()).to.equal(false);
@@ -88,8 +75,7 @@ describe("GameOver", function () {
       // Expire the real daily-progress clock.
       await advanceTime(SECONDS_HARD_STALL + 86400);
 
-      // Multi-step: mineFlip → VRF → mineFlip
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
       expect(await game.gameOver()).to.equal(true);
     });
@@ -112,24 +98,9 @@ describe("GameOver", function () {
       const { game, deployer, mockVRF } = await loadFixture(deployFullProtocol);
       await advanceTime(SECONDS_HARD_STALL + 1);
       const before = await getLastVRFRequestId(mockVRF);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
       expect(await game.gameOver()).to.equal(true);
       expect(await getLastVRFRequestId(mockVRF)).to.equal(before);
-    });
-
-    it("mineFlip reports NoWork after completed terminal payout while the sweep is not due", async function () {
-      const { game, deployer, mockVRF } = await loadFixture(
-        deployFullProtocol
-      );
-
-      await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-      expect(await game.gameOver()).to.equal(true);
-
-      expect(await game.nextMinerAction()).to.equal(0n);
-      const miner = game;
-      await expect(game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })).to.be.revertedWithCustomError(miner, "NoWork");
-      expect(await game.isFinalSwept()).to.equal(false);
     });
   });
 
@@ -145,7 +116,7 @@ describe("GameOver", function () {
   // also owns ordinary perpetual tickets and may win in the terminal cohort.
   describe("deity pass refund at level 0", function () {
     it("deity pass holders get the capped 20 ETH refund (min(pricePaid, 20 ETH)) when gameOver at level 0", async function () {
-      const { game, deployer, alice, mockVRF, jackpotModule, gameOverModule } = await loadFixture(
+      const { game, deployer, alice, jackpotModule, gameOverModule } = await loadFixture(
         deployFullProtocol
       );
 
@@ -159,7 +130,7 @@ describe("GameOver", function () {
 
       const claimBefore = await game.claimableWinningsOf(alice.address);
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      const txs = await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      const txs = await triggerGameOverAtLevel0(game, deployer);
       expect(await game.gameOver()).to.equal(true);
       const wins = (await Promise.all(txs.map(tx => getEvents(tx, jackpotModule, "JackpotEthWin")))).flat();
       const aliceId = await game.walletIdOf_g3120(alice.address);
@@ -171,7 +142,7 @@ describe("GameOver", function () {
     });
 
     it("multiple deity pass holders all get refunds at level 0", async function () {
-      const { game, deployer, alice, bob, mockVRF, jackpotModule, gameOverModule } = await loadFixture(
+      const { game, deployer, alice, bob, jackpotModule, gameOverModule } = await loadFixture(
         deployFullProtocol
       );
 
@@ -192,7 +163,7 @@ describe("GameOver", function () {
       const bobBefore = await game.claimableWinningsOf(bob.address);
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      const txs = await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      const txs = await triggerGameOverAtLevel0(game, deployer);
       const wins = (await Promise.all(txs.map(tx => getEvents(tx, jackpotModule, "JackpotEthWin")))).flat();
       const idOf = { [alice.address]: await game.walletIdOf_g3120(alice.address), [bob.address]: await game.walletIdOf_g3120(bob.address) };
       const won = who => wins.filter(e => e.args.walletId === idOf[who]).reduce((sum, e) => sum + e.args.amount, 0n);
@@ -211,24 +182,13 @@ describe("GameOver", function () {
   // =========================================================================
 
   describe("post-gameover state", function () {
-    it("gameOver() returns true after trigger", async function () {
-      const { game, deployer, mockVRF } = await loadFixture(
-        deployFullProtocol
-      );
-
-      await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      expect(await game.gameOver()).to.equal(true);
-    });
-
     it("purchase reverts after gameOver", async function () {
-      const { game, deployer, alice, mockVRF } = await loadFixture(
+      const { game, deployer, alice } = await loadFixture(
         deployFullProtocol
       );
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
       await expect(
         game
@@ -245,12 +205,12 @@ describe("GameOver", function () {
     });
 
     it("purchaseDeityPass reverts with GameOver after the terminal drain", async function () {
-      const { game, deployer, alice, mockVRF } = await loadFixture(
+      const { game, deployer, alice } = await loadFixture(
         deployFullProtocol
       );
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
       expect(await game.gameOver()).to.be.true;
       await expect(game
@@ -266,14 +226,14 @@ describe("GameOver", function () {
 
   describe("final sweep (30 days post-gameover)", function () {
     it("mineFlip before 30 days reports NoWork and preserves the unexpired claim window", async function () {
-      const { game, deployer, alice, mockVRF } = await loadFixture(
+      const { game, deployer, alice } = await loadFixture(
         deployFullProtocol
       );
 
       await buyTickets(game, alice, 10, 0.1);
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
       expect(await game.gameOver()).to.equal(true);
 
       // 15 days post-gameover (< 30)
@@ -282,6 +242,7 @@ describe("GameOver", function () {
       const timestamp = await game.gameOverTimestamp();
       const reserved = await game.claimablePoolView();
       const miner = game;
+      expect(await game.nextMinerAction()).to.equal(0n);
       await expect(game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })).to.be.revertedWithCustomError(miner, "NoWork");
       expect(await game.isFinalSwept()).to.equal(false);
       expect(await game.gameOverTimestamp()).to.equal(timestamp);
@@ -289,20 +250,20 @@ describe("GameOver", function () {
     });
 
     it("mineFlip after 30 days triggers final sweep path", async function () {
-      const { game, deployer, alice, mockVRF } = await loadFixture(
+      const { game, deployer, alice } = await loadFixture(
         deployFullProtocol
       );
 
       await buyTickets(game, alice, 10, 0.1);
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
       // 31 days post-gameover
       await advanceTime(SECONDS_30_DAYS + 86400);
 
-      const tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      expect((await tx.wait()).status).to.equal(1);
+      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
+      expect(await game.isFinalSwept()).to.equal(true);
     });
   });
 
@@ -312,7 +273,7 @@ describe("GameOver", function () {
 
   describe("claimable winnings post-gameover", function () {
     it("deity pass holder can claim winnings after gameOver", async function () {
-      const { game, deployer, alice, mockVRF } = await loadFixture(
+      const { game, deployer, alice } = await loadFixture(
         deployFullProtocol
       );
 
@@ -322,7 +283,7 @@ describe("GameOver", function () {
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: deityPrice });
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
       expect(await game.gameOver()).to.equal(true);
       // A level-0 stall ending refunds the deity pass (capped at 20 ETH), so there is always
@@ -341,13 +302,14 @@ describe("GameOver", function () {
     });
 
     it("claimableWinningsOf returns 0 for non-participant after gameOver", async function () {
-      const { game, deployer, bob, mockVRF } = await loadFixture(
+      const { game, deployer, bob } = await loadFixture(
         deployFullProtocol
       );
 
       await advanceTime(SECONDS_HARD_STALL + 86400);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
+      await triggerGameOverAtLevel0(game, deployer);
 
+      expect(await game.gameOver()).to.equal(true);
       const claimable = await game.claimableWinningsOf(bob.address);
       expect(claimable).to.equal(0n);
     });

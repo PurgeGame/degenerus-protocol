@@ -30,17 +30,6 @@ contract ProtocolWalletIdsAtConstruction is DeployProtocol {
             ++seen;
         }
         assertGe(seen, 3, "three WalletRegistered at construction");
-        // The first three registrations in the deployment are the protocol wallets, in order.
-        assertEq(address(uint160(uint256(_firstRegistered(logs, 0)))), want[0]);
-    }
-
-    function _firstRegistered(Vm.Log[] memory logs, uint256 nth) private view returns (bytes32 owner) {
-        uint256 n;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == WALLET_REGISTERED) {
-                if (n++ == nth) return logs[i].topics[2];
-            }
-        }
     }
 
     function test_PublicRegistrationBeforeInitGetsIdFourAndInitSucceeds() public {

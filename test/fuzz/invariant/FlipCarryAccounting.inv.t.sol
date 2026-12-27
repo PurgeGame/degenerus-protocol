@@ -9,6 +9,7 @@ import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {GameHandler} from "../handlers/GameHandler.sol";
 import {FlipCarryHandler} from "../handlers/FlipCarryHandler.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
+import {EnvCounters} from "../helpers/RunFloors.sol";
 
 /// @dev Shared fixture: four tracked players (wallet IDs > 3) with FLIP, an affiliate chain
 ///      (player 1 referred by player 0, player 2 by player 1; player 3 unreferred), and the
@@ -88,7 +89,7 @@ abstract contract FlipCarryBase is DeployProtocol {
 ///      stake write; GNRUS gets only its own quest rewards; uplines, VAULT and sDGNRS nothing.
 ///   4. Views: previewClaimCoinflips / previewFlipBacking and the documented front-end
 ///      spendable formula equal the model's settled position.
-contract FlipCarryAccountingInvariant is FlipCarryBase {
+contract FlipCarryAccountingInvariant is FlipCarryBase, EnvCounters {
     function invariant_modelExact() public view {
         assertEq(h.vModel(), 0, h.firstFailure());
         assertEq(h.vLane(), 0, h.firstFailure());
@@ -130,9 +131,7 @@ contract FlipCarryAccountingInvariant is FlipCarryBase {
     }
 
     function _acc(string memory k, uint256 v) internal returns (uint256 total) {
-        string memory key = string.concat(_prefix(), k);
-        total = vm.envOr(key, uint256(0)) + v;
-        vm.setEnv(key, vm.toString(total));
+        return _bump(string.concat(_prefix(), k), v);
     }
 
     function _names() internal pure returns (string[33] memory n) {
@@ -155,6 +154,7 @@ contract FlipCarryAccountingInvariant is FlipCarryBase {
 
     function afterInvariant() public virtual {
         gameHandler.judgeCheck("FlipCarry");
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         string[33] memory n = _names();
         uint256 runs = _acc("RUNS", 1);
         uint256 calls = _acc("ACTIONS", h.actions());
@@ -184,10 +184,6 @@ contract FlipCarryAccountingInvariant is FlipCarryBase {
 ///         sequence without the corruption fires nothing.
 contract FlipCarryAccountingSelfTest is FlipCarryBase {
     using stdStorage for StdStorage;
-
-    function _id(uint256 i) internal view returns (uint32) {
-        return h.ids(i);
-    }
 
     function _allClean() internal view {
         assertEq(h.vModel(), 0, h.firstFailure());
@@ -254,7 +250,7 @@ contract FlipCarryAccountingSelfTest is FlipCarryBase {
 
     function test_corruptCarryFiresModelAndLedger() public {
         _carryOnly();
-        bytes32 s = bytes32(uint256(keccak256(abi.encode(uint256(_id(0)), uint256(2)))) + 1);
+        bytes32 s = bytes32(uint256(keccak256(abi.encode(uint256(h.ids(0)), uint256(2)))) + 1);
         uint256 b = uint256(vm.load(address(coinflip), s));
         vm.store(address(coinflip), s, bytes32(b + (uint256(1) << 128)));
         h.checkpoint();
@@ -310,7 +306,7 @@ contract FlipCarryAccountingSelfTest is FlipCarryBase {
         vm.mockCall(
             address(affiliate),
             abi.encodeWithSelector(bytes4(keccak256("payAffiliateCombined_g3742656(bytes32,uint32,uint256,uint256,uint256,uint256,uint256,uint16)"))),
-            abi.encode(uint32(_id(0)), uint256(500), uint256(0))
+            abi.encode(h.ids(0), uint256(500), uint256(0))
         );
         h.donate(2, 2, 0);
         vm.clearMockedCalls();

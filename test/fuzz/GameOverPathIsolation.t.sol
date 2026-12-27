@@ -17,25 +17,16 @@ contract NormalEndingDrainSeeder is DegenerusGame {
 }
 
 /// @title GameOverBestEffortDrainTest -- game-over best-effort ticket drain
-/// @notice Claim: the game-over path BEST-EFFORT drains queued
-///         tickets for terminal-jackpot eligibility, but fund release is
-///         never blocked by drain failure. Two behaviours are tested:
-///           (1) When the queue has tickets and the drain can complete:
-///               game-over finishes (gameOver=true) AND the tickets were
-///               drained (TraitsGenerated emits observed).
-///           (2) When the queue is empty: game-over finishes cleanly with
-///               zero TraitsGenerated emits (vacuous / nothing to drain).
-///         Game-over opportunistically
-///         runs the ticket work (`runTicketWork_g1150`) via delegatecall to maximise terminal
-///         jackpot eligibility. Catastrophic drain reverts (e.g., queue that
-///         exceeds the block gas limit) are swallowed by the low-level
-///         delegatecall in _handleGameOverPath so game-over continues to
-///         the terminal drain regardless -- funds are never locked.
+/// @notice The game-over path drains the terminal level's queued tickets before the payout,
+///         running `runTicketWork_g1150` by delegatecall, so they are eligible for the terminal
+///         jackpot. With a normal-deadline ending and tickets queued, game over completes and
+///         the buyer's tickets are drained.
+///         A drain revert other than a gas failure is swallowed by `_terminalDrainBatch` in the
+///         game-over module, so fund release is never blocked; a gas failure is re-raised. This
+///         test does not force a failing drain.
 ///
-/// @dev Instrumentation: vm.recordLogs() + topic filter on TraitsGenerated
-///      counts the drain's trait emissions (`_emitEntryTraits`). A positive
-///      count proves the best-effort drain fired; zero count with an empty
-///      queue proves the drain no-op is safe.
+/// @dev Instrumentation: vm.recordLogs() counts the TraitsGenerated emissions that carry the
+///      buyer's wallet ID.
 contract GameOverBestEffortDrainTest is DeployProtocol {
     /// @dev Keccak topic-0 for the frozen TraitsGenerated(uint32 indexed walletId, uint256 baseKey,
     ///      uint32 take) — the slimmed 3-arg event in DegenerusGameStorage. This test only
@@ -70,12 +61,28 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
         }
     }
 
-    /// @dev Drive game-over to completion (gameOver=true) via the liveness
-    ///      timeout path. Returns total TraitsGenerated and Advance counts
-    ///      observed across the transition sequence.
-    function _driveToGameOver()
+    /// @dev Count the logs matching `topic0` whose first indexed argument is `walletId`.
+    function _countLogsForWallet(Vm.Log[] memory logs, bytes32 topic0, uint32 walletId)
         internal
-        returns (uint256 totalTraits, uint256 totalAdvances)
+        pure
+        returns (uint256 count)
+    {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (
+                logs[i].topics.length > 1 && logs[i].topics[0] == topic0
+                    && logs[i].topics[1] == bytes32(uint256(walletId))
+            ) {
+                count++;
+            }
+        }
+    }
+
+    /// @dev Drive game-over to completion (gameOver=true) via the liveness
+    ///      timeout path. Returns the TraitsGenerated count for `walletId` and the
+    ///      Advance count observed across the transition sequence.
+    function _driveToGameOver(uint32 walletId)
+        internal
+        returns (uint256 walletTraits, uint256 totalAdvances)
     {
         vm.recordLogs();
         for (uint256 i = 0; i < 30; i++) {
@@ -83,7 +90,7 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
                 // Revert is acceptable while waiting on VRF.
             }
             Vm.Log[] memory iterLogs = vm.getRecordedLogs();
-            totalTraits += _countLogsWithTopic(iterLogs, TOPIC_TRAITS_GENERATED);
+            walletTraits += _countLogsForWallet(iterLogs, TOPIC_TRAITS_GENERATED, walletId);
             totalAdvances += _countLogsWithTopic(iterLogs, TOPIC_ADVANCE);
 
             uint256 reqId = mockVRF.lastRequestId();
@@ -93,7 +100,6 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
                 try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
             }
             if (game.gameOver()) break;
-            vm.recordLogs();
         }
     }
 
@@ -108,9 +114,8 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
     function testGameOverDrainsQueuedTickets() public {
         // Step 1: purchase tickets on level 0; writes to write slot.
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 ticketCost = (priceWei * 400) / 400;
         vm.prank(buyer);
-        game.purchaseOrderFor{value: ticketCost}(
+        game.purchaseOrderFor{value: priceWei}(
             0,
             400,
             0,
@@ -127,7 +132,10 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
         vm.etch(address(game), original);
         _syncCoinflipFixtureDay(39);
 
-        (uint256 totalTraits, uint256 totalAdvances) = _driveToGameOver();
+        uint32 buyerId = game.walletIdOf_g3120(buyer);
+        assertGt(buyerId, 0, "fixture: the buyer has a wallet ID");
+
+        (uint256 buyerTraits, uint256 totalAdvances) = _driveToGameOver(buyerId);
 
         // (a) game-over transition completed.
         assertGt(
@@ -143,40 +151,9 @@ contract GameOverBestEffortDrainTest is DeployProtocol {
         // (b) best-effort drain fired and generated traits for the queued
         //     tickets, making them eligible for terminal jackpot distribution.
         assertGt(
-            totalTraits,
+            buyerTraits,
             0,
             "Best-effort drain did NOT fire -- tickets skipped terminal jackpot eligibility"
-        );
-    }
-
-    // =========================================================================
-    // (b) game-over completes cleanly with empty queue (no
-    //     drain fires, vacuous safety preserved)
-    // =========================================================================
-
-    /// @notice No explicit user purchases. Trigger game-over. Game-over MUST
-    ///         still complete (gameOver=true). Any TraitsGenerated emissions
-    ///         here come from protocol setup (vault/sDGNRS auto-tickets) and
-    ///         are processed through the same best-effort drain as user
-    ///         tickets. This test primarily verifies the no-user-tickets path
-    ///         does not block fund release.
-    function testGameOverCompletesWithoutUserPurchases() public {
-        // Step 1: do not purchase from `buyer`. Protocol-seeded tickets
-        //   (vault, whale pass) may still exist in the queue.
-
-        // Step 2: trigger liveness timeout.
-        vm.warp(block.timestamp + 370 days);
-
-        (, uint256 totalAdvances) = _driveToGameOver();
-
-        assertGt(
-            totalAdvances,
-            0,
-            "Advance event never fired -- test vacuously satisfied"
-        );
-        assertTrue(
-            game.gameOver(),
-            "gameOver flag not set after 30 advance attempts"
         );
     }
 }

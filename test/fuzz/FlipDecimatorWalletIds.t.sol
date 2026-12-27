@@ -2,9 +2,7 @@
 pragma solidity 0.8.38;
 import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 
-import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
+import {OneSettleDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {DegenerusQuests} from "../../contracts/DegenerusQuests.sol";
 import {QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -18,13 +16,10 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///         the quest, so a burn that completes a quest is weighted by the post-quest score. A craps
 ///         burn spends the craps boon lane of the ID the table passes and reports the action by it;
 ///         a comp burn touches neither.
-contract FlipDecimatorWalletIdsTest is DeployProtocol {
+contract FlipDecimatorWalletIdsTest is OneSettleDayFixture {
     address private constant CRAPS = ContractAddresses.CRAPS;
     address private constant SDGNRS = ContractAddresses.SDGNRS;
-    bytes32 private constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     uint256 private constant BURN = 2_000;
-    /// @dev DecBattleRound.openedDay sits after poolWei (96) + count (40) + totalCreditedStack (64).
-    uint256 private constant OPENED_DAY_SHIFT = 200;
 
     function setUp() public {
         _deployProtocol();
@@ -37,44 +32,6 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
     function _fundFlip(address p, uint256 amount) internal {
         vm.prank(address(game));
         coin.mintForGame_g152734(p, amount);
-    }
-
-    function _gameId(address p) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), GameSlotKeys.walletId(p))));
-    }
-
-    function _walletCount() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)));
-    }
-
-    /// @dev Open the next level's Decimator window today: the window flag and the round's opened day.
-    function _openWindow() internal returns (uint24 lvl) {
-        lvl = game.currentLvl() + 1;
-        bytes32 flagsSlot = bytes32(GameSlots.DECIMATOR_FLAGS);
-        uint256 flags = uint256(vm.load(address(game), flagsSlot));
-        vm.store(address(game), flagsSlot, bytes32(flags | (uint256(1) << (GameSlots.DECIMATOR_FLAGS_OFFSET * 8))));
-        bytes32 roundSlot = keccak256(abi.encode(uint256(lvl), GameSlots.DEC_BATTLE_ROUNDS));
-        uint256 round = uint256(vm.load(address(game), roundSlot));
-        vm.store(address(game), roundSlot, bytes32(round | (uint256(game.currentDayView_g542950()) << OPENED_DAY_SHIFT)));
-        require(game.decimatorActive(), "harness: decimator window flag");
-    }
-
-    function _registrations(Vm.Log[] memory logs) internal view returns (uint256 n, uint32 lastId, address lastOwner) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game) || logs[i].topics[0] != WALLET_REGISTERED) continue;
-            ++n;
-            lastId = uint32(uint256(logs[i].topics[1]));
-            lastOwner = address(uint160(uint256(logs[i].topics[2])));
-        }
-    }
-
-    /// @dev The wallet's Decimator entry at `lvl`: the entry word's owner ID (bits 0..31).
-    function _entryOwner(uint32 id, uint24 lvl) internal view returns (uint32) {
-        uint256 latest = uint256(vm.load(address(game), GameSlotKeys.byId(id, GameSlots.DEC_BATTLE_PLAYERS)));
-        if (uint24(latest >> 64) != lvl) return 0;
-        uint256 p = uint64(latest) - 1;
-        bytes32 entrySlot = keccak256(abi.encode(p >> 1, GameSlots.DEC_BATTLE_ENTRIES));
-        return uint32(uint256(vm.load(address(game), entrySlot)) >> ((p & 1) * 128));
     }
 
     /// @dev Stamp a live, non-deity craps lane (slot1 bits 0..23) of `tier` for wallet `id` today.
@@ -114,53 +71,8 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
 
     // ---- afking-run drive (as test/fuzz/QuestBoonAfkingStreakLoss.t.sol) ----
 
-    uint256 private _t;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _deliverNonce;
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_giveWalletId(who));
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat);
-    }
-
-    /// @dev Deliver one funded day to the live sub set and open the pending box.
-    function _deliverDay(uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _settleGame(w ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(w);
-        _settleGame(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+    function _settleGame(uint256 vrfWord) internal override {
+        _drainDelivering(vrfWord, 240);
     }
 
     // =====================================================================
@@ -173,8 +85,8 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         address p = makeAddr("dec_new_burner");
         _fundFlip(p, 10_000);
         uint24 lvl = _openWindow();
-        uint32 expectedId = uint32(_walletCount());
-        assertEq(_gameId(p), 0);
+        uint32 expectedId = _nextWalletId();
+        assertEq(_fixtureId(p), 0);
 
         vm.expectCall(address(game), abi.encodeCall(GameFacade.registerWallet_g9539, (p, true)), 1);
         vm.expectCall(address(quests), abi.encodeCall(DegenerusQuests.handleDecimator, (expectedId, BURN)), 1);
@@ -210,7 +122,7 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         (uint256 n,,) = _registrations(vm.getRecordedLogs());
         assertEq(n, 0);
 
-        uint256 walletsBefore = _walletCount();
+        uint256 walletsBefore = _nextWalletId();
         // A registered burner's ID comes from the Game lookup; registration is not entered.
         vm.expectCall(address(game), abi.encodeCall(GameFacade.walletIdOf_g3120, (p)), 1);
         vm.expectCall(address(game), abi.encodeWithSelector(GameFacade.registerWallet_g9539.selector), 0);
@@ -220,8 +132,8 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         coin.decimatorBurn(0, BURN, 0);
         (n,,) = _registrations(vm.getRecordedLogs());
         assertEq(n, 0, "no event on the burn either");
-        assertEq(_walletCount(), walletsBefore);
-        assertEq(_gameId(p), id);
+        assertEq(_nextWalletId(), walletsBefore);
+        assertEq(_fixtureId(p), id);
         assertEq(_entryOwner(id, lvl), id);
     }
 
@@ -266,7 +178,7 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         _t = block.timestamp + 1 days;
         vm.warp(_t);
         vm.deal(address(game), 5_000_000 ether);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _finishSubscriptionWindow();
         _subscribeLootbox(p, 1);
         _deliverDay(0xD3C1);
@@ -319,7 +231,7 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         vm.prank(n);
         coin.decimatorBurn(0, BURN, 0);
         assertEq(coin.balanceOf(n), 10_000);
-        assertEq(_gameId(n), 0);
+        assertEq(_fixtureId(n), 0);
 
         vm.prank(e);
         coin.decimatorBurn(0, BURN, 0);
@@ -344,7 +256,7 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         uint256 packed = uint256(vm.load(address(coinflip), stateSlot));
         vm.store(address(coinflip), stateSlot, bytes32((packed & ~uint256(type(uint128).max)) | 50_000));
         uint24 lvl = _openWindow();
-        uint256 walletsBefore = _walletCount();
+        uint256 walletsBefore = _nextWalletId();
 
         vm.expectCall(address(game), abi.encodeCall(GameFacade.walletIdOf_g3120, (SDGNRS)));
         vm.expectCall(address(game), abi.encodeWithSelector(GameFacade.registerWallet_g9539.selector), 0);
@@ -357,7 +269,7 @@ contract FlipDecimatorWalletIdsTest is DeployProtocol {
         assertEq(spent, 8_000);
         (n,,) = _registrations(vm.getRecordedLogs());
         assertEq(n, 0);
-        assertEq(_walletCount(), walletsBefore);
+        assertEq(_nextWalletId(), walletsBefore);
         assertEq(_entryOwner(2, lvl), 2, "entry keyed by sDGNRS's ID");
     }
 

@@ -1,36 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {LevelSeeder, Level24Fixture} from "../helpers/Level24Fixture.sol";
 import {DegenerusGamePayoutUtils} from "../../contracts/modules/DegenerusGamePayoutUtils.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
-import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
 /// @dev Fixture writes compiled against the live storage layout. Measured calls go through the
 ///      public entry points; only the whale-pass credit is measured through this harness, because
 ///      every production credit site is a keeper award nested inside a larger stage.
-contract WalletIdentityGasSeeder is DegenerusGamePayoutUtils {
-    function seedLevel(uint24 lvl) external {
-        level = lvl;
-        purchaseStartDay = _wallDay();
-        dailyIdx = purchaseStartDay;
-        dailyComplete = true;
-        lastDailyRequestWallDay = _wallDay();
-        lastDailyCompletedAt = uint48(block.timestamp);
-        rngRequestTime = uint48(block.timestamp);
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        rngLockedFlag = false;
-        phaseTransitionActive = false;
-        degenesisClosed = 7;
-        _setPrizePools(10 ether, 10 ether);
-        prizePoolPendingPacked = POOL_PENDING_SENTINEL;
-    }
-
+contract WalletIdentityGasSeeder is LevelSeeder, DegenerusGamePayoutUtils {
     function seedBalances(address player, uint256 claimable, uint256 afking) external {
         balancesPacked[_walletIdOf(player)] = claimable | (afking << 128);
         claimablePool += uint128(claimable + afking);
@@ -48,8 +26,8 @@ contract WalletIdentityGasSeeder is DegenerusGamePayoutUtils {
 }
 
 /// @dev Run with FOUNDRY_ISOLATE=true: every measured call is its own transaction against
-///      committed prior state. Wallet-identity Phase A baseline and comparison suite.
-contract WalletIdentityGasTest is DeployProtocol {
+///      committed prior state. Wallet-identity baseline and comparison suite.
+contract WalletIdentityGasTest is Level24Fixture {
     address private constant REG = address(0xA11CE);
     address private constant OPERATOR = address(0x0EEA);
     address private constant FUNDER = address(0xF00D);
@@ -58,17 +36,7 @@ contract WalletIdentityGasTest is DeployProtocol {
     address private constant FRESH = address(0xF2E5);
 
     function setUp() public {
-        _deployProtocol();
-        vm.etch(address(crapsBattle), type(CrapsBattle).runtimeCode);
-        vm.warp(block.timestamp + 20 days);
-        TicketQueueStorage.retireCompleted(address(game), 24);
-        _seeder().seedLevel(24);
-        _restoreGame();
-        vm.deal(address(game), 1_000 ether);
-        uint24 day = uint24(game.currentDayView_g542950());
-        vm.prank(address(game));
-        quests.rollDailyQuest(day, 123, false, false, false);
-        RecyclingState.seedWriteBuffer(address(game), 1);
+        _setUpLevel24(type(WalletIdentityGasSeeder).runtimeCode);
         address[5] memory funded = [REG, OPERATOR, FUNDER, CODE_OWNER, REFERRER];
         for (uint256 i; i < funded.length; ++i) vm.deal(funded[i], 1_000 ether);
         vm.deal(FRESH, 1_000 ether);
@@ -85,17 +53,14 @@ contract WalletIdentityGasTest is DeployProtocol {
         game.setOperatorApproval(0, OPERATOR, true);
     }
 
-    bytes private gameCode;
-
     function _seeder() private returns (WalletIdentityGasSeeder) {
-        if (gameCode.length == 0) gameCode = address(game).code;
-        vm.etch(address(game), type(WalletIdentityGasSeeder).runtimeCode);
-        return WalletIdentityGasSeeder(address(game));
+        return WalletIdentityGasSeeder(_etchGame(type(WalletIdentityGasSeeder).runtimeCode));
     }
 
-    function _restoreGame() private { vm.etch(address(game), gameCode); _syncCoinflipFixtureDay(game.currentDayView_g542950()); }
-
-    function _price() private view returns (uint256) { return PriceLookupLib.priceForLevel(game.currentLvl() + 1); }
+    function _restoreGame() internal override {
+        super._restoreGame();
+        _syncCoinflipFixtureDay(game.currentDayView_g542950());
+    }
 
     function _ticket(address caller, address buyer, uint256 quantity, uint256 value) private {
         uint32 id = caller == buyer ? 0 : game.walletIdOf_g3120(buyer);

@@ -122,10 +122,8 @@ contract VaultCrapsCompsTest is Test {
         vm.prank(stranger);
         vm.expectRevert(DegenerusVault.NotVaultOwner.selector);
         vault.setCrapsCompAllowance(host, 10);
-        vm.prank(owner);
         vm.expectRevert(DegenerusVault.ZeroAddress.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (address(0), 10)), 0);
-        vm.prank(owner);
         vm.expectEmit(true, true, false, true, address(vault));
         emit CrapsCompAllowanceSet(owner, host, 10);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (host, 10)), 0);
@@ -133,7 +131,6 @@ contract VaultCrapsCompsTest is Test {
     }
 
     function test_aDelegateSpendsItsAllowanceAtTheTablesPrice() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (host, 10)), 0);
         // The double charges count x 1 + kind: 3 + 0 and 2 + 0 = 5.
         uint256[] memory r = new uint256[](2);
@@ -159,7 +156,6 @@ contract VaultCrapsCompsTest is Test {
     }
 
     function test_theOwnerSpendsNoAllowance() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (owner, 1)), 0);
         vm.prank(owner);
         vault.crapsComp(_one(0, streamer, false, 1, 50));
@@ -167,9 +163,7 @@ contract VaultCrapsCompsTest is Test {
     }
 
     function test_revokingAnAllowanceStopsTheDelegate() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (host, 10)), 0);
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (host, 0)), 0);
         vm.prank(host);
         vm.expectRevert(DegenerusVault.NotVaultOwner.selector);

@@ -45,26 +45,15 @@ contract CoinflipClaimableRebet is DeployProtocol {
         // Day 1 resolved as a live game would have it, then the wall clock at day 2 so
         // deposits target day 3 (clear of the day-1/2 emission seeds).
         _resolveDay(1, false);
-        _warpToDay(2);
+        _warpToRequestedDay(2);
         playerId = _giveWalletId(player);
         vm.prank(player);
         game.setOperatorApproval(0, operator, true);
     }
 
-    /// @dev Wall clock just inside GameTimeLib day `d`.
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp(
-            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                1
-        );
-    }
-
     /// @dev Resolve day `epoch` as the GAME with a win or loss word, wall clock at `epoch`.
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 word = uint256(keccak256(abi.encodePacked("rebet_word", epoch)));
         word = win ? (word | 1) : (word & ~uint256(1));
         vm.prank(GAME);
@@ -73,11 +62,6 @@ contract CoinflipClaimableRebet is DeployProtocol {
 
     function _recyclingBonus(uint256 amount) internal pure returns (uint256 bonus) {
         bonus = (amount * RECYCLE_BPS) / 10_000;
-    }
-
-    /// @dev FLIP amounts and stake lanes already use whole-token units.
-    function _whole(uint256 amount) internal pure returns (uint256) {
-        return amount;
     }
 
     /// @dev Stake `amount` for `player` on day 3 out of a freshly minted wallet balance, then win
@@ -122,7 +106,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertEq(coinflip.previewClaimCoinflips(player), 0, "the bank funded the whole stake");
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(payout + _recyclingBonus(payout) + recordClaim),
+            payout + _recyclingBonus(payout) + recordClaim,
             "recycled principal plus its 0.75% bonus rides day 4 (beside the record claim)"
         );
     }
@@ -144,21 +128,8 @@ contract CoinflipClaimableRebet is DeployProtocol {
         );
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(draw + _recyclingBonus(draw)),
+            draw + _recyclingBonus(draw),
             "bonus keys on the drawn slice, not on the whole bank"
-        );
-    }
-
-    function test_FullDrawBonusesTheWholePayout() public {
-        uint256 payout = _bankAWin(10_000);
-
-        vm.prank(player);
-        coinflip.playCoinflip(0, payout);
-
-        assertEq(
-            coinflip.coinflipAmount(player),
-            _whole(payout + _recyclingBonus(payout)),
-            "the full recycled payout earns the flat 0.75%"
         );
     }
 
@@ -171,24 +142,27 @@ contract CoinflipClaimableRebet is DeployProtocol {
         uint256 half = payout / 2;
         assertEq(half * 2, payout, "fixture: payout splits evenly");
 
+        // The same bank recycled in one operator-routed deposit, which is indirect and claims no record.
+        uint256 clean = vm.snapshotState();
+        vm.prank(operator);
+        coinflip.playCoinflip(playerId, payout);
+        uint256 whole = coinflip.coinflipAmount(player);
+        vm.revertToState(clean);
+
         vm.startPrank(player);
         coinflip.playCoinflip(0, half);
         coinflip.playCoinflip(0, payout - half);
         vm.stopPrank();
 
         assertEq(coinflip.previewClaimCoinflips(player), 0, "both halves drew the bank");
-        uint256 splitBonus = _recyclingBonus(half) * 2;
-        uint256 wholeBonus = _recyclingBonus(payout);
-        assertLe(splitBonus, wholeBonus, "splitting cannot increase the bonus");
-        assertLe(wholeBonus - splitBonus, 1, "two integer floors lose at most one FLIP");
         uint256 split = coinflip.coinflipAmount(player);
         assertEq(
             split,
-            _whole(half + _recyclingBonus(half)) * 2,
+            (half + _recyclingBonus(half)) * 2,
             "each half floors its own stake"
         );
-        assertLe(split, _whole(payout + _recyclingBonus(payout)), "split recycling earns no more than one deposit");
-        assertGe(split + 2, _whole(payout + _recyclingBonus(payout)), "and loses at most the floored dust");
+        assertLe(split, whole, "split recycling earns no more than one deposit");
+        assertGe(split + 1, whole, "two integer floors lose at most one FLIP");
     }
 
     // ---------------------------------------------------------------- 3. FRESH
@@ -232,7 +206,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertEq(coinflip.previewClaimCoinflips(player), 0, "the bank leg was fully drawn");
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(amount + _recyclingBonus(payout)),
+            amount + _recyclingBonus(payout),
             "bonus keys on the recycled leg, not the wallet-funded remainder"
         );
     }
@@ -272,7 +246,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertEq(coinflip.previewClaimCoinflips(player), 0, "operator approval reaches the bank");
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(payout + _recyclingBonus(payout)),
+            payout + _recyclingBonus(payout),
             "operator-routed rebet earns the recycling bonus too"
         );
     }
@@ -321,7 +295,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertEq(carryAfter, expectedCarry, "the carry is a separate bucket, untouched");
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(draw + _recyclingBonus(draw)),
+            draw + _recyclingBonus(draw),
             "the drawn bank leg earns the recycling bonus"
         );
     }
@@ -331,10 +305,10 @@ contract CoinflipClaimableRebet is DeployProtocol {
     ///         (whose word cannot exist yet), and still leaves the carry — the pending day's live
     ///         stake — untouched, while every carry-extraction entrypoint stays shut. Value only
     ///         moves further ONTO the table here; nothing can be pulled off it.
-    /// @dev Driven through the real freeze rather than a mocked flag: the carry gates read
-    ///      Coinflip's own settlement marker (`flipsClaimableDay < currentDayIndex()`), not the
-    ///      game's `rngLocked()`, so warping past the resolved day is what shuts them. The error
-    ///      they raise is `RngLocked`.
+    /// @dev Driven through the real freeze rather than a mocked flag: the carry gates compare
+    ///      Coinflip's own markers (`flipsClaimableDay < requestedDailyIdx`), not the game's
+    ///      `rngLocked()`, so moving the request marker past the resolved day (`_warpToRequestedDay`) is
+    ///      what shuts them. The error they raise is `RngLocked`.
     function test_DepositUnderRngLockCannotReachTheCarry() public {
         uint256 stake = 100_000;
         uint256 takeProfit = 100_000;
@@ -354,7 +328,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertGt(bankBefore, 0, "fixture: a take-profit bank exists");
         assertGt(carryBefore, 0, "fixture: a live carry exists");
 
-        _warpToDay(4); // day 4 unapplied: the carry freeze is on
+        _warpToRequestedDay(4); // day 4 unapplied: the carry freeze is on
 
         // Every path that could pull the carry off the table stays shut.
         vm.prank(player);
@@ -378,7 +352,7 @@ contract CoinflipClaimableRebet is DeployProtocol {
         assertEq(carryAfter, carryBefore, "the live carry is unreachable from the deposit path");
         assertEq(
             coinflip.coinflipAmount(player),
-            _whole(draw + _recyclingBonus(draw)),
+            draw + _recyclingBonus(draw),
             "the stake landed on tomorrow, whose word cannot exist yet"
         );
         assertEq(

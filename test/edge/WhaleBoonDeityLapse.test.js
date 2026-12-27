@@ -13,18 +13,14 @@ import {
 } from "../helpers/testUtils.js";
 
 /**
- * WhaleBoonDeityLapse -- regression test for the second half of the whale-boon
- * expiry fix in DegenerusGameBoonModule._applyBoon (whale branch, ~line 1037-1053).
+ * WhaleBoonDeityLapse -- a dead whale-boon lane never blocks a deity gift
+ * (GameBoonActions._applyBoon, whale discount branch).
  *
- * checkAndClearExpiredBoon (see test/fuzz/WhaleBoonExpiry.t.sol) sweeps a lapsed
- * lootbox-rolled or stale deity-stamped whale lane, but that sweep only runs on the
- * lootbox-open path (_boxBoonContext). The deity gift path -- giveBoon ->
- * _applyBoon -- never calls the sweep, so before this fix a dead lane's stale
- * `existingTier` silently blocked a fresh (even lower-tier) deity gift forever:
- * `newTier > existingTier` compared the incoming tier against a tier that was never
- * cleared. The fix re-derives liveness inline in _applyBoon's whale branch (dead if
- * lootbox-rolled and >4 days lapsed, or deity-stamped on a day other than today) and
- * treats a dead lane as tier 0 before the upgrade comparison.
+ * The deity gift path -- giveBoon -> _applyBoon -- runs without the expiry sweep of
+ * checkAndClearExpiredBoon (see test/fuzz/WhaleBoonExpiry.t.sol), so _applyBoon
+ * re-derives liveness itself: a lootbox-rolled lane is dead more than 4 days after its
+ * stamp, a deity-stamped lane on any day but its own. A dead lane counts as tier 0 in
+ * the upgrade comparison; otherwise its stale tier would block an equal or lower gift.
  *
  * Storage is seeded directly via hardhat_setStorageAt into boonPacked[recipient].slot0
  * -- the `boonPacked` mapping slot is resolved from the compiled layout (the Foundry
@@ -36,7 +32,7 @@ import {
  * (DeityBoonViewer._boonFromRoll mirrors DegenerusGameBoonModule._boonFromRoll), so
  * getting a specific type (BOON_WHALE_10 = 16, the 10% / tier-1 whale discount) means
  * settling RNG day by day and scanning the deity's three daily slots until one offers
- * it -- the same technique WhaleBundle.test.js's issueWhaleBoonForRecipient uses for
+ * it -- the same technique WhaleBundle.test.js's issuePassBoonForRecipient uses for
  * "any" whale boon, narrowed here to one exact type so the test controls the tier
  * being gifted. Reproduced standalone rather than imported: the WhaleBundle helper is
  * a local closure, not exported.
@@ -100,10 +96,6 @@ describe("WhaleBoonDeityLapse", function () {
     return { whaleDay, deityWhaleDay, tier };
   }
 
-  async function settleRngDay(game, deployer, mockVRF, word) {
-    await completeLogicalDay(game, deployer, mockVRF, word);
-  }
-
   /// @dev Settle RNG day by day until the deity's slot menu offers `targetBoonType`,
   ///      then return the matching slot index WITHOUT issuing it -- the caller seeds
   ///      the recipient's lane relative to the now-current day first, then issues in
@@ -115,16 +107,7 @@ describe("WhaleBoonDeityLapse", function () {
     const viewer = await Viewer.deploy();
 
     for (let dayOffset = 0; dayOffset < maxDays; dayOffset++) {
-      try {
-        await settleRngDay(game, deployer, mockVRF, BigInt(seedBase + dayOffset));
-      } catch (error) {
-        const state = { offset: dayOffset, logical: String(await game.currentDayView_g542950()),
-          wall: String(await game.currentWallDayView()), level: String(await game.currentLvl()),
-          action: String(await game.nextMinerAction()), complete: (await game.dailySessionState())[0],
-          locked: await game.rngLocked(), over: await game.gameOver() };
-        console.log("Whale menu driver state:", JSON.stringify(state));
-        throw error;
-      }
+      await completeLogicalDay(game, deployer, mockVRF, BigInt(seedBase + dayOffset));
 
       const currentDay = await game.currentDayView_g542950();
       if (currentDay < 10n) continue;

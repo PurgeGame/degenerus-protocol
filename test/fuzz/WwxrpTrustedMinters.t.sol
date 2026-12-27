@@ -16,11 +16,9 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
     // --- boonPacked[player].slot1 lanes (mirror DegeneretteBoonStake) ---
     uint256 private constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED;
     uint256 private constant ETH_LANE_SHIFT = 184;
-    uint256 private constant WWXRP_LANE_SHIFT = 232;
     uint256 private constant LANE_MASK = 0xFFFFFF;
     uint256 private constant LANE_DAY_SHIFT = 3;
 
-    address private owner;
     address private stranger;
     address private futureGame;
     address private player;
@@ -30,17 +28,10 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
-        owner = makeAddr("wwxrp_vault_owner");
         stranger = makeAddr("wwxrp_stranger");
         futureGame = makeAddr("wwxrp_future_game");
         player = makeAddr("wwxrp_player");
         playerId = _giveWalletId(player);
-        // Vault ownership is a DGVE-majority check on the vault; mock it for `owner` only.
-        vm.mockCall(
-            ContractAddresses.VAULT,
-            abi.encodeWithSignature("isVaultOwner(address)", owner),
-            abi.encode(true)
-        );
     }
 
     function testOnlyTheVaultOwnerRegisters() public {
@@ -48,13 +39,11 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
         vm.expectRevert(abi.encodeWithSignature("NotVaultOwner()"));
         wwxrp.setTrustedMinter(futureGame, true);
 
-        vm.prank(owner);
         vm.expectRevert(abi.encodeWithSignature("ZeroAddress()"));
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (address(0), true)), 0);
 
         vm.expectEmit(true, false, false, true, address(wwxrp));
         emit TrustedMinterSet(futureGame, true);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, true)), 0);
         assertTrue(wwxrp.trustedMinter(futureGame), "registered");
     }
@@ -70,7 +59,6 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
     }
 
     function testTrustedAddressMintsAndBurnsLikeTheGame() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, true)), 0);
 
         uint256 supplyBefore = wwxrp.totalSupply();
@@ -91,14 +79,12 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
     }
 
     function testRevokedAddressLosesBothPowers() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, true)), 0);
         vm.prank(futureGame);
         wwxrp.mintPrize(player, 1 ether);
 
         vm.expectEmit(true, false, false, true, address(wwxrp));
         emit TrustedMinterSet(futureGame, false);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, false)), 0);
         assertFalse(wwxrp.trustedMinter(futureGame), "revoked");
 
@@ -131,7 +117,6 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
     }
 
     function testTrustedAddressConsumesBoonWithoutPlayerApproval() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, true)), 0);
         _grantLane(player, WWXRP_LANE_SHIFT, 3);
         _grantLane(player, ETH_LANE_SHIFT, 1);
@@ -153,9 +138,7 @@ contract WwxrpTrustedMintersTest is DeployProtocol {
     }
 
     function testRevokedAddressCannotConsumeBoons() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, true)), 0);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (futureGame, false)), 0);
         _grantLane(player, WWXRP_LANE_SHIFT, 1);
 

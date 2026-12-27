@@ -3,19 +3,8 @@ pragma solidity 0.8.38;
 
 // VaultHistorySeeder is the storage seeder AdvanceCenturyConsolidationGas uses.
 
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-
-contract DailyGasExtrasSeeder is DegenerusGame {
-    function armGolden(uint256 word) external {
-        uint8[4] memory traits = JackpotBucketLib.getRandomTraits(word);
-        goldenTicket = uint256(uint160(address(0xA57A))) | (uint256(traits[0] & 7) << 162)
-            | (uint256(dailyIdx - 1) << 165) | (uint256(1) << 189);
-    }
-}
 
 /// @dev The vault's auto-rebuy claim backlog: `span` staked, resolved days ending at `latest`,
 ///      one loss among them.

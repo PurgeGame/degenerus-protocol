@@ -3,7 +3,7 @@
 // rollHeroSymbolRef.mjs — Reference implementation of `_rollHeroSymbol`
 // (contracts/modules/DegenerusGameJackpotModule.sol).
 // Port of the pass-1 packed
-// `dailyHeroWagers[day][q]` decode + leader tracking + pass-2 keccak-derived
+// `dailyHeroWagers[key][quadrant]` decode + leader tracking + pass-2 keccak-derived
 // `pick` cursor walk with `leaderBonus` add at `idx == leaderIdx`. Drives the
 // 10K-iteration JS-replay oracle and the small-N edge-case fixtures (the
 // function is `private view` so an inheritance harness cannot reach it).
@@ -32,10 +32,6 @@
 //   - `leaderBonus = uint64(maxAmount) / 2` matched as `BigInt(maxAmount) >> 1n`
 //     — exactly equivalent to integer-divide-by-2 for non-negative BigInts and
 //     avoids any floating-point coercion.
-//
-// Symmetric file separation:
-//   - Sister helper `ticketTraitsRef.mjs` replays the ticket trait generation
-//     (`_generateTraitRun`); this file is a separate sibling for the hero-symbol roll. Do not merge.
 
 import { AbiCoder, keccak256 } from "ethers";
 
@@ -47,54 +43,24 @@ const abiCoder = AbiCoder.defaultAbiCoder();
 
 /// @notice JS bit-mirror of `_rollHeroSymbol` (contracts/modules/DegenerusGameJackpotModule.sol).
 ///
-/// Body trace vs the live contract:
-///   uint32[24] memory weights        → const weights = new Uint32Array(32) (quadrant 3 stays 0)
-///   uint64 total                     → let total = 0n
-///   uint32 maxAmount                 → let maxAmount = 0
-///   uint8 leaderIdx                  → let leaderIdx = 0
-///   pass-1 nested loop (q,s) decode uint32 amounts, accumulate
-///             total, track strict-> first-seen leader. Mirrored.
-///   if (total == 0) return (false, 0, 0)
-///   uint64 leaderBonus = uint64(maxAmount) / 2
-///                                            → BigInt(maxAmount) >> 1n
-///   uint64 effectiveTotal = total + leaderBonus
-///   uint64 pick = uint64(uint256(EntropyLib.hash2(RngTags.JACKPOT_HERO, entropy)) % effectiveTotal)
-///   pass-2 cursor walk; leaderBonus add at idx == leaderIdx;
-///             return (true, idx >> 3, idx & 7) on first cumulative > pick.
-///   implicit fall-through returns named-return defaults (false, 0, 0)
-///             — unreachable by invariant `pick < effectiveTotal = sum(weights) + leaderBonus`
-///             but mirrored here for byte equivalence.
-///
-/// @param day uint32 day key the wager words were read for (accepts number or BigInt); it is
-///            not part of the hash — the caller supplies that day's `dailyHeroWagers` words.
 /// @param entropy uint256 BigInt — the raw `randomWord` plumbed through
 ///                `_rollBoard`; hashed with RngTags.JACKPOT_HERO (74) it produces
 ///                the symbol-path entropy domain.
-/// @param dailyHeroWagers BigInt[4] — the four packed uint256 slots for
-///                `dailyHeroWagers[day]`, indexed by quadrant 0..3 ascending. Each
+/// @param dailyHeroWagers BigInt[4] — packed wager words indexed by quadrant 0..3
+///                ascending; 0..2 mirror `dailyHeroWagers[key]`, 3 is ignored. Each
 ///                BigInt packs 8 × uint32 amounts at 32-bit offsets (symbol s at
 ///                bits `s*32 .. s*32+31`).
 /// @param banQuadrant quadrant excluded from the roll (0xFF = none), as `_rollHeroSymbol`'s third argument.
 /// @return { hasWinner: boolean, winQuadrant: 0..3, winSymbol: 0..7 } — when
 ///                hasWinner is false, winQuadrant and winSymbol are 0 to mirror
 ///                the Solidity named-return tuple (false, 0, 0).
-export function rollHeroSymbolRef({ day, entropy, dailyHeroWagers, banQuadrant = 0xff }) {
+export function rollHeroSymbolRef({ entropy, dailyHeroWagers, banQuadrant = 0xff }) {
   // `banQuadrant` mirrors production (0xFF = _NO_QUADRANT_BAN): a banned quadrant adds no
   // weight and cannot hold the leader. Quadrant 3 carries no hero wagers
   // (DEGENERETTE_HERO_COUNT = 24).
   const ban = Number(banQuadrant) & 0xff;
-  const dayU32 = Number(day) >>> 0;
-  const dayBn = BigInt(dayU32);
-  // Mask entropy to uint256 to mirror the Solidity `uint256 entropy` parameter:
-  // VRF-delivered words are uint256 by construction, but test-harness-constructed
-  // BigInt values (e.g., synthetic 33-byte hex literals) can overflow. The mask
-  // is a no-op for in-spec inputs and prevents ethers AbiCoder uint256 overflow
-  // rejection for over-wide test inputs (mirrors the Solidity ABI-decode that
-  // would reject the same call externally — internal callsites only ever pass
-  // `randWord` from VRF which is uint256 by construction).
-  const entropyRaw =
-    typeof entropy === "bigint" ? entropy : BigInt(entropy);
-  const entropyBn = entropyRaw & U256_MASK;
+  // The mask keeps over-wide test literals encodable as uint256; VRF words already fit.
+  const entropyBn = BigInt(entropy) & U256_MASK;
 
   // Pass 1 — decode 32 × uint32 amounts, accumulate uint64 total, track
   // strict-> first-seen leader.
@@ -153,11 +119,9 @@ export function rollHeroSymbolRef({ day, entropy, dailyHeroWagers, banQuadrant =
 }
 
 /// @notice Pack a flat 32-length uint32 array (idx layout `(q << 3) | s`) into
-///         four packed BigInts mirroring the `dailyHeroWagers[day]` storage
-///         layout (contracts/storage/DegenerusGameStorage.sol). Each
-///         per-symbol amount is capped at `0xFFFFFFFF` (uint32 max) to mirror
-///         the `betDegenerette` saturation in
-///         contracts/modules/DegenerusGameDegeneretteModule.sol.
+///         four packed BigInts mirroring the `dailyHeroWagers` quadrant words
+///         (contracts/storage/DegenerusGameStorage.sol). Each per-symbol amount
+///         saturates at `0xFFFFFFFF` (uint32 max), as `_recordHeroWager` does.
 ///
 /// @param rawAmounts number[32] — flat amounts indexed by `(q << 3) | s`.
 /// @return BigInt[4] — `out[q] = sum over s of (BigInt(amount[(q<<3)|s]) << (s*32))`.
@@ -174,7 +138,8 @@ export function packDailyHeroWagers(rawAmounts) {
     let packed = 0n;
     for (let s = 0; s < 8; ++s) {
       const raw = rawAmounts[(q << 3) | s];
-      const capped = BigInt(raw) & U32_MASK; // saturate at uint32 max
+      const amount = BigInt(raw);
+      const capped = amount > U32_MASK ? U32_MASK : amount; // saturate at uint32 max
       packed |= capped << BigInt(s * 32);
     }
     out[q] = packed;

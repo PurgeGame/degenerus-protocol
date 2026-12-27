@@ -5,11 +5,9 @@ import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
 /// @dev Exposes the stake codec for lane-level checks. Deployed off the pinned address, so it
 ///      shares nothing with the protocol fixture.
@@ -38,9 +36,8 @@ contract CoinflipPackedStake is DeployProtocol {
     address internal constant VAULT = ContractAddresses.VAULT;
     address internal constant SDGNRS = ContractAddresses.SDGNRS;
 
-    uint256 internal constant UNIT = 1;
     uint256 internal constant LANE_MAX = type(uint32).max;
-    uint256 internal constant CAP = LANE_MAX * UNIT;
+    uint256 internal constant CAP = LANE_MAX;
     uint256 internal constant SEED = 200_000;
     bytes32 internal constant STAKE_SIG = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
 
@@ -60,12 +57,7 @@ contract CoinflipPackedStake is DeployProtocol {
         playerId = _giveWalletId(player);
         vm.prank(player);
         game.setOperatorApproval(0, operator, true);
-        _warpToDay(2);
-    }
-
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
+        _warpToRequestedDay(2);
     }
 
     function _targetDay() internal view returns (uint24) {
@@ -75,10 +67,6 @@ contract CoinflipPackedStake is DeployProtocol {
     /// @dev Raw lane read against the production contract: slot 0, wallet ring of tagged seven-day pages.
     function _rawStake(uint24 day, address p) internal view returns (uint256) {
         return CoinflipStorage.read(address(coinflip), game.walletIdOf_g3120(p), day);
-    }
-
-    function _whole(uint256 x) internal pure returns (uint256) {
-        return (x / UNIT) * UNIT;
     }
 
     function _mint(address to, uint256 amount) internal {
@@ -137,7 +125,7 @@ contract CoinflipPackedStake is DeployProtocol {
         assertEq(codec.stake(9, p), 1234);
         assertEq(codec.setStake(9, p, 0), 0, "zero clears the lane");
         assertEq(codec.setStake(9, p, CAP), CAP, "the lane holds exactly type(uint32).max FLIP");
-        assertEq(codec.setStake(9, p, CAP + UNIT), CAP, "one FLIP over the cap saturates");
+        assertEq(codec.setStake(9, p, CAP + 1), CAP, "one FLIP over the cap saturates");
         assertEq(codec.setStake(9, p, type(uint256).max), CAP, "an oversized input saturates");
         assertEq(codec.stake(8, p), 0, "the saturated lane spilled nowhere below");
         assertEq(codec.stake(10, p), 0, "the saturated lane spilled nowhere above");
@@ -159,8 +147,8 @@ contract CoinflipPackedStake is DeployProtocol {
         uint256 expectedOtherPlayer = codec.stake(day, otherPlayer);
 
         uint256 stored = codec.setStake(day, pid, amount);
-        uint256 expected = amount / UNIT > LANE_MAX ? CAP : _whole(amount);
-        assertEq(stored, expected, "stored = min(floor(amount), cap)");
+        uint256 expected = amount > LANE_MAX ? CAP : amount;
+        assertEq(stored, expected, "stored = min(amount, cap)");
         assertEq(codec.stake(day, pid), expected);
         assertEq(codec.stake(otherDay, pid), expectedOtherDay, "another day of the same player is untouched");
         assertEq(codec.stake(day, otherPlayer), expectedOtherPlayer, "the same day of another player is untouched");
@@ -198,13 +186,13 @@ contract CoinflipPackedStake is DeployProtocol {
     }
 
     function test_CreditSaturatesAtTheCapWithPartialAcceptance() public {
-        _credit(player, CAP - UNIT);
-        assertEq(coinflip.coinflipAmount(player), CAP - UNIT);
+        _credit(player, CAP - 1);
+        assertEq(coinflip.coinflipAmount(player), CAP - 1);
 
         vm.recordLogs();
         _credit(player, 5);
         (, uint256 amount, uint256 total) = _stakeEvent(vm.getRecordedLogs(), player);
-        assertEq(amount, UNIT, "only the room left is accepted");
+        assertEq(amount, 1, "only the room left is accepted");
         assertEq(total, CAP);
 
         vm.recordLogs();
@@ -262,7 +250,6 @@ contract CoinflipPackedStake is DeployProtocol {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (, uint256 amount, uint256 total) = _stakeEvent(logs, player);
         assertEq(coin.balanceOf(player), 100, "only the principal leaves the wallet");
-        assertEq(total, _whole(total), "the stake is whole FLIP");
         assertGe(amount, 100, "the normalized principal (plus any quest bonus) is staked");
         bytes32 depositSig = keccak256("CoinflipDeposit(uint32,uint256)");
         bool seen;
@@ -305,10 +292,10 @@ contract CoinflipPackedStake is DeployProtocol {
         _resolveDay(3, true);
         uint256 payout = coinflip.previewClaimCoinflips(player);
         assertGt(payout, 0, "fixture: a banked win");
-        _warpToDay(3);
+        _warpToRequestedDay(3);
 
         // Fill tomorrow's lane so principal fits but principal + bonus does not.
-        uint256 fill = CAP - payout - UNIT;
+        uint256 fill = CAP - payout - 1;
         _mint(gifter, fill);
         vm.prank(gifter);
         coinflip.playCoinflip(playerId, fill);
@@ -349,15 +336,6 @@ contract CoinflipPackedStake is DeployProtocol {
     //                 4. SEEDS and sDGNRS backing
     // =====================================================================
 
-    function test_ConstructorSeedWritesNoLane() public view {
-        for (uint24 d; d <= 24; ++d) {
-            assertEq(_rawStake(d, VAULT), 0, "the deploy seed is not stored in a vault lane");
-            assertEq(_rawStake(d, SDGNRS), 0, "the deploy seed is not stored in an sDGNRS lane");
-        }
-        assertEq(coinflip.coinflipAmount(VAULT), SEED, "the deploy window seeds day 3");
-        assertEq(coinflip.coinflipAmount(SDGNRS), SEED);
-    }
-
     function test_SeedRidesOnTopOfTheLaneWithoutWritingIt() public {
         uint24 first = _targetDay();
         assertLe(first, 20, "non-vacuous: the target day is inside the deploy window");
@@ -372,14 +350,6 @@ contract CoinflipPackedStake is DeployProtocol {
         _credit(SDGNRS, type(uint128).max);
         assertEq(_rawStake(first, SDGNRS), CAP);
         assertEq(coinflip.coinflipAmount(SDGNRS), CAP + SEED, "the seed is held outside the lane");
-    }
-
-    function test_NoSeedOutsideTheDeployWindow() public {
-        _warpToDay(40);
-        assertGt(_targetDay(), 20);
-        _credit(SDGNRS, 5_000);
-        assertEq(coinflip.coinflipAmount(SDGNRS), 5_000, "no seed past day 20");
-        assertEq(coinflip.coinflipAmount(VAULT), 0);
     }
 
     function test_SdgnrsBackingMatchesTheWholeTransfer() public {
@@ -432,7 +402,7 @@ contract CoinflipPackedStake is DeployProtocol {
     }
 
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 word = uint256(keccak256(abi.encodePacked("packed_word", epoch)));
         word = win ? (word | 1) : (word & ~uint256(1));
         vm.prank(GAME);

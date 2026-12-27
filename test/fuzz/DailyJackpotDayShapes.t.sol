@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {goldFreeBoard, GoldenTicketHarness, CoinflipRecorder, WwxrpRecorder, ReturnZeroSink} from "./GoldenTicketArmResolve.t.sol";
+import {
+    IDegenerusGameJackpotModule,
+    IDegenerusGameJackpotDrawModule
+} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 
 /// @dev The golden-ticket harness plus a read of the packed daily ticket budgets the ETH phase
 ///      leaves for the ticket phase.
@@ -29,20 +30,6 @@ contract DayShapeHarness is GoldenTicketHarness {
     function coinTicketsPending() external view returns (bool) { return dailyJackpotCoinTicketsPending; }
     function setJackpotFlags(uint8 v) external { jackpotFlags = v; }
     function battlePending() external view returns (bool) { return _jackpotBattlePending(); }
-    function setLevelPrizePool(uint24 lvl, uint256 v) external { _setLevelPrizePool(lvl, v); }
-}
-
-/// @dev Adds the far-future entry registration the daily jackpot battle draws from, so the day's
-///      daily runs against populated far-future queues. Deployed by `runtimeCode` directly onto
-///      ContractAddresses.GAME.
-contract JackpotBattleHarness is DayShapeHarness {
-    /// @dev Registers `who` at `targetLevel` and appends it to that level's far-future
-    ///      queue lane, exactly as a far-future purchase does (owed balance is irrelevant
-    ///      to the jackpot battle, which only reads the registry's owner address).
-    function seedFarFutureWallet(uint24 targetLevel, address who) external {
-        uint80 packed = (uint80(_seedWallet(who)) << OWNER_IDX_SHIFT);
-        _tqAppend(_tqFarFutureKey(targetLevel), uint32(packed >> OWNER_IDX_SHIFT));
-    }
 }
 
 /// @title DailyJackpotDayShapes -- the early-bird day and the final physical day move the pools as documented
@@ -70,7 +57,6 @@ contract DailyJackpotDayShapes is Test {
     // be reconstructed exactly from the same inputs the ETH phase sees.
     uint16 private constant _BPS_MIN = 600;
     uint16 private constant _BPS_MAX = 1400;
-    bytes32 private constant _BPS_TAG = keccak256("daily-current-bps");
 
     function setUp() public {
         vm.setNonce(address(this), vm.getNonce(address(this)) + 1024);
@@ -103,15 +89,8 @@ contract DailyJackpotDayShapes is Test {
     /// @dev A mixed-colour board with deep buckets at both the purchase level and the next: the
     ///      early-bird and coin+tickets stages both read this same recorded main board.
     function _board(uint256 salt) internal returns (uint256 word) {
-        word = salt;
         uint8[4] memory traits;
-        while (true) {
-            traits = JackpotBucketLib.getRandomTraits(word);
-            bool hasGold;
-            for (uint8 q; q < 4; ++q) if (((traits[q] >> 3) & 7) == 7) hasGold = true;
-            if (!hasGold) break;
-            ++word;
-        }
+        (word, traits) = goldFreeBoard(salt);
         for (uint8 i; i < 4; ++i) {
             uint8 trait = traits[i];
             h.seedBucket(LVL, trait, 60, uint160(0x4000) + uint160(i) * 1000);
@@ -338,67 +317,31 @@ contract DailyJackpotDayShapes is Test {
 
     // -- jackpot-day daily: tickets only, no trait-matched FLIP draw, and the battle is not its business ---
 
-    bytes32 private constant FLIP_WIN = keccak256("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)");
-
     /// @dev Runs a jackpot-phase daily (the ETH stage, then the coin+tickets stage, as mineFlip
-    ///      sequences them) with the jackpot module's code hosted on the harness. The jackpot battle
-    ///      is latched by the daily RNG request and finished before either stage runs, so neither
-    ///      stage may touch its latch, even with a funded prize pool.
-    function _runJackpotDayDaily() internal returns (uint256 flipWins, uint256 ticketWins) {
-        vm.etch(ContractAddresses.GAME, type(JackpotBattleHarness).runtimeCode);
-        JackpotBattleHarness g = JackpotBattleHarness(payable(ContractAddresses.GAME));
+    ///      sequences them). The jackpot battle is latched by the daily RNG request and finished
+    ///      before either stage runs, so neither stage may touch its latch.
+    function test_jackpotDayDailyPaysTicketsAndNoTraitMatchedFlipDraw() public {
+        h.setJackpotCounter(1); // an ordinary jackpot day: no early-bird leg to run first
+        uint256 word = _board(0xF11D);
+        // Neither stage may reach the trait-matched FLIP draw, directly or through its module entry.
+        vm.expectCall(
+            ContractAddresses.GAME_JACKPOT_MODULE,
+            abi.encodeWithSelector(IDegenerusGameJackpotModule.payDailyFlipJackpot.selector),
+            0
+        );
+        vm.expectCall(
+            ContractAddresses.GAME_JACKPOT_DRAW_MODULE,
+            abi.encodeWithSelector(IDegenerusGameJackpotDrawModule.awardDailyFlipJackpot.selector),
+            0
+        );
 
-        g.setLevel(LVL);
-        g.setDailyIdx(10);
-        g.setJackpotCounter(1); // an ordinary jackpot day: no early-bird leg to run first
-        g.setJackpotFlags(0);
-        g.setLevelPrizePool(LVL - 1, 1000 ether);
-        g.setCurrentPool(CUR_POOL);
-        g.setPools(NEXT_POOL, FUT_POOL);
-
-        uint256 word = 0xF11D;
-        uint8[4] memory traits;
-        while (true) {
-            traits = JackpotBucketLib.getRandomTraits(word);
-            bool hasGold;
-            for (uint8 q; q < 4; ++q) if (((traits[q] >> 3) & 7) == 7) hasGold = true;
-            if (!hasGold) break;
-            ++word;
-        }
-        for (uint8 i; i < 4; ++i) {
-            g.seedBucket(LVL, traits[i], 60, uint160(0x4000) + uint160(i) * 1000);
-            g.seedBucket(LVL + 1, traits[i], 60, uint160(0x8000) + uint160(i) * 1000);
-        }
-        for (uint24 lv = LVL + 2; lv <= LVL + 100; ++lv) {
-            g.seedFarFutureWallet(lv, address(uint160(0xF00000 + lv)));
-        }
-
-        g.runDailyJackpot(true, LVL, word, gasleft());
-        assertTrue(g.coinTicketsPending(), "fixture: the coin+tickets stage is queued");
-        assertFalse(g.battlePending(), "the daily latched the jackpot battle");
+        h.runDailyJackpot(true, LVL, word, gasleft());
+        assertTrue(h.coinTicketsPending(), "fixture: the coin+tickets stage is queued");
+        assertFalse(h.battlePending(), "the daily latched the jackpot battle");
 
         vm.recordLogs();
-        g.runDailyJackpotTickets(word, gasleft());
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] == FLIP_WIN) ++flipWins;
-        }
-        assertFalse(g.battlePending(), "the coin+tickets stage latched the jackpot battle");
-        ticketWins = _ticketWins(logs, LVL + 1);
-    }
-
-    function test_jackpotDayDailyPaysTicketsAndNoTraitMatchedFlipDraw() public {
-        (uint256 flipWins, uint256 ticketWins) = _runJackpotDayDaily();
-        assertEq(flipWins, 0, "a jackpot day never runs the trait-matched FLIP draw");
-        assertGt(ticketWins, 0, "the day's own ticket leg still pays");
-    }
-
-    /// @dev Without a coin budget (_levelPrizePool(LVL - 1) left at setUp's default zero) the ETH
-    ///      stage queues the coin+tickets stage and leaves the battle latch alone, as it always does.
-    function test_phase1DoesNotLatchBattleWhenCoinBudgetIsZero() public {
-        uint256 word = _board(0xB0D9E7);
-        h.runDailyJackpot(true, LVL, word, gasleft());
-        assertFalse(h.battlePending(), "the daily latched the jackpot battle");
-        assertTrue(h.coinTicketsPending(), "the coin+tickets stage is still queued");
+        h.runDailyJackpotTickets(word, gasleft());
+        assertGt(_ticketWins(vm.getRecordedLogs(), LVL + 1), 0, "the day's own ticket leg still pays");
+        assertFalse(h.battlePending(), "the coin+tickets stage latched the jackpot battle");
     }
 }

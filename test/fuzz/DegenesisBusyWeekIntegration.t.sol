@@ -9,6 +9,7 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 
 /// @title DegenesisBusyWeekIntegration -- the game after a busy Degenesis week, end to end
 /// @notice Many players earn credit through real ETH ticket and lootbox purchases and buy
@@ -590,11 +591,7 @@ contract DegenesisBusyWeekIntegration is DegenesisHarness {
     /// @dev Answer the latest VRF request if it is open.
     function _answer() internal returns (bool) {
         uint256 req = mockVRF.lastRequestId();
-        if (req == 0) return false;
-        (,, bool done) = mockVRF.pendingRequests(req);
-        if (done) return false;
-        mockVRF.fulfillRandomWords(req, uint256(keccak256(abi.encode(vrfSeed, req))));
-        return true;
+        return OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(vrfSeed, req))));
     }
 
     /// @dev Mine until idle or until `settleCap` settlement calls ran in this run. Settlement

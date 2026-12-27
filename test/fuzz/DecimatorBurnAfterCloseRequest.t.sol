@@ -8,23 +8,13 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @title DecimatorBurnAfterCloseRequest -- the closing request seals the Decimator round.
-/// @notice The request that moves the level to x5 closes the burn window and resolves the round on its
-///         own word. A burn after that request is refused, a top-up by an entrant is refused, and a
-///         smite that adds curse stacks to entrants leaves the stored entries alone, so ranking,
-///         winners and claims equal a run without the attempts. The entrants only burned FLIP, so
-///         their live activity score is zero before and after the smites (asserted): a score drop
-///         is not witnessed here.
-contract DecimatorBurnAfterCloseRequest is DeployProtocol {
-    DegenerusGameLens private lens;
-    uint256 private constant WORD = 777;
+/// @dev Forty Decimator burns at x4 and the closing request that moves the level to x5, unanswered.
+abstract contract DecimatorCloseRequestFixture is DeployProtocol {
+    DegenerusGameLens internal lens;
+    uint256 internal constant WORD = 777;
     uint24 private constant DAY = 20;
-    uint8 private constant DEITY_SYMBOL = 11;
-    address private deity = address(0xDE17);
-    /// @dev The burn's own gate: the closing request has already shut the window.
-    bytes4 private constant NOT_DECIMATOR_WINDOW = bytes4(keccak256("NotDecimatorWindow()"));
 
-    function setUp() public {
+    function setUp() public virtual {
         _deployProtocol();
         mockVRF.fundSubscription(1, 1000e18);
         vm.warp(uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY + DAY - 1) * 1 days + 82_621);
@@ -38,11 +28,7 @@ contract DecimatorBurnAfterCloseRequest is DeployProtocol {
         vm.deal(address(game), 600 ether);
         vm.prank(address(0xA100));
         crapsBattle.setPreferredBoard(0, 3);
-        vm.deal(deity, 1_000 ether);
-        vm.prank(deity);
-        game.purchaseDeityPass{value: 500 ether}(0, DEITY_SYMBOL, bytes32(0));
-        vm.prank(address(game));
-        coin.mintForGame_g152734(deity, 10_000 ether);
+        _beforeBurns();
         for (uint160 i = 1; i <= 40; ++i) {
             address player = address(0xD000 + i);
             vm.prank(address(game));
@@ -57,6 +43,31 @@ contract DecimatorBurnAfterCloseRequest is DeployProtocol {
             game.mineRun{gas: 10_000_000}(0);
         }
         require(game.rngLocked(), "harness: the closing request is in flight");
+    }
+
+    /// @dev Runs just before the burns.
+    function _beforeBurns() internal virtual {}
+}
+
+/// @title DecimatorBurnAfterCloseRequest -- the closing request seals the Decimator round.
+/// @notice The request that moves the level to x5 closes the burn window and resolves the round on its
+///         own word. A burn after that request is refused, a top-up by an entrant is refused, and a
+///         smite that adds curse stacks to entrants leaves the stored entries alone, so ranking,
+///         winners and claims equal a run without the attempts. The entrants only burned FLIP, so
+///         their live activity score is zero before and after the smites (asserted): a score drop
+///         is not witnessed here.
+contract DecimatorBurnAfterCloseRequest is DecimatorCloseRequestFixture {
+    uint8 private constant DEITY_SYMBOL = 11;
+    address private deity = address(0xDE17);
+    /// @dev The burn's own gate: the closing request has already shut the window.
+    bytes4 private constant NOT_DECIMATOR_WINDOW = bytes4(keccak256("NotDecimatorWindow()"));
+
+    function _beforeBurns() internal override {
+        vm.deal(deity, 1_000 ether);
+        vm.prank(deity);
+        game.purchaseDeityPass{value: 500 ether}(0, DEITY_SYMBOL, bytes32(0));
+        vm.prank(address(game));
+        coin.mintForGame_g152734(deity, 10_000 ether);
     }
 
     function _round() private view returns (bytes32) {

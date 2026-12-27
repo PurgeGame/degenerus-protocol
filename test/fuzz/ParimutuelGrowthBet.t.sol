@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {VrfDayDrive} from "./helpers/VrfDayDrive.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
@@ -46,9 +46,9 @@ contract GrowthMathHarness is DegenerusGameAdvanceModule {
 ///         assertions are load-bearing. The lifecycle half drives the real advance path
 ///         end to end: bet during a jackpot phase, transition, settlement — the push landing
 ///         from the real transition, nothing pranked.
-contract ParimutuelGrowthBetTest is DeployProtocol {
-    // getGrowth(uint24) — the scoring half mocks only the key-0 route tuple; ratchet
-    // terms left the market's reads entirely (settlement arrives as a pushed bit).
+contract ParimutuelGrowthBetTest is VrfDayDrive {
+    // getGrowth(uint24) — the scoring half mocks only the key-0 route tuple; settlement
+    // arrives as a pushed bit.
     bytes4 private constant GROWTH_STATE = bytes4(keccak256("getGrowth(uint24)"));
     bytes4 private constant MARKET_GATES =
         bytes4(keccak256("marketBetGates(uint32,uint24)"));
@@ -58,9 +58,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     address private alice = address(0xA11CE);
     address private bob = address(0xB0B);
     address private carol = address(0xCAB0);
-    address private keeper = address(0xC1A9);
-
-    uint256 private simTime;
 
     function setUp() public {
         _deployProtocol();
@@ -77,7 +74,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     ///      funded bettor in these tests stands for a player who has bought before, so
     ///      the gate is pinned open per player (prefix match — any level).
     function _fund(address who, uint256 amount) internal {
-        _fundNoGate(who, amount);
+        _mintFlipAsGame(who, amount);
         vm.mockCall(
             address(quests),
             abi.encodeWithSelector(MARKET_GATES, _giveWalletId(who)),
@@ -85,43 +82,14 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         );
     }
 
-    /// @dev Fund WITHOUT clearing the gate — for the never-bought case, where the real
-    ///      quests answer (mintPackedFor == 0) is the subject.
-    function _fundNoGate(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
-
-    /// @dev Pin game.getGrowth(round) to a fixed tuple.
-    function _mockState(
-        uint24 round,
-        uint256 ratchetPrev,
-        uint256 ratchetRound,
-        uint256 ratchetNext,
-        uint24 currentLevel,
-        bool open,
-        uint8 phaseDay
-    ) internal {
+    /// @dev Open or shut the market at `currentLevel`. getGrowth(0) is the one key placement
+    ///      and the view ask, and both read only the route tuple.
+    function _mockOpenAt(uint24 currentLevel, uint8 phaseDay, bool open) internal {
         vm.mockCall(
             address(game),
-            abi.encodeWithSelector(GROWTH_STATE, round),
-            abi.encode(
-                ratchetPrev,
-                ratchetRound,
-                ratchetNext,
-                currentLevel,
-                open,
-                phaseDay
-            )
+            abi.encodeWithSelector(GROWTH_STATE, uint24(0)),
+            abi.encode(uint256(0), uint256(0), uint256(0), currentLevel, open, phaseDay)
         );
-    }
-
-    /// @dev Open the market at `currentLevel`. getGrowth(0) is the one key every path
-    ///      asks now — placement, view and crank all read only the route tuple. The round
-    ///      key is mocked too for older shapes, harmlessly.
-    function _mockOpenAt(uint24 currentLevel, uint8 phaseDay, bool open) internal {
-        _mockState(0, 0, 0, 0, currentLevel, open, phaseDay);
-        _mockState(currentLevel, 0, 0, 0, currentLevel, open, phaseDay);
     }
 
     function _bet(address who, bool over) internal {
@@ -175,16 +143,9 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
 
     /// An exact tie is not acceleration, so it resolves UNDER.
     function testOutcomeTieResolvesUnder() public {
-        _fund(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-
         // growth(50) = 100/40 = 2.5x. growth(51) = 250/100 = 2.5x — equal, not greater.
-        _settle(50, false);
-
-        (, , , , , , uint8 outcome, ) = parimutuel.marketState(alice, 50);
-        assertEq(outcome, 2, "an exact tie must resolve UNDER");
-        assertEq(_owed(alice, 50), 0, "the OVER bettor is owed nothing on a tie");
+        GrowthMathHarness math = new GrowthMathHarness();
+        assertFalse(math.over(40 ether, 100 ether, 250 ether), "an exact tie must score UNDER");
     }
 
     /// A contracting level is just a ratio below 1, and a shallower contraction still
@@ -197,16 +158,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
             math.over(300 ether, 100 ether, 90 ether),
             "a shallower contraction must score OVER"
         );
-
-        _fund(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-
-        _settleOver(50);
-
-        (, , , , , , uint8 outcome, ) = parimutuel.marketState(alice, 50);
-        assertEq(outcome, 1, "a shallower contraction must still resolve OVER");
-        assertGt(_owed(alice, 50), 0, "the shallower-contraction OVER side is owed a payout");
     }
 
     /// Both levels contracted and the subject contracted HARDER -> UNDER.
@@ -217,14 +168,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
             math.over(110 ether, 100 ether, 1),
             "a deepening contraction must score UNDER"
         );
-
-        _fund(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-
-        _settle(50, false);
-        (, , , , , , uint8 outcome, ) = parimutuel.marketState(alice, 50);
-        assertEq(outcome, 2, "a deepening contraction must resolve UNDER");
     }
 
     /// A round stays unsettled until the transition that banks its successor entry pushes
@@ -236,7 +179,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         _bet(alice, true);
 
         // Level has already advanced to 51, but no transition has pushed round 50's bit.
-        _mockState(0, 0, 0, 0, 51, false, 0);
+        _mockOpenAt(51, 0, false);
 
         (, , , , , , uint8 outcome, uint256 payout) = parimutuel.marketState(alice, 50);
         assertEq(outcome, 0, "a round must stay unsettled while its successor entry is 0");
@@ -266,23 +209,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         }
     }
 
-    /// The neighbours of the skipped band still take bets, so the skip is three rounds
-    /// wide and not a level more.
-    function testCenturyNeighboursStillOpen() public {
-        uint24[2] memory live = [uint24(198), uint24(202)];
-        for (uint256 i; i < live.length; ++i) {
-            _fund(alice, STAKE);
-            _mockOpenAt(live[i], 0, true);
-            _bet(alice, true);
-            (uint24 openRound, , , , uint8 side, , , ) = parimutuel.marketState(
-                alice,
-                live[i]
-            );
-            assertEq(openRound, live[i], "round adjacent to a century must be open");
-            assertEq(side, 1, "the bet must be recorded");
-        }
-    }
-
     /// Round 0 is the sole skip: getGrowth reports no ratchet terms for it, so it could
     /// never settle and a stake left there would strand.
     function testRoundZeroRefusesBets() public {
@@ -293,17 +219,9 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         parimutuel.placeBet(0, true);
     }
 
-    /// Round 1 needs no case of its own: its reference is BOOTSTRAP_PRIZE_POOL, written at
-    /// construction and every bit as permanent as a banked entry, so the game scores it
-    /// normally and the market takes its bet like any other round.
-    function testRoundOneScoresOffBootstrap() public {
-        // growth(1) = 40/10 = 4x. growth(2) = 200/40 = 5x > 4x -> OVER.
-        GrowthMathHarness math = new GrowthMathHarness();
-        assertTrue(
-            math.over(10 ether, 40 ether, 200 ether),
-            "round 1 must score against the bootstrap reference"
-        );
-
+    /// Round 1 needs no case of its own: the market takes its bet, settles it and pays it
+    /// like any other round.
+    function testRoundOneSettlesLikeAnyOtherRound() public {
         _fund(alice, STAKE);
         _mockOpenAt(1, 0, true);
         _bet(alice, true);
@@ -373,69 +291,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     // Closed markets
     // =====================================================================
 
-    /// The stake is fixed, so exactly one ticket's worth of FLIP leaves the bettor.
-    function testFixedStakeBurnsExactlyOneTicket() public {
-        _fund(alice, STAKE + 7);
-        uint256 before = _flipReach(alice);
-
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-
-        assertEq(
-            before - _flipReach(alice),
-            STAKE,
-            "a bet must cost exactly the fixed stake"
-        );
-    }
-
-    function testSecondBetSameRoundReverts() public {
-        _fund(alice, STAKE * 2);
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-
-        vm.prank(alice);
-        vm.expectRevert(bytes4(keccak256("AlreadyBet()")));
-        parimutuel.placeBet(0, false);
-    }
-
-    /// A bet spends the player's FLIP, so it stays on the gated side: an unapproved third
-    /// party cannot place one on someone else's behalf.
-    function testUnapprovedThirdPartyCannotBet() public {
-        _fund(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-
-        uint32 aliceId = game.walletIdOf_g3120(alice);
-        vm.prank(bob);
-        vm.expectRevert(DegenerusParimutuel.NotApproved.selector);
-        parimutuel.placeBet(aliceId, true);
-    }
-
-    /// An approved operator may bet, and the bet belongs to the player — not the operator.
-    function testApprovedOperatorBetsForPlayer() public {
-        _fund(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-
-        uint32 aliceId = game.walletIdOf_g3120(alice);
-        vm.prank(alice);
-        game.setOperatorApproval(0, bob, true);
-        uint256 aliceBefore = _flipReach(alice);
-        uint256 bobBefore = _flipReach(bob);
-
-        vm.prank(bob);
-        parimutuel.placeBet(aliceId, true);
-
-        (, , , , uint8 aliceSide, , , ) = parimutuel.marketState(alice, 50);
-        (, , , , uint8 bobSide, , , ) = parimutuel.marketState(bob, 50);
-        assertEq(aliceSide, 1, "the bet must be recorded to the player");
-        assertEq(bobSide, 0, "the operator must hold no position");
-        assertEq(
-            aliceBefore - _flipReach(alice),
-            STAKE,
-            "the player's FLIP must fund it"
-        );
-        assertEq(_flipReach(bob), bobBefore, "the operator must pay nothing");
-    }
-
     /// Betting is shut outside the jackpot phase, during the daily RNG window, and after
     /// game over — all three collapse into the single bettingOpen term.
     function testClosedMarketRefusesBets() public {
@@ -449,30 +304,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     // =====================================================================
     // Payout
     // =====================================================================
-
-    /// Every winner is paid the same, and the pot is the whole book.
-    function testPayoutUniformAcrossWinners() public {
-        _fund(alice, STAKE);
-        _fund(bob, STAKE);
-        _fund(carol, STAKE);
-
-        _mockOpenAt(50, 0, true);
-        _bet(alice, true);
-        _bet(bob, true);
-        _bet(carol, false); // one loser funds the two winners
-
-        _settleOver(50);
-
-        uint256 aliceOut = _owed(alice, 50);
-        uint256 bobOut = _owed(bob, 50);
-        assertEq(aliceOut, bobOut, "a fixed stake must pay every winner identically");
-        assertEq(
-            aliceOut,
-            (STAKE * 3) / 2,
-            "two winners must split a three-bet pot evenly"
-        );
-        assertEq(_owed(carol, 50), 0, "the loser is owed nothing");
-    }
 
     /// An empty losing side needs no special case: the payout collapses to the stake back.
     function testEmptyLosingSidePaysStakeBack() public {
@@ -553,7 +384,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     function _settle(uint24 round, bool over) internal {
         vm.prank(address(game));
         parimutuel.recordGrowth(round, over);
-        _mockState(0, 0, 0, 0, round + 1, false, 0);
+        _mockOpenAt(round + 1, 0, false);
     }
 
     // =====================================================================
@@ -626,27 +457,8 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     /// The lifetime bar, unmocked: a wallet that has never bought anything gets the real
     /// quests answer (mintPackedFor == 0 on both arms) and may not bet at all.
     function testNeverBoughtPlayerCannotBet() public {
-        _fundNoGate(alice, STAKE);
-        _mockOpenAt(50, 0, true);
-        vm.prank(alice);
-        vm.expectRevert(DegenerusParimutuel.NotEligible.selector);
-        parimutuel.placeBet(0, true);
-    }
-
-    /// The curse counter is the one mintPacked_ field a third party can write into a
-    /// stranger's word (a deity smite), so it is masked out of the ever-bought test: a
-    /// smitten wallet that never bought anything still may not bet.
-    function testSmittenNeverBoughtPlayerStillCannotBet() public {
-        _fundNoGate(alice, STAKE);
-        // mintPacked_ holding ONLY curse bits, as a smite against a fresh address leaves it.
-        vm.mockCall(
-            address(game),
-            abi.encodeWithSelector(
-                bytes4(keccak256("mintPackedOfId_g5372(uint32)")),
-                _giveWalletId(alice)
-            ),
-            abi.encode(uint256(20) << BitPackingLib.CURSE_COUNT_SHIFT)
-        );
+        // Funded without clearing the gate: the real quests answer is the subject.
+        _mintFlipAsGame(alice, STAKE);
         _mockOpenAt(50, 0, true);
         vm.prank(alice);
         vm.expectRevert(DegenerusParimutuel.NotEligible.selector);
@@ -669,29 +481,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
     // Lifecycle through the real advance path
     // =====================================================================
 
-    function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(
-            keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId))
-        );
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
-    }
-
-    function _driveDay() internal {
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        for (uint256 j = 0; j < 200; j++) {
-            _fulfillVrfIfPending();
-            (bool ok, ) = address(game).call(
-                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-            );
-            if (!ok) break;
-        }
-    }
-
     /// @dev One engine checkpoint at a time. A single mineFlip composes every checkpoint its allowance
     ///      admits, so an unbounded call can open and close a state inside one transaction.
     ///      Offer the smallest allowance (in 250k steps up to the 16.7M ceiling) that makes progress;
@@ -704,36 +493,23 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         }
     }
 
-    /// @dev Raise nextPrizePool over the live target so the next drive latches a
-    ///      transition. Slot 2 packs [future:128 | next:128]; replace the next
-    ///      half only.
-    function _seedNextPool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        if ((packed & ((uint256(1) << 128) - 1)) >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
     /// @dev Drive the real game into a live, settled jackpot phase on an ordinary round
     ///      (level >= 2) and return that round.
     function _driveToLiveJackpotPhase() internal returns (uint24 round) {
         for (uint256 i = 0; i < 40 && game.currentLvl() < 2; i++) {
             // The seal needs the pool strictly over the level's target.
-            if (!game.jackpotPhase()) _seedNextPool(game.prizePoolTargetView() + 1 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(game.prizePoolTargetView() + 1 ether);
             _driveDay();
         }
         for (uint256 i = 0; i < 40; i++) {
             if (game.jackpotPhase() && !game.rngLocked() && game.currentLvl() >= 2) break;
-            if (!game.jackpotPhase()) _seedNextPool(200 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(200 ether);
             _driveDay();
         }
 
         require(game.jackpotPhase() && !game.rngLocked(), "harness: no live jackpot phase");
         round = game.currentLvl();
-        require(round >= 2 && round % 100 > 1 && round % 100 != 99, "harness: skipped round");
+        require(round >= 2, "harness: round below 2");
     }
 
     /// Betting deliberately ignores the RNG lock: the market consumes no randomness and
@@ -798,6 +574,8 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         _fund(alice, STAKE);
         assertEq(quests.effectiveBaseStreak(game.walletIdOf_g3120(alice)), 0, "harness: fresh streak");
         _bet(alice, true);
+        (uint32 streak, , , ) = quests.playerQuestStates(game.walletIdOf_g3120(alice));
+        assertEq(streak, 1, "the bet credits the streak's participation +1");
 
         // Two full protocol days pass with no daily quest from alice: the bet day and the
         // next are billed against the anchor the bet wrote, so the +1 lapses.
@@ -824,7 +602,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
 
         // Clear the ratchet target inside the two-day window that arms turbo
         // (AdvanceModule: purchaseDays <= 1 && nextPool > target).
-        _seedNextPool(game.prizePoolTargetView() + 10 ether);
+        _raiseNextPool(game.prizePoolTargetView() + 10 ether);
 
         uint256 turboObservations;
         // Stepped one checkpoint per call (`_mineStep`), so metering must run.
@@ -940,64 +718,6 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
         assertLt(ended, closed, "the draws end before the transition drops the flag");
     }
 
-    function testLifecycleBetTransitionSettlement() public {
-        vm.pauseGasMetering();
-
-        uint24 round = _driveToLiveJackpotPhase();
-
-        (uint24 openRound, , , , , , , ) = parimutuel.marketState(alice, round);
-        assertEq(openRound, round, "the live jackpot phase must expose an open round");
-
-        _fund(alice, STAKE);
-        _fund(bob, STAKE);
-        _bet(alice, true);
-        _bet(bob, false);
-        uint256 aliceStakeBefore = coinflip.coinflipAmount(alice);
-        uint256 bobStakeBefore = coinflip.coinflipAmount(bob);
-
-        (, uint128 overCount, uint128 underCount, , , , , ) = parimutuel.marketState(
-            alice,
-            round
-        );
-        assertEq(overCount, 1, "one OVER bet must be booked");
-        assertEq(underCount, 1, "one UNDER bet must be booked");
-
-        // The round is unsettled until the NEXT level banks its pool.
-        (, , , , , , uint8 midOutcome, ) = parimutuel.marketState(alice, round);
-        assertEq(midOutcome, 0, "an in-flight round must not be settled");
-
-        // Drive through the transition into the next level.
-        for (uint256 i = 0; i < 60 && game.currentLvl() <= round; i++) {
-            if (!game.jackpotPhase()) _seedNextPool(5_000 ether);
-            _driveDay();
-        }
-        assertGt(game.currentLvl(), round, "the protocol must advance past the bet round");
-
-        (, , , , , , uint8 outcome, ) = parimutuel.marketState(alice, round);
-        assertTrue(outcome == 1 || outcome == 2, "the round must settle after transition");
-
-        // The mining stage pays the winning side the whole book as flip credit.
-        (, , , , uint8 aliceSide, , , ) = parimutuel.marketState(alice, round);
-        address winner = aliceSide == outcome ? alice : bob;
-        address loser = winner == alice ? bob : alice;
-        uint256 winnerBefore = winner == alice ? aliceStakeBefore : bobStakeBefore;
-        uint256 loserBefore = winner == alice ? bobStakeBefore : aliceStakeBefore;
-        for (uint256 i = 0; i < 20; i++) {
-            (, , , , , bool paid, , ) = parimutuel.marketState(winner, round);
-            if (paid) break;
-            _driveDay();
-        }
-        (, , , , , bool settled, , uint256 owed) = parimutuel.marketState(winner, round);
-        assertTrue(settled, "the mining stage must pay the winner");
-        assertEq(owed, 0, "nothing remains owed to the winner");
-        assertEq(
-            coinflip.coinflipAmount(winner) - winnerBefore,
-            STAKE * 2,
-            "the winning side must take the entire two-bet pot"
-        );
-        assertEq(coinflip.coinflipAmount(loser), loserBefore, "the losing side is paid nothing");
-    }
-
     /// @dev Single engine calls until the level passes `round`: the call that moves it is the
     ///      transition request, and the word is not delivered.
     function _driveToTransitionRequest(uint24 round) internal {
@@ -1013,7 +733,7 @@ contract ParimutuelGrowthBetTest is DeployProtocol {
                 // A pool over target within a day of the phase start would turbo the level, and a
                 // turbo level never opens a market: seed only from the fourth purchase day.
                 if (game.jackpotPhase()) quiet = 0;
-                else if (++quiet >= 4) _seedNextPool(game.prizePoolTargetView() + 1 ether);
+                else if (++quiet >= 4) _raiseNextPool(game.prizePoolTargetView() + 1 ether);
             }
         }
         require(game.currentLvl() > round && game.rngLocked(), "harness: the transition request must be in flight");

@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {LastPurchaseDayDrive} from "../fuzz/helpers/LastPurchaseDayDrive.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {QaSlots} from "../helpers/QaSlots.sol";
 
 /// @notice The level quest rolls at the daily request that moves `level`, from the last applied
 ///         daily word under the QUEST_LEVEL tag. Right after that request, before the word
 ///         arrives and before consolidation, the entered level's quest is live: its version is
 ///         level + 1 and its ETH target is priced at level + 1, the price every handler passes.
-contract QuestLevelRollAtRequest is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
+contract QuestLevelRollAtRequest is LastPurchaseDayDrive {
     bytes32 private constant LEVEL_ROLLED = keccak256("LevelQuestRolled(uint24,uint24,uint8,uint256)");
 
     uint8 private constant MINT_ETH = 1;
@@ -28,8 +24,6 @@ contract QuestLevelRollAtRequest is DeployProtocol {
     uint8 private constant DEGENERETTE_ETH = 7;
     uint8 private constant DEGENERETTE_FLIP = 8;
     uint8 private constant CRAPS_DAY_PASS = 11;
-
-    address private buyer;
 
     struct Roll {
         bool seen;
@@ -143,83 +137,5 @@ contract QuestLevelRollAtRequest is DeployProtocol {
             _fulfillVrfIfPending();
         }
         revert("did not reach the promoting request");
-    }
-
-    /// @dev Mirrors QuestRetryDoubleRoll._driveToLastPurchaseDay.
-    function _driveToLastPurchaseDay() private returns (uint24) {
-        uint256 simTime = vm.getBlockTimestamp();
-        for (uint256 day = 0; day < 800; day++) {
-            require(!game.gameOver(), "gameOver before reaching last-purchase-day");
-            (, , bool lpd, bool rngL, ) = game.purchaseInfo_g1027();
-            if (game.currentLvl() >= 1 && lpd && !rngL) {
-                _settleMidday();
-                (, , lpd, rngL, ) = game.purchaseInfo_g1027();
-                if (lpd && !rngL) return game.currentLvl();
-            }
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 80; j++) {
-                _fulfillVrfIfPending();
-                (, , bool lpd2, bool rngL2, ) = game.purchaseInfo_g1027();
-                if (game.currentLvl() >= 1 && lpd2 && !rngL2) {
-                    _settleMidday();
-                    (, , lpd2, rngL2, ) = game.purchaseInfo_g1027();
-                    if (lpd2 && !rngL2) return game.currentLvl();
-                }
-                (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-        revert("did not reach a last-purchase-day window");
-    }
-
-    function _settleMidday() private {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                _fulfillVrfIfPending();
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
-    }
-
-    function _buyTickets(address who, uint256 qty) private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _fulfillVrfIfPending() private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
     }
 }

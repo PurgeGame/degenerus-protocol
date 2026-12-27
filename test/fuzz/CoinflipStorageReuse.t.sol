@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipReuseReference} from "../../scripts/audit/fixtures/CoinflipReuseReference.sol";
 
@@ -43,7 +42,6 @@ contract CoinflipStorageReuseTest is Test {
     CoinflipReuseHarness private r;
     CoinflipReuseReference private oracle;
     uint32 private constant ID = 42;
-    uint24 private bafCutoff;
 
     function setUp() public {
         CoinflipCopy.admit();
@@ -72,7 +70,7 @@ contract CoinflipStorageReuseTest is Test {
     }
 
     function _settle(uint32 id) private {
-        (uint256 expected, uint256 baf, uint256 losses) = oracle.settle(id, bafCutoff);
+        (uint256 expected, uint256 baf, uint256 losses) = oracle.settle(id, 0);
         (uint256 bank, uint256 carry,, uint24 cursor,) = oracle.positions(id);
         (uint256 preview, uint256 endCarry) = r.preview(id);
         assertEq(preview, expected, "preview mintable");

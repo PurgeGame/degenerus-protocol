@@ -39,15 +39,8 @@ block_timestamp = 86400
 # gameAdmin.initVrf( call site). No write access; no path outside ./contracts.
 fs_permissions = [{ access = "read", path = "./contracts" }]
 
-# Remappings for OpenZeppelin and forge-std
-remappings = [
-    "@openzeppelin/=node_modules/@openzeppelin/",
-    "forge-std/=lib/forge-std/src/",
-]
-
-# Solidity formatting via `forge fmt`. line_length 120 matches the existing codebase (single-line
-# signatures that fit) — VS Code should format .sol with forge fmt, NOT prettier-at-80 (which wraps
-# every signature and churns the whole file on save). See .vscode/settings.json.
+# Format .sol with `forge fmt`. line_length 120 matches the existing codebase (single-line
+# signatures that fit); prettier at 80 would wrap every signature.
 [fmt]
 line_length = 120
 tab_width = 4

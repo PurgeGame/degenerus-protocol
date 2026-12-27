@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DegenesisDeployProtocol} from "../helpers/DeployProtocol.sol";
 import {DegenesisSaleFlowHandler} from "../handlers/DegenesisSaleFlowHandler.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title DegenesisSaleFlow -- the sale's state machine under random interleavings
 /// @notice Deploys on day index 1 and lets the handler buy, purchase, mine on bounded gas, delay or
@@ -14,7 +15,7 @@ import {DegenesisSaleFlowHandler} from "../handlers/DegenesisSaleFlowHandler.sol
 /// @dev Non-vacuity accumulates over the process (unique DSF_ prefix): buys accepted and rejected off
 ///      the sale, cohorts priced, orders resolved, cohorts closed, the seventh close with its burn, a
 ///      launch past day 9, and a launch with the turbo.
-contract DegenesisSaleFlow is DegenesisDeployProtocol {
+contract DegenesisSaleFlow is DegenesisDeployProtocol, RunTally {
     DegenesisSaleFlowHandler public handler;
 
     function setUp() public {
@@ -50,11 +51,6 @@ contract DegenesisSaleFlow is DegenesisDeployProtocol {
         assertEq(handler.bad_closedOutOfOrder(), 0, "a cohort closed out of order");
         assertEq(handler.bad_closedWithUnresolved(), 0, "a cohort closed with unresolved orders");
         assertEq(handler.bad_burnNotOnSeventh(), 0, "inventory burned before the seventh close");
-    }
-
-    function _acc(string memory k, uint256 v) internal returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 
     function afterInvariant() public {

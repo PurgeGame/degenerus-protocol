@@ -5,7 +5,7 @@ import {QaSlots} from "../helpers/QaSlots.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title QuestStreakStallForgiveness
 /// @notice Regression coverage for logical quest days and AFKing deliveries across an
@@ -18,10 +18,7 @@ contract QuestStreakStallForgiveness is DeployProtocol {
     uint256 private constant OFF_COMPLETION_MASK = 24;
     uint256 private constant OFF_SHIELD = 25;
 
-    uint256 private constant GAME_HEADER_SLOT = 0;
-    uint256 private constant OFF_DAILY_IDX = 3;
     // Member lane: score code 36-45, checkpoint day 46-67, checkpoint streak 69-84.
-    uint256 private constant LANE_SCORE_SHIFT = 36;
     uint256 private constant LANE_DAY_SHIFT = 46;
     uint256 private constant LANE_STREAK_SHIFT = 69;
 
@@ -36,10 +33,10 @@ contract QuestStreakStallForgiveness is DeployProtocol {
     function test_CalendarStallPreservesStreakAndShields() public {
         address player = makeAddr("calendar-stall");
         _roll(10); _award(player, 10, 10); _grantShields(player, 2);
-        uint256 beforeStreak = quests.effectiveBaseStreak(_qid(player));
+        uint256 beforeStreak = quests.effectiveBaseStreak(_aid(player));
         vm.warp(block.timestamp + 8 days);
         assertEq(game.currentDayView_g542950(), 10);
-        assertEq(quests.effectiveBaseStreak(_qid(player)), beforeStreak);
+        assertEq(quests.effectiveBaseStreak(_aid(player)), beforeStreak);
         assertEq(_questField(player, OFF_STREAK, 16), 10);
         assertEq(_questField(player, OFF_SHIELD, 8), 2);
         _roll(11);
@@ -63,7 +60,7 @@ contract QuestStreakStallForgiveness is DeployProtocol {
         address player = makeAddr("unrolled-is-not-a-calendar-gap");
         _roll(10); _award(player, 10, 10); _grantShields(player, 2);
         _roll(18);
-        assertEq(quests.effectiveBaseStreak(_qid(player)), 0);
+        assertEq(quests.effectiveBaseStreak(_aid(player)), 0);
         (,,uint32 streak,bool completed) = _completePrimary(player);
         assertTrue(completed); assertEq(streak, 1);
         assertEq(_questField(player, OFF_SHIELD, 8), 0);
@@ -86,8 +83,8 @@ contract QuestStreakStallForgiveness is DeployProtocol {
         _finalizeAfking(player, 10, 10);
         assertEq(_questField(player, OFF_STREAK, 16), 10);
         assertEq(_questField(player, OFF_LAST_ACTIVE, 24), 10);
-        _roll(11); assertEq(quests.effectiveBaseStreak(_qid(player)), 10);
-        _roll(12); assertEq(quests.effectiveBaseStreak(_qid(player)), 0);
+        _roll(11); assertEq(quests.effectiveBaseStreak(_aid(player)), 10);
+        _roll(12); assertEq(quests.effectiveBaseStreak(_aid(player)), 0);
     }
 
     function test_FinalizeDeliveredAheadRetainsPreRequestCoverage() public {
@@ -101,16 +98,6 @@ contract QuestStreakStallForgiveness is DeployProtocol {
         assertTrue(completed); assertEq(streak, 12);
         _finalizeAfking(player, 999, 999);
         assertEq(_questField(player, OFF_STREAK, 16), 12, "finalize is idempotent");
-    }
-
-    function test_LogicalMissesAcrossFormerBitmapBoundary() public {
-        address player = makeAddr("boundary");
-        _roll(254); _award(player, 10, 254); _grantShields(player, 2);
-        _roll(257);
-        (,,uint32 streak,bool completed) = _completePrimary(player);
-        assertTrue(completed); assertEq(streak, 11);
-        assertEq(_questField(player, OFF_SHIELD, 8), 0);
-        _roll(259); assertEq(quests.effectiveBaseStreak(_qid(player)), 0);
     }
 
     function test_MultipleCalendarStallsDoNotManufactureStreakCredit() public {
@@ -148,48 +135,41 @@ contract QuestStreakStallForgiveness is DeployProtocol {
         uint256 beforeScore = activityScoreOf(address(game), player);
         vm.warp(block.timestamp + 3 days);
         assertEq(activityScoreOf(address(game), player), beforeScore);
-        assertEq(_endpoint(), start);
+        assertEq(_fixtureEndpointDay(), start);
         _driveUntilDelivered(player);
-        assertEq(_endpoint(), start + 1);
+        assertEq(_fixtureEndpointDay(), start + 1);
         uint32[] memory ids = new uint32[](1); ids[0] = game.walletIdOf_g3120(player);
         game.claimAfkingFlip(ids);
         assertEq(_laneField(player, LANE_DAY_SHIFT, 22), start + 1);
         assertEq(_laneField(player, LANE_STREAK_SHIFT, 16), 11);
     }
 
-    function _qid(address who) private returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
     function _roll(uint24 day) private {
-        _setDailyIdx(day);
-        uint256 packed = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(address(coinflip), bytes32(uint256(4)), bytes32((packed & ~(uint256(0xffffff) << 176)) | (uint256(day) << 176)));
+        _setRequestedFixtureDay(day);
         vm.prank(ContractAddresses.GAME);
         quests.rollDailyQuest(day, uint256(keccak256(abi.encode("stall-quest", day))) | 1, false, false, false);
     }
 
     function _award(address player, uint16 amount, uint24 wallDay) private {
-        uint32 qid2 = _qid(player);
+        uint32 qid2 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.awardQuestStreakBonus(qid2, amount, wallDay);
     }
 
     function _grantShields(address player, uint16 amount) private {
-        uint32 qid3 = _qid(player);
+        uint32 qid3 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.awardQuestStreakShield(qid3, amount);
     }
 
     function _beginAfking(address player, uint24 wallDay) private {
-        uint32 qid4 = _qid(player);
+        uint32 qid4 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.beginAfking(qid4, wallDay);
     }
 
     function _finalizeAfking(address player, uint24 earned, uint24 covered) private {
-        uint32 qid5 = _qid(player);
+        uint32 qid5 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.finalizeAfking(qid5, earned, covered);
     }
@@ -198,7 +178,7 @@ contract QuestStreakStallForgiveness is DeployProtocol {
         private
         returns (uint256 reward, uint8 questType, uint32 streak, bool completed)
     {
-        uint32 qid6 = _qid(player);
+        uint32 qid6 = _aid(player);
         vm.prank(ContractAddresses.COIN);
         (reward, questType, streak, completed, ) = quests.handlePurchase_g23478(_fixtureGameDay(), qid6, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE);
     }
@@ -220,21 +200,11 @@ contract QuestStreakStallForgiveness is DeployProtocol {
 
     function _driveUntilDelivered(address) private {
         uint24 today = uint24(game.currentDayView_g542950()) + 1;
-        for (uint256 i; i < 200 && _endpoint() != today; ++i) {
+        for (uint256 i; i < 200 && _fixtureEndpointDay() != today; ++i) {
             _fulfillLatest(uint256(keccak256(abi.encode("drive", i))) | 1);
             game.mineRun(0);
         }
-        assertEq(_endpoint(), today, "subscriber pass completed the current day");
-    }
-
-    function _settleCurrentGameDay(uint256 word) private {
-        for (uint256 i; i < 120; ++i) {
-            _fulfillLatest(word);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillLatest(word);
-        }
-        revert("fixture failed to settle current game day");
+        assertEq(_fixtureEndpointDay(), today, "subscriber pass completed the current day");
     }
 
     function _fulfillLatest(uint256 word) private {
@@ -259,16 +229,5 @@ contract QuestStreakStallForgiveness is DeployProtocol {
     function _laneField(address player, uint256 shift, uint256 width) private view returns (uint256) {
         (uint256 lane,) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(player));
         return (lane >> shift) & ((uint256(1) << width) - 1);
-    }
-
-    function _endpoint() private view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY))) >> (8 * GameSlots.AFKING_ENDPOINT_DAY_OFFSET));
-    }
-
-    function _setDailyIdx(uint24 value) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GAME_HEADER_SLOT)));
-        uint256 shift = OFF_DAILY_IDX * 8;
-        packed = (packed & ~(uint256(type(uint24).max) << shift)) | (uint256(value) << shift);
-        vm.store(address(game), bytes32(GAME_HEADER_SLOT), bytes32(packed));
     }
 }

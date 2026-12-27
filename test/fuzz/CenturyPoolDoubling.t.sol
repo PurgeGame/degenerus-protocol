@@ -38,10 +38,7 @@ contract CenturyTargetHarness is DegenerusGameStorage {
 ///         the only part that needs raw storage seeding.
 contract CenturyPoolDoublingTest is DeployProtocol {
     // Slot positions (confirmed via `forge inspect DegenerusGame storageLayout`).
-    uint256 private constant SLOT_0 = 0;
-    uint256 private constant LEVEL_SHIFT = 96; // slot 0 bytes [12:15): level (uint24)
     uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED; // [future:128][next:128]
-    uint256 private constant LEVEL_PRIZE_POOL_SLOT = GameSlots.LEVEL_PRIZE_POOL; // mapping(uint24 => uint256)
     uint256 private constant CENTURY_POOLS_SLOT = GameSlots.CENTURY_PRIZE_POOLS; // uint128[] centuryPrizePools
 
     uint256 private constant REDEEM_QTY = 4000; // 10 whole tickets, above the min buy-in
@@ -54,17 +51,12 @@ contract CenturyPoolDoublingTest is DeployProtocol {
         buyer = makeAddr("century_buyer");
         vm.deal(address(game), 5_000 ether);
         _giveWalletId(buyer);
-        _fundFlip(buyer, 1_000_000);
+        _mintFlipAsGame(buyer, 1_000_000);
     }
 
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
-
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
 
     function _harness(uint24 prevLvl, uint256 ratchet)
         internal
@@ -72,13 +64,6 @@ contract CenturyPoolDoublingTest is DeployProtocol {
     {
         h = new CenturyTargetHarness();
         h.setLevelPool(prevLvl, ratchet);
-    }
-
-    function _setLevel(uint24 lvl) internal {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(SLOT_0)));
-        s0 &= ~(uint256(0xFFFFFF) << LEVEL_SHIFT);
-        s0 |= uint256(lvl) << LEVEL_SHIFT;
-        vm.store(address(game), bytes32(SLOT_0), bytes32(s0));
     }
 
     function _setLevelPrizePool(uint24 lvl, uint256 pool) internal {
@@ -112,14 +97,6 @@ contract CenturyPoolDoublingTest is DeployProtocol {
         );
     }
 
-    function _targetView() internal view returns (uint256) {
-        (bool ok, bytes memory data) = address(game).staticcall(
-            abi.encodeWithSignature("prizePoolTargetView()")
-        );
-        require(ok, "view failed");
-        return abi.decode(data, (uint256));
-    }
-
     function _redeem() internal returns (bool ok) {
         vm.prank(buyer);
         (ok, ) = address(game).call(
@@ -140,9 +117,9 @@ contract CenturyPoolDoublingTest is DeployProtocol {
     function testEmptyHistoryImposesNoFloor() public {
         (, uint256 century100, , , , ) = game.getGrowth(100);
         assertEq(century100, 0, "history must start empty");
-        _setLevel(99); // purchase level 100, no century completed yet
+        _writeLevel(99); // purchase level 100, no century completed yet
         _setLevelPrizePool(99, 60 ether);
-        assertEq(_targetView(), 60 ether, "empty history must leave the plain ratchet");
+        assertEq(game.prizePoolTargetView(), 60 ether, "empty history must leave the plain ratchet");
     }
 
     // ---------------------------------------------------------------------
@@ -212,22 +189,22 @@ contract CenturyPoolDoublingTest is DeployProtocol {
     /// @notice At a century purchase level the redeem window stays shut while nextPool
     ///         clears the plain ratchet but not the doubling floor.
     function testRedeemGateEnforcesCenturyFloor() public {
-        _setLevel(99);
+        _writeLevel(99);
         _setLevelPrizePool(99, 60 ether);
         _seedCenturyHistory(100 ether);
-        assertEq(_targetView(), 200 ether, "setup: seeded history must raise the target");
+        assertEq(game.prizePoolTargetView(), 200 ether, "setup: seeded history must raise the target");
         _setNextPool(150 ether); // > 60 ratchet, < 200 floor
         assertFalse(_redeem(), "redeem must revert below the century doubling floor");
     }
 
     /// @notice Once nextPool strictly exceeds the doubled floor the window opens.
     function testRedeemGateOpensAboveCenturyFloor() public {
-        _setLevel(99);
+        _writeLevel(99);
         _setLevelPrizePool(99, 60 ether);
         _seedCenturyHistory(100 ether);
         // Without this the case is vacuous: an unseeded history leaves the target at the
         // 60-ETH ratchet, which 201 clears for the wrong reason.
-        assertEq(_targetView(), 200 ether, "setup: seeded history must raise the target");
+        assertEq(game.prizePoolTargetView(), 200 ether, "setup: seeded history must raise the target");
         _setNextPool(201 ether); // > 200 floor
         assertTrue(_redeem(), "redeem should succeed above the century doubling floor");
     }

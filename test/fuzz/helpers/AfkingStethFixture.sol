@@ -75,6 +75,12 @@ contract AfkingStethHost is DegenerusGame, WalletSeed {
         }
     }
 
+    function setCheckpoint(address player, uint24 day) external {
+        uint256 position = _subPosition1(_walletIdOf(player)) - 1;
+        uint256 lane = _subLaneAt(position);
+        _setSubLaneAt(position, _withSubCheckpoint(lane, day, _subCheckpointStreak(lane)));
+    }
+
     function subWork(uint256 allowance_) external returns (MineFlipGas.Result memory) {
         (bool ok, bytes memory result) = ContractAddresses.GAME_AFKING_MODULE
             .delegatecall(abi.encodeWithSignature("runSubscriberWork_g6352(uint24,uint256)", _afkingResetDay, allowance_));
@@ -139,20 +145,6 @@ contract AfkingStethHost is DegenerusGame, WalletSeed {
         return _entriesOwedTotal(level + 1, _walletIdOf(player));
     }
 
-    function setQuantity(address player, uint8 quantity) external {
-        uint256 position = _subPosition1(_seedWallet(player)) - 1;
-        uint256 lane = _subLaneAt(position);
-        _setSubLaneAt(position, (lane & ~(uint256(7) << SUB_QTY_SHIFT)) | ((uint256(quantity) - 1) << SUB_QTY_SHIFT));
-    }
-
-    function setLock(bool locked) external {
-        rngLockedFlag = locked;
-    }
-
-    function setClosed(bool closed) external {
-        gameOver = closed;
-    }
-
     function setBalances(address player, uint128 prepaid, uint128 claimable) external {
         balancesPacked[_seedWallet(player)] = (uint256(prepaid) << 128) | claimable;
     }
@@ -204,10 +196,6 @@ contract AdversarialAfkingSteth is MockStETH {
 
     function configureShares(address holder, uint256 shares) external {
         sharesOf[holder] = shares;
-    }
-
-    function approveGameFromToken(uint256 amount) external {
-        allowance[address(this)][ContractAddresses.GAME] = amount;
     }
 
     function balanceOf(address holder) public view override returns (uint256) {

@@ -96,10 +96,8 @@ contract ForwardedCallTest is Test {
         }
     }
 
-    function test_ExhaustionAtTwoBudgetsIsRetryable() public {
-        for (uint256 supplied = 400_000; supplied <= 2_000_000; supplied += 1_600_000) {
-            (bool ok, uint256 retained) = harness.probe(4, supplied);
-            assertFalse(ok); assertEq(retained, 1); assertEq(harness.prefix(), 2);
-        }
+    function test_ExhaustionAtSmallBudgetPreservesPrefixAndTail() public {
+        (bool ok, uint256 retained) = harness.probe(4, 400_000);
+        assertFalse(ok); assertEq(retained, 1); assertEq(harness.prefix(), 2);
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {MineFlipRequestGasTest} from "./MineFlipRequestGas.t.sol";
+import {MineFlipRequestFixture} from "./MineFlipRequestGas.t.sol";
 import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -12,7 +12,7 @@ contract BoundedHeroRequestSeeder is DegenerusGameStorage {
         }
     }
 }
-contract BoundedHeroRequestGasTest is MineFlipRequestGasTest, BoundedGasProbe {
+contract BoundedHeroRequestGasTest is MineFlipRequestFixture, BoundedGasProbe {
     function _runHeroRequest(string memory label, Scenario scenario, bool daily) private {
         this.configure(scenario);
         RequestCostCoordinator source = new RequestCostCoordinator(0);

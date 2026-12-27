@@ -4,9 +4,6 @@ import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {BafViews} from "../helpers/BafViews.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title BafConsolationClaimTest -- Skipped-BAF WWXRP consolation claims.
 ///
@@ -26,8 +23,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         forced even (bit 0 = 0), so the level-10 BAF skips through the real
 ///         mineFlip path; then claim and verify minted WWXRP.
 contract BafConsolationClaimTest is DeployProtocol {
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
     event BafConsolationClaimed(
         uint32 indexed player,
         uint24 indexed lvl,
@@ -138,8 +133,6 @@ contract BafConsolationClaimTest is DeployProtocol {
         assertEq(jackpots.bafConsolationOf(alice, 20), 0, "a resolving bracket is not claimable");
         vm.expectRevert(NothingToClaim.selector);
         jackpots.claimBafConsolation(ids[alice], 20);
-        (uint32 best,) = BafViews.round(address(jackpots), 20, uint256(keccak256("resolved_word")), 0, 48);
-        assertEq(best, 0, "no sampled entry holds a bracket score");
         assertEq(jackpots.bafHeadWinner(20, uint256(keccak256("resolved_word")), 0), game.walletIdOf_g3120(alice),
             "the frozen board still names the top bettor mid-stage");
         vm.prank(address(game));
@@ -199,12 +192,10 @@ contract BafConsolationClaimTest is DeployProtocol {
         _record(alice, 10, 1);
         _record(bob, 10, 999);
         _skip(10);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (7)), 0);
         assertEq(jackpots.bafConsolationOf(alice, 10), 1, "view reports the unscaled award");
         jackpots.claimBafConsolation(ids[alice], 10);
         assertEq(wwxrp.claimable(game.walletIdOf_g3120(alice)), 7);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (0)), 0);
         jackpots.claimBafConsolation(ids[bob], 10);
         assertEq(wwxrp.claimable(game.walletIdOf_g3120(bob)), 0, "zero mint scale still disables emission");
@@ -257,7 +248,7 @@ contract BafConsolationClaimTest is DeployProtocol {
 
             if (currentLevel >= 9 && !injected) {
                 for (uint256 i = 0; i < players.length; i++) {
-                    _record(players[i], 10, (1000 + i * 500) * 1);
+                    _record(players[i], 10, 1000 + i * 500);
                 }
                 injected = true;
 
@@ -269,9 +260,9 @@ contract BafConsolationClaimTest is DeployProtocol {
             simTime += 1 days + 1;
             vm.warp(simTime);
 
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
+            _raiseNextPool(49.9 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
 
             for (uint256 j = 0; j < 80; j++) {
                 _fulfillVrfEven();
@@ -287,7 +278,7 @@ contract BafConsolationClaimTest is DeployProtocol {
 
         // Every daily flip lost => the level-10 BAF skipped through mineFlip.
         for (uint256 i = 0; i < players.length; i++) {
-            uint256 score = (1000 + i * 500) * 1;
+            uint256 score = 1000 + i * 500;
             assertEq(
                 jackpots.bafConsolationOf(players[i], 10),
                 score / 1000,
@@ -305,35 +296,6 @@ contract BafConsolationClaimTest is DeployProtocol {
     }
 
     // ==================== Internal helpers ====================
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (packed & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
 
     /// @dev Fulfill any pending VRF request with an even word (bit 0 = 0), so
     ///      the daily flip that decides the BAF never wins. No reverseFlip

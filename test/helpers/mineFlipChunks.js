@@ -26,7 +26,6 @@ export const MINER_IDLE = 0n;
 export const MINER_WAIT = 2n;
 export const MINER_PUBLISH = 3n;
 export const MINER_TICKETS = 4n;
-export const MINER_GROWTH_SETTLE = 18n;
 
 /** Advance stages carried by one receipt, in emission order (advanceModule ABI). */
 export async function stagesOf(tx, advanceModule) {
@@ -77,26 +76,22 @@ export async function measureNextChunk(game, signer, label) {
 /**
  * Walk the delivered daily cohort chunk by chunk: publication and the ticket drain run at
  * PRE_DAILY_ALLOWANCE, every later checkpoint runs at its own minimum admission allowance
- * (each asserted <= 10M). Stops at Idle, at the next VRF wait, or (untilUnlocked) as soon
- * as the daily lock is released. `receipts`, when given, collects every receipt in order.
+ * (each asserted <= 10M). Stops at Idle or at the next VRF wait.
  */
-export async function walkDailyChunks(game, signer, advanceModule, label,
-  { maxCalls = 400, untilUnlocked = false, receipts = null } = {}) {
+export async function walkDailyChunks(game, signer, advanceModule, label) {
+  const maxCalls = 400;
   const chunks = [];
   let preDailyCalls = 0;
   const report = () => console.log(`      [WALK ${label}] pre-daily calls=${preDailyCalls} measured chunks=${chunks.length}`);
   for (let i = 0; i < maxCalls; i++) {
-    if (untilUnlocked && !(await game.rngLocked())) { report(); return chunks; }
     const action = await game.nextMinerAction();
     if (action === MINER_IDLE || action === MINER_WAIT) { report(); return chunks; }
     if (action === MINER_PUBLISH || action === MINER_TICKETS) {
-      const { receipt } = await mine(game, signer, PRE_DAILY_ALLOWANCE);
-      if (receipts) receipts.push(receipt);
+      await mine(game, signer, PRE_DAILY_ALLOWANCE);
       preDailyCalls++;
       continue;
     }
     const { allowance, tx, receipt } = await measureNextChunk(game, signer, `${label} action=${action}`);
-    if (receipts) receipts.push(receipt);
     chunks.push({ action, allowance, gasUsed: receipt.gasUsed, receipt, stages: await stagesOf(tx, advanceModule) });
   }
   report();

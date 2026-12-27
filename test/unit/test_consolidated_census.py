@@ -22,7 +22,7 @@ class ConsolidatedCensusTests(unittest.TestCase):
             return result.stdout
 
     def test_new_component_and_all_forwarding_wrappers_are_enumerated(self):
-        methods = ("callRemaining", "callValueRemaining", "callBoolRemaining",
+        methods = ("callRemaining", "callValueRemaining",
                    "staticcallRemaining", "staticWordRemaining")
         source = "contract NewComponent {\nfunction run() external {\n"
         source += "\n".join(f"BoundedCall.{method}(meter, target, minimum, tail, data);" for method in methods)

@@ -5,6 +5,31 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenesisWeekOpening} from "./helpers/DegenesisWeekOpening.sol";
 import {MineFlipHarness, MineFlipHostile} from "./helpers/MineFlipHarness.sol";
 
+/// @dev The Degenesis deploy day, the open settlement backlog and the harness addresses of a run
+///      with no staged players.
+abstract contract MineFlipDegenesisFixture is MineFlipHarness, DegenesisWeekOpening {
+    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
+        return DEPLOY_TS_DEGENESIS;
+    }
+
+    function _dgwBacklog() internal pure override returns (bool) {
+        return true;
+    }
+
+    function _registerHarness() internal {
+        stageNone = true;
+        harness[address(this)] = true;
+        harness[KEEPER] = true;
+        harness[PAID] = true;
+        harness[CALLER] = true;
+        harness[address(vm)] = true;
+        for (uint256 i; i < 3; ++i) {
+            hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
+            harness[address(hostile[i])] = true;
+        }
+    }
+}
+
 /// @title MineFlipDeterminismDegenesis -- the crank is a pure function of state and the VRF words,
 ///        on the days that settle the Degenesis backlog
 /// @notice Deployed on the Degenesis day and played through a real Degenesis week
@@ -18,29 +43,12 @@ import {MineFlipHarness, MineFlipHostile} from "./helpers/MineFlipHarness.sol";
 ///         `log_named_uint("rng-chunk-variant", k)` (0 for a reference); after the assertion
 ///         that variant k equals the reference, the test emits
 ///         `log_named_uint("rng-chunk-matched", k)`.
-contract MineFlipDeterminismDegenesis is MineFlipHarness, DegenesisWeekOpening {
-    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
-        return DEPLOY_TS_DEGENESIS;
-    }
-
-    function _dgwBacklog() internal pure override returns (bool) {
-        return true;
-    }
-
+contract MineFlipDeterminismDegenesis is MineFlipDegenesisFixture {
     function setUp() public {
         _deployProtocol();
         _degenesisWeek(true);
         assertLt(_dgwClosed(), 7, "fixture: the Degenesis settlement backlog is open");
-        stageNone = true;
-        harness[address(this)] = true;
-        harness[KEEPER] = true;
-        harness[PAID] = true;
-        harness[CALLER] = true;
-        harness[address(vm)] = true;
-        for (uint256 i; i < 3; ++i) {
-            hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
-            harness[address(hostile[i])] = true;
-        }
+        _registerHarness();
     }
 
     /// The Degenesis settlement days at minimum gas: the Degenesis work resumes inside its list
@@ -79,15 +87,7 @@ contract MineFlipDeterminismDegenesis is MineFlipHarness, DegenesisWeekOpening {
 ///         gas and multiplier; random miners). Each variant is `variant k`, its crank calls, its
 ///         `rng-chunk-wrote` markers, the equality assertion, `matched k`, and the rollback that
 ///         ends it.
-contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening {
-    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
-        return DEPLOY_TS_DEGENESIS;
-    }
-
-    function _dgwBacklog() internal pure override returns (bool) {
-        return true;
-    }
-
+contract MineFlipCorroborationDegenesis is MineFlipDegenesisFixture {
     function _dgwBuyers(uint256) internal pure override returns (uint256) {
         return 2;
     }
@@ -95,16 +95,7 @@ contract MineFlipCorroborationDegenesis is MineFlipHarness, DegenesisWeekOpening
     function setUp() public {
         _deployProtocol();
         _degenesisWeek(false);
-        stageNone = true;
-        harness[address(this)] = true;
-        harness[KEEPER] = true;
-        harness[PAID] = true;
-        harness[CALLER] = true;
-        harness[address(vm)] = true;
-        for (uint256 i; i < 3; ++i) {
-            hostile[i] = new MineFlipHostile(uint8(i), address(game), address(sdgnrs));
-            harness[address(hostile[i])] = true;
-        }
+        _registerHarness();
     }
 
     function test_corroborateDegenesisSettlementWrites() public {

@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title CenturyDrivenTransition -- driven end-to-end proof of the century (x00)
@@ -24,11 +25,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///            advances to level 200's achieved pool.
 contract CenturyDrivenTransitionTest is DeployProtocol {
     // Slot positions (confirmed via `forge inspect DegenerusGame storageLayout`).
-    uint256 private constant SLOT_0 = 0;
-    uint256 private constant JACKPOT_PHASE_SHIFT = 120; // byte 15: jackpotPhaseFlag
-    uint256 private constant RNG_LOCKED_SHIFT = 152; // byte 19: rngLockedFlag
     uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED; // [future:128][next:128]
-    uint256 private constant LEVEL_PRIZE_POOL_SLOT = GameSlots.LEVEL_PRIZE_POOL; // mapping(uint24 => uint256)
 
     uint256 private simTime;
 
@@ -47,18 +44,6 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
     // Helpers
     // ---------------------------------------------------------------------
 
-    function _slot0() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(SLOT_0)));
-    }
-
-    function _jackpotPhase() internal view returns (bool) {
-        return ((_slot0() >> JACKPOT_PHASE_SHIFT) & 0xFF) != 0;
-    }
-
-    function _rngLocked() internal view returns (bool) {
-        return ((_slot0() >> RNG_LOCKED_SHIFT) & 0xFF) != 0;
-    }
-
     function _nextPool() internal view returns (uint256) {
         return
             uint256(
@@ -66,20 +51,6 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
             ) & ((uint256(1) << 128) - 1);
     }
 
-    /// @dev Raise nextPrizePool to `targetNext` (never lowers; preserves future half).
-    function _seedNextPool(uint256 targetNext) internal {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT))
-        );
-        if ((packed & ((uint256(1) << 128) - 1)) >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_PACKED_SLOT),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
-    /// @dev Zero futurePrizePool (the high half of the packed pools slot), keeping next.
     /// @dev Stamp `_sdgnrsBonusLevel` (uint24) without touching its slot-mates.
     function _stampSdgnrsBonusLevel(uint24 lvl) internal {
         bytes32 slot = bytes32(GameSlots.SDGNRS_BONUS_LEVEL);
@@ -113,23 +84,10 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         (, achieved, , , , ) = game.getGrowth(centuryLvl);
     }
 
-    function _targetView() internal view returns (uint256) {
-        (bool ok, bytes memory data) = address(game).staticcall(
-            abi.encodeWithSignature("prizePoolTargetView()")
-        );
-        require(ok, "view failed");
-        return abi.decode(data, (uint256));
-    }
-
     function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(
-            keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId))
+        OpenVrfRequest.answer(
+            mockVRF, uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), mockVRF.lastRequestId())))
         );
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 
     /// @dev Advance one calendar day: warp, then drive mineFlip + VRF fulfillment
@@ -164,7 +122,7 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         assertGt(plainRatchet, 0, "ratchet base must be recorded");
         assertEq(_centurySnapshot(100), 0, "snapshot must still be zero before level 100");
         assertEq(
-            _targetView(),
+            game.prizePoolTargetView(),
             plainRatchet,
             "level-100 target must be the plain ratchet while the snapshot is zero"
         );
@@ -178,7 +136,7 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         // (The jackpot may run compressed — a target met this early legitimately
         // compresses the jackpot days, so _endPhase can reset _levelPrizePool(100)
         // within the same drive. The snapshot is the durable observable.)
-        _seedNextPool(30_000 ether);
+        _raiseNextPool(30_000 ether);
         for (uint256 i = 0; i < 10 && game.currentLvl() < 100; i++) {
             _driveDay();
         }
@@ -193,8 +151,8 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
 
         // --- Phase C: _endPhase resets the x01 base; the snapshot survives ---
         for (uint256 i = 0; i < 15 && game.currentLvl() < 101; i++) {
-            if (!_jackpotPhase() && !_rngLocked()) {
-                _seedNextPool(_targetView() + 0.01 ether);
+            if (!game.jackpotPhase() && !game.rngLocked()) {
+                _raiseNextPool(game.prizePoolTargetView() + 0.01 ether);
             }
             _driveDay();
         }
@@ -219,16 +177,16 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         // each level's own inflow and the floor-vs-ratchet selection is what the assertions
         // exercise.
         for (uint256 day = 0; day < 1500; day++) {
-            if (game.currentLvl() >= 199 && !_jackpotPhase() && !_rngLocked()) break;
+            if (game.currentLvl() >= 199 && !game.jackpotPhase() && !game.rngLocked()) break;
             assertFalse(game.gameOver(), "game must not die during the drive");
-            if (!_jackpotPhase() && !_rngLocked()) {
+            if (!game.jackpotPhase() && !game.rngLocked()) {
                 _clearFuturePool();
-                _seedNextPool(_targetView() + 0.01 ether);
+                _raiseNextPool(game.prizePoolTargetView() + 0.01 ether);
             }
             _driveDay();
         }
         assertEq(game.currentLvl(), 199, "drive must reach level 199");
-        assertFalse(_jackpotPhase(), "level 199 must be in purchase phase");
+        assertFalse(game.jackpotPhase(), "level 199 must be in purchase phase");
         uint256 floor = 2 * achieved; // 2x tier: snapshot far below 500k ETH
         uint256 ratchet199 = _levelPrizePool(199);
         assertLt(
@@ -237,7 +195,7 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
             "setup: plain ratchet must sit below the century floor"
         );
         assertEq(
-            _targetView(),
+            game.prizePoolTargetView(),
             floor,
             "level-200 target must be the curved floor, not the ratchet"
         );
@@ -247,7 +205,7 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         // buys feed are real ETH into the next pool that can clear the floor on their own.
         // Stamping its level-199 attempt and emptying the future pool keep this window on the floor.
         _stampSdgnrsBonusLevel(199);
-        _seedNextPool(ratchet199 + 100 ether);
+        _raiseNextPool(ratchet199 + 100 ether);
         assertLt(_nextPool(), floor, "setup: pool must stay below the floor");
         for (uint256 i = 0; i < 4; i++) {
             _clearFuturePool();
@@ -255,13 +213,13 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
         }
         assertEq(game.currentLvl(), 199, "sub-floor pool must not advance the century");
         assertFalse(
-            _jackpotPhase(),
+            game.jackpotPhase(),
             "sub-floor pool must not enter the century jackpot"
         );
         assertFalse(game.gameOver(), "sub-floor stall must not end the game");
 
         // --- Phase E: above the floor the transition proceeds; snapshot advances ---
-        _seedNextPool(floor + 0.01 ether);
+        _raiseNextPool(floor + 0.01 ether);
         for (uint256 i = 0; i < 10 && game.currentLvl() < 200; i++) {
             _driveDay();
         }
@@ -282,14 +240,14 @@ contract CenturyDrivenTransitionTest is DeployProtocol {
     ///      purchase phase is reached with the day drained and no RNG in flight.
     function _driveToLevelPurchasePhase(uint24 lvl, uint256 maxDays) internal {
         for (uint256 day = 0; day < maxDays; day++) {
-            if (game.currentLvl() >= lvl && !_jackpotPhase() && !_rngLocked()) break;
+            if (game.currentLvl() >= lvl && !game.jackpotPhase() && !game.rngLocked()) break;
             assertFalse(game.gameOver(), "game must not die during the drive");
-            if (!_jackpotPhase() && !_rngLocked()) {
-                _seedNextPool(_targetView() + 0.01 ether);
+            if (!game.jackpotPhase() && !game.rngLocked()) {
+                _raiseNextPool(game.prizePoolTargetView() + 0.01 ether);
             }
             _driveDay();
         }
         assertEq(game.currentLvl(), lvl, "drive must reach the requested level");
-        assertFalse(_jackpotPhase(), "requested level must be in purchase phase");
+        assertFalse(game.jackpotPhase(), "requested level must be in purchase phase");
     }
 }

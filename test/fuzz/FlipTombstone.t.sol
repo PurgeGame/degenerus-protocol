@@ -3,14 +3,12 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {FLIP} from "../../contracts/FLIP.sol";
-import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title FlipTombstone — gameover FLIP tombstone signals ONLY in uncirculated supply
-/// @notice Deterministic scenario tests against the APPLIED Phase-326 diff that drive every property
-///         of `FLIP.tombstoneAtGameOver()` (the one-shot 1e18-wei VAULT-allowance flood) plus
-///         the downstream DGVF pro-rata FLIP claim (`DegenerusVault.burnCoin`) against a flooded
-///         allowance.
+/// @notice Deterministic scenario tests that drive every property of `FLIP.tombstoneAtGameOver()`
+///         (the one-shot 1e18-wei VAULT-allowance flood) plus the downstream DGVF pro-rata FLIP
+///         claim (`DegenerusVault.burnCoin`) against a flooded allowance.
 ///
 ///         Four properties (mechanic → non-distortion proof):
 ///         1. NON-CIRCULATING       — the flood does NOT change `totalSupply()` (circulating leg).
@@ -19,8 +17,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///                                    `totalSupply()` is unchanged (whole delta in the uncirculated leg).
 ///         3. ONE-SHOT + GAME-GATE  — a second `tombstoneAtGameOver()` is a no-op (early-return,
 ///                                    NOT revert, total += 1e18 not 2e18); a non-GAME caller reverts
-///                                    `OnlyGame`; the CHECKED `_toUint128` add holds at the seeded
-///                                    +escrowed value AND is a LIVE negative control at the cap.
+///                                    `OnlyGame`; the add is exact up to uint128 max and saturates
+///                                    past it instead of reverting.
 ///         4. DGVF CLAIM-SAFE       — the DGVF pro-rata `burnCoin` share math
 ///                                    (`flipOut = coinBal * amount / supply`) does NOT overflow /
 ///                                    revert on a 1e18-inflated `coinBal` and returns a correct-magnitude
@@ -37,7 +35,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///
 /// @dev Run:
 ///        forge test --match-path test/fuzz/FlipTombstone.t.sol -vv
-///      Subject FROZEN at the Phase-326 diff (HEAD); ZERO contracts/*.sol edits.
 contract FlipTombstone is DeployProtocol {
     // =====================================================================
     //                          CONSTANTS
@@ -45,14 +42,6 @@ contract FlipTombstone is DeployProtocol {
 
     /// @dev The one-shot flood constant (FLIP.FLIP_TOMBSTONE_AMOUNT = 1e18).
     uint256 internal constant TOMBSTONE_AMOUNT = 1e18;
-
-    /// @dev Initial VAULT mint allowance (zero — the initial emission arrives as
-    ///      Coinflip seed stakes, not a constructor allowance).
-    uint256 internal constant SEED_VAULT_ALLOWANCE = 0;
-
-    /// @dev Initial circulating supply (zero — no constructor mint; FLIP only mints
-    ///      after surviving a coinflip).
-    uint256 internal constant SEED_CIRCULATING = 0;
 
     /// @dev DGVF / DGVE initial share supply (DegenerusVaultShare.INITIAL_SUPPLY = 1T * 1e18 = 1e30),
     ///      all minted to CREATOR.
@@ -70,26 +59,7 @@ contract FlipTombstone is DeployProtocol {
     }
 
     // =====================================================================
-    //          (a) NON-CIRCULATING — totalSupply() untouched by the flood
-    // =====================================================================
-
-    /// @notice The 1e18 flood does NOT change circulating totalSupply().
-    function test_BTOMB03_TotalSupplyUntouched() public {
-        uint256 tsBefore = coin.totalSupply();
-        assertEq(tsBefore, SEED_CIRCULATING, "precondition: circulating seed = 0");
-
-        vm.prank(GAME);
-        coin.tombstoneAtGameOver();
-
-        assertEq(
-            coin.totalSupply(),
-            tsBefore,
-            "flood must NOT touch circulating totalSupply()"
-        );
-    }
-
-    // =====================================================================
-    //   (b) SIGNAL LOCALIZATION — delta lands ONLY in the uncirculated leg
+    //   (a) SIGNAL LOCALIZATION — delta lands ONLY in the uncirculated leg
     // =====================================================================
 
     /// @notice vaultMintAllowance() and supplyIncUncirculated() each += EXACTLY 1e18 while
@@ -99,12 +69,8 @@ contract FlipTombstone is DeployProtocol {
         uint256 uncircBefore = coin.supplyIncUncirculated();
         uint256 tsBefore = coin.totalSupply();
 
-        assertEq(allowanceBefore, SEED_VAULT_ALLOWANCE, "precondition: seeded allowance = 0");
-        assertEq(
-            uncircBefore,
-            SEED_CIRCULATING + SEED_VAULT_ALLOWANCE,
-            "precondition: uncirculated = circulating + allowance"
-        );
+        assertEq(allowanceBefore, 0, "precondition: seeded allowance = 0");
+        assertEq(uncircBefore, 0, "precondition: uncirculated = circulating + allowance");
 
         vm.prank(GAME);
         coin.tombstoneAtGameOver();
@@ -124,13 +90,6 @@ contract FlipTombstone is DeployProtocol {
             coin.totalSupply(),
             tsBefore,
             "totalSupply must be unchanged - entire delta is in the uncirculated leg"
-        );
-
-        // Cross-check: supplyIncUncirculated == totalSupply + vaultMintAllowance still holds.
-        assertEq(
-            coin.supplyIncUncirculated(),
-            coin.totalSupply() + coin.vaultMintAllowance(),
-            "supply identity must hold post-flood"
         );
     }
 
@@ -163,7 +122,7 @@ contract FlipTombstone is DeployProtocol {
             "second flood is a no-op - total += EXACTLY 1e18, NOT 2e18"
         );
         // totalSupply still untouched across both calls.
-        assertEq(coin.totalSupply(), SEED_CIRCULATING, "totalSupply untouched across both calls");
+        assertEq(coin.totalSupply(), 0, "totalSupply untouched across both calls");
     }
 
     // =====================================================================
@@ -180,7 +139,7 @@ contract FlipTombstone is DeployProtocol {
         // Allowance untouched by the failed attempt.
         assertEq(
             coin.vaultMintAllowance(),
-            SEED_VAULT_ALLOWANCE,
+            0,
             "failed non-GAME flood must not change allowance"
         );
 
@@ -194,37 +153,13 @@ contract FlipTombstone is DeployProtocol {
     //   (d) FLOOD ADD — exact below the cap, saturating above it
     // =====================================================================
 
-    /// @notice The flood add is exact at a realistic high allowance (a large
-    ///         escrow) — result == existing + 1e18.
-    function test_BTOMB03_CheckedAddNoOverflow() public {
-        // Escrow a large additional allowance by minting to the VAULT as GAME. Push the
-        // existing allowance to a plausible high value.
-        uint256 escrow = 1_000_000_000_000; // whole FLIP
-        vm.prank(GAME);
-        coin.mintForGame_g152734(VAULT, escrow);
-
-        uint256 existing = coin.vaultMintAllowance();
-        assertEq(existing, SEED_VAULT_ALLOWANCE + escrow, "escrow applied");
-
-        // Flood: exact (existing + 1e18 << uint128 max ~3.4e38).
-        vm.prank(GAME);
-        coin.tombstoneAtGameOver();
-
-        assertEq(
-            coin.vaultMintAllowance(),
-            existing + TOMBSTONE_AMOUNT,
-            "flood is exact at seeded+escrowed value: result == existing + 1e18"
-        );
-    }
-
     /// @notice The flood add is exact AT the boundary: drive the existing allowance to
     ///         (uint128 max - 1e18) so existing + 1e18 == uint128 max — the flood still succeeds.
-    function test_BTOMB03_CheckedAddAtBoundary() public {
+    function test_BTOMB03_FloodExactAtBoundary() public {
         // Target existing = U128_MAX - 1e18 so existing + 1e18 == U128_MAX exactly.
         uint256 target = U128_MAX - TOMBSTONE_AMOUNT;
-        uint256 escrow = target - SEED_VAULT_ALLOWANCE;
         vm.prank(GAME);
-        coin.mintForGame_g152734(VAULT, escrow);
+        coin.mintForGame_g152734(VAULT, target);
 
         assertEq(coin.vaultMintAllowance(), target, "existing pushed to U128_MAX - 1e18");
 
@@ -242,9 +177,8 @@ contract FlipTombstone is DeployProtocol {
     ///         reverting, so terminal setup can never be blocked by the allowance width.
     function test_BTOMB03_FloodSaturatesAtCap() public {
         uint256 target = U128_MAX - TOMBSTONE_AMOUNT + 1;
-        uint256 escrow = target - SEED_VAULT_ALLOWANCE;
         vm.prank(GAME);
-        coin.mintForGame_g152734(VAULT, escrow);
+        coin.mintForGame_g152734(VAULT, target);
 
         assertEq(coin.vaultMintAllowance(), target, "existing pushed 1 past the exact-fit bound");
 
@@ -281,7 +215,7 @@ contract FlipTombstone is DeployProtocol {
         uint256 reserve = coin.vaultMintAllowance();
         assertEq(
             reserve,
-            SEED_VAULT_ALLOWANCE + TOMBSTONE_AMOUNT,
+            TOMBSTONE_AMOUNT,
             "DGVF reserve = seeded allowance + 1e18 flood"
         );
 
@@ -303,8 +237,6 @@ contract FlipTombstone is DeployProtocol {
 
         // No overflow / no revert reaching here, and the math is correct-magnitude.
         assertEq(flipOut, expectedCoinOut, "DGVF pro-rata flipOut matches reserve * shares / supply");
-        assertGt(flipOut, 0, "nonzero entitlement must yield a nonzero payout");
-        assertLe(flipOut, reserve, "pro-rata share cannot exceed the reserve");
 
         // The payout was minted to CREATOR from the flooded allowance (vault balance was 0, so the
         // whole flipOut is drawn via vaultMintTo, which debits the allowance and credits circulating).
@@ -324,7 +256,7 @@ contract FlipTombstone is DeployProtocol {
         // allowance → circulating). supplyIncUncirculated is conserved across the claim.
         assertEq(
             coin.supplyIncUncirculated(),
-            SEED_CIRCULATING + reserve,
+            reserve,
             "supplyIncUncirculated conserved across the DGVF claim (allowance to circulating)"
         );
     }

@@ -274,9 +274,6 @@ contract DegenesisSolvencyInvariant is DegenesisDeployProtocol {
         uint256 saleEndings = _acc("saleEndings", handler.endedDuringSale() && handler.ghost_endings() > 0 ? 1 : 0);
         uint256 released = _acc("releaseRuns", handler.ghost_releasedSdgnrs() + handler.ghost_releasedVault() > 0 ? 1 : 0);
         uint256 flipCredited = _acc("flipCredited", handler.ghost_flipCredited());
-        _acc("flipValue", handler.ghost_flipValue());
-        _acc("dgnrsPaid", handler.ghost_dgnrsPaid() / 1e12);
-        _acc("burned", handler.ghost_inventoryBurned() / 1e12);
         uint256 drift = _acc("mineDriftCalls", handler.ghost_mineDriftCalls());
         uint256 revertedMines = _acc("revertedMines", handler.ghost_revertedMines());
         _acc("terminalDriftCalls", handler.ghost_terminalDriftCalls());

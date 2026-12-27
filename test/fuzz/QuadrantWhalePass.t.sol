@@ -10,7 +10,6 @@ import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {JackpotBoardFixtures} from "./helpers/JackpotBoardFixtures.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract QuadrantWhaleHarness is GoldenTicketHarness {
     function prepare(uint256 current, uint8 counter, bool turbo) external {
@@ -234,8 +233,6 @@ contract QuadrantWhalePassTest is Test {
         uint256 word = 1005;
         uint8[4] memory traits = _board(word);
         assertEq(traits[3], GoldSixLib.TRAIT, "replay includes a surviving gold six");
-        (,,, uint256 entropy) = _geometry(word, 100_000 ether, false);
-        assertEq(JackpotBucketLib.soloBucketIndex(entropy), 3, "gold six owns the solo draw");
         testFuzz_allDayShapesMasksAndAccounting(506806022868, word, 9, 46);
     }
 
@@ -308,7 +305,7 @@ contract QuadrantWhalePassTest is Test {
         for (uint8 q; q < 4; ++q) assertEq(d.passWinner[q], address(DEITY + q));
     }
 
-    function testFuzz_realAndVirtualEntriesKeepTheirWeights(uint256 word) public {
+    function testFuzz_realAndDeityEntriesSettleTogether(uint256 word) public {
         _seed(word, 15, 65);
         uint8[4] memory traits = _board(word);
         for (uint8 q; q < 4; ++q) h.setDeity(traits[q], address(DEITY + q));

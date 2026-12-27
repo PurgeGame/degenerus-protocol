@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
-import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 
 import "forge-std/Test.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {DegenerusGameMintStreakUtils} from "../../contracts/modules/DegenerusGameMintStreakUtils.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusQuests} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {IDegenerusAffiliate} from "../../contracts/interfaces/IDegenerusAffiliate.sol";
@@ -114,10 +112,6 @@ contract LensStorageHarness is DegenerusGameMintStreakUtils, WalletSeed {
         rngLockedFlag = rngLocked;
         jackpotCounter = jackpotCounter_;
         jackpotFlags = compressedJackpot;
-    }
-
-    function setRngWordByDay(uint24 day, uint256 w) external {
-        _recordDailyRng(day, w);
     }
 
     function setLevelDgnrs(uint24 lvl, uint128 allocation, uint128 claimed) external {

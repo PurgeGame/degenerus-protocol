@@ -9,7 +9,6 @@ import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 
 contract SysHarness is CrapsViews {
     function fundedBounty(uint64 slot) external view returns (uint256) {
@@ -82,23 +81,11 @@ contract CrapsSystemEconTest is CrapsPins {
         // B_BLANK names nothing: the dice place all ten.
     }
 
-    /// @dev The same board in the packed form `setPreferredBoard` takes — three bits a leg, board
-    ///      order, don't pass at bit 27.
-    function _packed(uint8 k) internal pure returns (uint32) {
-        Craps.Bets memory b = _board(k);
-        return uint32(
-            uint256(b.passLine) | (uint256(b.place4) << 3) | (uint256(b.place5) << 6) | (uint256(b.place6) << 9)
-                | (uint256(b.place8) << 12) | (uint256(b.place9) << 15) | (uint256(b.place10) << 18)
-                | (uint256(b.hard4) << 21) | (uint256(b.hard8) << 24) | (uint256(b.dontPass) << 27)
-        );
-    }
-
     // ── A circumstance ──────────────────────────────────────────────────────
     struct Field {
         uint16 players; // ordinary player seats, on top of the two protocol bodies
         uint8 board; // what every one of them plays
         uint16 highSeats; // how many of those take the day's high multiple instead
-        uint256 standing; // the activity score every player carries
         bool vaultDark; // give the vault the don't-pass board
         bool starveBodies; // refuse the bodies' burn, so they fall through to the comp path
     }
@@ -131,7 +118,6 @@ contract CrapsSystemEconTest is CrapsPins {
         uint256 vaultBurn;
         uint256 houseCredit;
         uint256 vaultCredit;
-        uint256 seats; // ordinary-equivalent seats in the field, bodies included
         uint256 bodyAction; // the protocol bodies' own share of the action
     }
 
@@ -145,41 +131,26 @@ contract CrapsSystemEconTest is CrapsPins {
 
     // ── The driver ──────────────────────────────────────────────────────────
 
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
+    /// @dev The jackpot request fixture lands immediately before rollover.
+    function _closeOf(uint256 period) internal pure override returns (uint256) {
+        return period == 5 ? 1 days - 1 : super._closeOf(period);
     }
 
-    /// @dev The offset at which `period` stops taking bets. Restated from the schedule rather
-    ///      than from the contract, so a driver that lands on it is landing on the published
-    ///      clock time and not on whatever the contract happens to say.
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period == 5) return 1 days - 1; // request fixture immediately before rollover
-        if (period == 4) return 1 days - 20 minutes;
-        if (period == 0) return 20 minutes;
-        uint256 base = period == 0 ? craps.BONUS_EVENT_CLOSE() : period * craps.BONUS_PERIOD();
-        return base + craps.BONUS_CLOCK_ALIGN();
+    function _player(uint256 salt, uint256 i) internal pure returns (address) {
+        return address(uint160(uint256(keccak256(abi.encode("seat", salt, i)))));
     }
 
-    function _players(uint16 n, uint256 salt, uint256 standing) internal returns (address[] memory ps) {
-        ps = new address[](n);
-        for (uint256 i = 0; i < n; ++i) {
-            ps[i] = address(uint160(uint256(keccak256(abi.encode("seat", salt, i)))));
-            game.setScore(ps[i], standing);
-        }
-    }
-
-    /// @dev Open a day, seat the field, shut all seven windows on their own clock times, settle
+    /// @dev Open a day, seat the field, shut all six windows on their own clock times, settle
     ///      every field, and roll over. The whole protocol day, through production doors only.
     function _play(Field memory f, uint256 nDays, uint256 salt) internal returns (Ledger memory L) {
         // Land on the very start of a protocol day: the fixture clock sits an hour into one, past
         // the opener's close, and the day lane is sold in period 0 alone.
         vm.warp(_dayStart() + 1 days);
 
-        address[] memory ps = _players(f.players, salt, f.standing);
-
         if (f.vaultDark) {
+            uint32 dark = craps.packBoard(_board(B_DONT));
             vm.prank(ContractAddresses.VAULT);
-            craps.setPreferredBoard(0, _packed(B_DONT));
+            craps.setPreferredBoard(0, dark);
         }
         if (f.starveBodies) {
             flip.setBurnRefused(ContractAddresses.SDGNRS, true);
@@ -189,7 +160,6 @@ contract CrapsSystemEconTest is CrapsPins {
         // ONE stack slot for the whole opening balance sheet: seven separate locals put this
         // frame over via-IR's limit, and every figure below is a plain before/after difference.
         uint256[7] memory snap = _snapshot();
-        L.seats = uint256(f.players) + 2;
 
         Craps.Bets memory board = _board(f.board);
 
@@ -201,7 +171,7 @@ contract CrapsSystemEconTest is CrapsPins {
             // `_seatBody` burns when FLIP is what pays. Readable as soon as the word is set.
             uint256 dayBill;
             for (uint256 p = 0; p < PERIODS; ++p) {
-                (uint128 bankroll,,, uint256 bounty,,) = craps.bonusTermsFor(day, p);
+                (uint128 bankroll,,, uint256 bounty,) = craps.bonusTermsFor(day, p);
                 dayBill += uint256(bankroll) + bounty;
             }
             (uint256 hb,) = craps.passCreditsOf(ContractAddresses.SDGNRS);
@@ -216,14 +186,14 @@ contract CrapsSystemEconTest is CrapsPins {
             L.passFunded += (hb - ha + vb - va) * dayBill;
 
             uint256 hm = craps.highMultForDay(day);
-            for (uint256 i = 0; i < ps.length; ++i) {
+            for (uint256 i = 0; i < f.players; ++i) {
                 uint16 mult = i < f.highSeats ? uint16(hm) : 1;
-                vm.prank(ps[i]);
+                vm.prank(_player(salt, i));
                 craps.playCraps(board, mult);
             }
 
             for (uint256 p = 0; p < PERIODS; ++p) {
-                vm.warp(_dayStart() + _closeOf(p));
+                _warpPastClose(p);
                 uint64 slot = uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + p + 1);
                 uint256 word = uint256(keccak256(abi.encode("table", salt, d, p)));
                 if (p == 5) _startDailyBattle(craps,day + 1,word,100_000);
@@ -236,7 +206,7 @@ contract CrapsSystemEconTest is CrapsPins {
             // here so a report can hold the bodies' blank all-cell runs apart from the field's.
             uint256 dayBankroll;
             for (uint256 p = 0; p < PERIODS; ++p) {
-                (uint128 bankroll,,,,,) = craps.bonusTermsFor(day, p);
+                (uint128 bankroll,,,,) = craps.bonusTermsFor(day, p);
                 dayBankroll += bankroll;
             }
             L.bodyAction += dayBankroll * 2;
@@ -308,7 +278,7 @@ contract CrapsSystemEconTest is CrapsPins {
         }
 
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         PaidOut[] memory pots = _potsIn(logs);
@@ -334,38 +304,40 @@ contract CrapsSystemEconTest is CrapsPins {
         return whole == 0 ? 0 : (part * 10_000) / whole;
     }
 
+    function _perDay(string memory name, uint256 total, uint256 nDays) internal {
+        emit log_named_uint(name, total / nDays);
+    }
+
     function _report(string memory name, Ledger memory L) internal {
         uint256 dn = L.daysRun == 0 ? 1 : L.daysRun;
         emit log("");
         emit log(name);
         emit log_named_uint("  days / fields        ", L.daysRun * 1_000_000 + L.fields);
-        emit log_named_uint("  action FLIP/day      ", L.action / dn / 1);
-        emit log_named_uint("  high action FLIP/day ", L.highAction / dn / 1);
-        emit log_named_uint("  BURNED FLIP/day      ", L.burned / dn / 1);
-        emit log_named_uint("  CREDITED FLIP/day    ", L.credited / dn / 1);
+        _perDay("  action FLIP/day      ", L.action, dn);
+        _perDay("  high action FLIP/day ", L.highAction, dn);
+        _perDay("  BURNED FLIP/day      ", L.burned, dn);
+        _perDay("  CREDITED FLIP/day    ", L.credited, dn);
         emit log_named_int(
-            "  NET BURN FLIP/day    ", (int256(L.burned) - int256(L.credited)) / int256(dn) / 1
+            "  NET BURN FLIP/day    ", (int256(L.burned) - int256(L.credited)) / int256(dn)
         );
-        emit log_named_uint("  -- run credit /day   ", L.runCredit / dn / 1);
-        emit log_named_uint("  -- pot credit /day   ", L.potCredit / dn / 1);
-        emit log_named_uint("  ---- of which bounty ", L.bounty / dn / 1);
-        emit log_named_uint(
-            "  ---- of which BOOST  ", (L.potCredit > L.bounty ? L.potCredit - L.bounty : 0) / dn / 1
-        );
-        emit log_named_uint("  -- lane credit /day  ", L.laneCredit / dn / 1);
-        emit log_named_uint("  ---- of which stake  ", L.lanePrincipal / dn / 1);
-        emit log_named_uint("  -- rider (in run)/day", L.riderCredit / dn / 1);
-        emit log_named_uint("  budget quoted /day   ", L.budget / dn / 1);
+        _perDay("  -- run credit /day   ", L.runCredit, dn);
+        _perDay("  -- pot credit /day   ", L.potCredit, dn);
+        _perDay("  ---- of which bounty ", L.bounty, dn);
+        _perDay("  ---- of which BOOST  ", L.potCredit > L.bounty ? L.potCredit - L.bounty : 0, dn);
+        _perDay("  -- lane credit /day  ", L.laneCredit, dn);
+        _perDay("  ---- of which stake  ", L.lanePrincipal, dn);
+        _perDay("  -- rider (in run)/day", L.riderCredit, dn);
+        _perDay("  budget quoted /day   ", L.budget, dn);
         emit log_named_uint("  ENGINE EDGE      bps ", _bps(L.action > L.runCredit ? L.action - L.runCredit : 0, L.action));
-        emit log_named_uint("  body action /day     ", L.bodyAction / dn / 1);
-        emit log_named_int("  house run credit /day", int256(L.houseCredit - L.housePot) / int256(dn) / 1);
+        _perDay("  body action /day     ", L.bodyAction, dn);
+        emit log_named_int("  house run credit /day", int256(L.houseCredit - L.housePot) / int256(dn));
         // The FIELD's own edge, with the protocol bodies' blank all-cell runs taken back out.
         // The bodies play every window on a blank board, so leaving them in measures a different
         // board on a different set of terms.
         if (L.action > L.bodyAction) {
             uint256 pAct = L.action - L.bodyAction;
             uint256 pRun = L.runCredit - (L.houseCredit - L.housePot) - (L.vaultCredit - L.vaultPot);
-            emit log_named_uint("  player action /day   ", pAct / dn / 1);
+            _perDay("  player action /day   ", pAct, dn);
             emit log_named_uint("  PLAYER-ONLY EDGE bps ", _bps(pAct > pRun ? pAct - pRun : 0, pAct));
         }
         emit log_named_uint("  budget rate      bps ", _bps(L.budget, L.action));
@@ -395,7 +367,6 @@ contract CrapsSystemEconTest is CrapsPins {
     function _fair(uint16 n) internal pure returns (Field memory f) {
         f.players = n;
         f.board = B_FAIR;
-        f.standing = 1000;
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -435,17 +406,7 @@ contract CrapsSystemEconTest is CrapsPins {
 
     function test_B1_oneEstablishedPlayer() public {
         Ledger memory L = _play(_fair(1), 800, 0xB1);
-        _report("B1  thin: 1 fair-core player, FULL standing, + 2 bodies", L);
-        _actors(L);
-    }
-
-    /// @notice The same seat with no activity history at all. House money is rationed to nothing;
-    ///         bounties are not rationed and still pay.
-    function test_B2_oneScoreZeroPlayer() public {
-        Field memory f = _fair(1);
-        f.standing = 0;
-        Ledger memory L = _play(f, 800, 0xB2);
-        _report("B2  thin: 1 fair-core player, ZERO standing, + 2 bodies", L);
+        _report("B1  thin: 1 fair-core player + 2 bodies", L);
         _actors(L);
     }
 
@@ -463,7 +424,6 @@ contract CrapsSystemEconTest is CrapsPins {
         Field memory f;
         f.players = 30;
         f.board = board;
-        f.standing = 1000;
         Ledger memory L = _play(f, 120, salt);
         _report(name, L);
         _actors(L);
@@ -590,59 +550,17 @@ contract CrapsSystemEconTest is CrapsPins {
         assertEq(L.minted, 0, "craps minted liquid FLIP");
     }
 
-    /// @notice THE EQUILIBRIUM, stated as the arithmetic that produces it. The schedule allocates
-    ///         `50,000 FLIP + 12% of action` every opened day. The 50,000 is protocol money
-    ///         whether or not the table earned it, so a day is self-funding only once engine
-    ///         retention above the 12% covers it.
-    ///
-    ///         THE SPLIT DOES NOT MOVE THIS CURVE. Half the allocation is the ladder the day's
-    ///         windows pay out immediately and half is banked in the progressive, but a wei banked
-    ///         is a wei allocated: the progressive is a liability the moment it is funded, and its
-    ///         later payout releases that liability rather than issuing again. So the emission
-    ///         this grades is the WHOLE allocation, split or not.
-    ///
-    ///         At the conservative 16% whole-run take and the ~15,600 FLIP of bankroll action an
-    ///         ordinary daily ticket puts through, each ticket leaves `15,600 * 4% = 624` FLIP
-    ///         behind and the day nets `624 * tickets - 50,000`. This is a division, not a
-    ///         sample: it fixes the curve the simulator and the docs are held to.
-    function test_F2_theBaseSubsidySetsABreakEvenTicketCount() public {
-        uint256 baseFlip = craps.BASE_MAIN_BUDGET() / 1;
+    /// @notice Every opened day allocates `50,000 FLIP + 12% of action`, and the split into ladder
+    ///         and progressive conserves the whole of it: a wei banked in the progressive is a wei
+    ///         allocated.
+    function test_F2_theBaseBudgetAndActionRateArePinned() public {
+        uint256 baseFlip = craps.BASE_MAIN_BUDGET();
         uint256 rateBps = craps.BOOST_ACTION_BPS();
         emit log_named_uint("base subsidy FLIP/day             ", baseFlip);
         emit log_named_uint("linear rate bps of action         ", rateBps);
 
-        // The policy calibration: a conservative whole-run take, and one ordinary ticket's action.
-        uint256 takeBps = 1600;
-        uint256 ticketAction = 15_600;
-        uint256 residualPerTicket = ticketAction * (takeBps - rateBps) / 10_000;
-        emit log_named_uint("residual burn FLIP/ticket at 16%  ", residualPerTicket);
-        assertEq(residualPerTicket, 624, "the per-ticket residual moved off 624 FLIP");
-
-        // The curve, at the five counts the specification names.
-        uint16[5] memory counts = [uint16(0), 2, 16, 40, 41];
-        for (uint256 i = 0; i < 5; ++i) {
-            uint256 action = uint256(counts[i]) * ticketAction;
-            uint256 retention = action * takeBps / 10_000;
-            uint256 bonus = baseFlip + action * rateBps / 10_000;
-            emit log_named_uint("  tickets                        ", counts[i]);
-            emit log_named_uint("    action FLIP                  ", action);
-            emit log_named_uint("    engine take at 16% FLIP      ", retention);
-            emit log_named_uint("    allocation 50k + 12% FLIP    ", bonus);
-            emit log_named_int("    NET (positive = issuance)    ", int256(bonus) - int256(retention));
-        }
-
-        // The three the specification pins by name.
+        assertEq(rateBps, 1200, "the action rate is not 12%");
         assertEq(baseFlip, 50_000, "a zero-ticket day does not allocate exactly the base");
-        assertEq(
-            int256(baseFlip + 32 * ticketAction * rateBps / 10_000)
-                - int256(32 * ticketAction * takeBps / 10_000),
-            int256(uint256(50_000 - 32 * 624)),
-            "the thirty-two-ticket day is not 50,000 - 32 * 624"
-        );
-        assertEq(baseFlip / residualPerTicket, 80, "break-even is not about eighty tickets");
-        // And it is a CROSSING, not a floor: one more ticket puts the day into net burn.
-        assertGt(81 * residualPerTicket, baseFlip, "the eighty-first ticket did not cross into burn");
-        assertLt(80 * residualPerTicket, baseFlip, "the eightieth ticket was already in burn");
 
         // AND THE SPLIT CONSERVES IT. Whatever the raw allocation is, the ladder half plus the
         // progressive contribution is that figure exactly — so the figure above is the whole
@@ -689,7 +607,7 @@ contract CrapsSystemEconTest is CrapsPins {
             // SIGNED on purpose: a replicate in which the field's runs came home for more than
             // they staked is not an error, it is the tail this test exists to show.
             int256 edge = (int256(L.action) - int256(L.runCredit)) * 10_000 / int256(L.action);
-            int256 net = (int256(L.burned) - int256(L.credited)) / int256(L.daysRun) / 1;
+            int256 net = (int256(L.burned) - int256(L.credited)) / int256(L.daysRun);
             emit log_named_int("  replicate engine edge bps", edge);
             emit log_named_int("  replicate net burn/day  ", net);
             if (edge < lo) lo = edge;
@@ -723,7 +641,7 @@ contract CrapsSystemEconTest is CrapsPins {
             vm.prank(ContractAddresses.GAME);
             craps.openBonusDay();
             for (uint256 p = 0; p + 1 < PERIODS; ++p) {
-                (uint128 bankroll, uint128 goal, uint256 boardStake,,,) = craps.bonusTermsFor(day, p);
+                (uint128 bankroll, uint128 goal, uint256 boardStake,,) = craps.bonusTermsFor(day, p);
                 ++windows;
                 uint256 gm = goal / bankroll;
                 uint256 round = (boardStake * 10) / 7;

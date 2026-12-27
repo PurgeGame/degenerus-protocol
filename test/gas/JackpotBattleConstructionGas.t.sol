@@ -21,6 +21,23 @@ import {WalletSeed} from "../helpers/WalletSeed.sol";
 /// @dev Foundry isolation resets basefee to zero for a promoted non-static call.
 /// Set it inside that transaction, then measure only the nested, unmodified Game
 /// call. Fixture setup and this adapter are excluded; add mineFlip(0)'s 21,192 intrinsic.
+/// @dev Makes every account the battle construction touches cold.
+function coolBattleAccounts(Vm vm) {
+    vm.cool(ContractAddresses.GAME); vm.cool(ContractAddresses.CRAPS);
+    vm.cool(ContractAddresses.COIN); vm.cool(ContractAddresses.COINFLIP);
+    vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
+    vm.cool(ContractAddresses.GAME_JACKPOT_MODULE); vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
+    vm.cool(ContractAddresses.JACKPOT_BATTLE);
+}
+
+/// @dev A depleted comp lane is reachable and makes its later credit a cold zero-to-nonzero
+///      write. Preserves the adjacent tombstone flag and the unused upper slot bits.
+function depleteCompLane(Vm vm) {
+    bytes32 lane = bytes32(uint256(1));
+    vm.store(ContractAddresses.COIN, lane, bytes32(uint256(vm.load(ContractAddresses.COIN, lane))
+        & ~(uint256(type(uint128).max) << 8)));
+}
+
 contract BattlePaidMinerProbe {
     Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -187,24 +204,13 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         assertEq(round.added, added);
         assertEq(round.paidCount, 100);
         assertGt(round.paidUnits, round.paidCount, "high-seat seal branch must be present");
-        // A depleted comp lane is reachable and makes its later credit a cold zero-to-nonzero
-        // write. Preserve the adjacent tombstone flag and the unused upper slot bits.
-        bytes32 laneSlot = bytes32(uint256(1));
-        vm.store(address(coin), laneSlot, bytes32(uint256(vm.load(address(coin), laneSlot))
-            & ~(uint256(type(uint128).max) << 8)));
+        depleteCompLane(vm);
         assertEq(coin.crapsCompAllowance(), 0);
         vm.etch(address(game), type(BattleConstructionGameSeed).runtimeCode);
     }
 
-    function _cool() private {
-        vm.cool(address(game)); vm.cool(address(crapsBattle)); vm.cool(address(coin)); vm.cool(address(coinflip));
-        vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_MODULE); vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
-        vm.cool(ContractAddresses.JACKPOT_BATTLE);
-    }
-
     function _worker() private returns (uint256 used) {
-        _cool();
+        coolBattleAccounts(vm);
         uint256 start = gasleft();
         MineFlipGas.Result memory result = BattleConstructionGameSeed(address(game)).runDraw{gas: 10_000_000}(
             CEILING, WORD, GasBounds.JACKPOT_BATTLE_DRAW + GasBounds.DAILY_PHASE_TAIL + 100_000
@@ -324,7 +330,7 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         for (uint256 i; i < shapes.length; ++i) {
             _seed(150, shapes[i]);
             vm.etch(ContractAddresses.GAME_JACKPOT_DRAW_MODULE, probe);
-            _cool();
+            coolBattleAccounts(vm);
             uint256 word = uint256(keccak256(abi.encode(uint256(66), WORD)));
             uint256 start = gasleft();
             uint32[] memory players = BattleConstructionGameSeed(address(game)).collectProbe(CEILING, word);
@@ -337,15 +343,15 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         }
     }
 
-    function test_LegacyAdmissionDefersButPublicFirstChunkBypassesEstimates() public {
+    function test_AdmissionDefersButPublicFirstChunkBypassesEstimates() public {
         _seed(150, 0);
         uint256 comps = coin.crapsCompAllowance();
-        _cool();
+        coolBattleAccounts(vm);
         MineFlipGas.Result memory result = BattleConstructionGameSeed(address(game)).runDraw{gas: 10_000_000}(
             CEILING, WORD, GasBounds.JACKPOT_BATTLE_DRAW + GasBounds.DAILY_PHASE_TAIL + 1_999
         );
         assertFalse(result.progressed, "insufficient remaining policy must defer before prepare");
-        _cool();
+        coolBattleAccounts(vm);
         result = BattleConstructionGameSeed(address(game)).runDraw{gas: GasBounds.JACKPOT_BATTLE_DRAW}(
             CEILING, WORD, 9_000_000
         );
@@ -358,7 +364,7 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         assertEq(coin.crapsCompAllowance(), comps);
         assertEq(coinflip.coinflipAmount(MINER), 0, "no-work deferral cannot pay a miner");
 
-        _cool();
+        coolBattleAccounts(vm);
         vm.prank(MINER);
         (bool ok,) = address(game).call{gas: 100_000}(
             abi.encodeCall(game.mineRun, (type(uint32).max)));
@@ -366,7 +372,7 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         (round,,) = CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
         assertEq(round.drawnCount, 0);
 
-        _cool();
+        coolBattleAccounts(vm);
         vm.prank(MINER);
         game.mineRun{gas: GasBounds.JACKPOT_BATTLE_DRAW}(type(uint32).max);
         (round,,) = CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
@@ -380,7 +386,7 @@ contract JackpotBattleConstructionGasTest is DeployProtocol {
         vm.etch(address(game), gameCode);
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.DailyPhase), "fixture must select the real daily phase");
         uint256 beforeReward = coinflip.coinflipAmount(MINER);
-        _cool();
+        coolBattleAccounts(vm);
         (bool ok, Vm.Gas memory observed,) = paidProbe.run(address(game), MINER, 12_000_000);
         assertTrue(ok);
         uint256 used = observed.gasTotalUsed + 21_192;

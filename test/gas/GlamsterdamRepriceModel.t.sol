@@ -45,12 +45,6 @@ contract RepriceModelSink {
         t2 = b;
     }
 
-    function setR(bool fail) external {
-        r1 = 9;
-        r2 = 9;
-        if (fail) revert();
-    }
-
     function setRTo(uint256 v, bool fail) external {
         r1 = v;
         r2 = v;
@@ -118,7 +112,7 @@ contract RepriceModelCaller {
         require(ok);
         sink.setT(7, 7);
         sink.setT(0, 0);
-        try sink.setR(true) {} catch {}
+        try sink.setRTo(9, true) {} catch {}
         a = 5;
     }
 }
@@ -231,6 +225,14 @@ contract GlamsterdamRepriceModelTest is Test {
         assertTrue(vm.revertToState(snap));
     }
 
+    /// @dev The one-entry account and slot lists naming the sink's t1.
+    function _t1Known(RepriceModelSink sink) private pure returns (address[] memory a, bytes32[] memory sl) {
+        a = new address[](1);
+        sl = new bytes32[](1);
+        a[0] = address(sink);
+        sl[0] = bytes32(uint256(1)); // t1
+    }
+
     /// @dev A slot named as never empty is priced at 2,900, the cost of changing a nonzero value;
     ///      naming a slot the run found empty is refused.
     function test_NeverEmptySlotsArePricedAsAChange() external {
@@ -244,10 +246,7 @@ contract GlamsterdamRepriceModelTest is Test {
         uint256 same = this.measuredSetT(sink, 7, 7);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
-        address[] memory a = new address[](1);
-        bytes32[] memory sl = new bytes32[](1);
-        a[0] = address(sink);
-        sl[0] = bytes32(uint256(1)); // t1
+        (address[] memory a, bytes32[] memory sl) = _t1Known(sink);
         GlamsterdamReprice.Result memory r = GlamsterdamReprice.repriceKnown(same, acc, address(sink), a, sl);
         assertEq(r.pessimalExtra, (2_900 - 100) + (20_000 - 100), "t1 as a change, t2 as empty");
         a = new address[](2);
@@ -272,10 +271,7 @@ contract GlamsterdamRepriceModelTest is Test {
         uint256 gas = this.measuredSetT(sink, 7, 7);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
-        address[] memory a = new address[](1);
-        bytes32[] memory sl = new bytes32[](1);
-        a[0] = address(sink);
-        sl[0] = bytes32(uint256(1));
+        (address[] memory a, bytes32[] memory sl) = _t1Known(sink);
         vm.expectRevert(bytes("reprice: a never-empty slot was empty"));
         this.repriceKnownExternal(gas, acc, address(sink), a, sl);
     }
@@ -417,12 +413,9 @@ contract GlamsterdamRepriceModelTest is Test {
         uint256 gas = this.measuredToggle(sink);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
-        address[] memory a = new address[](t1NeverEmpty ? 1 : 0);
-        bytes32[] memory sl = new bytes32[](t1NeverEmpty ? 1 : 0);
-        if (t1NeverEmpty) {
-            a[0] = address(sink);
-            sl[0] = bytes32(uint256(1)); // t1
-        }
+        address[] memory a;
+        bytes32[] memory sl;
+        if (t1NeverEmpty) (a, sl) = _t1Known(sink);
         r = GlamsterdamReprice.repriceKnown(gas, acc, address(sink), a, sl);
     }
 
@@ -460,10 +453,7 @@ contract GlamsterdamRepriceModelTest is Test {
         uint256 gas = this.measuredSetT(sink, 7, 7);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
-        address[] memory a = new address[](1);
-        bytes32[] memory sl = new bytes32[](1);
-        a[0] = address(sink);
-        sl[0] = bytes32(uint256(1)); // t1
+        (address[] memory a, bytes32[] memory sl) = _t1Known(sink);
         GlamsterdamReprice.Result memory r2 = GlamsterdamReprice.repriceKnown(gas, acc, address(sink), a, sl);
         assertEq(r2.glamsterdamPessimalExtra, 97_920, "t1 never empty: only t2 is raised");
         assertTrue(vm.revertToState(snap));
@@ -595,10 +585,7 @@ contract GlamsterdamRepriceModelTest is Test {
     ///      2,900 + 100 + 2,900 from a start equal to the second value.
     function test_NeverEmptySlotPaysItsCostliestNonzeroStart() external {
         RepriceModelSink sink = new RepriceModelSink();
-        address[] memory a = new address[](1);
-        bytes32[] memory sl = new bytes32[](1);
-        a[0] = address(sink);
-        sl[0] = bytes32(uint256(1)); // t1
+        (address[] memory a, bytes32[] memory sl) = _t1Known(sink);
         uint256 snap = vm.snapshotState();
 
         sink.setT(6, 0);
@@ -621,11 +608,6 @@ contract GlamsterdamRepriceModelTest is Test {
         assertTrue(vm.revertToState(snap));
     }
 
-    function measured(RepriceModelCaller caller, address dead) external returns (uint256) {
-        caller.run(dead);
-        return vm.lastCallGas().gasTotalUsed;
-    }
-
     /// @dev Recording warms every account and slot it sees for the rest of the test; the replay's
     ///      cold-equivalent must rebuild the isolated cold call exactly, and a later "cold" call reads
     ///      as warm as the replay.
@@ -634,14 +616,14 @@ contract GlamsterdamRepriceModelTest is Test {
         RepriceModelCaller caller = new RepriceModelCaller{value: 10}(sink);
         address dead = address(uint160(0xDEAD0000DEAD));
         uint256 snap = vm.snapshotState();
-        uint256 cold = this.measured(caller, dead);
+        uint256 cold = this.measuredRunFull(caller, dead);
         assertTrue(vm.revertToState(snap));
         vm.startStateDiffRecording();
-        uint256 replay = this.measured(caller, dead);
+        uint256 replay = this.measuredRunFull(caller, dead);
         VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
         assertTrue(vm.revertToState(snap));
-        uint256 later = this.measured(caller, dead);
+        uint256 later = this.measuredRunFull(caller, dead);
         assertLt(replay, cold, "the recorded replay reads warm");
         assertEq(later, replay, "a later cold call in the same test reads as warm as the replay");
         assertEq(GlamsterdamReprice.coldEquivalent(replay, acc, address(caller), address(this)), cold,

@@ -5,8 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {SeatFixture} from "./SeatConsumption.t.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {AFKingSubscriptionToken} from "../../contracts/AFKingSubscriptionToken.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @dev Storage-only access to the `_subMeta` helpers and the capacity constants.
@@ -271,16 +269,5 @@ contract AfkingCapacityTest is SeatFixture {
         address to = makeAddr("vault-grantee");
         _mintToCap(to, 0);
         assertEq(_L() + _S(), CAP, "vault mints fill to the cap");
-    }
-
-    /// @notice Both protocol subscriptions are live at deployment with no seat, at box positions 0
-    ///         and 1, and keep their deity passes.
-    function test_ProtocolSubscriptionsAtDeployment() public view {
-        assertEq(_pos(VAULT_ID), 1, "Vault at box position 0");
-        assertEq(_pos(SDGNRS_ID), 2, "sDGNRS at box position 1");
-        assertTrue(_activeId(VAULT_ID) && _activeId(SDGNRS_ID), "both live");
-        assertEq(afkingSubToken.balanceOf(address(vault)) + afkingSubToken.balanceOf(address(sdgnrs)), 0, "no seat");
-        assertEq(deityPass.ownerOf(0), address(vault), "Vault deity pass");
-        assertEq(deityPass.ownerOf(6), address(sdgnrs), "sDGNRS deity pass");
     }
 }

@@ -34,21 +34,20 @@ contract RedemptionGasBurningBoonModule {
     fallback() external payable { assembly { invalid() } }
 }
 
-contract AutomaticRedemptionSettlementTest is RedemptionFixture {
+/// @dev One-claim settlement and batch resolution on a real batch word.
+abstract contract RedemptionSettlementBase is RedemptionFixture {
     function _process(uint256 budget) internal returns (bool done) {
         done = sdgnrs.runRedemptionWork(settlementWord, budget).done;
     }
-    function _redemptionCursor() internal view returns (uint256) { return _cursor(); }
-    function _oneClaimAllowance() internal returns (uint256) { return _oneClaimBudget(); }
     function _settleClaimAt(uint256 budget) internal {
         uint256 before = _cursor();
         _work(budget);
         assertTrue(_cursor() == before + 1 || !sdgnrs.redemptionSettlementPending_g153837());
     }
-    function _settleOneClaim() internal { _settleClaimAt(_oneClaimAllowance()); }
+    function _settleOneClaim() internal { _settleClaimAt(_oneClaimBudget()); }
     /// @dev Close and resolve using an actual batch word whose roll matches the fixture.
     function _resolve(uint32 batchId, uint16 roll, uint256 entropy) internal {
-        assertEq(batchId, _openBatchId());
+        assertEq(batchId, _openBatch());
         _closeAsGame();
         settlementWord = _wordForRollFrom(roll, entropy);
         bytes memory original = address(game).code;
@@ -57,11 +56,13 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         vm.etch(address(game), original);
         vm.prank(address(game));
         sdgnrs.runRedemptionWork(settlementWord, RESOLVE_ONLY_ALLOWANCE);
-        assertEq(_rollOf(batchId), roll);
+        assertEq(_batchRoll(batchId), roll);
     }
+}
 
+contract AutomaticRedemptionSettlementTest is RedemptionSettlementBase {
     function test_AdvanceAutomaticallySettlesTopupsAndBothRecipients() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         uint256 amount = sdgnrs.totalSupply() / 1000;
         _burn(alice, amount);
         _burn(alice, amount);
@@ -79,7 +80,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
     }
 
     function test_KeeperSettlesFifoHeadThenCannotPayTwice() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, sdgnrs.totalSupply() / 1000);
         _resolve(day, 100, 99);
@@ -123,7 +124,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         _seedFlipBacking(1_000_000);
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _burn(bob, sdgnrs.totalSupply() / 1000);
-        day = _openBatchId();
+        day = _openBatch();
         _closeAsGame();
         settlementWord = _wordForRoll(100);
         while (_synthReward(settlementWord, day) == 0) settlementWord = _wordForRollFrom(100, settlementWord + 1);
@@ -204,49 +205,23 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         assertEq(game.claimableWinningsOf(alice), paid);
     }
 
-    /// @dev A metering-selector revert cannot impersonate caller underfunding: it bubbles as
-    ///      itself and consumes nothing.
-    function test_SpoofedGameMeteringErrorRevertsWholeSettlement() public {
-        _burn(alice, sdgnrs.totalSupply() / 1000);
-        uint32 day = _resolveLive(100);
-        uint256 credit = game.claimableWinningsOf(alice);
-        vm.mockCallRevert(address(game), abi.encodeWithSelector(game.resolveRedemptionLootbox.selector),
-            abi.encodeWithSignature("EmptyRevert()"));
-        bytes memory reason = _assertWorkRevertsUnchanged(day, 9_000_000);
-        assertEq(reason, abi.encodeWithSignature("EmptyRevert()"));
-        assertGt(_claimTokens(alice, day), 0);
-        vm.clearMockedCalls();
-        _mockSettlingStage();
-        assertTrue(_work(9_000_000));
-        assertEq(_claimTokens(alice, day), 0);
-        assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
-        assertGt(game.claimableWinningsOf(alice), credit);
-    }
-
     /// @dev A refusing nested dependency reverts the step; its claim stays live and pays once the
     ///      dependency answers.
     function test_NestedBoxSubcallRefusalRevertsWholeSettlement() public {
-        _burn(alice, sdgnrs.totalSupply() / 1000);
-        uint32 day = _resolveLive(100);
-        uint256 credit = game.claimableWinningsOf(alice);
-        bytes memory original = ContractAddresses.GAME_BOON_MODULE.code;
-        vm.etch(ContractAddresses.GAME_BOON_MODULE, type(RedemptionRefusingBoonModule).runtimeCode);
-        _assertWorkRevertsUnchanged(day, 9_000_000);
-        assertGt(_claimTokens(alice, day), 0);
-        vm.etch(ContractAddresses.GAME_BOON_MODULE, original);
-        assertTrue(_work(9_000_000));
-        assertEq(_claimTokens(alice, day), 0);
-        assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
-        assertGt(game.claimableWinningsOf(alice), credit);
+        _assertBrokenBoonModuleRevertsSettlement(type(RedemptionRefusingBoonModule).runtimeCode);
     }
 
     /// @dev Exhaustion of the nested call's whole gas reverts the step the same way.
     function test_NestedBoxSubcallExhaustionRevertsWholeSettlement() public {
+        _assertBrokenBoonModuleRevertsSettlement(type(RedemptionGasBurningBoonModule).runtimeCode);
+    }
+
+    function _assertBrokenBoonModuleRevertsSettlement(bytes memory broken) internal {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         uint32 day = _resolveLive(100);
         uint256 credit = game.claimableWinningsOf(alice);
         bytes memory original = ContractAddresses.GAME_BOON_MODULE.code;
-        vm.etch(ContractAddresses.GAME_BOON_MODULE, type(RedemptionGasBurningBoonModule).runtimeCode);
+        vm.etch(ContractAddresses.GAME_BOON_MODULE, broken);
         _assertWorkRevertsUnchanged(day, 9_000_000);
         assertGt(_claimTokens(alice, day), 0);
         vm.etch(ContractAddresses.GAME_BOON_MODULE, original);
@@ -289,7 +264,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
     /// @dev The cohort's pinned session word decides every live payout: one engine call, one
     ///      call per claim with the Game's live word moved in between, all produce one transcript.
     function test_FrozenWordProducesSameTranscriptAcrossAllClaimRoutes() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         uint256 amount = sdgnrs.totalSupply() / 1000;
         _burn(alice, amount);
         _burn(bob, amount);
@@ -303,7 +278,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         assertTrue(vm.revertToState(snapshot));
 
         // Allowances are probed first, so the recorded transcript holds only the applied steps.
-        uint256 first = _oneClaimAllowance();
+        uint256 first = _oneClaimBudget();
         vm.recordLogs();
         _settleClaimAt(first);
         bytes32 digest = _logDigest(bytes32(0), vm.getRecordedLogs());
@@ -312,15 +287,12 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         vm.etch(address(game), type(RedemptionTerminalSeeder).runtimeCode);
         RedemptionTerminalSeeder(payable(address(game))).seedLiveRedemptionWord(0xD1FF);
         vm.etch(address(game), original);
-        uint256 second = _oneClaimAllowance();
+        uint256 second = _oneClaimBudget();
         vm.getRecordedLogs(); // Drop the probes' events.
         _settleClaimAt(second);
         assertFalse(sdgnrs.redemptionSettlementPending_g153837());
         digest = _logDigest(digest, vm.getRecordedLogs());
         assertEq(_transcriptOf(digest), automatic, "per-claim calls use the frozen cohort word");
-        assertTrue(vm.revertToState(snapshot));
-
-
     }
 
     function test_LiveSettlementDoesNotPushEthToRecipient() public {
@@ -332,7 +304,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
         uint256 amount = sdgnrs.totalSupply() / 1000;
         vm.prank(address(game));
         assertEq(sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Whale, address(receiver), amount), amount);
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(address(receiver), sdgnrs.balanceOf(address(receiver)));
         _resolve(day, 100, 99);
         uint256 held = address(receiver).balance;
@@ -343,7 +315,7 @@ contract AutomaticRedemptionSettlementTest is RedemptionFixture {
     }
 
     function test_TerminalClaimHasNoExpiry() public {
-        uint32 day = _openBatchId();
+        uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _resolve(day, 100, 99);
         // The self-claim is the terminal door only: a live game settles through mineFlip.

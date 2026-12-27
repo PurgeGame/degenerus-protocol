@@ -45,10 +45,10 @@ REVIEWED = {
         "unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());",
         "unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft());",
         "uint256 used = MineFlipGas.consumed(rewardStart, gasleft());"],
-    # Pinned lifecycle worker: uncapped forwarding, with exact return/revert propagation.
     # Read-only raw-slot reader of the pinned Game; forwards all gas into a pure SLOAD.
     ("LootboxCraps.sol", "_extsload"): [
         "if iszero(staticcall(gas(), game, 0, 36, 0, 32)) { revert(0, 0) }"],
+    # Pinned lifecycle worker: uncapped forwarding, with exact return/revert propagation.
     ("modules/CrapsLifecycleRouter.sol", "_delegateLifecycle"): [
         "let ok := delegatecall(gas(), target, data, calldatasize(), 0, 0)"],
 }
@@ -56,9 +56,6 @@ GAS_READ = re.compile(r"\b(?:gasleft|gas)\s*\(")
 AMBIENT = re.compile(r"\b(?:msg\s*\.\s*sender|tx\s*\.|block\s*\.|blockhash\s*\()")
 DRAINS = set("""_seatEntry _runRound _resolveFoilBuyer _bucketAppendRun _bucketAppendLanes
 """.split())
-
-# Ticket worker code has no ambient caller exceptions.
-TICKET_AUTH_GUARDS = set()
 
 
 def compact(code):
@@ -75,8 +72,7 @@ def scan_source(path, source):
         if GAS_READ.search(line):
             reads[(path, fn, compact(line))] += 1
         if (all_ticket or fn in DRAINS) and AMBIENT.search(line):
-            if (path, fn, compact(line)) not in TICKET_AUTH_GUARDS:
-                bad.append(f"{path}:{index + 1} ambient input in {fn}: {line.strip()}")
+            bad.append(f"{path}:{index + 1} ambient input in {fn}: {line.strip()}")
     return reads, bad
 
 

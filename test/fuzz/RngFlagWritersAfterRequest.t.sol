@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfterRequestBase} from "./helpers/AfterRequestBase.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -13,16 +13,14 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 /// @notice The game's flag word holds the nudge count, the redemption-window bit, the buffer
 ///         index and the completion state. Two player-reachable writers touch it: `reverseFlip` and
 ///         `redeemFlip`. After a request neither moves what that request's word selects: every
-///         protocol log of the session (Craps settlements included) equals the twin's. The tests do not show where the tickets a
-///         redemption queues are rolled.
-contract RngFlagWritersAfterRequest is DeployProtocol {
+///         protocol log of the session (Craps settlements included) equals the twin's. The tests do
+///         not show where the tickets a redemption queues are rolled.
+contract RngFlagWritersAfterRequest is AfterRequestBase {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant FLAG_BIT_REDEEM_OPEN = 1 << 9;
     uint256 private constant FLAG_NUDGES = 0xff;
     uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
 
-    error NoWork();
-    error RngNotReady();
     error E();
 
     uint8 private constant DOOR_NUDGE = 0;
@@ -57,7 +55,7 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         mockVRF.fundSubscription(1, 1_000 ether);
         _giveWalletId(KEEPER);
         vm.deal(address(game), 5_000 ether);
-        _completeCurrentWork();
+        _mineToIdle();
     }
 
     struct Obs {
@@ -75,7 +73,7 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
     }
 
     function _midDayRequest() private {
-        _completeCurrentWork();
+        _mineToIdle();
         _purchaseBox(1.01 ether);
         uint256 before = mockVRF.lastRequestId();
         bytes memory last;
@@ -124,7 +122,7 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
 
         // Leg B: a mid-day request with pending boxes and a pending bet; the redemption window
         // can open (target met, lock clear).
-        _completeCurrentWork();
+        _mineToIdle();
         _seedNextPoolOverTarget();
         vm.deal(BOB, 10 ether);
         vm.prank(BOB);
@@ -134,7 +132,7 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         uint16 requestFlags = _obs().flags;
         assertEq(requestFlags & FLAG_BIT_REDEEM_OPEN, 0, "the redemption window is closed at the request");
 
-        (bytes32 digestA, bytes32 flagsA) = _mineThrough(false, 0xCAFE);
+        (bytes32 digestA, bytes32 flagsA) = _crank(false, 0xCAFE);
         bytes32 bobId = bytes32(uint256(game.walletIdOf_g3120(BOB)));
         assertGt(_countLogs(address(game), DEGENERETTE_RESOLVED_SIG, bobId), 0, "twin A: BOB's bet resolves in the session");
         assertTrue(vm.revertToState(snap));
@@ -278,10 +276,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         vm.getRecordedLogs();
     }
 
-    function _mineThrough(bool, uint256 word) private returns (bytes32 digest, bytes32 flags) {
-        return _crank(false, word);
-    }
-
     function _stuck() private {
         uint256 id = mockVRF.lastRequestId();
         (,, bool fulfilled) = mockVRF.pendingRequests(id);
@@ -292,17 +286,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         emit log_named_uint("isRngFulfilled", game.isRngFulfilled() ? 1 : 0);
         emit log_named_uint("last request id", id);
         emit log_named_uint("last request fulfilled", fulfilled ? 1 : 0);
-    }
-
-    /// @dev One engine checkpoint at a time: the smallest allowance that makes progress, so the
-    ///      certification of the daily read cohort is observable before any later request.
-    function _mineOneCheckpoint() private returns (bool ok, bytes memory err) {
-        for (uint256 g = 1_000_000; g <= 16_750_000; g += 250_000) {
-            (ok, err) = address(game).call{gas: g}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return (true, "");
-            bytes4 sel = bytes4(err);
-            if (sel == NoWork.selector || sel == RngNotReady.selector) return (false, err);
-        }
     }
 
     /// @dev A mineRun refusal is only the no-work or not-ready answer.
@@ -400,47 +383,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         return digest;
     }
 
-    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
-    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
-    ///      account, the day, the pool) are compared.
-    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
-        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
-        return 0;
-    }
-
-    function _zeroWords(bytes memory data, uint256 mask) private pure returns (bytes memory kept) {
-        kept = bytes.concat(data);
-        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
-            if (mask & (uint256(1) << w) == 0) continue;
-            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
-        }
-    }
-
-    function _isProtocol(address a) private pure returns (bool) {
-        address[41] memory set = [
-            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
-            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
-            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
-            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
-            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
-            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
-            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
-            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
-            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
-            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
-            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
-            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
-            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
-            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
-            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
-            ContractAddresses.OWNER_GOVERNANCE
-        ];
-        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
-        return false;
-    }
-
     // ------------------------------------------------------------------------------------------
     // Drive helpers
     // ------------------------------------------------------------------------------------------
@@ -464,19 +406,6 @@ contract RngFlagWritersAfterRequest is DeployProtocol {
         uint256 target = game.prizePoolTargetView() + 1 ether;
         if ((packed & ((uint256(1) << 128) - 1)) >= target) return;
         vm.store(address(game), bytes32(PRIZE_POOLS_SLOT), bytes32((packed & ~((uint256(1) << 128) - 1)) | target));
-    }
-
-    function _completeCurrentWork() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 
     /// @dev Crank, answering stale requests, until the daily lock is set by the day's request.

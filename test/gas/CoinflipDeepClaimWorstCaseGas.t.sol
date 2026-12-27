@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 
 import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {txIntrinsicGas} from "../helpers/TxIntrinsicGas.sol";
 
 /// @title CoinflipDeepClaimWorstCaseGas — cold worst case of one full coinflip claim walk
 /// @notice Every claim walk is bounded by the one claim window, COIN_CLAIM_DAYS = 90, auto-rebuy
@@ -55,7 +55,7 @@ contract CoinflipDeepClaimWorstCaseGas is DeployProtocol {
         isolated = vm.envOr("FOUNDRY_ISOLATE", false);
         // The benign purchase window the other coinflip suites use, so the post-walk BAF
         // guard / purchaseInfo_g1027 read behaves as in production.
-        _warpToDay(2);
+        _warpPastReset(2, 1);
         regularPlayer = makeAddr("regular_claim_player");
         rebuyPlayer = makeAddr("rebuy_claim_player");
         firstPlayer = makeAddr("first_claim_player");
@@ -64,11 +64,6 @@ contract CoinflipDeepClaimWorstCaseGas is DeployProtocol {
         _prepare(regularPlayer, COLD_LATEST - WINDOW, false);
         _prepare(rebuyPlayer, COLD_LATEST - WINDOW, true);
         _prepare(firstPlayer, 0, false);
-    }
-
-    /// @dev Wall clock just inside GameTimeLib day `d` (mirror of the coinflip suites).
-    function _warpToDay(uint24 d) internal {
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
     }
 
     // ----------------------------------------------------------------------
@@ -130,11 +125,6 @@ contract CoinflipDeepClaimWorstCaseGas is DeployProtocol {
         return STAKE + (STAKE * uint256(WIN_BYTE)) / 100;
     }
 
-    function _intrinsic(bytes memory data) internal pure returns (uint256 gas) {
-        gas = 21_000;
-        for (uint256 i; i < data.length; ++i) gas += data[i] == 0 ? 4 : 16;
-    }
-
     // ----------------------------------------------------------------------
     //                              fixture
     // ----------------------------------------------------------------------
@@ -171,7 +161,7 @@ contract CoinflipDeepClaimWorstCaseGas is DeployProtocol {
         vm.prank(p);
         (bool ok,) = address(coinflip).call{gas: SUPPLIED_GAS}(data);
         assertTrue(ok, "measured walk succeeds");
-        exec = vm.lastCallGas().gasTotalUsed - (isolated ? _intrinsic(data) : 0);
+        exec = vm.lastCallGas().gasTotalUsed - (isolated ? txIntrinsicGas(data) : 0);
     }
 
     /// @dev Every day of the window was walked: 89 win payouts minted, the last day lost, the
@@ -189,7 +179,7 @@ contract CoinflipDeepClaimWorstCaseGas is DeployProtocol {
     }
 
     function _report(string memory label, uint256 exec, bytes memory data) internal {
-        uint256 txGas = exec + _intrinsic(data);
+        uint256 txGas = exec + txIntrinsicGas(data);
         emit log_named_uint(string.concat(label, "_exec_gas"), exec);
         emit log_named_uint(string.concat(label, "_tx_gas_incl_intrinsic"), txGas);
         assertLt(txGas, GAS_TARGET, "a full 90-day walk stays under 10M");

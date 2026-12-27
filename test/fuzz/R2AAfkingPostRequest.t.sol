@@ -11,7 +11,6 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @dev The Craps table's player doors, by their account-keyed signatures.
 interface ICrapsDoors {
-    function applyCrapsPasses(uint32 id, uint24 startDay, uint8 count, bool high, uint32 chips) external;
     function buyFutureCrapsDays(uint32 id, uint24 startDay, uint8 count, bool high, uint32 chips) external;
     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256);
     function enterBattle(uint32 id, uint64 slot, uint32 chips, uint16 multiple) external returns (uint256);
@@ -57,7 +56,6 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         bytes32[] dayDigest;
         uint256[] dayRecords;
         uint256[] dayDraws;
-        uint256 changed;
     }
 
     // ------------------------------------------------------------------------------------------
@@ -68,7 +66,7 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     /// and their words, the pause is refused and its flag stays clear; the cohort opens, the
     /// subscriber draws are held and every day opens boxes for the watched subscribers.
     function test_VaultPauseIsRefusedWhileACohortIsPendingAndAfterTheRequest() public {
-        _fundPool(address(vault), 80 ether);
+        _fundAfkingFor(address(vault), 80 ether);
         address[] memory subs = _stampSealedOpenableSubs(3);
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), VAULT_ID), "the Vault's stamped box is pending");
         assertTrue(_protocolFlags() & 1 != 0, "the Vault's purchase bit is set");
@@ -76,14 +74,13 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         for (uint256 i; i < subs.length; ++i) watched.push(game.walletIdOf_g3120(subs[i]));
         now_ = vm.getBlockTimestamp();
         uint256 flagsBefore = _protocolFlags();
-        uint256 snap = vm.snapshotState();
 
-        Outcome memory a = _scenario(MODE_NONE, address(0), 0);
-
-        assertTrue(vm.revertToState(snap));
-        now_ = vm.getBlockTimestamp();
-        Outcome memory b = _scenario(MODE_PAUSE, address(0), 0);
-        _assertSameOutcome(a, b);
+        Outcome memory o = _scenario(MODE_PAUSE, address(0), 0);
+        assertGt(o.opened, 0, "the stamped cohort opened boxes");
+        assertGt(o.draws, 0, "the days drew subscriber winners");
+        for (uint256 d; d < DAYS; ++d) {
+            assertGt(o.dayRecords[d], 0, string.concat("day ", vm.toString(d + 1), ": opened boxes for the watched subscribers"));
+        }
         assertEq(_protocolFlags() & 4, flagsBefore & 4, "the owner-pause bit was never set");
     }
 
@@ -128,7 +125,6 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
             assertTrue(_daySealed(), "the day ends sealed");
             _fold(o, d - 1, vm.getRecordedLogs());
         }
-        o.changed = streakMoved;
     }
 
     /// @dev Fold the day's records that name a watched subscriber into its digest, and its draws.
@@ -163,7 +159,7 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         return false;
     }
 
-    function _assertSameOutcome(Outcome memory a, Outcome memory b) private {
+    function _assertSameOutcome(Outcome memory a, Outcome memory b) private view {
         assertGt(a.opened, 0, "the stamped cohort opened boxes");
         assertEq(b.opened, a.opened, "the stamped cohort opens the same number of boxes");
         assertEq(b.openDigest, a.openDigest, "the stamped cohort opens the same");
@@ -171,13 +167,11 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         assertEq(b.draws, a.draws, "same number of subscriber draws");
         assertEq(b.drawDigest, a.drawDigest, "the subscriber draws name the same winners and prizes");
         for (uint256 d; d < DAYS; ++d) {
-            emit log_named_uint("day", d + 1);
-            emit log_named_uint("watched records", a.dayRecords[d]);
-            emit log_named_uint("subscriber draws", a.dayDraws[d]);
-            assertGt(a.dayRecords[d], 0, "the day opened boxes for the watched subscribers");
-            assertEq(b.dayRecords[d], a.dayRecords[d], "the day's watched records: same count");
-            assertEq(b.dayDigest[d], a.dayDigest[d], "the day's openings of the watched subscribers match");
-            assertEq(b.dayDraws[d], a.dayDraws[d], "the day's draws: same count");
+            string memory day = string.concat("day ", vm.toString(d + 1), ": ");
+            assertGt(a.dayRecords[d], 0, string.concat(day, "opened boxes for the watched subscribers"));
+            assertEq(b.dayRecords[d], a.dayRecords[d], string.concat(day, "watched records: same count"));
+            assertEq(b.dayDigest[d], a.dayDigest[d], string.concat(day, "openings of the watched subscribers match"));
+            assertEq(b.dayDraws[d], a.dayDraws[d], string.concat(day, "draws: same count"));
         }
     }
 
@@ -250,15 +244,12 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         Outcome memory a = _scenario(MODE_NONE, subs[0], memberId);
         assertTrue(vm.revertToState(snap));
         now_ = vm.getBlockTimestamp();
-        streakWindows = 0;
-        streakBuysLanded = 0;
-        streakMoved = 0;
         Outcome memory b = _scenario(MODE_STREAK, subs[0], memberId);
 
         assertEq(streakWindows, 2 * DAYS + 1, "the member acted at the stamp and at every request and word");
         assertEq(streakBuysLanded, streakWindows, "the member's purchase landed in every window");
         _assertDoorOutcomes();
-        assertGt(b.changed, 0, "the member's own claim or purchase moved the checkpoint and streak fields");
+        assertGt(streakMoved, 0, "the member's own claim or purchase moved the checkpoint and streak fields");
         _assertSameOutcome(a, b);
     }
 
@@ -314,7 +305,6 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
     uint256 private constant DOORS = 21;
     uint256 private constant ROUNDS = 2 * DAYS + 2;
     bytes4 private constant LANDED = bytes4(0);
-    bytes4 private constant UNPINNED = bytes4(0xdeadbeef);
     bytes4 private constant NO_EFFECT = bytes4(0x00000002);
 
     // Outcome of every door in every window of the streak run: a landed call, or its refusal selector.
@@ -414,43 +404,31 @@ contract R2AAfkingPostRequest is AutoOpenCursorRing {
         if (door == 13) return _sel("E()");
         if (door == 15) return _sel("NotDecimatorWindow()");
         if (door == 17) return _sel("MarketClosed()");
-        if (door == 18) return _sel("NotResolved()");
-        return UNPINNED;
+        return _sel("NotResolved()"); // door 18; door 5 has no single pin
     }
 
     function _sel(string memory sig) private pure returns (bytes4) {
         return bytes4(keccak256(bytes(sig)));
     }
 
-    function _assertDoorOutcomes() private {
-        for (uint256 r; r < ROUNDS; ++r) {
-            if (r == 1) continue;
-            for (uint256 d; d < DOORS; ++d) {
-                emit log_named_uint("door", d);
-                emit log_named_uint("window", r);
-                emit log_named_bytes32("outcome (zero: landed)", bytes32(doorOutcome[r][d]));
-            }
-        }
+    function _assertDoorOutcomes() private view {
         for (uint256 r; r < ROUNDS; ++r) {
             if (r == 1) continue;
             for (uint256 d; d < DOORS; ++d) {
                 if (d == 5) {
                     // Which of its two refusals meets the day ticket depends on the reserved days.
                     bytes4 got = doorOutcome[r][d];
-                    assertTrue(got == _sel("NoSuchBet()") || got == _sel("BonusPeriodSpent()"), "door 5 is refused");
+                    assertTrue(got == _sel("NoSuchBet()") || got == _sel("BonusPeriodSpent()"),
+                        string.concat("window ", vm.toString(r), ": door 5 is refused"));
                     continue;
                 }
-                bytes4 want = _pinnedOutcome(d, r);
-                if (want != UNPINNED) assertEq(doorOutcome[r][d], want, "the door met its pinned outcome");
+                assertEq(doorOutcome[r][d], _pinnedOutcome(d, r),
+                    string.concat("door ", vm.toString(d), " window ", vm.toString(r), ": the pinned outcome"));
             }
         }
     }
 
     // ------------------------------------------------------------------------------------------
-
-    function _protocolFlags() private view returns (uint256) {
-        return uint8(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS))) >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET));
-    }
 
     function _digest(Vm.Log[] memory logs, bytes32 seed) private view returns (bytes32 digest) {
         digest = seed;

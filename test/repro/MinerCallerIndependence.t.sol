@@ -8,7 +8,6 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {stdStorage, StdStorage} from "forge-std/StdStorage.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @notice Engine work depends on committed game state, never on caller privileges or credits,
@@ -16,7 +15,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         only by a mineFlip whose caller holds donated credit covering the charge, and that
 ///         caller alone is charged.
 contract MinerCallerIndependenceTest is DeployProtocol {
-    using stdStorage for StdStorage;
     address private constant DONOR = address(0xD010);
     address private constant OUTSIDER = address(0xD011);
     address private constant OWNER = ContractAddresses.OWNER_GOVERNANCE;
@@ -36,7 +34,7 @@ contract MinerCallerIndependenceTest is DeployProtocol {
         vm.deal(DONOR, 100 ether);
         vm.deal(OUTSIDER, 100 ether);
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        _completeCurrentWork();
+        _mineToIdle(0xC011AB1E);
         assertTrue(game.rngComplete(), "real previous read cohort completed");
         assertFalse(game.advanceDue(), "real deployment reaches idle");
         assertFalse(game.boxesPending(), "no box can hide the empty-queue control");
@@ -47,19 +45,6 @@ contract MinerCallerIndependenceTest is DeployProtocol {
         // A zero-address donor cannot acquire an ID or own credit.
         vm.expectRevert(bytes4(keccak256("E()")));
         _grant(address(0), charge * 7);
-    }
-
-    function _completeCurrentWork() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC011AB1E);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 
     function _grant(address who, uint256 amount) private {

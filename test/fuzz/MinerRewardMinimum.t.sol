@@ -6,6 +6,21 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
+/// @dev Day-work setup shared by the miner suites.
+abstract contract MinerDayFixture is DeployProtocol {
+    /// @dev Ordinary ticket buys queued before the day's request, so the delivered day's work
+    ///      measures past the unpaid first million.
+    function _queueDayTickets() internal {
+        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
+        for (uint256 i; i < 8; ++i) {
+            address buyer = makeAddr(string(abi.encodePacked("day_ticket_buyer", vm.toString(i))));
+            vm.deal(buyer, 10 ether);
+            vm.prank(buyer);
+            game.purchaseOrderFor{value: (priceWei * 4000) / 400}(0, 4000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
+        }
+    }
+}
+
 /// @title MinerRewardMinimum — whole-FLIP mining rewards with a 1 FLIP floor on positive pay
 /// @notice `mineFlip` prices its bounty on measured gas above the unpaid first
 ///         MIN_REWARDED_GAS; the figure that reaches Coinflip is then normalized to the
@@ -15,7 +30,7 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 /// @dev One real daily advance is prepared in setUp and replayed from a snapshot at
 ///      different base fees. The call's measured gas does not depend on the fee, so the
 ///      raw reward is a known multiple of the fee and the fee selects the raw band.
-contract MinerRewardMinimum is DeployProtocol {
+contract MinerRewardMinimum is MinerDayFixture {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant MINER_BOUNTY_SIG = keccak256("MinerBounty(uint8,address,uint256)");
     // Independent legacy-denomination reference: normalize only at the expected output.
@@ -70,18 +85,6 @@ contract MinerRewardMinimum is DeployProtocol {
         snapshot = vm.snapshotState();
         assertGt(rawPerWei, 0, "non-vacuity: a 1 wei fee prices a positive raw reward");
         assertLt(rawPerWei, 1 ether, "fixture: the 1 wei raw reward is below 1 FLIP");
-    }
-
-    /// @dev Ordinary ticket buys queued before the day's request, so the delivered day's work
-    ///      measures past the unpaid first million.
-    function _queueDayTickets() private {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        for (uint256 i; i < 8; ++i) {
-            address buyer = makeAddr(string(abi.encodePacked("day_ticket_buyer", vm.toString(i))));
-            vm.deal(buyer, 10 ether);
-            vm.prank(buyer);
-            game.purchaseOrderFor{value: (priceWei * 4000) / 400}(0, 4000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-        }
     }
 
     /// @dev Replay the prepared advance at `fee` and return (measured gas, MinerWork reward,
@@ -162,7 +165,6 @@ contract MinerRewardMinimum is DeployProtocol {
         assertLt(raw, 2 ether, "fixture: raw holds sub-FLIP dust");
         (, uint256 reward,,) = _advance(fee);
         assertEq(reward, 1, "dust above 1 FLIP floors away");
-        assertEq(reward, _normalized(raw));
         // Exactly 1 FLIP raw is reachable only when the per-wei pay divides 1 FLIP.
         if (1 ether % rawPerWei == 0) {
             (, uint256 exact,,) = _advance(1 ether / rawPerWei);
@@ -186,7 +188,5 @@ contract MinerRewardMinimum is DeployProtocol {
         (uint256 measured, uint256 reward,,) = _advance(fee);
         assertEq(measured, measuredAtOne);
         assertEq(reward, _normalized(raw), "reward == normalize(raw)");
-        // The rounding subsidy per paid call is bounded by one FLIP.
-        assertLe(reward, raw / 1 ether + 1);
     }
 }

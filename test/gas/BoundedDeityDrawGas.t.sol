@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {BoundedDeployProtocol} from "../helpers/BoundedDeployProtocol.sol";
+import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
@@ -33,9 +33,9 @@ contract BoundedDeityDrawHost is DegenerusGame, BucketSeed {
         if (!ok) assembly ("memory-safe") { revert(add(result,32),mload(result)) }
     }
 }
-contract BoundedDeityDrawGasTest is BoundedDeployProtocol, BoundedGasProbe {
+contract BoundedDeityDrawGasTest is DeployProtocol, BoundedGasProbe {
     function _run(string memory label, bool deities, bool repeat) private {
-        _deployBounded(true);
+        _deployProtocol(true);
         vm.warp(block.timestamp + 3 days);
         vm.etch(address(game), vm.getDeployedCode("BoundedDeityDrawGas.t.sol:BoundedDeityDrawHost"));
         BoundedDeityDrawHost host = BoundedDeityDrawHost(payable(address(game)));

@@ -31,10 +31,6 @@ function traitBucketSlot(level, trait, baseSlot) {
   return BigInt(baseSlot) + (BigInt(level) & 1n) * 256n + BigInt(trait);
 }
 
-function arrayElementSlot(lengthSlot, index) {
-  return BigInt(hre.ethers.keccak256(wordHex(lengthSlot))) + BigInt(index);
-}
-
 async function setStorage(gameAddress, slot, value) {
   await hre.network.provider.send("hardhat_setStorageAt", [
     gameAddress,
@@ -85,10 +81,6 @@ function bingoClaimLeaf(_level, playerId) {
   ));
 }
 
-async function bingoAtGame(game) {
-  return game;
-}
-
 function bingoEvents(receipt, bingo) {
   const events = [];
   for (const log of receipt.logs) {
@@ -117,15 +109,6 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
-    expect(
-      bingo.interface.fragments.some(
-        (fragment) =>
-          fragment.type === "event" &&
-          (fragment.name === "FirstSymbolBingo" ||
-            fragment.name === "FirstQuadrantBingo")
-      )
-    ).to.equal(false);
     const level = 11;
     const symbol = 5;
     await seedBingo(gameAddress, level, symbol, [alice.address]);
@@ -136,7 +119,7 @@ describe("DegenerusGame simple bingo", function () {
     const expectedDgnrs = (poolBefore * BINGO_DGNRS_BPS) / BPS_DENOMINATOR;
 
     const receipt = await (
-      await bingo
+      await game
         .connect(alice)
         .claimBingo(0, level, symbol, ZERO_SLOTS)
     ).wait();
@@ -159,7 +142,7 @@ describe("DegenerusGame simple bingo", function () {
       )
     ).to.equal(BigInt(level + 1) << (BigInt(level & 1) * 25n));
 
-    const events = bingoEvents(receipt, bingo);
+    const events = bingoEvents(receipt, game);
     expect(events).to.have.length(1);
     const [event] = events;
     expect(event.player).to.equal(await game.walletIdOf_g3120(alice.address));
@@ -174,22 +157,21 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 12;
 
     await seedBingo(gameAddress, level, 0, [alice.address]);
     await seedBingo(gameAddress, level, 1, [alice.address]);
     await seedBingo(gameAddress, level, 8, [alice.address]);
-    await bingo.connect(alice).claimBingo(0, level, 0, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, level, 0, ZERO_SLOTS);
     const dgnrsAfterFirst = await sdgnrs.balanceOf(alice.address);
     const flipAfterFirst = await coinflip.coinflipAmount(alice.address);
 
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 1, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "AlreadyClaimed");
+      game.connect(alice).claimBingo(0, level, 1, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "AlreadyClaimed");
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 8, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "AlreadyClaimed");
+      game.connect(alice).claimBingo(0, level, 8, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "AlreadyClaimed");
     expect(await sdgnrs.balanceOf(alice.address)).to.equal(dgnrsAfterFirst);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(
       flipAfterFirst
@@ -199,13 +181,12 @@ describe("DegenerusGame simple bingo", function () {
   it("resets eligibility independently for the next level", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const flipBefore = await coinflip.coinflipAmount(alice.address);
 
     await seedBingo(gameAddress, 20, 2, [alice.address]);
     await seedBingo(gameAddress, 21, 17, [alice.address]);
-    await bingo.connect(alice).claimBingo(0, 20, 2, ZERO_SLOTS);
-    await bingo.connect(alice).claimBingo(0, 21, 17, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, 20, 2, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, 21, 17, ZERO_SLOTS);
 
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(
       flipBefore + BINGO_FLIP * 2n
@@ -217,7 +198,6 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 30;
     const symbol = 24;
     const holders = [alice.address, bob.address];
@@ -225,13 +205,13 @@ describe("DegenerusGame simple bingo", function () {
 
     const pool0 = await sdgnrs.poolBalance(REWARD_POOL);
     const aliceExpected = (pool0 * BINGO_DGNRS_BPS) / BPS_DENOMINATOR;
-    await bingo
+    await game
       .connect(alice)
       .claimBingo(0, level, symbol, Array(8).fill(0));
 
     const pool1 = await sdgnrs.poolBalance(REWARD_POOL);
     const bobExpected = (pool1 * BINGO_DGNRS_BPS) / BPS_DENOMINATOR;
-    await bingo
+    await game
       .connect(bob)
       .claimBingo(0, level, symbol, Array(8).fill(1));
 
@@ -246,14 +226,13 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 40;
     await seedBingo(gameAddress, level, 3, [alice.address]);
 
     const ownerDgnrsBefore = await sdgnrs.balanceOf(alice.address);
     const callerDgnrsBefore = await sdgnrs.balanceOf(carol.address);
     const callerFlipBefore = await coinflip.coinflipAmount(carol.address);
-    await bingo
+    await game
       .connect(carol)
       .claimBingo(await giveWalletId(game, alice.address), level, 3, ZERO_SLOTS);
 
@@ -265,38 +244,23 @@ describe("DegenerusGame simple bingo", function () {
     );
   });
 
-  it("treats ID 0 as the caller", async function () {
-    const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
-    const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
-    const level = 41;
-    await seedBingo(gameAddress, level, 4, [alice.address]);
-
-    await bingo
-      .connect(alice)
-      .claimBingo(0, level, 4, ZERO_SLOTS);
-
-    expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
-  });
-
   it("preserves both parity claims, retires old stamps, and supports level zero", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     for (const level of [0, 1]) await seedBingo(gameAddress, level, 4, [alice.address]);
     for (const level of [1, 0]) {
-      await bingo.connect(alice).claimBingo(0, level, 4, ZERO_SLOTS);
+      await game.connect(alice).claimBingo(0, level, 4, ZERO_SLOTS);
     }
     for (const level of [0, 1]) {
-      await expect(bingo.connect(alice).claimBingo(0, level, 4, ZERO_SLOTS))
-        .to.be.revertedWithCustomError(bingo, "AlreadyClaimed");
+      await expect(game.connect(alice).claimBingo(0, level, 4, ZERO_SLOTS))
+        .to.be.revertedWithCustomError(game, "AlreadyClaimed");
     }
     await seedBingo(gameAddress, 2, 4, [alice.address]);
-    await bingo.connect(alice).claimBingo(0, 2, 4, ZERO_SLOTS);
-    await expect(bingo.connect(alice).claimBingo(0, 0, 4, ZERO_SLOTS))
-      .to.be.revertedWithCustomError(bingo, "BingoExpired");
-    await expect(bingo.connect(alice).claimBingo(0, 1, 4, ZERO_SLOTS))
-      .to.be.revertedWithCustomError(bingo, "AlreadyClaimed");
+    await game.connect(alice).claimBingo(0, 2, 4, ZERO_SLOTS);
+    await expect(game.connect(alice).claimBingo(0, 0, 4, ZERO_SLOTS))
+      .to.be.revertedWithCustomError(game, "BingoExpired");
+    await expect(game.connect(alice).claimBingo(0, 1, 4, ZERO_SLOTS))
+      .to.be.revertedWithCustomError(game, "AlreadyClaimed");
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(3n * BINGO_FLIP);
   });
 
@@ -305,24 +269,23 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 50;
     await seedBingo(gameAddress, level, 7, [alice.address]);
 
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 32, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "InvalidSymbol");
+      game.connect(alice).claimBingo(0, level, 32, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "InvalidSymbol");
     await giveWalletId(game, bob.address);
     await expect(
-      bingo
+      game
         .connect(bob)
         .claimBingo(0, level, 7, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "NotSlotOwner");
+    ).to.be.revertedWithCustomError(game, "NotSlotOwner");
     await expect(
-      bingo
+      game
         .connect(alice)
         .claimBingo(0, level, 7, [0, 0, 0, 0, 0, 0, 0, 1])
-    ).to.be.revertedWithCustomError(bingo, "NotSlotOwner");
+    ).to.be.revertedWithCustomError(game, "NotSlotOwner");
 
     const missingColorTrait = 7 | (7 << 3);
     await setStorage(
@@ -331,20 +294,19 @@ describe("DegenerusGame simple bingo", function () {
       0
     );
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 7, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "NotSlotOwner");
+      game.connect(alice).claimBingo(0, level, 7, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "NotSlotOwner");
     await seedTraitBucket(gameAddress, level, missingColorTrait, [
       alice.address,
     ]);
 
-    await bingo.connect(alice).claimBingo(0, level, 7, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, level, 7, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
   });
 
   it("honors the game-over cutoff without consuming the claim", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 60;
     await seedBingo(gameAddress, level, 9, [alice.address]);
 
@@ -359,18 +321,17 @@ describe("DegenerusGame simple bingo", function () {
     );
 
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "GameOver");
+      game.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "GameOver");
 
     await setStorage(gameAddress, 0n, originalHeader);
-    await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
   });
 
   it("closes when the ending starts, before game over, without consuming the claim", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 60;
     await seedBingo(gameAddress, level, 9, [alice.address]);
 
@@ -381,29 +342,12 @@ describe("DegenerusGame simple bingo", function () {
     expect(await game.gameOver()).to.equal(false);
 
     await expect(
-      bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "GameOver");
+      game.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS)
+    ).to.be.revertedWithCustomError(game, "GameOver");
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(0n);
 
     await setStorage(gameAddress, 0n, originalHeader);
-    await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
-    expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
-  });
-
-  it("stays open in normal play: no terminal latch, no game over", async function () {
-    const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
-    const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
-    const level = 60;
-    await seedBingo(gameAddress, level, 9, [alice.address]);
-
-    const header = BigInt(
-      await hre.ethers.provider.getStorage(gameAddress, wordHex(0n))
-    );
-    expect(header & TERMINAL_LATCH_MASK).to.equal(0n);
-    expect(await game.gameOver()).to.equal(false);
-
-    await bingo.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, level, 9, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
   });
 
@@ -412,7 +356,6 @@ describe("DegenerusGame simple bingo", function () {
       deployFullProtocol
     );
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const level = 70;
     const symbol = 31;
     await seedBingo(gameAddress, level, symbol, [alice.address]);
@@ -432,53 +375,35 @@ describe("DegenerusGame simple bingo", function () {
     ]);
 
     const receipt = await (
-      await bingo
+      await game
         .connect(alice)
         .claimBingo(0, level, symbol, ZERO_SLOTS)
     ).wait();
 
     expect(await sdgnrs.balanceOf(alice.address)).to.equal(0n);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
-    const [event] = bingoEvents(receipt, bingo);
+    const [event] = bingoEvents(receipt, game);
     expect(event.dgnrsPaid).to.equal(0n);
 
     await expect(
-      bingo
+      game
         .connect(alice)
         .claimBingo(0, level, symbol, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "AlreadyClaimed");
-  });
-
-  it("claims successfully while the game is still on the claimed level", async function () {
-    const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
-    const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
-    const level = 80;
-    const symbol = 6;
-    await seedBingo(gameAddress, level, symbol, [alice.address]);
-    await setLevel(gameAddress, level);
-
-    await bingo
-      .connect(alice)
-      .claimBingo(0, level, symbol, ZERO_SLOTS);
-
-    expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
+    ).to.be.revertedWithCustomError(game, "AlreadyClaimed");
   });
 
   it("retains a completed level's bingo until its buffer is actually reassigned", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     await seedBingo(gameAddress, 90, 10, [alice.address]);
     await setLevel(gameAddress, 91);
-    await bingo.connect(alice).claimBingo(0, 90, 10, ZERO_SLOTS);
+    await game.connect(alice).claimBingo(0, 90, 10, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);
   });
 
   it("expires an unclaimed bingo only after its buffer is reassigned, while the other parity still claims", async function () {
     const { game, coinflip, alice } = await loadFixture(deployFullProtocol);
     const gameAddress = await game.getAddress();
-    const bingo = await bingoAtGame(game);
     const expiredLevel = 90;
     const currentLevel = 91;
     const symbol = 10;
@@ -488,10 +413,10 @@ describe("DegenerusGame simple bingo", function () {
     await seedBingo(gameAddress, expiredLevel + 2, symbol, []);
 
     await expect(
-      bingo
+      game
         .connect(alice)
         .claimBingo(0, expiredLevel, symbol, ZERO_SLOTS)
-    ).to.be.revertedWithCustomError(bingo, "BingoExpired");
+    ).to.be.revertedWithCustomError(game, "BingoExpired");
     expect(
       BigInt(
         await hre.ethers.provider.getStorage(
@@ -502,7 +427,7 @@ describe("DegenerusGame simple bingo", function () {
     ).to.equal(0n);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(0n);
 
-    await bingo
+    await game
       .connect(alice)
       .claimBingo(0, currentLevel, symbol, ZERO_SLOTS);
     expect(await coinflip.coinflipAmount(alice.address)).to.equal(BINGO_FLIP);

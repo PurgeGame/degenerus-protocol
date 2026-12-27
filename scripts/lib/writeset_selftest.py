@@ -1,8 +1,6 @@
 """Self-tests of the write-set tool: each soundness requirement on a small fixture compiled with the
 pinned solc (no protocol sources). Run: python3 scripts/rng-writeset.py --self-test"""
 
-from __future__ import annotations
-
 import sys
 import tempfile
 import threading
@@ -30,7 +28,6 @@ interface IB {
     function peek(uint256 k) external view returns (uint256);
 }
 interface IM { function modWrite(uint256 v) external; }
-interface IAny { function anything(uint256) external; }
 
 abstract contract Store {
     // slot 0: three packed fields
@@ -274,7 +271,7 @@ CASES = [
     ("7b calldata slot array read in the target's layout", "A.extMany(uint256)", "R", "B", {"byKey[]"}, {"pokes"}),
     ("8 delegatecall writes the caller", "A.del(uint256)", "W", "A", {"plain"}, set()),
     ("8 delegatecall leaves the module's storage", "A.del(uint256)", "W", "M", set(), {"plain"}),
-    ("9 call writes the callee", "A.callB(uint256)", "W", "B", {"byKey[]", "pokes"}, set()),
+    ("9 call writes the callee", "A.callB(uint256)", "W", "B", {"byKey[]", "pokes"}, {"flag", "other"}),
     ("11 unknown target binds by selector", "A.unknownTarget(address)", "W", "B", {"byKey[]", "pokes"}, set()),
     ("12 virtual dispatch takes the override", "A.hook()", "W", "A", {"hookCount"}, set()),
     ("13 a readable zero default keeps slot 0", "A.maybeZero(bool,uint256)", "W", "A", {"flat[]", "x", "y", "z"}, set()),
@@ -283,7 +280,7 @@ CASES = [
     ("14 bounded loop over a fixed array", "A.loopFixed()", "W", "A", {"fixedArr[]"}, {"plain", "x"}),
     ("15 dispatcher: delegate branch takes only the module", "A.dispatch(uint8)", "W", "A", {"plain"}, {"byKey[]", "pokes"}),
     ("15 dispatcher: call branch takes only B", "A.dispatch(uint8)", "W", "B", {"byKey[]", "pokes"}, set()),
-    ("15 dispatcher: no module code on B or B code on A", "A.dispatch(uint8)", "W", "M", set(), {"plain"}),
+    ("15 dispatcher: the module's own storage is not written", "A.dispatch(uint8)", "W", "M", set(), {"plain"}),
     ("16 msg.data forwarding", "A.modWrite(uint256)", "W", "A", {"plain"}, set()),
     ("17 slot in a memory struct field", "A.memField(uint256)", "W", "A", {"flat[]"}, {"x", "y", "z"}),
     ("18 slot written into a memory argument by the callee", "A.memOut(uint256)", "W", "A", {"flat[]"}, set()),
@@ -302,7 +299,6 @@ TOP_CASES = [
 ]
 
 OUT_CASES = [("11 an unknown target also reaches outside", "A.unknownTarget(address)")]
-NOWRITE = [("9 a view call writes nothing in B", "A.callB(uint256)", "B", {"flag", "other"})]
 
 
 def analyse_fixture():
@@ -345,12 +341,7 @@ def main():
         ok = any(o[0] == "unknown address" for o in rows[entry]["outside"])
         fails += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}")
-    for name, entry, cont, mustnot in NOWRITE:
-        got = labels(entry, "W", cont)
-        ok = not (mustnot & got)
-        fails += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} {name}: {sorted(got)}")
-    print(f"{len(CASES) + len(TOP_CASES) + len(OUT_CASES) + len(NOWRITE) - fails} passed, {fails} failed")
+    print(f"{len(CASES) + len(TOP_CASES) + len(OUT_CASES) - fails} passed, {fails} failed")
     return 1 if fails else 0
 
 

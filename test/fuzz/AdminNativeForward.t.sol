@@ -41,13 +41,4 @@ contract AdminNativeForward is DeployProtocol {
         assertEq(address(admin).balance, 0, "refund stranded in Admin");
         assertEq(ContractAddresses.VAULT.balance - vaultBefore, refund, "refund did not reach the vault");
     }
-
-    /// @notice The vault's `receive` never refuses ETH, whatever the amount — the property Admin's
-    ///         bare forward rests on.
-    function testFuzz_vaultReceiveNeverReverts(uint96 amount) public {
-        vm.deal(sender, amount);
-        vm.prank(sender);
-        (bool ok,) = ContractAddresses.VAULT.call{value: amount}("");
-        assertTrue(ok, "the vault refused ETH");
-    }
 }

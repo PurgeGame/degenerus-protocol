@@ -34,6 +34,7 @@ check-rng-inputs:
 
 # CI form: the gate's failures against the recorded baseline (fails only on rows the baseline lacks).
 check-rng-baseline:
+	@rm -f $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)/rng-inputs.json
 	@python3 scripts/check-rng-inputs.py $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither) \
 	  --json-out $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)/rng-inputs.json > /dev/null || true
 	@python3 scripts/check-rng-baseline.py --gate-json $(if $(CHECK_ARTIFACTS),$(CHECK_ARTIFACTS),forge-out-slither)/rng-inputs.json \
@@ -53,8 +54,8 @@ check-eth-loan-bootstrap:
 # Verifies every function declared in contracts/interfaces/ has a matching
 # implementation (by 4-byte selector) on the target contract. Catches the
 # class of bug where an interface function is declared but never implemented,
-# causing silent staticcall reverts at the call site (see prior mintPackedFor
-# incident). Builds contracts first so forge inspect has fresh ABI data.
+# causing silent staticcall reverts at the call site. Builds contracts first so
+# forge inspect has fresh ABI data.
 # CHECK_ARTIFACTS may name a fresh standard-JSON artifact set from a separately gated build.
 check-interfaces:
 	@if [ -z "$(CHECK_ARTIFACTS)" ]; then FOUNDRY_DISABLE_NIGHTLY_WARNING=1 forge build --skip test >/dev/null; fi
@@ -64,7 +65,7 @@ check-interfaces:
 # ── Delegatecall alignment gate ─────────────────────────────────────────
 # Verifies every interface-bound abi.encodeWithSelector(IFACE.fn.selector, ...)
 # delegatecall site in contracts/ targets the address constant that matches
-# the interface per the D-03 naming convention. Catches the class of bug
+# the interface name. Catches the class of bug
 # where a call compiles (selector exists on SOME module) but targets the
 # wrong module's address, reverting at runtime on selector mismatch.
 # Operates on source text — no forge build prerequisite.
@@ -82,7 +83,7 @@ check-raw-selectors:
 	@scripts/check-raw-selectors.sh
 
 # ── RNG-window consumer drift gate ──────────────────────────────────────
-# Mechanizes the v45 freeze north-star: every read/write of a VRF-word storage
+# Mechanizes the RNG-window freeze rule: every read/write of a VRF-word storage
 # variable (rngWordCurrent / rngWordByDay / lootboxRngWord / the
 # lootboxRngPacked cursor) must be registered + classified in
 # scripts/rng-window-manifest.tsv, and the runtime freeze net
@@ -132,7 +133,7 @@ check-unchecked:
 check-write-owners:
 	@bash scripts/check-write-owners.sh
 
-# Determinism: no gasleft() in game contracts (crank work is a pure function of state)
+# Determinism: every gas read is pinned; gas never enters outcomes (crank work is a pure function of state)
 check-gasleft:
 	@bash scripts/check-gasleft.sh
 

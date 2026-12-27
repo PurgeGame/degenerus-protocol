@@ -10,8 +10,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -211,14 +209,7 @@ contract SealTailSeeder is WalletSeed {
 
     /// @dev The seat draw's winner is a fresh wallet with a live run span.
     function seedSeatDraw(uint256 word) external returns (uint32 winner) {
-        while (_subscribers.length < 2) _seedSubscriber(_seedWallet(address(uint160(0x5EA70000 + _subscribers.length))), false);
-        uint256 len = _subscribers.length;
-        uint256 idx = 1 + uint256(EntropyLib.hash2(RngTags.SUBSCRIBER_DRAW, word)) % (len - 1);
-        uint256 boxes = _subBoxCount;
-        uint256 position = idx < boxes ? idx : SUBSCRIBER_CAP - (idx - boxes);
-        winner = _seedWallet(address(uint160(0x5EA7F000)));
-        _setSubLaneAt(position, uint256(winner));
-        _setSubMetaLane(winner, (position + 1) | (uint256(1) << SUB_META_RUN_START_SHIFT));
+        winner = _seedSeatDrawWinner(word);
         _afkingEndpointDay = 200;
     }
 
@@ -747,8 +738,6 @@ contract PurchaseSealTailGasTest is DeployProtocol {
             _plus(g[2], g[3]));
         _check("Degenesis day close (b) admission at the unit's start", "DEGENESIS_DAY_CLOSE + DAILY_PHASE_TAIL",
             admitted, _fixed(g[0], degenesisEncode + READ_ADMITTED_MINIMUM + READ_RESERVE));
-        _check("Degenesis day close (c) unit spend", "DEGENESIS_DAY_CLOSE + DAILY_PHASE_TAIL", admitted,
-            _plus(_plus(g[0], g[1]), g[2]));
     }
 
     /// @dev The Degenesis day close's spend against DEGENESIS_DAY_CLOSE alone, the unit its canRun

@@ -9,8 +9,8 @@ tree runs first as the baseline. A mutant is RED only when both gates, run twice
 manifests as they are, and again after `--write` regenerates them as a careless maintainer
 would), report a failure that the baseline does not have and that names one of the mutant's
 tokens (its seeded input, decision or entry). After regeneration, a row the baseline already
-leaves UNSURE counts only on a decision whose D line the mutant changed. The real contracts/ tree
-is never edited.
+leaves UNSURE counts only on a decision whose D line the mutant changed. The entries in CONTROLS
+must not come out RED. The real contracts/ tree is never edited.
 
   scripts/check-rng-inputs.py --mutants <workdir> [--only M1,M2]   (via-IR forge build)
   RNG_MUTANT_BUILD=fast ...                                        (AST-only solc build)
@@ -66,11 +66,28 @@ def cf_decl(text):
     return (CF, CF_END, CF_END + text)
 
 
+QUEUE_DECL = "    uint256[][2] internal degeneretteQueue;\n"
+DS_METER = "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
+DS_SDGNRS_IMPORT = "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n"
+
+
+def st_decl(text):
+    return (ST, QUEUE_DECL, QUEUE_DECL + text)
+
+
+def ds_meter(text):
+    return (DS, DS_METER, DS_METER + text)
+
+
+def ds_import(text):
+    return (DS, DS_SDGNRS_IMPORT, DS_SDGNRS_IMPORT + text)
+
+
 CF_USE = "        claimed = amount < carry ? amount : carry;\n"
 
 # (id, label, edits [(file, anchor, replacement)], tokens: an attributable failure names one)
 MUTANTS = [
-    # -- the gate author's seeded bugs --------------------------------------------------------
+    # -- live values in a selection, hidden routes and a removed guard ------------------------
     ("M1", "winner index from a live queue length",
      [(JD, WALK, "walk.position = (entropy >> 128) % (len + _ticketQueueLength(level + 1));")],
      ["_ticketQueueLength", "ticketQueue"]),
@@ -101,7 +118,7 @@ MUTANTS = [
     ("M8", "lock guard removed from a lock-guarded writer (purchaseDeityPass)",
      [(WH, DEITY_GUARD, DEITY_GUARD.replace("        if (rngLockedFlag) revert RngLocked();\n", ""))],
      ["purchaseDeityPass"]),
-    # -- the adversarial review's seeded bugs ---------------------------------------------------
+    # -- mixed words, weakened guards, stored copies, transient and assembly routes -------------
     ("A1", "box roll reading the open hero-wager pool",
      [(LB, ROLL, ROLL + " if (dailyHeroWagers[0][0] != 0) roll = 0;")], ["dailyHeroWagers"]),
     ("A3", "coin result chosen through a callee return under a live branch",
@@ -167,7 +184,7 @@ MUTANTS = [
      [(CF, "w = (w & ~(uint256(0xFF) << shift)) | (b << shift);",
        "w = (w & ~(uint256(0xFF) << shift)) | ((b ^ (uint256(biggestBuyEver) & 1)) << shift);")],
      ["biggestBuyEver"]),
-    # -- seeded bugs aimed at the hardened checks ---------------------------------------------
+    # -- buffer sides, view-helper returns and weakened guards --------------------------------
     ("N1", "a read worker drains the write side of the box queue",
      [(AF, "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngReadBuffer();",
        "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngWriteBuffer();")],
@@ -199,7 +216,7 @@ MUTANTS = [
      [(WH, DEITY_GUARD, DEITY_GUARD.replace("if (rngLockedFlag) revert RngLocked();",
                                             "if (rngLockedFlag && symbolId != 7) revert RngLocked();"))],
      ["purchaseDeityPass"]),
-    # -- seeded bugs for the second hardening round ---------------------------------------------
+    # -- inputs through struct fields and callee returns, and removed gates ---------------------
     ("P1", "coin result mixing a memory struct field filled from a tuple return",
      [(CF, WIN, "MutantPair memory mp; (mp.a, mp.b) = _mutantTuple(); bool win = ((rngWord ^ mp.a) & 1) == 1;"),
       cf_decl("    struct MutantPair { uint256 a; uint256 b; }\n"
@@ -235,7 +252,7 @@ MUTANTS = [
        "        c.playerId = id ^ uint32(claimablePool & 1);\n")], ["GAME.claimablePool", "claimablePool & 1"]),
     ("Q3", "a draw's range reads the wallet table's length",
      [(JD, WALK, "walk.position = (entropy >> 128) % (len + wallets.length);")], ["GAME.wallets"]),
-    # -- seeded bugs for the analysis completeness fixes (one per mechanism) -------------------
+    # -- value and control routes the analysis must follow (one per mechanism) -----------------
     ("T1", "coin result mixing a live value that reaches it only through abi.decode into a tuple",
      [(CF, WIN, "(uint256 mutantDec, ) = abi.decode(abi.encode(mutantDecSrc, uint256(0)), (uint256, uint256)); "
                 "bool win = ((rngWord ^ mutantDec) & 1) == 1;"),
@@ -291,14 +308,13 @@ MUTANTS = [
      [(CF, WIN, WIN + " if (mutantCmpSrc == 3) mutantCmpDst = rngWord;"),
       cf_decl("    uint256 internal mutantCmpSrc;\n    uint256 internal mutantCmpDst;\n"
               "    function mutantSetCmp(uint256 v) external { mutantCmpSrc = v; }\n")], ["mutantCmpSrc"]),
-    # -- seeded bugs for the fourth hardening round (gate checks) -------------------------------
+    # -- gate checks ----------------------------------------------------------------------------
     ("U1", "an input AMOUNT-RULED downstream (the lender debit) mixed with the word upstream; --write must not launder it",
      [("contracts/modules/GamePurchase.sol", "        uint256 fromClaim = amount < usable ? amount : usable;\n",
        "        amount += rngWordCurrent & 1;\n        uint256 fromClaim = amount < usable ? amount : usable;\n")],
      ["_debitLender"]),
     ("U2", "the crank stores its caller where a draw reads its winner position",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantCrankPos;\n"),
+     [st_decl("    uint256 internal mutantCrankPos;\n"),
       (GM, "        uint256 rewardStart = gasleft();\n",
        "        uint256 rewardStart = gasleft();\n        mutantCrankPos = uint160(msg.sender);\n"),
       (JD, WALK, "walk.position = ((entropy >> 128) + mutantCrankPos) % len;")], ["mutantCrankPos"]),
@@ -310,7 +326,7 @@ MUTANTS = [
     ("U4", "the community path proposes a coordinator swap without waiting for the stall",
      [("contracts/DegenerusAdmin.sol", "            if (stall < COMMUNITY_STALL_THRESHOLD) revert NotStalled();\n", "")],
      ["stall threshold"]),
-    # -- seeded bugs for the fifth hardening round (gate checks on the mutant tree's sources) --------
+    # -- gate checks on the mutant tree's sources ---------------------------------------------------
     ("U5", "the hero-wager seal no longer flips the side bit (it computes the next side and drops it)",
      [(ST, "        lootboxRngPacked = meta | day;\n    }\n", "        meta = meta | day;\n    }\n")],
      ["_sealHeroWagers"]),
@@ -341,7 +357,7 @@ MUTANTS = [
        "        if (rngLockedFlag) revert RngLocked();\n        if (_rngRequestActive()) revert RngLocked();\n"
        "        // A nudge adds one")],
      ["reverseFlip"]),
-    # -- seeded bugs for the fifth analysis round (review5 fail-opens) ----------------------------
+    # -- comparisons, breaks and catches that move a word store -----------------------------------
     # W1: an AMOUNT-RULED line on this row must not settle it (red at the gate with the comparison
     # and control facts credited; the row is new, so the campaign also sees it unsettled)
     ("W1", "a player-moved win threshold the word is measured against (`roll < thr`, thr a local copy of live storage)",
@@ -373,8 +389,7 @@ MUTANTS = [
               "    function mutantSetRet(uint256 v) external { mutantRetSrc = v; }\n"
               "    function mutantRetPeek() external view { if (mutantRetSrc > 5) revert(); }\n")], ["mutantRetSrc"]),
     ("W5", "the crank stores its caller in one variable and copies it into another a draw reads (U2 with two hops)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantHop1;\n    uint256 internal mutantHop2;\n"),
+     [st_decl("    uint256 internal mutantHop1;\n    uint256 internal mutantHop2;\n"),
       (GM, "        uint256 rewardStart = gasleft();\n",
        "        uint256 rewardStart = gasleft();\n        mutantHop1 = uint160(msg.sender);\n        mutantHop2 = mutantHop1 + 1;\n"),
       (JD, WALK, "walk.position = ((entropy >> 128) + mutantHop2) % len;")], ["mutantHop2", "mutantHop1"]),
@@ -390,24 +405,21 @@ MUTANTS = [
     ("W9", "a word-derived time compared with the block time (`uint48(word >> 64) < block.timestamp`): a threshold the word is measured against",
      [(CF, WIN, WIN + " if (uint48(rngWord >> 64) < block.timestamp) mutantTimeHit = 1;"),
       cf_decl("    uint256 internal mutantTimeHit;\n")], ["mutantTimeHit", "uint48(rngWord >> 64) < block.timestamp"]),
-    # -- seeded bugs for the sixth analysis round (meter values beyond chunk stops) --------------
+    # -- meter values beyond chunk stops ----------------------------------------------------------
     ("Ma", "a worker's meter (its gas floor) is mixed into a stored word-derived value",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantMeterPick;\n"),
+     [st_decl("    uint256 internal mutantMeterPick;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol",
        "        g.word = degenesisWord;\n        uint256 active = degenesisActive;\n",
        "        g.word = degenesisWord;\n        mutantMeterPick = uint256(keccak256(abi.encode(g.word, meter.floor)));\n"
        "        uint256 active = degenesisActive;\n")], ["mutantMeterPick"]),
     ("Mb", "a worker's admission failure arm stores word data before it stops the chunk",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStopWord;\n"),
+     [st_decl("    uint256 internal mutantStopWord;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol",
        "GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT\n            )) break;\n",
        "GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT\n"
        "            )) { mutantStopWord = g.word; break; }\n")], ["mutantStopWord"]),
     ("Mc", "the miner's success-path break records which worker stopped first and a draw reads it",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFirstStop;\n"),
+     [st_decl("    uint256 internal mutantFirstStop;\n"),
       (GM, "                if (!done) break;\n",
        "                if (!done) { if (mutantFirstStop == 0) mutantFirstStop = uint256(action) + 1; break; }\n"),
       (JD, WALK, "walk.position = ((entropy >> 128) + mutantFirstStop) % len;")], ["mutantFirstStop"]),
@@ -421,22 +433,19 @@ MUTANTS = [
        "                    _setBonusCursor(slot, done);\n                    if (comps != 0) _creditComps(uint256(done));\n")],
      ["_sweepLapsedDay", "_creditComps"]),
     ("Mf", "a worker folds the gas left into its reward basis and the miner keys a word store by that basis",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256[3] internal mutantWordByBasis;\n"),
+     [st_decl("    uint256[3] internal mutantWordByBasis;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "            ++result.rewardBasis;\n", "            result.rewardBasis += gasleft();\n"),
       (GM, "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n",
        "                (bool progressed, bool done, uint256 mutantBasis) = abi.decode(result, (bool, bool, uint256));\n"
        "                mutantWordByBasis[mutantBasis % 3] = _lootboxWord(_rngReadBuffer());\n")],
      ["mutantWordByBasis", "SV:gasleft"]),
     ("Mg", "a worker compares the word with its gas meter's floor outside the meter library",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloorHit;\n"),
+     [st_decl("    uint256 internal mutantFloorHit;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        g.word = degenesisWord;\n        uint256 active = degenesisActive;\n",
        "        g.word = degenesisWord;\n        if (meter.floor > uint256(g.word)) mutantFloorHit = 1;\n"
        "        uint256 active = degenesisActive;\n")], ["mutantFloorHit", "meter.floor"]),
     ("Mh", "a worker reports done from the gas left and the miner records which worker finished first for a draw",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFirstDone;\n"),
+     [st_decl("    uint256 internal mutantFirstDone;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (!_degenesisSettlePending()) {\n            result.done = true;\n            return result;\n        }\n",
        "        if (!_degenesisSettlePending()) {\n            result.done = gasleft() > 500000;\n            return result;\n        }\n"),
       (GM, "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n",
@@ -444,8 +453,7 @@ MUTANTS = [
        "                if (done && mutantFirstDone == 0) mutantFirstDone = uint256(action) + 1;\n"),
       (JD, WALK, "walk.position = ((entropy >> 128) + mutantFirstDone) % len;")], ["mutantFirstDone"]),
     ("Mi", "a worker picks a word winner by how many entries this call processed (`ids[word % processed]`)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint32 internal mutantPicked;\n"),
+     [st_decl("    uint32 internal mutantPicked;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        uint256 queued;\n        uint256 orders;\n",
        "        uint256 queued;\n        uint256 orders;\n        uint256 mutantProcessed;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "            active += uint256(1) << GA_CURSOR_SHIFT;\n",
@@ -454,15 +462,13 @@ MUTANTS = [
        "        if (mutantProcessed != 0) mutantPicked = ids[uint256(g.word) % mutantProcessed];\n        if (queued != 0) {\n")],
      ["mutantPicked", "mutantProcessed"]),
     ("Mn", "control: inside the loop, a word pick keyed by the resume cursor loaded from storage and stored back (stays green)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked2;\n"),
+     [st_decl("    uint256 internal mutantPicked2;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "            uint256 paid = _resolveDegenesisOrder(g, o, cursor);\n",
        "            mutantPicked2 = degenesisOrders[(g.day << 32) | (uint256(keccak256(abi.encode(g.word, cursor))) % 3)];\n"
        "            uint256 paid = _resolveDegenesisOrder(g, o, cursor);\n")],
      ["mutantPicked2"]),
     ("Mo", "a stage set on a worker's admission refusal arm keys a word pick after the loop",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked4;\n"),
+     [st_decl("    uint256 internal mutantPicked4;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        uint256 queued;\n        uint256 orders;\n",
        "        uint256 queued;\n        uint256 orders;\n        uint256 mutantStage = 1;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "GasBounds.DEGENESIS_TAIL_GAS + credits * GasBounds.DEGENESIS_FLUSH_PER_CREDIT\n            )) break;\n",
@@ -471,42 +477,36 @@ MUTANTS = [
        "        mutantPicked4 = degenesisOrders[(g.day << 32) | ((uint256(g.word) + mutantStage) % 3)];\n        if (queued != 0) {\n")],
      ["mutantPicked4", "mutantStage"]),
     ("Mp", "after the loop, a word pick keyed by the cursor's value where the chunk stopped",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked3;\n"),
+     [st_decl("    uint256 internal mutantPicked3;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
        "        mutantPicked3 = degenesisOrders[(g.day << 32) | (uint256(keccak256(abi.encode(g.word, cursor))) % 3)];\n"
        "        if (queued != 0) {\n")],
      ["mutantPicked3"]),
     ("Mq", "a resume cursor written back only when its list finishes (not on the stop arm) keys a word value stored in the loop",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked6;\n"),
+     [st_decl("    uint256 internal mutantPicked6;\n"),
       ("contracts/modules/DegenerusGameDegeneretteModule.sol", "            ++c.pos;\n",
        "            ++c.pos;\n            mutantPicked6 = uint256(keccak256(abi.encode(c.rngWord, c.pos)));\n"),
       ("contracts/modules/DegenerusGameDegeneretteModule.sol", "        if (result.progressed) degeneretteCursor = uint48(c.pos);\n",
        "        if (result.progressed && c.pos == c.qlen) degeneretteCursor = uint48(c.pos);\n")],
      ["mutantPicked6"]),
     ("Mr", "control: the same in-loop word value keyed by a cursor written back at every exit (stays green)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked6;\n"),
+     [st_decl("    uint256 internal mutantPicked6;\n"),
       ("contracts/modules/DegenerusGameDegeneretteModule.sol", "            ++c.pos;\n",
        "            ++c.pos;\n            mutantPicked6 = uint256(keccak256(abi.encode(c.rngWord, c.pos)));\n")],
      ["mutantPicked6"]),
     ("Ms", "a word value keyed by how far this call has come from its start (`pos - startPos`, a struct field copy of the start)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked7;\n"),
+     [st_decl("    uint256 internal mutantPicked7;\n"),
       ("contracts/modules/DegenerusGameDegeneretteModule.sol", "            ++c.pos;\n",
        "            ++c.pos;\n            mutantPicked7 = uint256(keccak256(abi.encode(c.rngWord, c.pos - c.startPos)));\n")],
      ["mutantPicked7"]),
     ("Mt", "the miner keys a stored word value by its own per-call progress flag (`moved`)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked8;\n"),
+     [st_decl("    uint256 internal mutantPicked8;\n"),
       (GM, "        // The only remaining zero-progress exit is a failed engine admission check.\n",
        "        mutantPicked8 = uint256(keccak256(abi.encode(_lootboxWord(_rngReadBuffer()), moved)));\n"
        "        // The only remaining zero-progress exit is a failed engine admission check.\n")],
      ["mutantPicked8"]),
     ("Mu", "a storage write between the miner's first selection and its loop (the stored `first` no longer equals a fresh selection)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantBump;\n"),
+     [st_decl("    uint256 internal mutantBump;\n"),
       (GM, "        if (first == MinerAction.Idle) revert NoWork();\n",
        "        ++mutantBump;\n        if (first == MinerAction.Idle) revert NoWork();\n")],
      ["mutantBump"]),
@@ -534,15 +534,13 @@ MUTANTS = [
        "                ticketCursor = 0;\n                return (progressed, false, emitted);\n")],
      ["ticketCursor = 0"]),
     ("R5", "a word index picked modulo a counter that only an eligibility test advances (`uint k; if (c) ++k;`)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap9;\n"),
+     [st_decl("    mapping(uint256 => uint256) internal mutantMap9;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
        "        uint256 mutantEligible;\n        if (degenesisOrders[(g.day << 32)] != 0) ++mutantEligible;\n"
        "        mutantMap9[uint256(g.word) % (mutantEligible + 1)] = 1;\n        if (queued != 0) {\n")],
      ["mutantMap9", "mutantEligible"]),
     ("R6", "a branch on a bool set only under a word bit (`bool c; if (word & 1 == 1) c = queued > 3; if (c)`)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPicked10;\n"),
+     [st_decl("    uint256 internal mutantPicked10;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
        "        bool mutantC;\n        if (uint256(g.word) & 1 == 1) mutantC = queued > 3;\n"
        "        if (mutantC) mutantPicked10 = 1;\n        if (queued != 0) {\n")],
@@ -557,8 +555,7 @@ MUTANTS = [
        "            MinerAction action = (transitions == 0 || moved) ? first : _nextMinerAction(msg.sender, meter);\n")],
      ["transitions == 0 || moved"]),
     ("R1", "a Decimator payment stop arm writes a word-indexed slot before it breaks",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantPickArr;\n"),
+     [st_decl("    mapping(uint256 => uint256) internal mutantPickArr;\n"),
       ("contracts/modules/DegenerusGameDecimatorModule.sol", "                if (!MineFlipGas.canRun(meter, PAYMENT_GAS_MAX, WORK_TAIL_GAS)) break;\n",
        "                if (!MineFlipGas.canRun(meter, PAYMENT_GAS_MAX, WORK_TAIL_GAS)) {\n"
        "                    mutantPickArr[word % 8] = mutantPickArr[0] + 1;\n                    break;\n                }\n")],
@@ -588,15 +585,13 @@ MUTANTS = [
        "        growthSettlement = uint256(round) | ((pos - 1) << 24);\n")],
      ["pos - 1"]),
     ("R2", "a word bit sets a memory struct field only on one arm; the field then keys a stored value (`Result memory r; if (w & 1) r.rewardBasis = 1; m[r.rewardBasis]`)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap11;\n"),
+     [st_decl("    mapping(uint256 => uint256) internal mutantMap11;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
        "        MineFlipGas.Result memory mutantR;\n        if (uint256(g.word) & 1 == 1) mutantR.rewardBasis = 1;\n"
        "        mutantMap11[mutantR.rewardBasis] = 1;\n        if (queued != 0) {\n")],
      ["mutantMap11"]),
     ("R3", "a word bit sets a memory array element only on one arm; the element then keys a stored value",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap12;\n"),
+     [st_decl("    mapping(uint256 => uint256) internal mutantMap12;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
        "        uint256[] memory mutantA = new uint256[](1);\n        if (uint256(g.word) & 1 == 1) mutantA[0] = 1;\n"
        "        mutantMap12[mutantA[0]] = 1;\n        if (queued != 0) {\n")],
@@ -628,8 +623,7 @@ MUTANTS = [
        "    function runGrowthWork(uint256 budget) external returns (MineFlipGas.Result memory result) {\n")],
      ["DegenerusParimutuel"]),
     ("RG", "the miner keys a stored value by its caller's wallet ID outside the bounty path",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint32 => uint256) internal mutantCallerMark;\n"),
+     [st_decl("    mapping(uint32 => uint256) internal mutantCallerMark;\n"),
       (GM, "        bool rewardEligible = first != MinerAction.Terminal;\n",
        "        bool rewardEligible = first != MinerAction.Terminal;\n        mutantCallerMark[_walletIdOf(msg.sender)] = 1;\n")],
      ["mutantCallerMark"]),
@@ -638,23 +632,20 @@ MUTANTS = [
        "        if (caller == address(0xdead)) return MinerAction.Tickets;\n"
        "        return _minerMiddayEligible(caller, meter) ? MinerAction.RequestMidday : MinerAction.Idle;\n")],
      ["ticketsFullyProcessed"]),
-    ("RI", "the miner reverts the whole call when its gas is below a stored floor",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor;\n"),
+    ("RI", "the miner reverts the whole call when its gas is below a stored floor: a gas test that only reverts (abort, not control)",
+     [st_decl("    uint256 internal mutantFloor;\n"),
       (GM, "        bool lockedAtStart = rngLockedFlag;\n",
        "        bool lockedAtStart = rngLockedFlag;\n        if (gasleft() < mutantFloor) revert E();\n")],
      ["mutantFloor"]),
     ("RJ", "the miner swallows a gas-limited call and marks storage when it fails",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFailMark;\n"),
+     [st_decl("    uint256 internal mutantFailMark;\n"),
       (GM, "        bool lockedAtStart = rngLockedFlag;\n",
        "        bool lockedAtStart = rngLockedFlag;\n"
        "        (bool mutantOk, ) = address(this).call{gas: gasleft() / 64}(\"\");\n"
        "        if (!mutantOk) mutantFailMark = 1;\n")],
      ["mutantFailMark"]),
     ("RK", "the daily request drains a stored queue under its own meter, stopping where the meter runs out",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantQueueLen;\n    uint256 internal mutantPos;\n"),
+     [st_decl("    uint256 internal mutantQueueLen;\n    uint256 internal mutantPos;\n"),
       (RM, "        _rngPrepareRequestBoundary(day);\n",
        "        _mutantDrain(meter);\n        _rngPrepareRequestBoundary(day);\n"),
       (RM, "    /// @notice Admin transport-only retry",
@@ -664,15 +655,13 @@ MUTANTS = [
        "        mutantPos = pos;\n    }\n\n    /// @notice Admin transport-only retry")],
      ["_mutantDrain"]),
     ("RL", "the ticket worker reverts on a stored gate only it reads; the gate must still decide its own pass's writes",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantTicketGate;\n"),
+     [st_decl("    uint256 internal mutantTicketGate;\n"),
       (TM, "    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {\n",
        "    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {\n"
        "        if (mutantTicketGate != 0) revert E();\n")],
      ["mutantTicketGate"]),
     ("RM", "a Degenesis pass keys a word value by the caller's wallet ID read through an outside call to the Game",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    mapping(uint256 => uint256) internal mutantMap13;\n"),
+     [st_decl("    mapping(uint256 => uint256) internal mutantMap13;\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "import {MintPaymentKind} from \"../interfaces/IDegenerusGame.sol\";\n",
        "import {MintPaymentKind, IDegenerusGame} from \"../interfaces/IDegenerusGame.sol\";\n"),
       ("contracts/modules/DegenerusGameDegenesisModule.sol", "        if (queued != 0) {\n",
@@ -680,8 +669,7 @@ MUTANTS = [
        "        if (queued != 0) {\n")],
      ["mutantMap13"]),
     ("RO", "the miner returns early on a stored floor test that also guards a later revert; the early arm writes",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor2;\n    uint256 internal mutantSkip;\n"),
+     [st_decl("    uint256 internal mutantFloor2;\n    uint256 internal mutantSkip;\n"),
       (GM, "        bool lockedAtStart = rngLockedFlag;\n",
        "        bool lockedAtStart = rngLockedFlag;\n        bool mutantLow = mutantFloor2 > block.number;\n"
        "        if (mutantLow) {\n            mutantSkip = 1;\n            return;\n        }\n"
@@ -702,8 +690,7 @@ MUTANTS = [
        "        mutantValueMap[msg.value & 7] = 1;\n")],
      ["mutantValueMap"]),
     ("SA", "the subscriber worker probes the Admin through BoundedCall.callRemaining and records whether the probe (which reverts on the subscription ID) failed",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantAdminMark;\n"),
+     [st_decl("    uint256 internal mutantAdminMark;\n"),
       (AF, "import {IStETH} from \"../interfaces/IStETH.sol\";\n",
        "import {IStETH} from \"../interfaces/IStETH.sol\";\n\ninterface IMutantAdminProbe {\n    function mutantProbe() external view;\n}\n"),
       (AF, "    {\n        return _runSubscriberWork(processDay, gasAllowance);\n",
@@ -715,65 +702,45 @@ MUTANTS = [
        "    function shutdownVrf() external {\n")],
      ["mutantAdminMark"]),
     ("SB", "the Degenesis worker sends a stored amount of ETH into an sDGNRS function that keys a stored value by its msg.value",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
+     [st_decl("    uint256 internal mutantSend;\n"),
+      ds_import("\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      ds_meter("        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n",
        "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
        "    function mutantDeposit() external payable {\n        mutantValueMap2[msg.value & 7] = 1;\n    }\n\n"
        "    receive() external payable {\n")],
      ["mutantValueMap2"]),
     ("SC", "the Degenesis worker swallows a failed sDGNRS poke unless a stored strict flag is set (`if (!ok && strict) revert`): not a rethrow",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStrict;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantOk && mutantStrict != 0) revert E();\n"),
+     [st_decl("    uint256 internal mutantStrict;\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantOk && mutantStrict != 0) revert E();\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantPoked"]),
     ("SH", "the Degenesis worker rethrows a failed sDGNRS poke only under a stored strict flag (`if (strict) { if (!ok) revert; }`): not every flag-false path aborts",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStrict;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (mutantStrict != 0) {\n            if (!mutantOk) revert E();\n        }\n"),
+     [st_decl("    uint256 internal mutantStrict;\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        (bool mutantOk,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (mutantStrict != 0) {\n            if (!mutantOk) revert E();\n        }\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantPoked"]),
     ("SD", "the Degenesis worker sends a stored amount of ETH with an assembly call into an sDGNRS function keyed by its msg.value",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        {\n            bytes memory mutantD = abi.encodeWithSelector(IMutantDeposit.mutantDeposit.selector);\n"
-       "            address mutantT = ContractAddresses.SDGNRS;\n            uint256 mutantAmt = mutantSend;\n"
-       "            bool mutantOk;\n            assembly {\n"
-       "                mutantOk := call(gas(), mutantT, mutantAmt, add(mutantD, 32), mload(mutantD), 0, 0)\n"
-       "            }\n            if (!mutantOk) revert E();\n        }\n"),
+     [st_decl("    uint256 internal mutantSend;\n"),
+      ds_import("\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      ds_meter("        {\n            bytes memory mutantD = abi.encodeWithSelector(IMutantDeposit.mutantDeposit.selector);\n"
+               "            address mutantT = ContractAddresses.SDGNRS;\n            uint256 mutantAmt = mutantSend;\n"
+               "            bool mutantOk;\n            assembly {\n"
+               "                mutantOk := call(gas(), mutantT, mutantAmt, add(mutantD, 32), mload(mutantD), 0, 0)\n"
+               "            }\n            if (!mutantOk) revert E();\n        }\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n",
        "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
        "    function mutantDeposit() external payable {\n        mutantValueMap2[msg.value & 7] = 1;\n    }\n\n"
        "    receive() external payable {\n")],
      ["mutantValueMap2"]),
     ("SE", "the Degenesis worker sends a stored amount of ETH into an sDGNRS function that keys a stored value by msg.value three internal calls down",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSend;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
+     [st_decl("    uint256 internal mutantSend;\n"),
+      ds_import("\ninterface IMutantDeposit {\n    function mutantDeposit() external payable;\n}\n"),
+      ds_meter("        if (mutantSend != 0) IMutantDeposit(ContractAddresses.SDGNRS).mutantDeposit{value: mutantSend}();\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n",
        "    mapping(uint256 => uint256) internal mutantValueMap2;\n\n"
        "    function mutantDeposit() external payable {\n        _mutantH1();\n    }\n\n"
@@ -783,13 +750,10 @@ MUTANTS = [
        "    receive() external payable {\n")],
      ["mutantValueMap2"]),
     ("SF", "the Degenesis worker tests a stored floor once to record a flag and again to revert: the floor decides whether its later write persists",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloor3;\n    uint256 internal mutantSeen3;\n"
-       "    uint256 internal mutantMark3;\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        bool mutantC = mutantFloor3 > block.number;\n        if (mutantC) mutantSeen3 = 1;\n"
-       "        if (mutantC) revert E();\n        mutantMark3 = 1;\n")],
+     [st_decl("    uint256 internal mutantFloor3;\n    uint256 internal mutantSeen3;\n"
+              "    uint256 internal mutantMark3;\n"),
+      ds_meter("        bool mutantC = mutantFloor3 > block.number;\n        if (mutantC) mutantSeen3 = 1;\n"
+               "        if (mutantC) revert E();\n        mutantMark3 = 1;\n")],
      ["mutantMark3"]),
     ("SI", "the redemption worker caps each call at four claims computed in two steps from the start and, on reaching the cap, rewinds the cursor through a callee",
      [("contracts/sDGNRS.sol", "        while (cursor < total) {\n",
@@ -802,8 +766,7 @@ MUTANTS = [
        "        _settlingReserveLeft = 0;\n    }\n\n    /// @dev Release the batch's rounding dust")],
      ["_mutantPark2"]),
     ("SJ", "the miner carries a pass's returned reward basis into the next Degenerette dispatch's budget word, and the Degenerette worker branches on it: one worker's stop reaches another worker's decision through the miner",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPickD;\n"),
+     [st_decl("    uint256 internal mutantPickD;\n"),
       (GM, "        uint256 unpaidAttemptGas;\n", "        uint256 unpaidAttemptGas;\n        uint256 mutantCarry;\n"),
       (GM, "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n",
        "                (bool progressed, bool done, uint256 mutantBasis) = abi.decode(result, (bool, bool, uint256));\n"
@@ -814,8 +777,7 @@ MUTANTS = [
        "        if (gasAllowance & 1 == 1) mutantPickD = 1;\n")],
      ["mutantPickD"]),
     ("SK", "the miner marks progress on its gas meter from a pass's returned reward basis, and the Degenerette worker branches on its meter's first-unit flag: a worker's stop reaches the next worker only through the meter (a meter sink)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantPickK;\n"),
+     [st_decl("    uint256 internal mutantPickK;\n"),
       (GM, "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n",
        "                (bool progressed, bool done, uint256 mutantBasis) = abi.decode(result, (bool, bool, uint256));\n"
        "                if (mutantBasis & 1 != 0) MineFlipGas.markProgress(meter);\n"),
@@ -825,8 +787,7 @@ MUTANTS = [
        "        if (mutantM.mustProgress) mutantPickK = 1;\n")],
      ["mutantPickK"]),
     ("SL", "the miner carries a pass's returned reward basis into the next ticket dispatch's level: a pass outcome changes what a later pass does, not only whether it runs in this call",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantBasisSrc;\n"),
+     [st_decl("    uint256 internal mutantBasisSrc;\n"),
       (GM, "        uint256 unpaidAttemptGas;\n", "        uint256 unpaidAttemptGas;\n        uint256 mutantCarry;\n"),
       (GM, "                (bool progressed, bool done,) = abi.decode(result, (bool, bool, uint256));\n",
        "                (bool progressed, bool done, uint256 mutantBasis) = abi.decode(result, (bool, bool, uint256));\n"
@@ -836,48 +797,30 @@ MUTANTS = [
       (DG, "        if (c.pos == c.qlen) { result.done = true; return result; }\n",
        "        if (c.pos == c.qlen) { result.done = true; result.rewardBasis = mutantBasisSrc; return result; }\n")],
      ["mutantBasisSrc"]),
-    ("SM", "the miner reverts the whole call when the gas left is below a stored floor: a gas test that only reverts (abort, not control)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantGasFloor;\n"),
-      (GM, "        bool lockedAtStart = rngLockedFlag;\n",
-       "        bool lockedAtStart = rngLockedFlag;\n        if (gasleft() < mutantGasFloor) revert E();\n")],
-     ["mutantGasFloor"]),
     ("SN", "the miner records a mark when the gas left is below a stored floor and then reverts on the same test: a gas test that also picks a branch that writes (control)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantGasFloor2;\n    uint256 internal mutantMarkG;\n"),
+     [st_decl("    uint256 internal mutantGasFloor2;\n    uint256 internal mutantMarkG;\n"),
       (GM, "        bool lockedAtStart = rngLockedFlag;\n",
        "        bool lockedAtStart = rngLockedFlag;\n        bool mutantLow = gasleft() < mutantGasFloor2;\n"
        "        if (mutantLow) mutantMarkG = 1;\n        if (mutantLow) revert E();\n")],
      ["mutantMarkG"]),
     ("SO", "a shared helper writes its memory meter argument through an assembly pointer derived from it (a local copy plus an offset), and the Degenesis worker branches on the written field: an assembly write through the parameter is a real write back to each caller",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStampSrc;\n    uint256 internal mutantStampMark;\n\n"
-       "    function _mutantAsmStamp(MineFlipGas.Meter memory m, uint256 v) internal pure {\n"
-       "        assembly (\"memory-safe\") {\n            let q := m\n            mstore(add(q, 0x20), v)\n        }\n    }\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        _mutantAsmStamp(meter, mutantStampSrc);\n        if (meter.multiplierBps == 7) mutantStampMark = 1;\n")],
+     [st_decl("    uint256 internal mutantStampSrc;\n    uint256 internal mutantStampMark;\n\n"
+              "    function _mutantAsmStamp(MineFlipGas.Meter memory m, uint256 v) internal pure {\n"
+              "        assembly (\"memory-safe\") {\n            let q := m\n            mstore(add(q, 0x20), v)\n        }\n    }\n"),
+      ds_meter("        _mutantAsmStamp(meter, mutantStampSrc);\n        if (meter.multiplierBps == 7) mutantStampMark = 1;\n")],
      ["mutantStampMark"]),
     ("SP", "the Degenesis worker swallows a failed sDGNRS poke without rethrowGasFailure and records a mark: a swallowed failure that gas can cause decides a write (control)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        (bool mutantOk2,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantOk2) mutantSwallowMark = 1;\n"),
+     [st_decl("    uint256 internal mutantSwallowMark;\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        (bool mutantOk2,) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantOk2) mutantSwallowMark = 1;\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark"]),
     ("SQ", "the same swallow after MineFlipGas.rethrowGasFailure on the revert data: gas failures are re-raised, so the swallowed arm (and its mark) is decided by the explicit revert only (precision check: gas is not control of the mark)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark2;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        (bool mutantOk3, bytes memory mutantData3) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantOk3) {\n            MineFlipGas.rethrowGasFailure(mutantData3);\n            mutantSwallowMark2 = 1;\n        }\n"),
+     [st_decl("    uint256 internal mutantSwallowMark2;\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        (bool mutantOk3, bytes memory mutantData3) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantOk3) {\n            MineFlipGas.rethrowGasFailure(mutantData3);\n            mutantSwallowMark2 = 1;\n        }\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark2"]),
     ("SR", "a mid-day request pass no longer ends the miner's loop: the caller's RequestMidday-or-Idle selection carries into the later passes, which reselect after the request's writes",
@@ -885,8 +828,7 @@ MUTANTS = [
        "            if (action == MinerAction.Terminal || action == MinerAction.RequestDaily) break;\n")],
      ["_mineFlip"]),
     ("SS", "the Degenerette worker doubles a stored value and the human box worker adds one to it: the two selectable actions do not commute, so the selection's guards decide the value written (control, not admission)",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantOrd;\n"),
+     [st_decl("    uint256 internal mutantOrd;\n"),
       (DG, "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n",
        "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n"
        "        mutantOrd = mutantOrd * 2;\n"),
@@ -895,32 +837,24 @@ MUTANTS = [
        "        mutantOrd = mutantOrd + 1;\n")],
      ["mutantOrd"]),
     ("SU", "a re-raising delegate helper (like GameComponentCall._componentDelegate) is called from the Degenesis worker into a boon-module function that reverts on a stored gate, then a mark is written: per-context binding of the helper's flag must keep that context's own revert input",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantGateB;\n    uint256 internal mutantMarkB;\n\n"
-       "    function _mutantDelegate(address target, bytes memory payload) internal returns (bytes memory data) {\n"
-       "        bool ok;\n        (ok, data) = target.delegatecall(payload);\n"
-       "        if (!ok) {\n            if (data.length == 0) revert();\n"
-       "            assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n        }\n    }\n"),
+     [st_decl("    uint256 internal mutantGateB;\n    uint256 internal mutantMarkB;\n\n"
+              "    function _mutantDelegate(address target, bytes memory payload) internal returns (bytes memory data) {\n"
+              "        bool ok;\n        (ok, data) = target.delegatecall(payload);\n"
+              "        if (!ok) {\n            if (data.length == 0) revert();\n"
+              "            assembly (\"memory-safe\") { revert(add(data, 32), mload(data)) }\n        }\n    }\n"),
       ("contracts/modules/DegenerusGameBoonModule.sol", "    /// @notice Clear all expired boons for a player and report if any remain active.\n",
        "    function mutantBoonGate() external view {\n        require(mutantGateB == 0);\n    }\n\n    /// @notice Clear all expired boons for a player and report if any remain active.\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantBoonGate {\n    function mutantBoonGate() external view;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        _mutantDelegate(ContractAddresses.GAME_BOON_MODULE, abi.encodeWithSelector(IMutantBoonGate.mutantBoonGate.selector));\n"
-       "        mutantMarkB = 1;\n")],
+      ds_import("\ninterface IMutantBoonGate {\n    function mutantBoonGate() external view;\n}\n"),
+      ds_meter("        _mutantDelegate(ContractAddresses.GAME_BOON_MODULE, abi.encodeWithSelector(IMutantBoonGate.mutantBoonGate.selector));\n"
+               "        mutantMarkB = 1;\n")],
      ["mutantMarkB"]),
     ("SV", "a helper writes one field of the worker's gas meter from a stored value and the Degenesis worker branches on that field: a field a callee writes still flows back to its caller",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantFloorSrc;\n    uint256 internal mutantMarkF;\n\n"
-       "    function _mutantBump(MineFlipGas.Meter memory m, uint256 v) internal pure {\n        m.floor = v;\n    }\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        _mutantBump(meter, mutantFloorSrc);\n        if (meter.floor == 5) mutantMarkF = 1;\n")],
+     [st_decl("    uint256 internal mutantFloorSrc;\n    uint256 internal mutantMarkF;\n\n"
+              "    function _mutantBump(MineFlipGas.Meter memory m, uint256 v) internal pure {\n        m.floor = v;\n    }\n"),
+      ds_meter("        _mutantBump(meter, mutantFloorSrc);\n        if (meter.floor == 5) mutantMarkF = 1;\n")],
      ["mutantMarkF"]),
     ("PA", "the Degenerette worker (an in-window action) stores the player-bought deity pass count: an IN_WINDOW writer of a value taken from a player-written leaf",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantWin;\n"),
+     [st_decl("    uint256 internal mutantWin;\n"),
       (DG, "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n",
        "    function runDegeneretteWork_g670(uint256 gasAllowance) external returns (MineFlipGas.Result memory) {\n"
        "        mutantWin = deityPassSales;\n")],
@@ -938,15 +872,15 @@ MUTANTS = [
      [("contracts/JackpotBattle.sol", "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, true);\n",
        "            IGameCrapsPending(ContractAddresses.GAME).setCrapsRngPending_g1406(index, slot != 0);\n")],
      ["setCrapsRngPending_g1406"]),
-    ("PE", "a player entry runs a storage helper the crank otherwise runs only in-window (review 8a F1): its decisions must carry a PLAYER phase, not exactly IN_WINDOW",
+    ("PE", "a player entry runs a storage helper the crank otherwise runs only in-window: its decisions must carry a PLAYER phase, not exactly IN_WINDOW",
      [("contracts/modules/GameFacade.sol", "    /// @notice Pinned table mirrors the authoritative zero/nonzero pending transition.\n",
        "    function mutantRatchetPoke(uint24 lvl) external {\n        if (_growthRatchet(lvl) == 0) revert E();\n    }\n\n"
        "    /// @notice Pinned table mirrors the authoritative zero/nonzero pending transition.\n")],
      ["mutantRatchetPoke"]),
-    ("PF", "the selector's completion test is written `_rngComplete() == false` (review 8a F3): a shape the labeller cannot prove leaves both arms every phase, so the consumers keep IN_WINDOW",
+    ("PF", "the selector's completion test is written `_rngComplete() == false`: a shape the labeller cannot prove leaves both arms every phase, so the consumers keep IN_WINDOW",
      [(ST, "        if (!_rngComplete()) {\n", "        if (_rngComplete() == false) {\n")],
      ["_rngComplete() == false"]),
-    ("PG", "a crank worker sizes a self-call by the gas left and re-raises a zero result before storing it (review 8a F2): a high-level call's returned amount is data, not a success flag, so the route is not a bare bounded:reraise",
+    ("PG", "a crank worker sizes a self-call by the gas left and re-raises a zero result before storing it: a high-level call's returned amount is data, not a success flag, so the route is not a bare bounded:reraise",
      [("contracts/storage/CrapsBattleStorage.sol", "    uint64 internal _activeJackpotSlot;\n",
        "    uint64 internal _activeJackpotSlot;\n    uint256 internal mutantCursorG;\n"),
       ("contracts/CrapsInterfaces.sol", "    function finalizeBattle_g3665(",
@@ -959,61 +893,46 @@ MUTANTS = [
        "        uint256 mutantN = IReadCohortLifecycle(address(this)).mutantProcess_g77(gasleft() - 50_000);\n"
        "        if (mutantN == 0) revert MineFlipGas.InsufficientExecutionGas();\n        mutantCursorG += mutantN;\n")],
      ["mutantCursorG"]),
-    ("PH", "the swallowed sDGNRS poke has a gas-gated arm that also requires a stored flag before raising InsufficientExecutionGas (review 8a F4): the arm can raise an explicit revert, so its gas condition stays in the explicit summary and the mark (after rethrowGasFailure) keeps gas in control",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark5;\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        (bool mutantOk5, bytes memory mutantData5) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantOk5) {\n            MineFlipGas.rethrowGasFailure(mutantData5);\n            mutantSwallowMark5 = 1;\n        }\n"),
+    ("PH", "the swallowed sDGNRS poke has a gas-gated arm that also requires a stored flag before raising InsufficientExecutionGas: the arm can raise an explicit revert, so its gas condition stays in the explicit summary and the mark (after rethrowGasFailure) keeps gas in control",
+     [st_decl("    uint256 internal mutantSwallowMark5;\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        (bool mutantOk5, bytes memory mutantData5) = ContractAddresses.SDGNRS.call(abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantOk5) {\n            MineFlipGas.rethrowGasFailure(mutantData5);\n            mutantSwallowMark5 = 1;\n        }\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n",
        "    uint256 public mutantGate;\n    uint256 internal mutantGate2;\n    uint256 internal mutantPoked;\n\n"
        "    function mutantPoke() external {\n        if (mutantGate != 0) revert Unauthorized();\n"
        "        if (gasleft() < 100_000) {\n            require(mutantGate2 == 0, \"e\");\n            revert MineFlipGas.InsufficientExecutionGas();\n        }\n"
        "        mutantPoked += 1;\n    }\n\n    receive() external payable {\n")],
      ["mutantSwallowMark5"]),
-    ("PI", "a helper writes the meter's first field through a staticcall output pointer to a stored target (review 8a F5): a call opcode's output is a memory write, so the meter field after the call carries the target, and the Degenesis mark decided by it keeps the stored target",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantStampSrc6;\n    uint256 internal mutantStampMark6;\n\n"
-       "    function _mutantAsmCall(MineFlipGas.Meter memory m, address t) internal view {\n"
-       "        assembly (\"memory-safe\") {\n            pop(staticcall(gas(), t, 0, 0, m, 32))\n        }\n    }\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        _mutantAsmCall(meter, address(uint160(mutantStampSrc6)));\n        if (meter.floor == 7) mutantStampMark6 = 1;\n")],
+    ("PI", "a helper writes the meter's first field through a staticcall output pointer to a stored target: a call opcode's output is a memory write, so the meter field after the call carries the target, and the Degenesis mark decided by it keeps the stored target",
+     [st_decl("    uint256 internal mutantStampSrc6;\n    uint256 internal mutantStampMark6;\n\n"
+              "    function _mutantAsmCall(MineFlipGas.Meter memory m, address t) internal view {\n"
+              "        assembly (\"memory-safe\") {\n            pop(staticcall(gas(), t, 0, 0, m, 32))\n        }\n    }\n"),
+      ds_meter("        _mutantAsmCall(meter, address(uint160(mutantStampSrc6)));\n        if (meter.floor == 7) mutantStampMark6 = 1;\n")],
      ["mutantStampMark6"]),
-    ("PJ", "a helper returns a low-level call's success through a memory struct argument and the Degenesis worker decides a mark on it (review 8a F6): the target's revert inputs (its stored gate) reach the mark",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark7;\n\n"
-       "    struct MutantRes {\n        bool ok;\n    }\n\n"
-       "    function _mutantCall(MutantRes memory r, address t, bytes memory d) internal {\n"
-       "        (bool ok,) = t.call(d);\n        r.ok = ok;\n    }\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        MutantRes memory mutantR7;\n"
-       "        _mutantCall(mutantR7, ContractAddresses.SDGNRS, abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantR7.ok) mutantSwallowMark7 = 1;\n"),
+    ("PJ", "a helper returns a low-level call's success through a memory struct argument and the Degenesis worker decides a mark on it: the target's revert inputs (its stored gate) reach the mark",
+     [st_decl("    uint256 internal mutantSwallowMark7;\n\n"
+              "    struct MutantRes {\n        bool ok;\n    }\n\n"
+              "    function _mutantCall(MutantRes memory r, address t, bytes memory d) internal {\n"
+              "        (bool ok,) = t.call(d);\n        r.ok = ok;\n    }\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        MutantRes memory mutantR7;\n"
+               "        _mutantCall(mutantR7, ContractAddresses.SDGNRS, abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantR7.ok) mutantSwallowMark7 = 1;\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark7"]),
-    ("PK", "the helper hands a low-level call's success back through an assembly store into a memory struct argument (review 8a F6 recheck): the outcome reaches the caller through memory, so the target's revert inputs reach the mark",
-     [(ST, "    uint256[][2] internal degeneretteQueue;\n",
-       "    uint256[][2] internal degeneretteQueue;\n    uint256 internal mutantSwallowMark8;\n\n"
-       "    struct MutantRes8 {\n        bool ok;\n    }\n\n"
-       "    function _mutantCall8(MutantRes8 memory r, address t, bytes memory d) internal {\n"
-       "        (bool ok,) = t.call(d);\n        assembly (\"memory-safe\") {\n            mstore(r, ok)\n        }\n    }\n"),
-      (DS, "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n",
-       "import {IsDGNRS} from \"../interfaces/IsDGNRS.sol\";\n\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
-      (DS, "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n",
-       "        MineFlipGas.Meter memory meter = MineFlipGas.start(gasAllowance);\n"
-       "        MutantRes8 memory mutantR8;\n"
-       "        _mutantCall8(mutantR8, ContractAddresses.SDGNRS, abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
-       "        if (!mutantR8.ok) mutantSwallowMark8 = 1;\n"),
+    ("PK", "the helper hands a low-level call's success back through an assembly store into a memory struct argument: the outcome reaches the caller through memory, so the target's revert inputs reach the mark",
+     [st_decl("    uint256 internal mutantSwallowMark8;\n\n"
+              "    struct MutantRes8 {\n        bool ok;\n    }\n\n"
+              "    function _mutantCall8(MutantRes8 memory r, address t, bytes memory d) internal {\n"
+              "        (bool ok,) = t.call(d);\n        assembly (\"memory-safe\") {\n            mstore(r, ok)\n        }\n    }\n"),
+      ds_import("\ninterface IMutantPoke {\n    function mutantPoke() external;\n}\n"),
+      ds_meter("        MutantRes8 memory mutantR8;\n"
+               "        _mutantCall8(mutantR8, ContractAddresses.SDGNRS, abi.encodeWithSelector(IMutantPoke.mutantPoke.selector));\n"
+               "        if (!mutantR8.ok) mutantSwallowMark8 = 1;\n"),
       ("contracts/sDGNRS.sol", "    receive() external payable {\n", SDGNRS_POKE + "    receive() external payable {\n")],
      ["mutantSwallowMark8"]),
-    ("PM", "an early selector return under `_rngRequestActive() && _rngComplete()` (review 8a F3 recheck): the arm proves predicates of different phases, so it is unlabelled and the action it returns gets every phase",
+    ("PM", "an early selector return under `_rngRequestActive() && _rngComplete()`: the arm proves predicates of different phases, so it is unlabelled and the action it returns gets every phase",
      [(ST, "        if (!_rngComplete()) {\n",
        "        if (_rngRequestActive() && _rngComplete()) return MinerAction.Craps;\n        if (!_rngComplete()) {\n")],
      ["_rngRequestActive() && _rngComplete()"]),
@@ -1022,6 +941,9 @@ MUTANTS = [
        "            if (!ok) {\n                unpaidAttemptGas = MineFlipGas.consumed(beforeCall, gasleft()) "
        "^ (_lootboxWord(_rngReadBuffer()) & 1);\n")], ["GameMiner.sol:213", "GameMiner.sol:214"]),
 ]
+
+# entries that move no selection: they must NOT come out attributably red
+CONTROLS = frozenset({"Mn", "Mr"})
 
 # the gates run from the tree's own scripts/ (manifests, gate scripts, deployment profiles, gas pins)
 # and read its contracts/ and test/ (witness bindings); test/ is never edited by a seeded bug
@@ -1144,12 +1066,12 @@ def analyse(tree: Path, out: Path, mid: str) -> Path:
     return facts
 
 
-def gates(facts: Path, work: Path, tag: str, regenerate: bool, tree: Path | None = None):
+def gates(facts: Path, work: Path, tag: str, regenerate: bool):
     """Failure records of both gates; with `regenerate`, on manifests rewritten by --write. The
-    gates are the tree's own copies (default: the `tree` beside the facts), run from the tree, so
+    gates are the tree's own copies (the `tree` beside the facts), run from the tree, so
     their source checks read the mutant's contracts; a tree without them is an error, never a
     silent fall-back to this checkout."""
-    tree = Path(tree) if tree is not None else Path(facts).parent / "tree"
+    tree = Path(facts).parent / "tree"
     for rel in ("check-rng-entries.py", "check-rng-inputs.py", "rng-entry-manifest.tsv", "rng-input-manifest.tsv"):
         if not (tree / "scripts" / rel).is_file():
             raise SystemExit(f"gates: {tree / 'scripts' / rel} is missing (the gate must run on the mutant tree)")
@@ -1214,9 +1136,12 @@ def verdict(base, mut, tokens):
 
 
 def run(work: Path, only=None):
+    unknown = set(only or ()) - {m for m, *_ in MUTANTS}
+    if unknown:
+        print(f"unknown mutant id(s): {', '.join(sorted(unknown))}")
+        return 1
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    only = set(os.environ.get("RNG_MUTANTS", "").split(",")) - {""} or only
     summary = {}
     sfile = work / "summary.json"
     if sfile.is_file():
@@ -1245,11 +1170,12 @@ def run(work: Path, only=None):
             red = red and ok
         summary[mid] = {"label": label, "red": red, **res}
         sfile.write_text(json.dumps(summary, indent=1))
-        print(f"{mid} {'RED' if red else 'NOT ATTRIBUTABLY RED'}: {label}", flush=True)
+        print(f"{mid} {'RED' if red else 'NOT ATTRIBUTABLY RED'}{' (control)' if mid in CONTROLS else ''}: {label}",
+              flush=True)
         for k, v in res.items():
             for ln in v["evidence"][:3]:
                 print(f"   {k}: {ln}", flush=True)
         shutil.rmtree(tree / "contracts", ignore_errors=True)
         shutil.rmtree(out, ignore_errors=True)
     mids = [m for m, *_ in MUTANTS if not only or m in only]
-    return 0 if mids and all(summary.get(m, {}).get("red") for m in mids) else 1
+    return 0 if mids and all(summary.get(m, {}).get("red") is (m not in CONTROLS) for m in mids) else 1

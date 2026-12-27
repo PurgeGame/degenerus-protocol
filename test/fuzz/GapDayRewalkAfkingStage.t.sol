@@ -1,31 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {StageDayFixture} from "./helpers/CompleteDayFixtures.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title Delayed logical rounds stage subscriptions exactly once per accepted request.
 /// @notice A request completed three calendar days late admits only R+1. No calendar
 ///         catch-up creates words, subscription charges, or seat draws.
-contract GapDayRewalkAfkingStage is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    // slot 0 packs purchaseStartDay u24 @0 · dailyIdx u24 @3 · ...
-    uint256 private constant AFKING_RESET_SLOT = GameSlots.AFKING_RESET_DAY; // uint24 _afkingResetDay
-    uint256 private constant AFKING_RESET_OFF = 4;
-
+contract DelayedRoundAfkingStage is StageDayFixture {
     bytes32 private constant AFKING_DELIVERED_SIG = keccak256("AfkingDelivered(uint32,uint256)");
     bytes32 private constant DAILY_RNG_APPLIED_SIG = keccak256("DailyRngApplied(uint24,uint256,uint256)");
     bytes32 private constant SUB_DRAW_WON_SIG = keccak256("SubDrawWon(uint32,uint24,uint24,uint256)");
@@ -36,9 +20,6 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
 
     error RngLocked();
 
-    uint256 private _t;
-    uint256 private _lastFulfilledReqId;
-
     function setUp() public {
         _deployProtocol();
         mockVRF.fundSubscription(1, 100e18);
@@ -48,7 +29,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         _finishSubscriptionWindow();
     }
 
-    function test_GapDayRewalkSkipsAfkingStageAndSeatDraw() public {
+    function test_DelayedRoundStagesAfkingAndSeatDrawOnce() public {
         address atk = makeAddr("gap_attacker");
         address bystander = makeAddr("gap_bystander");
         _setupSub(atk);
@@ -67,7 +48,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         _requestDaily();
         uint24 R = game.currentDayView_g542950();
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), _aid(atk)), "day R: STAGE stamped the attacker");
-        assertEq(_afkingResetDay(), R, "day R: STAGE reset stamped R");
+        assertEq(GameSlotKeys.afkingResetDay(address(game)), R, "day R: STAGE reset stamped R");
         assertTrue(game.rngLocked(), "day R: request outstanding");
         uint256 reqR = mockVRF.lastRequestId();
 
@@ -85,7 +66,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         }
         Vm.Log[] memory recoveryLogs = vm.getRecordedLogs();
         _assertNoGapLogs(recoveryLogs, R, W);
-        assertEq(_dailyIdx(), W, "fresh request commits only R+1");
+        assertEq(_fixtureGameDay(), W, "fresh request commits only R+1");
         _assertAppliedWord(recoveryLogs, R, WORD_LATE);
         assertEq(game.rngWordForDay(R), WORD_LATE, "published frontier retains R through the calendar stall");
         assertEq(game.rngWordForDay(R + 1), 0, "R completion did not invent a gap word");
@@ -94,11 +75,11 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         // stamps and both subs' W boxes are pending.
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), _aid(atk)), "W box pending");
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), _aid(bystander)), "W box pending (bystander)");
-        assertEq(_pendingCount(), 2, "R box completes before the next request: only W's stamps remain");
+        assertEq(GameSlotKeys.pendingBoxCount(address(game)), 2, "R box completes before the next request: only W's stamps remain");
         assertEq(game.rngWordForDay(W), 0, "W was staged before its word was known");
         assertTrue(game.rngLocked(), "fresh W request is outstanding");
-        assertEq(_afkingResetDay(), W, "one wall-day STAGE ran for W");
-        assertEq(_endpoint(), W, "the W pass completed after R's box has completed");
+        assertEq(GameSlotKeys.afkingResetDay(address(game)), W, "one wall-day STAGE ran for W");
+        assertEq(_fixtureEndpointDay(), W, "the W pass completed after R's box has completed");
         uint256 reqW = mockVRF.lastRequestId();
         assertTrue(reqW != reqR, "fresh request id");
         mockVRF.fulfillRandomWords(reqW, WORD_FRESH);
@@ -113,7 +94,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         assertEq(game.rngWordForDay(R), WORD_LATE, "previous logical result remains available");
         assertEq(game.rngWordForDay(R + 2), 0, "no fabricated calendar result");
         assertEq(game.rngWordForDay(W), WORD_FRESH, "W records its fresh word");
-        assertEq(_dailyIdx(), W, "only the accepted logical day advanced");
+        assertEq(_fixtureGameDay(), W, "only the accepted logical day advanced");
         uint256 seat = _grantSeat(atk);
         vm.prank(atk);
         vm.expectRevert(RngLocked.selector);
@@ -123,12 +104,12 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         Vm.Log[] memory sealLogs = vm.getRecordedLogs();
         _assertNoGapLogs(sealLogs, R, W);
         (uint256 delivW,) = _countAfkingLogs(sealLogs);
-        assertEq(_dailyIdx(), W, "W sealed");
-        assertEq(_afkingResetDay(), W, "W's stage was not repeated after publication");
-        assertEq(_endpoint(), W, "the pass endpoint skipped the gap days");
+        assertEq(_fixtureGameDay(), W, "W sealed");
+        assertEq(GameSlotKeys.afkingResetDay(address(game)), W, "W's stage was not repeated after publication");
+        assertEq(_fixtureEndpointDay(), W, "the pass endpoint skipped the gap days");
         assertEq(delivW, 0, "no subscription purchases while sealing known words");
         assertEq(game.rngWordForDay(W + 1), 0, "no future daily word");
-        _settleClean(WORD_FRESH);
+        _settleGame(WORD_FRESH);
         assertFalse(GameSlotKeys.afkingBoxPending(address(game), _aid(atk)), "W box completes through the ordered engine");
 
         // ---- Positive control: the next day runs the STAGE (uncommitted word) and the drawing. ----
@@ -140,7 +121,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         vm.recordLogs();
         _requestDaily();
         (uint256 delivN,) = _countAfkingLogs(vm.getRecordedLogs());
-        assertEq(_afkingResetDay(), N, "N: STAGE reset");
+        assertEq(GameSlotKeys.afkingResetDay(address(game)), N, "N: STAGE reset");
         assertTrue(GameSlotKeys.afkingBoxPending(address(game), _aid(atk)), "N: STAGE stamped the attacker after W completed");
         assertTrue(delivN != 0, "N: AfkingDelivered on the normal-day STAGE");
         assertTrue(game.rngLocked(), "N: request outstanding");
@@ -151,13 +132,9 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
         vm.recordLogs();
         _advanceUntilUnlocked();
         (, uint256 drawsN) = _countAfkingLogs(vm.getRecordedLogs());
-        assertEq(_dailyIdx(), N, "N sealed");
+        assertEq(_fixtureGameDay(), N, "N sealed");
         assertEq(game.rngWordForDay(N), wordN, "N recorded the fulfil word unnudged");
         assertEq(drawsN, 1, "N: SubDrawWon at the lock-releasing seal");
-    }
-
-    function _pendingCount() internal view returns (uint256) {
-        return uint16(uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT))) >> (GameSlots.PENDING_BOX_COUNT_OFFSET * 8));
     }
 
     /// @dev Counts game-emitted AfkingDelivered and SubDrawWon logs.
@@ -173,24 +150,12 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
 
     function _setupSub(address who) internal {
         uint256 seat = _grantSeat(who);
-        _fundPool(who, 200 ether);
+        _fundAfkingFor(who, 200 ether);
         vm.prank(who);
         game.subscribe(0, false, 1, seat);
     }
 
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleClean(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleClean(vrfWord);
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
+    function _settleGame(uint256 vrfWord) internal override {
         for (uint256 d; d < 240; d++) {
             _fulfillPending(vrfWord);
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked() && !game.boxesPending()) return;
@@ -236,14 +201,7 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 
     function _advanceUntilUnlocked() internal {
@@ -257,17 +215,5 @@ contract GapDayRewalkAfkingStage is DeployProtocol {
     /// @dev Mine until the engine reports no work, so every stamped box has been opened in order.
     function _drainOpens() internal {
         _mineAll(16);
-    }
-
-    function _afkingResetDay() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(AFKING_RESET_SLOT))) >> (AFKING_RESET_OFF * 8));
-    }
-
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(uint256(0)))) >> 24);
-    }
-
-    function _endpoint() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY))) >> (GameSlots.AFKING_ENDPOINT_DAY_OFFSET * 8));
     }
 }

@@ -30,11 +30,6 @@ contract ActivityAffiliateCacheHost is DegenerusGameMintStreakUtils {
     function score(address player, uint32 streak, uint24 basis) external view returns (uint256) {
         return _playerActivityScoreAt(_walletIdOf(player), streak, basis, level);
     }
-    /// @dev Non-view transaction wrapper gives uncached/cached benchmarks identical
-    /// CALL isolation and intrinsic-gas treatment; the score calculation is unchanged.
-    function scoreUncached(address player, uint32 streak, uint24 basis) external returns (uint256) {
-        return _playerActivityScoreAt(_walletIdOf(player), streak, basis, level);
-    }
     function scoreCached(address player, uint32 streak, uint24 basis) external returns (uint256) {
         return _playerActivityScoreCachedAt(_walletIdOf(player), streak, basis, level);
     }

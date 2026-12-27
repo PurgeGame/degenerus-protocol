@@ -40,7 +40,7 @@ contract FlipEmissionSeeds is DegenesisDeployProtocol {
 
     /// @dev coinflipStakeRing is internal at root slot 0 and banks 7 days per slot
     ///      (tagged seven-day pages, 32-bit whole-FLIP lanes). Read the packed word
-    ///      and decode `day`'s lane back to wei.
+    ///      and decode `day`'s whole-FLIP lane.
     function _stakeOf(uint24 day, address player) internal view returns (uint256) {
         return CoinflipStorage.read(address(coinflip), game.walletIdOf_g3120(player), day);
     }

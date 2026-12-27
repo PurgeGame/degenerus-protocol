@@ -9,7 +9,6 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {FLIP} from "../../contracts/FLIP.sol";
 
 /// @dev Real vault -> table -> FLIP coverage: pool funding spends shared comp budget and a
@@ -41,9 +40,8 @@ contract CrapsCompDonationTest is DeployProtocol {
         uint256 supply = coin.totalSupply();
         uint256 vaultBacking = coin.vaultMintAllowance();
         uint256 playerBalance = coin.balanceOf(player);
-        uint256 ownerBalance = coin.balanceOf(ContractAddresses.CREATOR);
-        vm.prank(ContractAddresses.CREATOR);
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (ContractAddresses.CREATOR, 1)), 0);
+        uint256 ownerBalance = coin.balanceOf(ContractAddresses.OWNER_GOVERNANCE);
+        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (ContractAddresses.OWNER_GOVERNANCE, 1)), 0);
 
         vm.expectEmit(true, true, true, true, address(vault));
         emit CrapsCompDonated(ContractAddresses.OWNER_GOVERNANCE, true, index, 1_000);
@@ -56,13 +54,12 @@ contract CrapsCompDonationTest is DeployProtocol {
         assertEq(coin.totalSupply(), supply);
         assertEq(coin.vaultMintAllowance(), vaultBacking);
         assertEq(coin.balanceOf(player), playerBalance);
-        assertEq(coin.balanceOf(ContractAddresses.CREATOR), ownerBalance);
-        assertEq(vault.crapsCompAllowanceOf(ContractAddresses.CREATOR), 1, "owner used delegate allowance");
+        assertEq(coin.balanceOf(ContractAddresses.OWNER_GOVERNANCE), ownerBalance);
+        assertEq(vault.crapsCompAllowanceOf(ContractAddresses.OWNER_GOVERNANCE), 1, "owner used delegate allowance");
     }
 
     function test_delegateSharesOneLimitAcrossPassGrantsAndDonations() public {
         uint256 lane = coin.crapsCompAllowance();
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (delegate, 25_800)), 0);
         uint256[] memory codes = new uint256[](1);
         // Bank one normal day pass for the player: 24,800 FLIP.
@@ -93,10 +90,8 @@ contract CrapsCompDonationTest is DeployProtocol {
         vm.prank(stranger);
         vm.expectRevert(DegenerusVault.NotVaultOwner.selector);
         vault.crapsCompDonate(true, index, 1);
-        vm.startPrank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (delegate, 1_000)), 0);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (delegate, 0)), 0);
-        vm.stopPrank();
         vm.prank(delegate);
         vm.expectRevert(DegenerusVault.NotVaultOwner.selector);
         vault.crapsCompDonate(true, index, 1);
@@ -106,7 +101,6 @@ contract CrapsCompDonationTest is DeployProtocol {
 
     function test_insufficientSharedBudgetRollsBackDelegateAllowanceAndSeed() public {
         uint256 lane = coin.crapsCompAllowance();
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (delegate, lane + 100)), 0);
         vm.prank(delegate);
         vm.expectRevert(FLIP.Insufficient.selector);
@@ -118,7 +112,6 @@ contract CrapsCompDonationTest is DeployProtocol {
 
     function test_aClosedPoolCannotReceiveCompFunds() public {
         uint256 lane = coin.crapsCompAllowance();
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setCrapsCompAllowance, (delegate, 1_000)), 0);
         vm.warp(block.timestamp + 1 hours);
         vm.prank(delegate);

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfkingDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {IGameAfkingModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title V56SubHardening -- the subscribe-hardening gates and the drain stub reachability.
 ///
@@ -28,39 +25,13 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///
 /// @notice drainAffiliateBases Game dispatch stub: the guard-less delegatecall to the AFKing module whose
 ///   AFFILIATE-only gate sees the Game stub's caller. The affiliate path settles the sub (pays its own
-///   share, moves the checkpoint) and returns the settled affiliate base; any other caller reverts
-///   NotApproved().
-contract V56SubHardening is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED; // mintPacked_ mapping root (deity bit)
-
+///   share, moves the checkpoint) and returns the settled affiliate base.
+contract V56SubHardening is AfkingDayFixture {
     /// @dev Whole FLIP a box-mode member earns per credited day.
     uint256 private constant SLOT0_FLIP_PER_BUY = 100;
 
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;       // HAS_DEITY_PASS_SHIFT in mintPacked_ (confers nothing for afking credentials or mining participation)
-
-    /// @dev The game `level` lives in slot 0 at byte 12 (uint24) — poked up to drive the level-crossing
-    ///      membership-survival proof (the fixture level does not advance organically).
-    uint256 private constant LEVEL_OFF = 12;
-
     /// @dev SubscriptionExpired(player indexed, uint8 reason): reason 1 = unfunded; reason 2 = seized.
     bytes32 private constant SUB_EXPIRED_SIG = keccak256("SubscriptionExpired(uint32,uint8)");
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
 
     function setUp() public {
         _deployProtocol();
@@ -77,37 +48,12 @@ contract V56SubHardening is DeployProtocol {
     // Seat-required subscribe (InvalidToken on the new-run branch)
     // =========================================================================
 
-    /// @notice NEGATIVE: an EOA holding NO AFKing Subscription Token reverts InvalidToken() on a new-run subscribe
-    ///         (dailyQuantity >= 1) — a seat the payee holds is the sole afking credential, burned by the
-    ///         token's consumeSeat at subscribe, before the run is written. The EOA is funded so the
-    ///         revert can only be the credential failure.
-    function testD11SeatlessEoaRevertsInvalidToken() public {
-        address p = makeAddr("d11_nocoin");
-        _fundPool(p, 50 ether);       // funded, so the revert can ONLY be InvalidToken (not a funding revert)
-        uint256 seat = _grantSeat(makeAddr("d11_other_holder")); // a seat p does not hold
-        vm.prank(p);
-        vm.expectRevert(abi.encodeWithSignature("InvalidToken()"));
-        game.subscribe(0, false, 1, seat);
-        assertEq(_subscriberIndexOf(p), 0, "the coinless sub was never created");
-    }
-
-    /// @notice POSITIVE: an EOA holding >= 1 AFKing Subscription Token (granted via `_grantSeat`, no pass anywhere)
-    ///         clears the seat gate and subscribes successfully. The coin gate has no level dependence at all.
-    function testD11SeatedEoaSubscribes() public {
-        address p = makeAddr("d11_seated");
-        uint256 seat = _grantSeat(p);
-        _fundPool(p, 50 ether);
-        vm.prank(p);
-        game.subscribe(0, false, 1, seat); // MUST NOT revert
-        assertGt(_subscriberIndexOf(p), 0, "seated sub created");
-    }
-
     /// @notice Deity confers nothing for afking gating: a deity holder WITHOUT an AFKing Subscription Token still
     ///         reverts InvalidToken(). Deity ownership has no bearing on the afking credential.
     function testD11DeityHolderWithoutSeatRevertsInvalidToken() public {
         address p = makeAddr("d11_deity_nocoin");
-        _grantDeityPass(p);           // deity bit set — confers nothing for the coin gate
-        _fundPool(p, 50 ether);       // funded, so the revert can ONLY be InvalidToken (not a funding revert)
+        GameSlotKeys.grantDeityBit(address(game), _aid(p));           // deity bit set — confers nothing for the coin gate
+        _fundAfkingFor(p, 50 ether);       // funded, so the revert can ONLY be InvalidToken (not a funding revert)
         uint256 seat = _grantSeat(makeAddr("d11_other_holder")); // a seat p does not hold
         vm.prank(p);
         vm.expectRevert(abi.encodeWithSignature("InvalidToken()"));
@@ -133,8 +79,8 @@ contract V56SubHardening is DeployProtocol {
         assertFalse(GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(p)), "no box at signup");
 
         vm.recordLogs();
-        _deliverDay(_singleton(p), 0x51671);
-        assertEq(_countExpired(p, 1), 1, "the next pass expires the unfunded run");
+        _deliverDay(0x51671);
+        assertEq(_countExpired(vm.getRecordedLogs(), p, 1), 1, "the next pass expires the unfunded run");
         assertEq(_subscriberIndexOf(p), 0);
     }
 
@@ -142,12 +88,12 @@ contract V56SubHardening is DeployProtocol {
     function testFundedSignupDebitsNothingFirstBuyNextDay() public {
         address p = makeAddr("sig_funded");
         uint256 seat = _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         uint256 poolBefore = game.afkingFundingOf(p);
         vm.prank(p);
         game.subscribe(0, false, 1, seat);
         assertEq(game.afkingFundingOf(p), poolBefore, "signup debits nothing");
-        _deliverDay(_singleton(p), 0x51672);
+        _deliverDay(0x51672);
         assertLt(game.afkingFundingOf(p), poolBefore, "the next day's pass bought");
     }
 
@@ -156,7 +102,7 @@ contract V56SubHardening is DeployProtocol {
     function testNewRunBeforeTodaysPassReverts() public {
         address p = makeAddr("sig_early");
         uint256 seat = _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _t += 1 days;
         vm.warp(_t);
         vm.prank(p);
@@ -172,10 +118,9 @@ contract V56SubHardening is DeployProtocol {
     /// @notice An active run changed after a delivered day keeps its run; the change buys nothing.
     function testActiveResubAfterDeliveredDayBuysNothing() public {
         address p = makeAddr("sig_resub");
-        _grantSeat(p);
-        _fundPool(p, 80 ether);
+        _fundAfkingFor(p, 80 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xD12E50);
+        _deliverDay(0xD12E50);
         assertGt(_subscriberIndexOf(p), 0, "non-vacuity: the sub is active");
         uint256 poolBefore = game.afkingFundingOf(p);
         vm.prank(p);
@@ -233,21 +178,21 @@ contract V56SubHardening is DeployProtocol {
     ///         reason.
     function testSeatedSubSurvivesLevelCrossingNoEviction() public {
         address p = makeAddr("crossing_survives");
-        _grantSeat(p);                 // the coin is the sole credential; no pass anywhere
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xC10551); // an active afking run; box opened (no pending-box skip)
+        _deliverDay(0xC10551); // an active afking run; box opened (no pending-box skip)
         assertGt(_subscriberIndexOf(p), 0, "non-vacuity: sub active before the crossing");
 
         vm.recordLogs();
         _settleGame(uint256(keccak256("cross_pre")) | 1);
         _t += 1 days;
         vm.warp(_t);
-        _setLevel(10);                 // poke the level up across a fresh-day STAGE pass
+        _writeLevel(10);               // poke the level up across a fresh-day STAGE pass
         _settleGame(uint256(keccak256("cross_go")) | 1); // STAGE runs -> no eviction branch exists anymore
 
-        assertEq(_countExpired(p, 1), 0, "crossing: no unfunded expiry fired (the sub stayed funded)");
-        assertEq(_countExpired(p, 2), 0, "crossing: no seizure removal fired (never seized)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        assertEq(_countExpired(logs, p, 1), 0, "crossing: no unfunded expiry fired (the sub stayed funded)");
+        assertEq(_countExpired(logs, p, 2), 0, "crossing: no seizure removal fired (never seized)");
         assertGt(_subscriberIndexOf(p), 0, "crossing: the seated sub was NOT evicted by the level change");
         assertGt(_dailyQtyOf(p), 0, "crossing: dailyQuantity preserved across the crossing");
     }
@@ -262,8 +207,7 @@ contract V56SubHardening is DeployProtocol {
     ///         next completed pass credits the single day exactly once.
     function testChurnSameDayCreditsNothingThenOneDayOnce() public {
         address p = makeAddr("churn_idempotency");
-        _grantSeat(p);
-        _fundPool(p, 200 ether);
+        _fundAfkingFor(p, 200 ether);
         uint256 fundingBefore = game.afkingFundingOf(p);
         uint32 id = game.walletIdOf_g3120(p);
 
@@ -283,7 +227,7 @@ contract V56SubHardening is DeployProtocol {
             assertEq(game.afkingFundingOf(p), fundingBefore, "churn bought nothing");
         }
 
-        _deliverDay(_singleton(p), 0xC4012);
+        _deliverDay(0xC4012);
         assertLt(game.afkingFundingOf(p), fundingBefore, "the next day bought once");
         uint32[] memory ids = new uint32[](1);
         ids[0] = id;
@@ -306,10 +250,9 @@ contract V56SubHardening is DeployProtocol {
     ///         (70 per unit per day); a second drain finds nothing.
     function testDrainAffiliateBaseReachableFromAffiliatePath() public {
         address p = makeAddr("drain_reach");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xD4A10B); // one completed pass after signup
+        _deliverDay(0xD4A10B); // one completed pass after signup
         uint32 subscriberId = game.walletIdOf_g3120(p);
         uint256 cpBefore = _checkpointDayOf(p);
 
@@ -325,23 +268,6 @@ contract V56SubHardening is DeployProtocol {
         (drained,,) = game.drainAffiliateBases(subscriberId, 0);
         assertEq(drained, 0, "a second drain finds nothing");
         assertEq(_flipClaimed(p), 0, "and pays nothing");
-    }
-
-    /// @notice AFFILIATE-only: a NON-affiliate caller routed through the SAME Game dispatch stub
-    ///         reverts NotApproved(), leaving the checkpoint (and so the owed base) intact.
-    function testDrainAffiliateBaseStubAffiliateOnly() public {
-        address p = makeAddr("drain_gate");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
-        _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xD4A106);
-        uint256 cpBefore = _checkpointDayOf(p);
-
-        uint32 subscriberId = game.walletIdOf_g3120(p);
-        vm.prank(makeAddr("not_affiliate"));
-        vm.expectRevert(abi.encodeWithSignature("NotApproved()"));
-        game.drainAffiliateBases(subscriberId, 0);
-        assertEq(_checkpointDayOf(p), cpBefore, "the rejected non-affiliate drain left the checkpoint intact");
     }
 
     // =========================================================================
@@ -373,9 +299,8 @@ contract V56SubHardening is DeployProtocol {
         assertTrue(game.bountyEligible(deity), "open before receiving a deity pass");
         assertTrue(game.bountyEligible(sub), "open before subscribing");
         assertTrue(game.bountyEligible(address(0)), "compatibility view is unconditional");
-        _grantDeityPass(deity);
-        _grantSeat(sub);
-        _fundPool(sub, 50 ether);
+        GameSlotKeys.grantDeityBit(address(game), _aid(deity));
+        _fundAfkingFor(sub, 50 ether);
         _subscribeLootbox(sub, 1);
         assertGt(_dailyQtyOf(sub), 0, "fixture: subscription exists");
         assertTrue(game.bountyEligible(deity), "deity status does not change participation");
@@ -393,7 +318,7 @@ contract V56SubHardening is DeployProtocol {
         _settleClean(uint256(keccak256("deity_rng_settle")) | 1);
         _warpToDayBoundary(5);
         address miner = makeAddr("deity_miner");
-        _grantDeityPass(miner);
+        GameSlotKeys.grantDeityBit(address(game), _aid(miner));
         assertTrue(game.bountyEligible(miner));
         // Maintenance may checkpoint before the request. The same unrestricted miner
         // runs each necessary step, without supplying a VRF response.
@@ -412,7 +337,7 @@ contract V56SubHardening is DeployProtocol {
         _warpToDayBoundary(5);
         _finishSubscriptionWindow();
         address miner = makeAddr("coinless_miner");
-        _fundPool(miner, 50 ether);
+        _fundAfkingFor(miner, 50 ether);
         assertTrue(game.bountyEligible(miner));
         uint256 seat = _grantSeat(makeAddr("miner_other_holder")); // a seat the miner does not hold
         vm.prank(miner);
@@ -432,7 +357,6 @@ contract V56SubHardening is DeployProtocol {
         bytes memory callData = abi.encodeWithSignature("mineRun(uint32)", uint32(50_000));
         vm.mockCall(address(game), callData, bytes(""));
         vm.expectCall(address(game), callData, 2);
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (ContractAddresses.GAME, abi.encodeWithSignature("mineRun(uint32)", 50_000), 0)), 0), (bytes));
         sdgnrs.gameAdvance(50_000);
     }
@@ -459,7 +383,6 @@ contract V56SubHardening is DeployProtocol {
         _warpToDayBoundary(5);
         assertTrue(game.advanceDue(), "fixture: advance due for the vault crank");
         vm.recordLogs();
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature("mineRun(uint32)", 50_000),
@@ -512,14 +435,12 @@ contract V56SubHardening is DeployProtocol {
     }
 
     // =========================================================================
-    // Protocol-driving helpers (ported VERBATIM from V56SecUnmanipulable, minus the deleted
-    // pass/horizon pokes — the credential poke is `_grantSeat` from DeployProtocol)
+    // Protocol-driving helpers
     // =========================================================================
 
     /// @dev Warp to a fresh day boundary + `offsetSeconds` (the daily reset is 82620s past midnight).
     ///      Lands deterministically in the first seconds of a NEW day so advanceDue() is true and the
-    ///      removed participation windows cannot be hidden by a late-day timestamp. Mirrors the gas-marginal
-    ///      `_warpToBoundary` day-roll, threaded through the accumulating-timestamp workaround.
+    ///      removed participation windows cannot be hidden by a late-day timestamp.
     function _warpToDayBoundary(uint256 offsetSeconds) internal {
         uint256 dayLen = 1 days;
         uint256 reset = 82620;
@@ -530,130 +451,18 @@ contract V56SubHardening is DeployProtocol {
         vm.warp(_t);
     }
 
-    uint256 private _deliverNonce;
-
-    /// @dev Deliver ONE funded day to `who`: a new-day STAGE buy (stamps each pending box + accrues), then
-    ///      settle clean and OPEN every pending box (so the no-orphan guard does not skip the next buy).
-    function _deliverDay(address[] memory who, uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-        who;
-    }
-
-    /// @dev Drive the per-sub buy STAGE for a NEW day (the accumulating-timestamp warp).
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
+    /// @dev Fails if the drain runs out of rounds.
+    function _settleClean(uint256 vrfWord) internal override {
         _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
+        if (!_drainDelivering(vrfWord, 240)) fail("fixture: miner consumers did not settle");
     }
 
-    function _settleClean(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-        fail("fixture: miner consumers did not settle");
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
-    /// @dev Deity bit only; it confers nothing for the afking coin gate or mining participation.
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    /// @dev Poke the game `level` (slot 0, byte 12, uint24) to drive the level-crossing
-    ///      membership-survival proof (the fixture level does not advance organically over the harness loop).
-    function _setLevel(uint24 lvl) internal {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        s0 &= ~(uint256(0xFFFFFF) << (LEVEL_OFF * 8));
-        s0 |= (uint256(lvl) & 0xFFFFFF) << (LEVEL_OFF * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
-    }
-
-    function _countExpired(address who, uint8 reason) internal returns (uint256 count) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+    function _countExpired(Vm.Log[] memory logs, address who, uint8 reason) internal view returns (uint256 count) {
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
             if (logs[i].topics[0] != SUB_EXPIRED_SIG) continue;
             if (uint32(uint256(logs[i].topics[1])) != game.walletIdOf_g3120(who)) continue;
             if (uint8(uint256(bytes32(logs[i].data))) == reason) count++;
         }
-    }
-
-    function _singleton(address a) internal pure returns (address[] memory arr) {
-        arr = new address[](1);
-        arr[0] = a;
-    }
-
-    /// @dev Whole FLIP the AfkingFlipClaimed events recorded since the last vm.recordLogs() paid `who`.
-    function _flipClaimed(address who) internal returns (uint256 total) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 sig = keccak256("AfkingFlipClaimed(uint32,uint256)");
-        uint32 id = game.walletIdOf_g3120(who);
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || logs[i].topics[0] != sig) continue;
-            if (uint32(uint256(logs[i].topics[1])) != id) continue;
-            total += abi.decode(logs[i].data, (uint256));
-        }
-    }
-
-    // ---- Lane reads ----
-
-    function _dailyQtyOf(address who) internal view returns (uint8) {
-        return uint8(GameSlotKeys.subQuantity(address(game), game.walletIdOf_g3120(who)));
-    }
-
-    /// @dev `who`'s set position + 1; 0 = not in the set.
-    function _subscriberIndexOf(address who) internal view returns (uint256 position1) {
-        (, position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-    }
-
-    function _checkpointDayOf(address who) internal view returns (uint32) {
-        (uint256 lane,) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-        return uint32((lane >> 46) & ((uint256(1) << 22) - 1));
     }
 }

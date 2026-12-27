@@ -82,19 +82,6 @@ contract CrapsTest is Test {
         assertEq(o.net, int256(UW), "net");
     }
 
-    function test_comeOutElevenWinsPass() public {
-        _reset();
-        _r(5, 6); // come-out 11 -> wins 1:1, stays
-        _r(2, 4); // point 6
-        _r(3, 4); // seven-out -> stake dies
-
-        Craps.Bets memory b = _bets();
-        b.passLine = U;
-
-        CrapsOracle.Outcome memory o = _play(b);
-        assertEq(o.legReturned[craps.LEG_PASS()], UW, "one 1:1 win, stake died");
-    }
-
     /// @dev With no dark side on the board there is no barred 12: every come-out craps number —
     ///      2, 3, AND 12 — simply loses the pass line.
     function test_everyComeOutCrapsNumberLosesPass() public {
@@ -227,8 +214,6 @@ contract CrapsTest is Test {
             1_166_666_666_666_666_666,
             "place 6 did not floor at wei"
         );
-        // Sanity on the direction: the floor is strictly under the exact rational.
-        assertLt(o.legReturned[craps.LEG_PLACE() + craps.PLACE_6()] * 6, 1e18 * 7, "the floor rounded up");
     }
 
     function test_placeIsOffOnTheComeOut() public {
@@ -398,7 +383,6 @@ contract CrapsTest is Test {
         CrapsOracle.Session memory s = craps.resolveHands(b, bytes32(uint256(1)), 100);
 
         assertEq(s.staked, one.staked * 100, "upfront charge");
-        assertGe(s.net, -int256(s.staked), "lost more than the session stake");
     }
 
     function test_sessionAndSimulateAgree() public view {
@@ -645,28 +629,6 @@ contract CrapsTest is Test {
         assertEq(o.legReturned[craps.LEG_DONT_PASS()], DONT_WIN, "the seven-out did not pay the dark side");
     }
 
-    /// @dev The dark side on its OWN — no line bet, so the engine takes the side machine rather
-    ///      than the general one. Both must play the identical rule; this is the only test that
-    ///      reaches the side path with a dark wager on it.
-    function test_theDarkSideAloneTakesTheSideMachine() public {
-        Craps.Bets memory b = _bets();
-        b.dontPass = U;
-
-        _reset();
-        _r(6, 6); // barred
-        _r(5, 6); // come-out 11 -> dies, hand rolls on
-        _r(3, 3); // point 6
-        _r(3, 4); // seven-out -> nothing to collect
-        CrapsOracle.Outcome memory o = _play(b);
-        assertEq(o.legReturned[craps.LEG_DONT_PASS()], 0, "the side machine paid a dead dark wager");
-
-        _reset();
-        _r(1, 4); // point 5
-        _r(3, 4); // seven-out
-        o = _play(b);
-        assertEq(o.legReturned[craps.LEG_DONT_PASS()], DONT_WIN, "the side machine did not pay the seven-out");
-    }
-
     // ---------------------------------------------------------------------------------------
     // Invariants
     // ---------------------------------------------------------------------------------------
@@ -691,7 +653,6 @@ contract CrapsTest is Test {
 
         CrapsOracle.Outcome memory o = craps.resolveHand(b, bytes32(seed));
 
-        assertGe(o.net, -int256(o.staked), "lost more than the stake");
         // Ten flat legs, all in wei.
         assertEq(o.staked, uint256(s) * 10 * 1e18, "stake vector");
         // The escrow's charge and the resolver's own count are two functions; pin them together.

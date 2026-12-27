@@ -1,12 +1,8 @@
 import { expect } from 'chai';
 import { execFileSync } from 'node:child_process';
 
-export function model() {
-  return JSON.parse(execFileSync('python3', ['-B', 'scripts/data/degenerette_single_symbol_math.py'], { encoding: 'utf8' }));
-}
-
 describe('Wild-color exact EV (production constants)', function () {
-  const m = model();
+  const m = JSON.parse(execFileSync('python3', ['-B', 'scripts/data/degenerette_single_symbol_math.py'], { encoding: 'utf8' }));
   it('joint score/wild enumeration agrees with the independent convolution and contract constants', function () {
     expect(m.checks).to.include('PASS: contract constants');
     expect(m.base_ev_percent).to.be.at.most(100).and.above(99.99999);

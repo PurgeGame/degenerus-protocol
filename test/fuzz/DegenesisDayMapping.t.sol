@@ -125,14 +125,14 @@ contract DegenesisDayMapping is DegenesisHarness {
         assertEq(bound, 9);
         assertEq(_closed(), 7);
         vm.prank(a);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: 0.01 ether}(0, 0.01 ether);
     }
 
     function test_CalendarBoundaryDoesNotAssignANewCohort() public {
         _warpTo(2, 0);
         vm.prank(a);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.purchaseDegenesisBox{value: 0.01 ether}(0, 0.01 ether);
         _drive(0);
         _buy(a, 0.01 ether);

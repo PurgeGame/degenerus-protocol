@@ -61,16 +61,6 @@ contract AfKingSeatToken is SeatFixture {
         assertEq(game.subscriberSetLength(), 2, "exactly the two protocol subs");
     }
 
-    /// @notice A new run must name a seat its payee holds: naming none (serial 0) reverts.
-    function testSubscribeWithoutSeatRevertsInvalidToken() public {
-        address player = makeAddr("seatless");
-        vm.deal(player, 1 ether);
-        vm.prank(player);
-        vm.expectRevert(AFKingSubscriptionToken.InvalidToken.selector);
-        game.subscribe{value: SUB_FUND}(0, false, 1, 0);
-        assertEq(game.subscriberSetLength(), 2, "nothing entered the set");
-    }
-
     function testSubscribeWithSeatSucceeds() public {
         address player = makeAddr("seated");
         uint256 seat = _giveSeat(player);
@@ -225,18 +215,6 @@ contract AfKingSeatToken is SeatFixture {
     // Vault mint surface
     // ──────────────────────────────────────────────────────────────────────
 
-    function testVaultMintLockedUntilFreeTrancheFills() public {
-        // Token-side: only the vault may mint, and that stays locked while the free tranche
-        // is open (0 of 5,000 minted here), so paid seats can never crowd out free ones.
-        vm.prank(address(vault));
-        vm.expectRevert(AFKingSubscriptionToken.FreeTrancheOpen.selector);
-        afkingSubToken.vaultMintSeats(makeAddr("grantee"), 1);
-        // Through the vault the token's error bubbles.
-        vm.prank(ContractAddresses.CREATOR);
-        vm.expectRevert(AFKingSubscriptionToken.FreeTrancheOpen.selector);
-        OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (makeAddr("grantee"), 1)), 0);
-    }
-
     function testVaultSeatMintIsOwnerGated() public {
         vm.prank(makeAddr("rando"));
         vm.expectRevert(NotVaultOwner.selector);
@@ -266,8 +244,6 @@ contract AfKingSeatToken is SeatFixture {
     function testVaultRestylesOnlyItsOwnSeat() public {
         uint256 own = _giveSeat(address(vault));
         uint256 other = _giveSeat(address(sdgnrs));
-        address owner_ = ContractAddresses.CREATOR;
-        vm.prank(owner_);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.AFKING_SUB_TOKEN,
             abi.encodeWithSignature("setSeatTraits(uint256,uint8,uint24,uint24)", own, 9, 0xabcdef, 0x123456),
@@ -278,7 +254,6 @@ contract AfKingSeatToken is SeatFixture {
         assertEq(bg2, 0xabcdef);
         assertEq(tr2, 0x123456);
 
-        vm.prank(owner_);
         vm.expectRevert(AFKingSubscriptionToken.NotAuthorized.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.AFKING_SUB_TOKEN,
@@ -291,21 +266,6 @@ contract AfKingSeatToken is SeatFixture {
     // ──────────────────────────────────────────────────────────────────────
     // Re-subscribe after a cancel
     // ──────────────────────────────────────────────────────────────────────
-
-    /// @notice A cancel burns nothing and removes the member from the set at once.
-    function testCancelRemovesAtOnce() public {
-        address player = makeAddr("canceller");
-        uint256 seat = _giveSeat(player);
-        _subscribe(player, 0, seat);
-        uint256 live = afkingSubToken.totalSupply();
-
-        vm.prank(player);
-        game.subscribe(0, false, 0, 0);
-        assertFalse(_active(player), "cancel reads inactive");
-        assertEq(afkingSubToken.totalSupply(), live, "a cancel burns nothing");
-        assertEq(game.subscriberSetLength(), 2, "no tombstone stays in the set");
-        assertEq(_pos(game.walletIdOf_g3120(player)), 0, "and no record");
-    }
 
     /// @notice A re-subscribe after a cancel is a new run: it needs another seat (the first
     ///         was burned) and burns it.

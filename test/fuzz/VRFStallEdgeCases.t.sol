@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
+import {Vm} from "forge-std/Vm.sol";
 import {LogicalDaysFixture} from "./helpers/LogicalDaysFixture.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -19,7 +20,7 @@ contract VRFStallEdgeCases is LogicalDaysFixture {
         bytes32 requestHeader = vm.load(address(game), bytes32(0));
         (bool complete,uint24 sent,uint48 completed) = game.dailySessionState();
         vm.warp(vm.getBlockTimestamp() + 4 days);
-        MockVRFCoordinator replacement = _rotateLogical();
+        MockVRFCoordinator replacement = _rotateCoordinator(1_000 ether);
         bytes32 afterHeader = vm.load(address(game), bytes32(0));
         uint256 identityMask = (uint256(type(uint48).max) << 48) | (uint256(type(uint24).max) << 24) | (uint256(1) << 252);
         assertEq(uint256(requestHeader) & identityMask, uint256(afterHeader) & identityMask);
@@ -61,6 +62,7 @@ contract VRFStallEdgeCases is LogicalDaysFixture {
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             if (!ok) break;
         }
+        assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.RequestDaily), "the refused call is the request step");
         uint24 beforeDay = game.currentDayView_g542950();
         (bool complete,uint24 sent,uint48 completed) = game.dailySessionState();
         bytes32 mirror = vm.load(address(coinflip), bytes32(uint256(4)));
@@ -84,9 +86,24 @@ contract VRFStallEdgeCases is LogicalDaysFixture {
         vm.prank(player); coinflip.playCoinflip(id, 1_000);
         uint256 request = _requestAtNextReset();
         mockVRF.fulfillRandomWords(request, 777);
+        assertEq(coinflip.coinflipAmountById(id), 0, "the following round starts empty");
+        vm.recordLogs();
         vm.prank(player); coinflip.playCoinflip(id, 2_000);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 stakeWrites;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(coinflip)
+                || logs[i].topics[0] != keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")
+                || uint256(logs[i].topics[1]) != id) continue;
+            assertEq(uint256(logs[i].topics[2]), 3, "the known round's stake is untouched");
+            ++stakeWrites;
+        }
+        assertGt(stakeWrites, 0, "the deposit staked");
+        uint256 following = coinflip.coinflipAmountById(id);
+        assertGe(following, 2_000, "the deposit joins the following round");
         assertEq(coinflip.requestedDailyIdx(), 2);
         _finishLogical();
+        assertEq(coinflip.coinflipAmountById(id), following, "resolving the known round leaves the deposit");
         (uint16 reward,) = coinflip.getCoinflipDayResult(3);
         assertEq(reward, 0);
     }
@@ -131,7 +148,7 @@ contract VRFStallEdgeCases is LogicalDaysFixture {
         }
         _requestAtNextReset();
         uint256 nudges = RecyclingState.nudgeCount(address(game));
-        _rotateLogical();
+        _rotateCoordinator(1_000 ether);
         assertEq(RecyclingState.nudgeCount(address(game)), nudges);
         assertEq(game.currentDayView_g542950(), 2);
     }

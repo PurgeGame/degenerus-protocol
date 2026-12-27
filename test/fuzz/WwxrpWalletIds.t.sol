@@ -8,10 +8,8 @@ import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {WWXRP} from "../../contracts/WWXRP.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 /// @title WwxrpWalletIds -- WWXRP draw and incinerator keyed by wallet ID on the real protocol
@@ -22,7 +20,6 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///         the stored ID; the incinerator entry is one slot `cum | id << 192` and resolve returns
 ///         and credits the winner's ID; `consumeBoon(uint32)` takes the ID directly.
 contract WwxrpWalletIdsTest is DeployProtocol {
-    bytes32 private constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes32 private constant DRAW_ENTERED =
         keccak256("DrawEntered(uint24,uint32,uint8,uint32,uint256,uint256,uint256)");
     bytes32 private constant DRAW_CLAIMED = keccak256("DrawClaimed(uint24,uint32,bool,uint256,uint8,uint32)");
@@ -37,7 +34,6 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     /// @dev WWXRP storage roots (scripts/layout/golden/WWXRP.json).
     uint256 private constant DRAW_ENTRY_ROOT = PeripheralSlots.WW_DRAW_ENTRY;
     uint256 private constant INCIN_ENTRY_ROOT = PeripheralSlots.WW_INCIN_ENTRY;
-    uint256 private constant WWXRP_LANE_SHIFT = 232;
 
     function setUp() public {
         _deployProtocol();
@@ -46,10 +42,6 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     // =====================================================================
     //                              helpers
     // =====================================================================
-
-    function _today() internal view returns (uint24) {
-        return uint24((block.timestamp - 82_620) / 1 days) - uint24(ContractAddresses.DEPLOY_DAY_BOUNDARY) + 1;
-    }
 
     function _fund(address p, uint256 amount) internal {
         vm.prank(address(game));
@@ -62,14 +54,6 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         wwxrp.enterDraw(0, amount);
     }
 
-    function _gameId(address p) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), GameSlotKeys.walletId(p))));
-    }
-
-    function _walletCount() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)));
-    }
-
     function _bucketRef(uint24 day, uint32 id) internal view returns (uint8) {
         return uint8(uint256(keccak256(abi.encodePacked(DOM_BUCKET, block.chainid, address(wwxrp), day, id))) % 10);
     }
@@ -79,51 +63,20 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         return keccak256(abi.encode(key, DRAW_ENTRY_ROOT));
     }
 
-    function _incinSlot(uint24, uint32 index) internal pure returns (bytes32) {
+    function _incinSlot(uint32 index) internal pure returns (bytes32) {
         return keccak256(abi.encode(uint256(index), INCIN_ENTRY_ROOT));
     }
 
-    /// @dev `boonPacked[id].slot1` (the lane word WWXRP reads raw).
-    function _boonSlot1(uint32 id) internal pure returns (bytes32) {
-        return bytes32(uint256(GameSlotKeys.byId(id, GameSlots.BOON_PACKED)) + 1);
-    }
-
-    /// @dev Puts the Game at level `lvl`, where the token reads it: Game slot 0.
-    function _setGameLevel(uint24 lvl) internal {
-        bytes32 slot = bytes32(GameSlots.LEVEL);
-        uint256 shift = GameSlots.LEVEL_OFFSET * 8;
-        uint256 word = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((word & ~(uint256(0xFFFFFF) << shift)) | (uint256(lvl) << shift)));
-        assertEq(game.currentLvl(), lvl);
-    }
-
-    /// @dev A live, non-deity WWXRP lane of `tier` stamped today for wallet `id`.
-    function _seedWwxrpLane(uint32 id, uint256 tier) internal {
-        bytes32 s = _boonSlot1(id);
-        uint256 v = uint256(vm.load(address(game), s));
-        uint256 lane = tier | (uint256(game.currentDayView_g542950()) << 3);
-        vm.store(address(game), s, bytes32((v & ~(uint256(0xFFFFFF) << WWXRP_LANE_SHIFT)) | (lane << WWXRP_LANE_SHIFT)));
-    }
-
-    function _h(uint256 dom, uint24, uint256 word) internal pure returns (uint256) {
+    function _h(uint256 dom, uint256 word) internal pure returns (uint256) {
         return uint256(keccak256(abi.encode(dom, word)));
     }
 
     /// @dev A next-day word whose SMALL gate hits (BIG misses) in `bucket` for participation `day`.
     function _smallWordFor(uint24 day, uint8 bucket) internal view returns (uint256 w) {
         for (w = uint256(keccak256(abi.encode("wwxrp_wallet_ids", day, bucket)));; ++w) {
-            if (_h(DOM_BIG, day, w) % 365 == 0) continue;
-            if (_h(DOM_SMALL, day, w) % 30 != 0) continue;
-            if (_h(DOM_WIN_BUCKET, day, w) % 10 == bucket) return w;
-        }
-    }
-
-    function _registrations(Vm.Log[] memory logs) internal view returns (uint256 n, uint32 lastId, address lastOwner) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game) || logs[i].topics[0] != WALLET_REGISTERED) continue;
-            ++n;
-            lastId = uint32(uint256(logs[i].topics[1]));
-            lastOwner = address(uint160(uint256(logs[i].topics[2])));
+            if (_h(DOM_BIG, w) % 365 == 0) continue;
+            if (_h(DOM_SMALL, w) % 30 != 0) continue;
+            if (_h(DOM_WIN_BUCKET, w) % 10 == bucket) return w;
         }
     }
 
@@ -131,7 +84,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     function _effectiveOf(Vm.Log[] memory logs, address player) internal view returns (uint256 effective) {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter != address(wwxrp) || logs[i].topics[0] != DRAW_ENTERED) continue;
-            if (uint32(uint256(logs[i].topics[2])) != _gameId(player)) continue;
+            if (uint32(uint256(logs[i].topics[2])) != _fixtureId(player)) continue;
             (,,, effective,) = abi.decode(logs[i].data, (uint8, uint32, uint256, uint256, uint256));
         }
     }
@@ -145,8 +98,8 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     function test_FirstEnter_RegistersOnce_EntryAndBucketKeyedById() public {
         address p = makeAddr("first_entrant");
         _fund(p, 1_000);
-        uint32 expectedId = uint32(_walletCount());
-        uint24 day = _today();
+        uint32 expectedId = _nextWalletId();
+        uint24 day = GameTimeLib.currentDayIndexAt(vm.getBlockTimestamp());
 
         vm.expectCall(address(game), abi.encodeCall(GameFacade.registerWallet_g9539, (p, true)), 1);
         vm.recordLogs();
@@ -158,7 +111,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         assertEq(n, 1, "exactly one WalletRegistered");
         assertEq(rid, expectedId);
         assertEq(owner, p);
-        assertEq(_gameId(p), expectedId);
+        assertEq(_fixtureId(p), expectedId);
 
         uint8 bucket = wwxrp.bucketOf(day, expectedId);
         assertEq(bucket, _bucketRef(day, expectedId), "bucket hashes the wallet ID");
@@ -211,7 +164,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         vm.prank(n);
         wwxrp.enterDraw(0, 100);
         assertEq(wwxrp.balanceOf(n), 1_000);
-        uint24 day = _today();
+        uint24 day = GameTimeLib.currentDayIndexAt(vm.getBlockTimestamp());
         vm.prank(e);
         wwxrp.enterDraw(0, 100);
         (uint32 got,) = wwxrp.entryAt(day, wwxrp.bucketOf(day, eid), 0);
@@ -258,10 +211,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
     /// @notice A trusted minter's `consumeBoon(uint32)` takes the ID directly: an ID-less
     ///         address consumes ID 0 (nothing) and is not registered; a registered one spends its lane.
     function test_ConsumeBoon_UsesSuppliedWalletId() public {
-        address owner = makeAddr("vault_owner");
         address app = makeAddr("trusted_app");
-        vm.mockCall(address(vault), abi.encodeWithSignature("isVaultOwner(address)", owner), abi.encode(true));
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (app, true)), 0);
 
         address x = makeAddr("boon_idless");
@@ -277,7 +227,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         assertEq(wwxrp.consumeBoon(pid), 800, "tier 2 x 400 bps");
         (, uint256 slot1) = game.boonPacked(pid);
         assertEq((slot1 >> WWXRP_LANE_SHIFT) & 3, 0);
-        assertEq(_gameId(x), 0, "a lookup never registers");
+        assertEq(_fixtureId(app), 0, "a lookup never registers");
 
         vm.expectRevert(WWXRP.OnlyMinter.selector);
         vm.prank(x);
@@ -304,9 +254,9 @@ contract WwxrpWalletIdsTest is DeployProtocol {
 
     function test_ClaimByAnyone_CreditsStoredId() public {
         address p = makeAddr("draw_winner");
-        uint24 day = _today();
+        uint24 day = GameTimeLib.currentDayIndexAt(vm.getBlockTimestamp());
         _enter(p, 100);
-        uint32 id = _gameId(p);
+        uint32 id = _fixtureId(p);
         uint8 bucket = wwxrp.bucketOf(day, id);
         RecyclingState.seedDailyWord(address(game), day + 1, _smallWordFor(day, bucket));
         vm.warp(block.timestamp + 1 days);
@@ -333,7 +283,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         assertTrue(wwxrp.dayClaimed(day));
         assertEq(coinflip.coinflipAmount(p), 10_000, "prize staked under the winner's ID");
         assertEq(coinflip.coinflipAmount(runner), 0);
-        assertEq(_gameId(runner), 0);
+        assertEq(_fixtureId(runner), 0);
     }
 
     // =====================================================================
@@ -353,7 +303,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         vm.prank(p1);
         wwxrp.enterDraw(0, 100);
         (, bytes32[] memory writes) = vm.accesses(address(wwxrp));
-        bytes32 s0 = _incinSlot(200, 0);
+        bytes32 s0 = _incinSlot(0);
         uint256 hits;
         for (uint256 i; i < writes.length; ++i) {
             if (writes[i] == s0) ++hits;
@@ -362,8 +312,8 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         assertEq(hits, 1, "one struct store");
         vm.prank(p2);
         wwxrp.enterDraw(0, 300);
-        uint32 id1 = _gameId(p1);
-        uint32 id2 = _gameId(p2);
+        uint32 id1 = _fixtureId(p1);
+        uint32 id2 = _fixtureId(p2);
 
         (uint32 e1, uint256 c1) = wwxrp.incineratorEntryAt(200, 0);
         (uint32 e2, uint256 c2) = wwxrp.incineratorEntryAt(200, 1);
@@ -371,7 +321,7 @@ contract WwxrpWalletIdsTest is DeployProtocol {
         assertEq(e2, id2);
         assertEq(uint256(vm.load(address(wwxrp), s0)), c1 | (uint256(id1) << 192), "entry = cum | id << 192");
         assertEq(uint256(vm.load(address(wwxrp), bytes32(uint256(s0) + 1))), 0);
-        bytes32 s1 = _incinSlot(200, 1);
+        bytes32 s1 = _incinSlot(1);
         assertEq(uint256(vm.load(address(wwxrp), s1)), c2 | (uint256(id2) << 192));
         assertEq(uint256(vm.load(address(wwxrp), bytes32(uint256(s1) + 1))), 0);
 

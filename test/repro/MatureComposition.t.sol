@@ -7,6 +7,7 @@ import {SolvencyObligations} from "../fuzz/helpers/SolvencyObligations.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
@@ -156,7 +157,7 @@ contract MatureCompositionTest is DeployProtocol {
         assertEq(owner1, address(sdgnrs), "defaulted ownership transferred to lender");
         assertEq(game.acquiredBuyer(borrowers[1]), lenders[1], "acquisition names correct lender");
         vm.prank(DEFAULTER);
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector);
         game.setOperatorApproval(borrowers[1], DEFAULTER, true);
         (uint128 pending,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(HOLDER), uint32(liveBatch));
         assertEq(pending, 0, "live redemption retired");
@@ -425,7 +426,7 @@ contract MatureCompositionTest is DeployProtocol {
         (uint128 pending,) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(HOLDER), batch);
         assertEq(pending, 0, "terminal claim retired");
         vm.prank(HOLDER);
-        vm.expectRevert();
+        vm.expectRevert(sDGNRS.NoClaim.selector);
         sdgnrs.claimRedemption(holderId, batch);
         _solvent();
         _assertFinalSweep();
@@ -458,7 +459,7 @@ contract MatureCompositionTest is DeployProtocol {
         game.claimDeadVrf(driverId, refs);
         assertEq(_idLedger(driverId) - before, expected, "queued share credits owner, not permissionless caller");
         assertEq(game.claimablePoolView() - pool, expected, "queued share reserves exact liability");
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameStorage.E.selector);
         game.claimDeadVrf(driverId, refs);
         uint256 claimable = game.claimableWinningsOf(DRIVER);
         uint256 cash = _cash(DRIVER);

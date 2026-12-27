@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {GameDailyInternals} from "../../contracts/modules/GameDailyInternals.sol";
-import {GameFacade} from "../../contracts/modules/GameFacade.sol";
+import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngModule.sol";
-import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
 import {IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -46,39 +45,22 @@ contract RngTransportModelHarness is DegenerusGameRngModule {
     function markRetrySpent() external { _spendRngRetry(); }
     function retrySpent() external view returns (bool) { return _rngRetrySpent(); }
     function deactivate() external { _clearRngRequest(); }
-
-    /// @dev Mirror of GameFacade.rawFulfillRandomWords (the callback lives in the facade,
-    ///      not the module, so the subscription-paid callback carries no delegatecall overhead).
-    function rawFulfillRandomWords(uint256 requestId, uint256[] calldata randomWords) external {
-        uint256 vrf;
-        uint256 word;
-        // The coordinator and the open request's ID share one slot: the whole authority.
-        assembly ("memory-safe") {
-            vrf := sload(vrfCoordinator.slot)
-            // The coordinator always sends the one requested word; no further decoding.
-            word := calldataload(randomWords.offset)
-        }
-        if (msg.sender != address(uint160(vrf))) revert OnlyCoordinator();
-        uint64 id;
-        assembly ("memory-safe") { id := shr(mul(vrfRequestId.offset, 8), vrf) }
-        // ID 0: no request may be answered. A superseded request no longer matches.
-        if (id == 0 || uint64(requestId) != id) return;
-        // The two reserved values leave this request waiting for its existing retry path.
-        if (word < 2) return;
-        rngWordCurrent = word;
-    }
 }
 
 contract RngTransportCommitmentModelTest is Test {
     RngTransportModelHarness private game;
     MockVRFCoordinator private coordinator;
     uint48 private constant ORIGIN = 100 days;
+    /// @dev Parks the Game's deployed runtime, which holds the VRF callback.
+    address private constant GAME_RUNTIME = address(0x1000);
+    address private harness;
 
     function setUp() public {
         vm.warp(ORIGIN);
         coordinator = new MockVRFCoordinator();
-        RngTransportModelHarness implementation = new RngTransportModelHarness();
-        vm.etch(ContractAddresses.GAME, address(implementation).code);
+        harness = address(new RngTransportModelHarness());
+        vm.etch(ContractAddresses.GAME, harness.code);
+        vm.etch(GAME_RUNTIME, vm.getDeployedCode("DegenerusGame.sol:DegenerusGame"));
         game = RngTransportModelHarness(ContractAddresses.GAME);
     }
 
@@ -86,8 +68,10 @@ contract RngTransportCommitmentModelTest is Test {
     function _deliver(address sender, uint256 id, uint256 raw) private {
         uint256[] memory words = new uint256[](1);
         words[0] = raw;
+        vm.etch(ContractAddresses.GAME, GAME_RUNTIME.code);
         vm.prank(sender);
-        game.rawFulfillRandomWords(id, words);
+        DegenerusGame(payable(ContractAddresses.GAME)).rawFulfillRandomWords(id, words);
+        vm.etch(ContractAddresses.GAME, harness.code);
     }
 
     function _word() private view returns (uint256 word) { (,,,,,,word,,) = game.transport(); }
@@ -106,9 +90,7 @@ contract RngTransportCommitmentModelTest is Test {
         vm.expectRevert(bytes4(keccak256("OnlyCoordinator()")));
         _deliver(address(0xBAD), id, raw);
         _deliver(address(coordinator), id, raw);
-        uint256 expected;
-        expected = raw;
-        if (expected < 2) expected = 0;
+        uint256 expected = raw < 2 ? 0 : raw;
         assertEq(_word(), expected, "raw word for every request; reserved values refused");
         assertEq(game.commitment(), fixedInputs, "callback preserves frozen inputs");
         assertEq(game.visible(read), 0, "accepted is distinct from published");

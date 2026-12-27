@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LazyPassFixture} from "./helpers/LazyPassFixture.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
@@ -13,9 +12,7 @@ import {GameSlotKeys} from "../helpers/GameSlots.sol";
 ///         covers once in the level count and the streak, so a whole ticket bought for the pass's
 ///         first level before the pass leaves the same statistics as one bought after it. Full
 ///         protocol; the level and the buyer's stored streak are seeded with vm.store.
-contract PassStreakCallSites is DeployProtocol {
-    uint256 private constant LEVEL_OFFBYTES = 12; // `level` uint24 @ slot 0, byte 12
-
+contract PassStreakCallSites is LazyPassFixture {
     address private alice = address(0xA11CE);
 
     function setUp() public {
@@ -36,17 +33,6 @@ contract PassStreakCallSites is DeployProtocol {
         assertEq(_lastCompleted(alice), 19, "lastCompleted moves to the pass horizon");
     }
 
-    function test_LazyPassOnALiveRunContinuesIt() public {
-        _giveWalletId(alice);
-        _setLevel(9);
-        _setStreak(alice, 9, 9);
-
-        _buyLazyPass();
-
-        assertEq(_streak(alice), 19, "the run through level 9 continues");
-        assertEq(_lastCompleted(alice), 19);
-    }
-
     /// @notice Control: nothing minted ahead of the pass, so all ten levels count.
     function test_LazyPassWithNothingMintedAheadCountsTenLevels() public {
         _giveWalletId(alice);
@@ -58,6 +44,7 @@ contract PassStreakCallSites is DeployProtocol {
 
         assertEq(_count(alice), count0 + 10, "levels 10-19 count once each");
         assertEq(_streak(alice), 19, "levels 10-19 extend the run through level 9");
+        assertEq(_lastCompleted(alice), 19);
     }
 
     /// @notice A whole ticket for level 10, recorded in both statistics, then a lazy pass over
@@ -188,13 +175,5 @@ contract PassStreakCallSites is DeployProtocol {
         word |= uint256(lastCompleted) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT;
         word |= uint256(streak) << BitPackingLib.LEVEL_STREAK_SHIFT;
         vm.store(address(game), slot, bytes32(word));
-    }
-
-    function _setLevel(uint24 lvl) private {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        if (lvl > uint24(s0 >> (LEVEL_OFFBYTES * 8))) TQ.retireCompleted(address(game), lvl + 1);
-        s0 &= ~(uint256(0xFFFFFF) << (LEVEL_OFFBYTES * 8));
-        s0 |= uint256(lvl) << (LEVEL_OFFBYTES * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
     }
 }

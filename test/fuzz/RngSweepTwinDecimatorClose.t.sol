@@ -31,10 +31,6 @@ contract RngSweepTwinDecimatorClose is RngSweepTwin {
         assertFalse(game.decimatorActive(), "the promoting request closed the Decimator window");
     }
 
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
-    }
-
     function _kinds() internal pure override returns (string[][] memory k) {
         k = new string[][](13);
         k[0] = _kind("TraitsGenerated(uint32,uint256,uint32)");
@@ -57,8 +53,7 @@ contract RngSweepTwinDecimatorClose is RngSweepTwin {
     ///      a probed bingo row land; the lazy pass is not sold at the promoted level; the
     ///      affiliate DGNRS claim has nothing for this account. The closed window refuses the
     ///      Decimator burn at every point (the standing NotDecimatorWindow entry).
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
         _levelGuards(e);
@@ -79,7 +74,7 @@ contract RngSweepTwinDecimatorClose is RngSweepTwin {
             0x0de1_c2b3_a495_8677_6859_4a3b_2c1d_0e0f_f1e2_d3c4_b5a6_9788_796a_5b4c
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

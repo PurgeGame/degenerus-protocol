@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {DegenerusGameLens} from "../../../contracts/DegenerusGameLens.sol";
-import {DegenerusGameStorage} from "../../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusVault} from "../../../contracts/DegenerusVault.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
@@ -14,13 +13,14 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 import {TicketQueueStorage} from "../helpers/TicketQueueStorage.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
+import {SeizeDoor} from "../../helpers/LoanDoors.sol";
 import {ChainCallJudge} from "../helpers/ChainCallJudge.sol";
 import {MineFlipAdmission} from "../helpers/MineFlipAdmission.sol";
 
 /// @dev Etched over the Game: back claimable credits, seed far-future collateral, keep the daily
 ///      index current, and enter a due level arming its settlement as `prepareRequestBoundary` does.
 ///      `seize` runs the production worker in the Game's context.
-contract LoanAccountingSeeder is DegenerusGameStorage {
+contract LoanAccountingSeeder is SeizeDoor {
     function credit(uint32 id, uint128 amount) external {
         balancesPacked[id] += amount;
         claimablePool += amount;
@@ -79,13 +79,6 @@ contract LoanAccountingSeeder is DegenerusGameStorage {
     function pending() external view returns (bool) {
         return _loansDuePending();
     }
-
-    function seize() external {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-    }
 }
 
 /// @notice Drives account loans through borrow, early repayment, funding steers, due-level
@@ -122,8 +115,6 @@ contract LoanAccountingHandler is Test, ChainCallJudge {
     uint8 internal constant OP_SWEEP = 5;
     uint8 internal constant OP_CLAIM = 6;
     uint8 internal constant OP_WARP = 7;
-    uint8 internal constant OP_ACCOUNT = 8;
-    uint256 public constant N_OPS = 9;
     /// @dev Random-phase weights: index = seed % 13.
     bytes internal constant WEIGHTED = hex"00010101020303040405060708";
     /// @dev Forced opening: seed, credit borrow, warp to day 20 exactly (still all credit), warp past it,
@@ -172,7 +163,6 @@ contract LoanAccountingHandler is Test, ChainCallJudge {
 
     // Progress.
     uint256 public calls;
-    uint256[N_OPS] public opCalls;
     uint256 public ghost_borrows;
     uint256 public ghost_ticketBorrows;
     uint256 public ghost_day20Borrows; // purchase phase, exactly 20 days in: still all credit
@@ -231,8 +221,7 @@ contract LoanAccountingHandler is Test, ChainCallJudge {
         bool plan = calls < PLAN.length;
         uint8 op = plan ? uint8(PLAN[calls]) : uint8(WEIGHTED[opSeed % WEIGHTED.length]);
         ++calls;
-        ++opCalls[op];
-        int256 surplusBefore = _surplus();
+        int256 surplusBefore = SolvencyObligations.surplus(game);
         if (op == OP_SEED) _seed(a, b);
         else if (op == OP_BORROW) _borrow(a, b, plan);
         else if (op == OP_REPAY) _repay(a, b, plan);
@@ -243,7 +232,7 @@ contract LoanAccountingHandler is Test, ChainCallJudge {
         else if (op == OP_WARP) _warp(a, plan);
         else _maybeNewAccount(a);
         // Loan flows move ETH and obligations one-for-one.
-        if (_surplus() != surplusBefore) _flag(4, "backing minus obligations drifted");
+        if (SolvencyObligations.surplus(game) != surplusBefore) _flag(4, "backing minus obligations drifted");
     }
 
     // ------------------------------------------------------------------ actions
@@ -903,13 +892,5 @@ contract LoanAccountingHandler is Test, ChainCallJudge {
 
     function _owedEntries(uint24 key, uint32 id) internal view returns (uint256) {
         return uint32(TicketQueueStorage.owedById(address(game), key, id) >> 8);
-    }
-
-    function _surplus() internal view returns (int256) {
-        return int256(SolvencyObligations.backing(game)) - int256(SolvencyObligations.obligations(game));
-    }
-
-    function accountCount() external view returns (uint256) {
-        return accts.length;
     }
 }

@@ -91,6 +91,14 @@ library ChainProgress {
         return w.previousValue;
     }
 
+    /// @dev `minerAction()` as the current caller, or type(uint8).max when it cannot be read.
+    function selected(address game) internal view returns (uint8) {
+        (bool ok, bytes memory ret) = game.staticcall(abi.encodeWithSignature("minerAction()"));
+        if (!ok || ret.length != 32) return type(uint8).max;
+        uint256 a = abi.decode(ret, (uint256));
+        return a < type(uint8).max ? uint8(a) : type(uint8).max;
+    }
+
     /// @dev The one documented success that commits nothing: a refused request or terminal attempt.
     function refusalAllowed(uint8 progress, uint8 action) internal pure returns (bool) {
         return progress == REFUSED && (action == MineFlipAdmission.TERMINAL
@@ -130,7 +138,7 @@ library ChainProgress {
 ///      call saw). The ample follow-up call, a pacing device carrying 256 transactions' gas, is
 ///      counted and must not revert, but is not checked for committed work; ChainStallProbe
 ///      judges every end state.
-///      Set CHAIN_JUDGE_TALLY=1 to print every selector seen (see `judgeTally`).
+///      Set CHAIN_JUDGE_TALLY=1 to print every selector seen (see `ChainCallTally.tally`).
 abstract contract ChainCallJudge {
     Vm private constant _jvm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -154,7 +162,6 @@ abstract contract ChainCallJudge {
     bytes4 internal constant SEL_INSUFFICIENT_GAS = bytes4(keccak256("InsufficientExecutionGas()"));
     bytes4 internal constant SEL_WORK_GAS_BOUND = bytes4(keccak256("WorkGasBound()"));
     bytes4 internal constant SEL_EMPTY_REVERT = bytes4(keccak256("EmptyRevert()"));
-    bytes4 internal constant SEL_PANIC = 0x4e487b71;
     bytes4 internal constant SEL_MINE_RUN = bytes4(keccak256("mineRun(uint32)"));
     /// @dev Test-local marker recorded for a success that committed no work.
     bytes4 internal constant SEL_NO_PROGRESS = bytes4(keccak256("JudgeNoProgress()"));
@@ -179,19 +186,12 @@ abstract contract ChainCallJudge {
     uint256 public judgeFirstGas;
     bool public judgeFirstGameOver;
     bool public judgeFirstRngLocked;
-    bytes public judgeFirstData;
     /// @dev The first unexpected call's selected action (ACTION_UNREAD at a capped site).
     uint8 public judgeFirstAction = ACTION_UNREAD;
 
     /// @dev Admission-judged calls, and ample sites whose selection could not be read.
     uint256 public judgeDrawnCalls;
-    /// @dev Judged calls at a drawn non-default calibration, and those below 1x that refused for gas.
-    uint256 public judgeCalibratedCalls;
-    uint256 public judgeLowCalibrationRefusals;
-    uint256 public judgeAtMinimum;
-    uint256 public judgeAboveCap;
     uint256 public judgeUnread;
-    mapping(uint8 => uint256) public judgeActionCalls;
     uint256 private _judgeNonce;
 
     /// @dev One mineRun through the judge. `gasLimit == 0` is an ample site; `site` is a
@@ -214,7 +214,7 @@ abstract contract ChainCallJudge {
             (ok, ret, progress) = _recordedCall(game, gasLimit, cd, once, sender, origin);
             return _settle(ok, ret, game, gasLimit, allowed, site, _after(game, ok, progress, once, sender, origin), progress);
         }
-        uint8 action = _selected(game);
+        uint8 action = ChainProgress.selected(game);
         if (action == ACTION_UNREAD) {
             ++judgeUnread;
             (ok, ret, progress) = _recordedCall(game, 0, cd, once, sender, origin);
@@ -228,7 +228,6 @@ abstract contract ChainCallJudge {
             // Below 1x a continuation admitted on a scaled estimate may overrun and roll back its
             // worker, taking the first unit with it: a keeper's own loss, never a commit. The
             // ample call below still has to progress.
-            ++judgeLowCalibrationRefusals;
             ++judgeCalls;
         } else {
             (ok, sel) = _settle(ok, ret, game, g, allowed, site, action, progress);
@@ -237,7 +236,7 @@ abstract contract ChainCallJudge {
             if (progress == ChainProgress.NONE || progress == ChainProgress.REFUSED) return (ok, sel);
         }
         _reprank(once, sender, origin);
-        action = _selected(game);
+        action = ChainProgress.selected(game);
         if (action == ACTION_IDLE || action == ACTION_WAIT || action == ACTION_UNREAD) return (true, bytes4(0));
         (ok, ret, progress) = _recordedCall(game, 0, cd, once, sender, origin);
         return _settle(ok, ret, game, 0, allowed, site, action, progress);
@@ -277,7 +276,7 @@ abstract contract ChainCallJudge {
     {
         if (!ok || progress == ChainProgress.PROGRESSED || progress == ChainProgress.UNCHECKED) return ACTION_UNREAD;
         _reprank(once, sender, origin);
-        return _selected(game);
+        return ChainProgress.selected(game);
     }
 
     uint32 private constant DEFAULT_MULTIPLIER = 10_000;
@@ -289,7 +288,6 @@ abstract contract ChainCallJudge {
         uint256 seed = uint256(keccak256(abi.encode("judge multiplier", ++_judgeNonce, block.timestamp)));
         uint256 mode = seed % 8;
         if (mode < 4) return 0;
-        ++judgeCalibratedCalls;
         if (mode == 4) return 2_500;
         if (mode == 5) return uint32(2_500 + (seed >> 8) % 7_500);
         if (mode == 6) return uint32(10_001 + (seed >> 8) % 30_000);
@@ -318,23 +316,12 @@ abstract contract ChainCallJudge {
         }
     }
 
-    /// @dev `minerAction()` as the current caller, or ACTION_UNREAD when it cannot be read.
-    function _selected(address game) private view returns (uint8) {
-        (bool ok, bytes memory ret) = game.staticcall(abi.encodeWithSignature("minerAction()"));
-        if (!ok || ret.length != 32) return ACTION_UNREAD;
-        uint256 a = abi.decode(ret, (uint256));
-        return a < ACTION_UNREAD ? uint8(a) : ACTION_UNREAD;
-    }
-
     function _admissionGas(address game, uint8 action) private returns (uint256 g) {
         bool sale = uint8(uint256(_jvm.load(game, bytes32(GameSlots.DEGENESIS_CLOSED)))
             >> (GameSlots.DEGENESIS_CLOSED_OFFSET * 8)) < 7;
         uint256 minimum = MineFlipAdmission.minGas(action, sale);
-        if (minimum > TX_GAS_CAP) ++judgeAboveCap;
         g = drawAdmissionGas(minimum, uint256(keccak256(abi.encode(++_judgeNonce, block.timestamp, block.number))));
-        if (g == minimum) ++judgeAtMinimum;
         ++judgeDrawnCalls;
-        ++judgeActionCalls[action];
     }
 
     /// @notice Gas for one judged call: the minimum, within 300k above it, or anywhere up to
@@ -418,7 +405,7 @@ abstract contract ChainCallJudge {
     {
         ++judgeSucceeded;
         if (action == ACTION_IDLE || action == ACTION_WAIT) {
-            _record(ret, game, g, site, bytes4(0), action);
+            _record(game, g, site, bytes4(0), action);
             return bytes4(0);
         }
         if (progress == ChainProgress.PROGRESSED) {
@@ -433,7 +420,7 @@ abstract contract ChainCallJudge {
             ++judgeRefusals;
             return bytes4(0);
         }
-        _record(ret, game, g, site, SEL_NO_PROGRESS, action);
+        _record(game, g, site, SEL_NO_PROGRESS, action);
         return SEL_NO_PROGRESS;
     }
 
@@ -479,19 +466,15 @@ abstract contract ChainCallJudge {
             }
         }
         if (legit) return sel;
-        _record(ret, game, gasLimit, site, sel, action);
+        _record(game, gasLimit, site, sel, action);
     }
 
-    function _record(bytes memory ret, address game, uint256 gasLimit, uint16 site, bytes4 sel, uint8 action) private {
+    function _record(address game, uint256 gasLimit, uint16 site, bytes4 sel, uint8 action) private {
         if (judgeUnexpected++ == 0) {
             judgeFirstSel = sel;
             judgeFirstSite = site;
             judgeFirstGas = gasLimit;
             judgeFirstAction = action;
-            uint256 n = ret.length > 100 ? 100 : ret.length;
-            bytes memory head = new bytes(n);
-            for (uint256 i; i < n; ++i) head[i] = ret[i];
-            judgeFirstData = head;
             (bool a, bytes memory lv) = game.staticcall(abi.encodeWithSignature("currentLvl()"));
             if (a && lv.length == 32) judgeFirstLevel = uint24(abi.decode(lv, (uint256)));
             (a, lv) = game.staticcall(abi.encodeWithSignature("gameOver()"));
@@ -505,7 +488,7 @@ abstract contract ChainCallJudge {
     function judgeCheck(string memory suite) public view {
         (uint256 starved, bytes4 firstStarved) = judgeStarvedDependencyCalls();
         if (starved != 0) {
-            revert(string.concat(suite, ": dependency reached below its admission x", _u(starved),
+            revert(string.concat(suite, ": dependency reached below its admission x", _jvm.toString(starved),
                 " first selector ", _hex4(firstStarved)));
         }
         if (judgeUnexpected == 0) return;
@@ -513,16 +496,16 @@ abstract contract ChainCallJudge {
             string.concat(
                 suite,
                 ": unexpected mineRun revert x",
-                _u(judgeUnexpected),
+                _jvm.toString(judgeUnexpected),
                 " first selector ",
                 _hex4(judgeFirstSel),
                 " site ",
-                _u(judgeFirstSite),
+                _jvm.toString(judgeFirstSite),
                 " level ",
-                _u(judgeFirstLevel),
+                _jvm.toString(judgeFirstLevel),
                 " gas ",
-                _u(judgeFirstGas),
-                judgeFirstAction == ACTION_UNREAD ? "" : string.concat(" action ", _u(judgeFirstAction)),
+                _jvm.toString(judgeFirstGas),
+                judgeFirstAction == ACTION_UNREAD ? "" : string.concat(" action ", _jvm.toString(judgeFirstAction)),
                 judgeFirstGameOver ? " gameOver" : "",
                 judgeFirstRngLocked ? " rngLocked" : ""
             )
@@ -536,22 +519,6 @@ abstract contract ChainCallJudge {
 
     function judgeSeenAt(uint256 i) external view returns (uint256) {
         return _judgeSeen[i];
-    }
-
-    function _u(uint256 v) private pure returns (string memory) {
-        if (v == 0) return "0";
-        uint256 t = v;
-        uint256 d;
-        while (t != 0) {
-            ++d;
-            t /= 10;
-        }
-        bytes memory b = new bytes(d);
-        while (v != 0) {
-            b[--d] = bytes1(uint8(48 + (v % 10)));
-            v /= 10;
-        }
-        return string(b);
     }
 
     function _hex4(bytes4 s) private pure returns (string memory) {
@@ -653,8 +620,9 @@ library ChainStallProbe {
     {
         uint256 gasStart = gasleft();
         for (; ; ++calls) {
-            bool delivered = _deliver(vrf);
-            uint8 action = _selected(game);
+            (bool delivered, bool callbackFailed) = _deliver(game, vrf);
+            if (callbackFailed) return ("stalled: the VRF callback reverted", calls, unranked);
+            uint8 action = ChainProgress.selected(game);
             uint24 key;
             uint256 owedBefore;
             if (action == MineFlipAdmission.TICKETS) {
@@ -682,14 +650,18 @@ library ChainStallProbe {
         }
     }
 
-    function _deliver(MockVRFCoordinator vrf) private returns (bool delivered) {
+    function _deliver(address game, MockVRFCoordinator vrf) private returns (bool delivered, bool callbackFailed) {
         uint256 req = vrf.lastRequestId();
-        if (req == 0) return false;
+        if (req == 0) return (false, false);
         (,, bool done) = vrf.pendingRequests(req);
-        if (done) return false;
+        if (done) return (false, false);
         try vrf.fulfillRandomWords(req, uint256(keccak256(abi.encode("chain-stall-probe", req))) | 2) {
             delivered = true;
-        } catch {}
+        } catch {
+            // A replaced coordinator is refused by design; the wired one's callback must not revert.
+            uint256 wired = uint256(_vm.load(game, bytes32(GameSlots.VRF_COORDINATOR)));
+            callbackFailed = address(uint160(wired)) == address(vrf);
+        }
     }
 
     function _stopped(address game, bytes memory ret, bool delivered) private view returns (string memory) {
@@ -707,13 +679,6 @@ library ChainStallProbe {
         }
         return string.concat("stalled: mineRun reverts with a full transaction's gas, selector ",
             _vm.toString(abi.encodePacked(sel)));
-    }
-
-    function _selected(address game) private view returns (uint8) {
-        (bool ok, bytes memory ret) = game.staticcall(abi.encodeWithSignature("minerAction()"));
-        if (!ok || ret.length != 32) return type(uint8).max;
-        uint256 a = abi.decode(ret, (uint256));
-        return a < type(uint8).max ? uint8(a) : type(uint8).max;
     }
 
     /// @dev The read queue the ticket drain is working (zero between drains).

@@ -23,16 +23,24 @@ contract JackpotBattleDrawGasTest is Test {
     }
 
     function _measure(uint256 target) private {
-        (, uint256 cursor,) = h.collect(40, 123456789, 0, target);
+        (address[] memory seats, uint256 cursor,) = h.collect(40, 123456789, 0, target);
         uint256 used = vm.lastCallGas().gasTotalUsed;
         emit log_named_uint("first chunk", used);
         assertLt(used, CHUNK_BOUND, "a draw chunk stays within its allowance");
+        _assertDrawn(seats, target);
         if (target > JackpotBattleFieldLib.MAX_CHUNK) {
-            h.collect(40, 123456789, cursor, target - JackpotBattleFieldLib.MAX_CHUNK);
+            (seats,,) = h.collect(40, 123456789, cursor, target - JackpotBattleFieldLib.MAX_CHUNK);
             used = vm.lastCallGas().gasTotalUsed;
             emit log_named_uint("resumed chunk", used);
             assertLt(used, CHUNK_BOUND, "a resumed draw chunk stays within its allowance");
+            _assertDrawn(seats, target - JackpotBattleFieldLib.MAX_CHUNK);
         }
+    }
+
+    function _assertDrawn(address[] memory seats, uint256 request) private pure {
+        uint256 full = request < JackpotBattleFieldLib.MAX_CHUNK ? request : JackpotBattleFieldLib.MAX_CHUNK;
+        assertEq(seats.length, full, "the chunk drew its full count");
+        for (uint256 i; i < seats.length; ++i) assertTrue(seats[i] != address(0), "every seat names a wallet");
     }
 
     function test_NinetyNineLargeLevels() public { _seed(99, 256); _measure(500); }

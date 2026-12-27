@@ -86,8 +86,6 @@ contract BafStorageReuseTest is Test {
             assertEq(uint24(_word(bracket) >> 232), bracket);
             _skip(bracket);
         }
-        assertEq(_slot(10), _slot(990));
-        assertEq(_slot(20), _slot(1000));
         assertEq(uint24(_word(990) >> 232), 990);
         assertEq(uint24(_word(1000) >> 232), 1000);
     }

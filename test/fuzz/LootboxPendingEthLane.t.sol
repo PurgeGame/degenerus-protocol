@@ -63,7 +63,7 @@ contract LootboxPendingEthLane is DeployProtocol {
         uint256 cost2 = 3 * 5 * priceWei;
         vm.prank(actor);
         game.purchaseOrderFor{value: cost2 + 1 ether}(
-            0, 400, BoxOrderLib.boOrder(0, 3, 0, 0, 0), bytes32(0), MintPaymentKind.DirectEth, false
+            0, 400, BoxOrderLib.boMeds(3), bytes32(0), MintPaymentKind.DirectEth, false
         );
         (uint48 idx2, uint64 pend2, uint64 thr2,) = _lanes();
         assertEq(idx2, idx0, "still the same index");

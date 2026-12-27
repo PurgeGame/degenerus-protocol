@@ -55,7 +55,6 @@ describe("HeroOverrideDayIndex — daily commitment and stalled accumulation", f
     const sealed = await requestNextDay(game);
     expect(sealed).to.equal(start);
     expect(await winner(game, sealed)).to.deep.equal(expected);
-    expect(await winner(game, sealed)).to.deep.equal(expected, "repeated payout reads agree");
     await bet(game, bob, 2, 7);
     expect(await winner(game, sealed)).to.deep.equal(expected, "later wager cannot alter the frozen draw");
     expect(await winner(game, await game.currentDayView_g542950())).to.deep.equal([2n, 7n, UNITS]);

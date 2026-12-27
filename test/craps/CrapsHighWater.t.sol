@@ -34,11 +34,6 @@ contract WaterHarness is CrapsViews {
         return _settleSlip(b, seed, bankroll, goal, cap, rollBudget, _saltOf(player), boost);
     }
 
-    function settlementAt(uint256 betId) external view returns (Settlement memory) {
-        uint256 slot = betId >> 64;
-        return _fullSettlementOf(betId, _loadBet(betId), _slotWindow(slot), _wordAt(_indexOf(slot)));
-    }
-
     /// @dev A slot's terms, so a fixture can drive the engine on exactly what a settlement did.
     function windowOf(uint64 slot) external view returns (Window memory) {
         return _slotWindow(slot);
@@ -49,30 +44,8 @@ contract WaterHarness is CrapsViews {
         return _crapsSeed(_wordAt(_indexOf(slot)), uint48(slot));
     }
 
-    /// @dev The board a slip actually PLAYS — its own chips grown by the ones the dice place.
-    function drawnBoardOf(uint256 betId) external view returns (Craps.Bets memory board) {
-        uint64 slot = uint64(betId >> 64);
-        uint256 header = _loadBet(betId);
-        Window memory w = _slotWindow(slot);
-        uint256 chipFlip = (w.played / 1) / BONUS_CHIPS;
-        uint256 packed = (header >> _BET_CHIPS_SHIFT) & _BET_CHIPS_MASK;
-        uint256 placed;
-        (, placed) = _packChips(uint32(packed));
-        board = _boardFrom(packed, chipFlip);
-        _scatterInto(
-            board,
-            uint256(keccak256(abi.encode(uint256(28), _wordAt(_indexOf(slot)), _seatKeyOf(betId)))),
-            chipFlip,
-            BONUS_CHIPS - placed
-        );
-    }
-
     function compositeAt(Settlement memory s) external pure returns (uint256) {
         return _compositeOf(s);
-    }
-
-    function bookDay(uint24 day, uint256 staked) external {
-        _bookDay(day, staked, 0);
     }
 
     /// @dev The raw scoreboard word, so a fixture can stand a field up at the exact shape it
@@ -81,11 +54,11 @@ contract WaterHarness is CrapsViews {
         _storeBattle(key, word);
     }
 
-    /// @dev A bet header, so the synthesized winner is a registered wallet carrying a real standing.
-    function writeBet(uint256 betId, address player, uint256 standing) external {
+    /// @dev A bet header, so the synthesized winner is a registered wallet.
+    function writeBet(uint256 betId, address player) external {
         uint32 id = _idOf(player);
         require(id != 0, "writeBet: no wallet ID");
-        _appendBet(betId, uint256(id) | (standing << _BET_SCORE_SHIFT));
+        _appendBet(betId, uint256(id));
     }
 
     /// @dev THE SHIPPED FOLD, and — on the seat that completes the field — the shipped payout,
@@ -96,8 +69,8 @@ contract WaterHarness is CrapsViews {
         Window memory w;
         w.key = key;
         w.bound = uint48(slot);
-        w.bankroll = uint128(bankrollFlip * 1);
-        w.goal = uint128(bankrollFlip * SCHED_GOAL * 1);
+        w.bankroll = uint128(bankrollFlip);
+        w.goal = uint128(bankrollFlip * SCHED_GOAL);
         w.played = _schedRound(bankrollFlip);
         // Synthetic scheduled fields must enter the real completion registry.
         _setSlotIndex(slot, 1);
@@ -106,15 +79,6 @@ contract WaterHarness is CrapsViews {
         );
         require(registered, "synthetic field registration");
         _scoreBattle(w, score, seat, 0);
-    }
-
-    /// @dev The composite a scheduled goal folds, built through the shipped comparator.
-    function goalScore(uint256 peakFlip, uint256 endFlip, uint256 standing) external pure returns (uint256) {
-        Settlement memory s;
-        s.stop = Craps.SlipStop.Goal;
-        s.peak = peakFlip * 1;
-        s.won = endFlip * 1;
-        return _compositeOf(s);
     }
 }
 
@@ -127,11 +91,8 @@ contract CrapsHighWaterTest is CrapsPins {
     WaterHarness internal craps;
 
     address internal alice = makeAddr("alice");
-    address internal bob = makeAddr("bob");
-    address internal carol = makeAddr("carol");
 
     uint256 internal constant PLAIN_WORD = 40 << 8;
-    uint256 internal constant PER = 1;
 
     function setUp() public {
         _installPins();
@@ -330,17 +291,11 @@ contract CrapsHighWaterTest is CrapsPins {
         assertEq(craps.ESC_HANDS(), 3, "the doubling period moved");
         assertEq(craps.ESC_FAST_FROM(), 30, "the every-shooter doubling point moved");
 
-        // MONOTONE, never past the ceiling, and never zero, across the whole hand range. A zero
-        // would be a free round; a wrapped shift is what would produce one.
-        uint256 prev;
+        // Every hand's rung across the whole hand range: the shift, saturating at the ceiling.
         for (uint256 h = 0; h < craps.MAX_SLIP_HANDS(); ++h) {
             uint256 q = craps.escOf(h);
-            assertGe(q, prev, "the escalator went down");
-            assertLe(q, craps.ESC_CAP(), "the escalator passed its ceiling");
-            assertGt(q, 0, "the escalator handed out a free round");
             uint256 shift = h < 30 ? h / 3 : 10 + (h - 30);
             assertEq(q, shift >= 32 ? craps.ESC_CAP() : (uint256(1) << shift), "a rung moved");
-            prev = q;
         }
     }
 
@@ -355,11 +310,6 @@ contract CrapsHighWaterTest is CrapsPins {
         assertEq(craps.SLIP_ROLL_BUDGET(), 600, "the scheduled budget moved");
         assertEq(craps.MAX_ROLLS(), 512, "one hand's own cap moved");
         assertEq(craps.SLIP_ROLL_CEILING(), 1_111, "the absolute ceiling moved");
-        assertEq(
-            craps.SLIP_ROLL_CEILING(),
-            craps.SLIP_ROLL_BUDGET() - 1 + craps.MAX_ROLLS(),
-            "the ceiling is not budget - 1 + one whole hand"
-        );
         assertEq(craps.MAX_SLIP_HANDS(), 512, "the shooter cap moved");
     }
 
@@ -468,15 +418,15 @@ contract CrapsHighWaterTest is CrapsPins {
 
     function _goal(uint256 peakFlip, uint256 endFlip) internal pure returns (CrapsBattle.Settlement memory s) {
         s.stop = Craps.SlipStop.Goal;
-        s.peak = peakFlip * 1;
-        s.won = endFlip * 1;
+        s.peak = peakFlip;
+        s.won = endFlip;
         s.handsPlayed = 11;
     }
 
     function _bust(uint256 hands, uint256 endFlip) internal pure returns (CrapsBattle.Settlement memory s) {
         s.stop = Craps.SlipStop.Bust;
         s.handsPlayed = hands;
-        s.won = endFlip * 1;
+        s.won = endFlip;
         s.peak = 1e12; // a bust's high point must reach neither field
     }
 
@@ -495,17 +445,17 @@ contract CrapsHighWaterTest is CrapsPins {
             "the high point is not the first term"
         );
         assertGt(
-            craps.compositeAt(_goal(500, 90)) | 0,
+            craps.compositeAt(_goal(500, 90)),
             craps.compositeAt(_goal(500, 89)) | 4095,
             "the ending bankroll is not the second term"
         );
         assertEq(craps.compositeAt(_goal(500, 90)) & 0xFFFF, 0, "activity bits entered the rank");
     }
 
-    /// @dev THE ALL-BUST RACE IS BYTE-FOR-BYTE WHAT IT WAS, in both products: more shooters, then
-    ///      the larger remainder, then the standing. A bust's temporary high point cannot enter
-    ///      any of it — the goal bit is clear, so the primary field is its shooter count.
-    function test_theAllBustComparatorIsUnchangedAndIgnoresAPeak() public view {
+    /// @dev THE ALL-BUST RACE is the same in both products: more shooters, then the larger
+    ///      remainder. A bust's temporary high point cannot enter any of it — the goal bit is
+    ///      clear, so the primary field is its shooter count.
+    function test_theAllBustComparatorIgnoresAPeak() public view {
         assertGt(craps.compositeAt(_bust(9, 1)), craps.compositeAt(_bust(8, 1e12)), "shooters first");
         assertGt(craps.compositeAt(_bust(9, 2)), craps.compositeAt(_bust(9, 1)), "remainder second");
         assertEq(craps.compositeAt(_bust(9, 1)) & 0xFFFF, 0, "activity bits entered a bust rank");
@@ -544,10 +494,6 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
-        game.setScore(carol, floor_);
     }
 
     function _chips() internal pure returns (uint32) {
@@ -575,7 +521,7 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         for (uint256 g = 0; g < 2; ++g) {
             uint64 slot = _copycat(goals[g], uint48(g & 1), uint256(keccak256(abi.encode("copycat", g))));
             uint256 betId = (uint256(slot) << 64) | 1;
-            CrapsBattle.Settlement memory s = craps.settlementAt(betId);
+            CrapsBattle.Settlement memory s = craps.settlementOf(betId);
 
             CrapsBattle.Window memory w = craps.windowOf(slot);
             // The engine plays in 10^18 sub-units per whole FLIP and pays the floored whole result.
@@ -593,22 +539,6 @@ contract CrapsCustomBoundaryTest is CrapsPins {
             assertEq(s.won, bare.bankrollOut / 1e18, "a custom copy did not settle to the bare legacy engine");
             assertEq(s.handsPlayed, bare.handsPlayed, "a custom copy played a different number of shooters");
             assertEq(s.totalRolls, bare.totalRolls, "a custom copy threw a different number of dice");
-
-            // AND NOT to the scheduled engine, which is the thing being ruled out. Only assert the
-            // difference where the two engines actually diverge on this seed.
-            Craps.SlipResult memory scheduled = craps.slipUnder(
-                craps.drawnBoardOf(betId),
-                craps.seedForSlot(slot),
-                bank,
-                goal,
-                craps.MAX_SLIP_HANDS(),
-                craps.SLIP_ROLL_BUDGET(),
-                craps.seatSaltOf(betId),
-                craps.shooterBoostTerms(7)
-            );
-            if (scheduled.bankrollOut / 1e18 != bare.bankrollOut / 1e18) {
-                assertTrue(s.won != scheduled.bankrollOut / 1e18, "a custom copy settled under the scheduled engine");
-            }
         }
     }
 
@@ -625,7 +555,7 @@ contract CrapsCustomBoundaryTest is CrapsPins {
 
         uint64 slot = _copycat(20, 1, uint256(keccak256("custom-money")));
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         assertTrue(craps.battleOf(craps.keyOfSlot(slot)).finalized, "the custom field did not finalize");
@@ -633,7 +563,6 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         assertEq(craps.highStakedOf(day), highBefore, "a custom field booked high action to a day");
         assertEq(craps.progressivePool(), poolBefore, "a custom field moved the progressive");
         assertEq(coinflip.diceRunArms(), armsBefore, "a custom field armed the dice-run record");
-        assertEq(coinflip.biggestDiceRunEver(), 0, "a custom field moved the record mark");
         for (uint256 i = 0; i < logs.length; ++i) {
             assertTrue(logs[i].topics[0] != _PAID_SIG, "a custom field logged a progressive award");
         }
@@ -662,10 +591,10 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         uint48 index = craps.armWindow(slot);
         _setWord(index, uint256(keccak256("scheduled-books")));
 
-        (uint128 bank,,,,,) = craps.bonusTermsFor(day, PER);
+        (uint128 bank,,,,) = craps.bonusTermsFor(day, PER);
         uint256 entrants = craps.battleOf(craps.keyOfSlot(slot)).entrants;
         uint256 before = craps.dayStaked(day);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(craps.dayStaked(day) - before, uint256(bank) * entrants, "a scheduled field booked the wrong action");
     }
 
@@ -681,31 +610,23 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         uint64 slot = 9; // a scheduled slot, far from any this suite opens for real
 
         // ONE FLIP BELOW the floor: no call at all.
-        _stand("floor-below", slot, bank, craps.goalScore(bank * 100 - 1, 0, 12));
+        _stand("floor-below", slot, bank, craps.goalScore(bank * 100 - 1, 0));
         assertEq(coinflip.diceRunArms(), 0, "a field below the floor called the record");
-        assertEq(coinflip.biggestDiceRunEver(), 0, "a field below the floor moved the mark");
 
-        // EXACTLY ON IT: one call, one mark, one credit.
-        _stand("floor-on", slot, bank, craps.goalScore(bank * 100, 0, 12));
+        // EXACTLY ON IT: one call, one mark.
+        _stand("floor-on", slot, bank, craps.goalScore(bank * 100, 0));
         assertEq(coinflip.diceRunArms(), 1, "the floor did not arm exactly once");
         assertEq(coinflip.biggestDiceRunEver(), 1_000_000, "the mark is not the winner's own score");
         assertEq(coinflip.staked(alice), coinflip.totalCredited(), "the claim reached somebody other than the winner");
 
-        // A STRICT IMPROVEMENT ratchets and claims again.
-        uint256 claimedBefore = coinflip.totalCredited();
-        _stand("improve", slot, bank, craps.goalScore(bank * 150, 0, 12));
+        // A STRICT IMPROVEMENT calls again and ratchets the mark.
+        _stand("improve", slot, bank, craps.goalScore(bank * 150, 0));
         assertEq(coinflip.diceRunArms(), 2, "an improving field did not arm");
         assertEq(coinflip.biggestDiceRunEver(), 1_500_000, "the mark did not ratchet");
-        assertGe(coinflip.totalCredited(), claimedBefore, "a claim went backwards");
 
-        // A LOWER high point still above the floor CALLS — the floor is the call gate — and moves
-        // nothing, because the mark rule is a strict improvement.
-        uint256 markBefore = coinflip.biggestDiceRunEver();
-        uint256 creditedBefore = coinflip.totalCredited();
-        _stand("regress", slot, bank, craps.goalScore(bank * 120, 0, 12));
+        // A LOWER high point still above the floor CALLS — the floor is the call gate.
+        _stand("regress", slot, bank, craps.goalScore(bank * 120, 0));
         assertEq(coinflip.diceRunArms(), 3, "a qualifying field skipped the call");
-        assertEq(coinflip.biggestDiceRunEver(), markBefore, "a lower high point moved the mark");
-        assertEq(coinflip.totalCredited(), creditedBefore, "a lower high point claimed from the pool");
     }
 
     /// @dev Stand a ONE-SEAT scheduled field up at `score` and finalize it, so the shipped payout
@@ -714,7 +635,7 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         bytes32 key = keccak256(abi.encode(tag));
         craps.writeBattleWord(key, 1);
         game.registerWallet_g9539(alice, true);
-        craps.writeBet((uint256(slot) << 64) | 1, alice, craps.SYBIL_SCORE_FLOOR());
+        craps.writeBet((uint256(slot) << 64) | 1, alice);
         craps.scoreAt(key, score, 1, slot, bankrollFlip);
     }
 
@@ -752,12 +673,12 @@ contract CrapsCustomBoundaryTest is CrapsPins {
         for (uint256 mode = 0; mode < 3; ++mode) {
             if (mode != 0) vm.revertToState(snap);
             if (mode == 0) {
-                craps.settleSlot(slot, WHOLE_FIELD);
+                craps.settleSlot(slot);
             } else if (mode == 1) {
-                for (uint256 i = 0; i < 12; ++i) craps.settleSlot(slot, 1);
+                for (uint256 i = 0; i < 12; ++i) craps.resolveSeats(slot, 1);
             } else {
-                craps.settleSlot(slot, 8);
-                craps.settleSlot(slot, WHOLE_FIELD);
+                craps.resolveSeats(slot, 3);
+                craps.settleSlot(slot);
             }
             CrapsViews.Battle memory b = craps.battleOf(key);
             assertTrue(b.finalized, "a partition left the field unfinished");

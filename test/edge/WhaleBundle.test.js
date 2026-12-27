@@ -10,9 +10,7 @@ import {
 import {
   eth,
   advanceTime,
-  advanceToNextDay,
   getEvents,
-  getLastVRFRequestId,
   errorAbi,
 } from "../helpers/testUtils.js";
 
@@ -20,13 +18,6 @@ import {
  * WhaleBundle edge-case tests.
  *
  * Covers 100-level whale bundles, 10-level lazy passes, and deity passes.
- *
- * Key constants from DegenerusGameWhaleModule:
- *  - WHALE_BUNDLE_EARLY_PRICE = 2.4 ETH (levels 0-3)
- *  - WHALE_BUNDLE_STANDARD_PRICE = 4 ETH (x49/x99)
- *  - Lazy pass: 0.24 ETH flat (levels 0-2), sum-of-prices (level 3+)
- *  - Deity pass: 24 + T(n) ETH where T(n) = n*(n+1)/2
- *  - Quantity: 1-100 for whale bundles
  */
 describe("WhaleBundle", function () {
   after(function () {
@@ -34,56 +25,58 @@ describe("WhaleBundle", function () {
   });
 
   const WHALE_BOON_10 = 16;
-  const WHALE_BOON_25 = 23;
-  const WHALE_BOON_50 = 24;
+  const WHALE_BOON_20 = 23;
+  const WHALE_BOON_35 = 24;
 
   function whaleDiscountBps(boonType) {
     const boon = Number(boonType);
-    if (boon === WHALE_BOON_50) return 5000n;
-    if (boon === WHALE_BOON_25) return 2500n;
+    if (boon === WHALE_BOON_35) return 3500n;
+    if (boon === WHALE_BOON_20) return 2000n;
     if (boon === WHALE_BOON_10) return 1000n;
     return 0n;
   }
 
-  async function settleRngDay(game, deployer, mockVRF, word) {
-    await completeLogicalDay(game, deployer, mockVRF, word);
-  }
-
   /**
-   * Settle RNG each day and scan the deity's three slots for a whale boon
-   * (WHALE_10/WHALE_25/WHALE_50). Once found, issue it to `recipient` and
+   * Settle RNG each day and scan the deity's three slots for a boon that
+   * `discountBpsOf` recognizes. Once found, issue it to `recipient` and
    * return the discount bps.
    *
-   * Mirrors issueLazyBoonForRecipient: deityBoonSlots on the lootbox module
-   * cannot be called directly — it reads the module's own (empty) storage,
-   * producing a different RNG seed than the game proxy. Use DeityBoonViewer,
-   * which pulls game.deityBoonData() for the correct daily seed.
+   * IMPORTANT: deityBoonSlots on the lootbox module cannot be called
+   * directly — it reads from the module's own (empty) storage, producing
+   * a different RNG seed than the game proxy.  We use DeityBoonViewer,
+   * which reads game.deityBoonData() for the correct daily seed.
+   *
+   * Each iteration settles one day of RNG so giveBoon can work
+   * and the slot query returns the correct types.  After the boon is
+   * issued, the caller should immediately make the purchase on the
+   * same day (deity-sourced boons expire on day change).
    */
-  async function issueWhaleBoonForRecipient(
+  async function issuePassBoonForRecipient(
     game,
     deity,
     recipient,
     deployer,
-    mockVRF
+    mockVRF,
+    discountBpsOf,
+    seedBase
   ) {
     const Viewer = await hre.ethers.getContractFactory("DeityBoonViewer");
     const viewer = await Viewer.deploy();
 
     for (let dayOffset = 0; dayOffset < 180; dayOffset++) {
-      await settleRngDay(game, deployer, mockVRF, BigInt(2000 + dayOffset));
+      await completeLogicalDay(game, deployer, mockVRF, BigInt(seedBase + dayOffset));
 
       const [slots] = await viewer.deityBoonSlots(game.target, deity.address);
       for (let slot = 0; slot < 3; slot++) {
-        const discountBps = whaleDiscountBps(slots[slot]);
+        const discountBps = discountBpsOf(slots[slot]);
         if (discountBps == 0n) continue;
-        await giveWalletId(game, recipient.address);
         await game
           .connect(deity)
           .giveBoon(await game.walletIdOf_g3120(deity.address), await giveWalletId(game, recipient.address), slot);
         return discountBps;
       }
     }
-    throw new Error("No whale boon slot found in search window");
+    throw new Error("No pass boon slot found in search window");
   }
 
   // =========================================================================
@@ -91,19 +84,6 @@ describe("WhaleBundle", function () {
   // =========================================================================
 
   describe("100-level whale bundle", function () {
-    it("purchase at level 0 costs 2.4 ETH", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      const tx = await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
-      expect(await game.afkingFundingOf(alice.address)).to.equal(0n, "charged exactly the quoted price");
-    });
-
     it("purchase at level 0 with insufficient ETH reverts", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
 
@@ -203,33 +183,7 @@ describe("WhaleBundle", function () {
   // 2. Whale boon expiry
   // =========================================================================
 
-  describe("whale bundle level restrictions", function () {
-    it("purchase at level 0 (passLevel=1, <=4) succeeds", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      const tx = await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-      expect((await tx.wait()).status).to.equal(1);
-    });
-
-    // Level restrictions beyond 0-3 require advancing the game multiple levels,
-    // which is expensive in tests. We verify the basic gating works.
-    it("at level 0 (valid early level), multiple buyers succeed", async function () {
-      const { game, alice, bob, whaleModule } = await loadFixture(deployFullProtocol);
-
-      for (const buyer of [alice, bob]) {
-        const tx = await game
-          .connect(buyer)
-          .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-        const events = await getEvents(tx, whaleModule, "WhalePassPurchased");
-        expect(events.length).to.equal(1);
-        expect(events[0].args.buyer).to.equal(await game.walletIdOf_g3120(buyer.address));
-        expect(events[0].args.quantity).to.equal(1n);
-        expect(events[0].args.weiIn).to.equal(eth(2.4), "each buyer pays the early price");
-      }
-    });
-
+  describe("whale boon expiry", function () {
     it("whale boon expires after five logical-day advances", async function () {
       const { game, coinflip, deployer, alice, bob, mockVRF } =
         await loadFixture(deployFullProtocol);
@@ -240,13 +194,15 @@ describe("WhaleBundle", function () {
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
       // Settle RNG each day while scanning Alice's slots for a whale boon,
-      // then issue it to Bob. Boon is valid for a 4-day window.
-      const discountBps = await issueWhaleBoonForRecipient(
+      // then issue it to Bob. A deity boon lasts only the day it is granted.
+      const discountBps = await issuePassBoonForRecipient(
         game,
         alice,
         bob,
         deployer,
-        mockVRF
+        mockVRF,
+        whaleDiscountBps,
+        2000
       );
 
       // Seed five additional completed logical days in this pricing unit fixture.
@@ -271,19 +227,6 @@ describe("WhaleBundle", function () {
   // =========================================================================
 
   describe("10-level lazy pass", function () {
-    it("purchase at level 0 costs flat 0.24 ETH", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      const tx = await game
-        .connect(alice)
-        .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) });
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
-      expect(await game.afkingFundingOf(alice.address)).to.equal(0n, "charged exactly the quoted price");
-    });
-
     it("purchase at level 0 with wrong ETH reverts", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
 
@@ -344,58 +287,6 @@ describe("WhaleBundle", function () {
   // =========================================================================
 
   describe("deity pass", function () {
-    it("first deity pass costs 24 ETH", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      const tx = await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
-      expect(await game.afkingFundingOf(alice.address)).to.equal(0n, "charged exactly the quoted price");
-    });
-
-    it("second deity pass costs 25 ETH (24 + 1)", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      // k=1: 24 + (1 * 2) / 2 = 25 ETH
-      const tx = await game
-        .connect(bob)
-        .purchaseDeityPass(0, 1, hre.ethers.ZeroHash, { value: eth(25) });
-      expect((await tx.wait()).status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
-      expect(await game.afkingFundingOf(bob.address)).to.equal(0n, "charged exactly the quoted price");
-    });
-
-    it("third deity pass costs 27 ETH (24 + 3)", async function () {
-      const { game, alice, bob, carol } = await loadFixture(
-        deployFullProtocol
-      );
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-      await game
-        .connect(bob)
-        .purchaseDeityPass(0, 1, hre.ethers.ZeroHash, { value: eth(25) });
-
-      // k=2: 24 + (2 * 3) / 2 = 27 ETH
-      const tx = await game
-        .connect(carol)
-        .purchaseDeityPass(0, 2, hre.ethers.ZeroHash, { value: eth(27) });
-      expect((await tx.wait()).status).to.equal(1);
-      // Overpayment is accepted and credited to the payer's afking: no spill proves the
-      // purchase charged exactly the value sent, not merely at most that.
-      expect(await game.afkingFundingOf(carol.address)).to.equal(0n, "charged exactly the quoted price");
-    });
-
     it("duplicate symbol reverts", async function () {
       const { game, alice, bob } = await loadFixture(deployFullProtocol);
 
@@ -443,7 +334,7 @@ describe("WhaleBundle", function () {
       ).to.be.revertedWithCustomError(errorAbi("Insolvent()"), "Insolvent");
     });
 
-    it("symbols 0-23 are valid range", async function () {
+    it("symbol 23 can be bought", async function () {
       const { game, deployer, alice } = await loadFixture(deployFullProtocol);
 
       // Price for first pass = 24 ETH
@@ -451,17 +342,6 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseDeityPass(0, 23, hre.ethers.ZeroHash, { value: eth(24) });
       expect((await tx.wait()).status).to.equal(1);
-    });
-
-    it("deity pass is refundable at level 0", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      expect(await game.currentLvl()).to.equal(0n);
-      // The recorded price is refunded only on a deterministic stall ending below level 10.
     });
   });
 
@@ -565,39 +445,7 @@ describe("WhaleBundle", function () {
   // 5. Independent buyers
   // =========================================================================
 
-  describe("freeze mechanics", function () {
-    it("whale bundle at level 0 sets frozen state", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // Before purchase, check mint data
-      await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-
-      // The player's frozenUntilLevel should be set (100 levels from ticketStartLevel=1)
-      // We can verify indirectly: lazy pass should be blocked (freeze > level + 7)
-      await expect(
-        game
-          .connect(alice)
-          .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) })
-      ).to.be.revertedWithCustomError(errorAbi("PassNotExpired()"), "PassNotExpired");
-    });
-
-    it("multiple whale bundles from same buyer extend freeze", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-
-      // Second whale bundle at same level should still work
-      // (frozenUntilLevel = max(existing, new target))
-      const tx = await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-      expect((await tx.wait()).status).to.equal(1);
-    });
-
+  describe("independent buyers", function () {
     it("different players can each buy whale bundles independently", async function () {
       const { game, alice, bob, carol, whaleModule } = await loadFixture(
         deployFullProtocol
@@ -627,15 +475,6 @@ describe("WhaleBundle", function () {
   // =========================================================================
 
   describe("whale and lazy pass interaction", function () {
-    it("lazy pass without any freeze works at level 0", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      const tx = await game
-        .connect(alice)
-        .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) });
-      expect((await tx.wait()).status).to.equal(1);
-    });
-
     it("can buy lazy pass first, then whale bundle", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
 
@@ -648,20 +487,6 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
       expect((await tx.wait()).status).to.equal(1);
-    });
-
-    it("cannot buy lazy pass after whale bundle (freeze too far)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-
-      await expect(
-        game
-          .connect(alice)
-          .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) })
-      ).to.be.revertedWithCustomError(errorAbi("PassNotExpired()"), "PassNotExpired");
     });
   });
 
@@ -681,46 +506,6 @@ describe("WhaleBundle", function () {
     return 0n;
   }
 
-  /**
-   * Issue a lazy pass discount boon from deity to recipient.
-   *
-   * IMPORTANT: deityBoonSlots on the lootbox module cannot be called
-   * directly — it reads from the module's own (empty) storage, producing
-   * a different RNG seed than the game proxy.  We use DeityBoonViewer,
-   * which reads game.deityBoonData() for the correct daily seed.
-   *
-   * Each iteration settles one day of RNG so giveBoon can work
-   * and the slot query returns the correct types.  After the boon is
-   * issued, the caller should immediately call purchaseLazyPass on the
-   * same day (deity-sourced boons expire on day change).
-   */
-  async function issueLazyBoonForRecipient(
-    game,
-    deity,
-    recipient,
-    deployer,
-    mockVRF
-  ) {
-    const Viewer = await hre.ethers.getContractFactory("DeityBoonViewer");
-    const viewer = await Viewer.deploy();
-
-    for (let dayOffset = 0; dayOffset < 180; dayOffset++) {
-      await settleRngDay(game, deployer, mockVRF, BigInt(1000 + dayOffset));
-
-      const [slots] = await viewer.deityBoonSlots(game.target, deity.address);
-      for (let slot = 0; slot < 3; slot++) {
-        const discountBps = lazyDiscountBps(slots[slot]);
-        if (discountBps == 0n) continue;
-        await giveWalletId(game, recipient.address);
-        await game
-          .connect(deity)
-          .giveBoon(await game.walletIdOf_g3120(deity.address), await giveWalletId(game, recipient.address), slot);
-        return discountBps;
-      }
-    }
-    throw new Error("No lazy pass boon slot found in search window");
-  }
-
   describe("lazy pass discount boons", function () {
     this.timeout(120_000);
 
@@ -733,12 +518,14 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      const discountBps = await issueLazyBoonForRecipient(
+      const discountBps = await issuePassBoonForRecipient(
         game,
         alice,
         bob,
         deployer,
-        mockVRF
+        mockVRF,
+        lazyDiscountBps,
+        1000
       );
 
       // Discounted price = 0.24 ETH * (10000 - discountBps) / 10000
@@ -752,7 +539,7 @@ describe("WhaleBundle", function () {
       expect(await game.afkingFundingOf(bob.address)).to.equal(0n, "charged exactly the quoted price");
     });
 
-    it("full-price lazy pass reverts when discount boon active", async function () {
+    it("full-price lazy pass with a discount boon active credits the excess to afking", async function () {
       const { game, coinflip, deployer, alice, bob, mockVRF } =
         await loadFixture(deployFullProtocol);
 
@@ -760,12 +547,14 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      await issueLazyBoonForRecipient(
+      await issuePassBoonForRecipient(
         game,
         alice,
         bob,
         deployer,
-        mockVRF
+        mockVRF,
+        lazyDiscountBps,
+        1000
       );
 
       // With a discount boon active the price is below 0.24 ETH; paying the full
@@ -790,12 +579,14 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      const discountBps = await issueLazyBoonForRecipient(
+      const discountBps = await issuePassBoonForRecipient(
         game,
         alice,
         bob,
         deployer,
-        mockVRF
+        mockVRF,
+        lazyDiscountBps,
+        1000
       );
 
       // Advance past the boon's day

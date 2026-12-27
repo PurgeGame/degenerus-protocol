@@ -8,8 +8,6 @@ import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 /// @dev Overlay seeds state and reads the inherited layout; measured calls use live bytecode.
 contract QueuePackingGasSeeder is DegenerusGame, WalletSeed {
-    function claimFor(address player) external { _seedHalfPasses(player, 4); }
-
     /// @dev Level 111 reuses level 1's physical near-queue slot (queue slots recycle under an
     ///      absolute-level tag) and a wallet's pending word keeps one lane pair per level parity,
     ///      so the raw jump to level 110 first models level 1 as fully drained: every queued
@@ -107,30 +105,5 @@ contract QueuePackingReturningPurchaseGas is DeployProtocol {
         uint80 owed = QueuePackingGasSeeder(payable(address(game))).queued(111, BUYER);
         assertEq(uint32(owed >> 8), 4);
         assertGt(owed >> 48, 1);
-    }
-}
-
-contract QueuePackingWhaleClaimGas is DeployProtocol {
-    address internal constant BUYER = address(0xABC125);
-
-    function setUp() public {
-        _deployProtocol();
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(QueuePackingGasSeeder).runtimeCode);
-        QueuePackingGasSeeder(payable(address(game))).claimFor(BUYER);
-        vm.etch(address(game), code);
-    }
-
-    function test_WhaleClaim_All100Levels_Cold() public {
-        uint32 id = game.walletIdOf_g3120(BUYER);
-        uint256 beforeGas = gasleft();
-        game.claimWhalePass(id);
-        emit log_named_uint("QUEUE_WHALE_CLAIM_100_LEVELS", beforeGas - gasleft());
-        vm.etch(address(game), type(QueuePackingGasSeeder).runtimeCode);
-        for (uint24 lvl = 1; lvl <= 100; ++lvl) {
-            uint80 owed = QueuePackingGasSeeder(payable(address(game))).queued(lvl, BUYER);
-            assertEq(uint32(owed >> 8), 4, "all 100 levels must receive entries");
-            assertGt(owed >> 48, 1, "gas fixture must use a nonzero registry index");
-        }
     }
 }

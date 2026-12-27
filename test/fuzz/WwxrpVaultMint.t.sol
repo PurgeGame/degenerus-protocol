@@ -23,12 +23,10 @@ contract WwxrpVaultMintTest is DeployProtocol {
         wwxrp.mintPrize(alice, 1000 ether);
     }
 
-    function testOwnerCanMintBeyondTheFormerReserveRepeatedly() public {
+    function testOwnerCanMintLargeAmountsRepeatedly() public {
         uint256 amount = 10_000_000_000 ether;
         uint256 supply = wwxrp.totalSupply();
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, amount)), 0);
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.wwxrpMint, (alice, amount)), 0);
         assertEq(wwxrp.balanceOf(alice), 1000 ether + 2 * amount);
         assertEq(wwxrp.totalSupply(), supply + 2 * amount);
@@ -36,7 +34,6 @@ contract WwxrpVaultMintTest is DeployProtocol {
 
     function testFuzzOwnerMintHasNoAllocationLimit(uint128 amount) public {
         uint256 supply = wwxrp.totalSupply();
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, amount)), 0);
         assertEq(wwxrp.totalSupply(), supply + amount);
         assertEq(wwxrp.balanceOf(alice), 1000 ether + uint256(amount));
@@ -64,14 +61,12 @@ contract WwxrpVaultMintTest is DeployProtocol {
         vm.prank(owner);
         vm.expectRevert(WWXRP.NotVaultOwner.selector);
         wwxrp.vaultMintTo(owner, 1 ether);
-        vm.prank(alice);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, 2 ether)), 0);
         assertEq(wwxrp.balanceOf(alice), 1002 ether);
     }
 
     function testMintToZeroMintsNothing() public {
         uint256 supply = wwxrp.totalSupply();
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (address(0), 1 ether)), 0);
         assertEq(wwxrp.totalSupply(), supply, "a zero recipient mints nothing");
         assertEq(wwxrp.balanceOf(address(0)), 0, "and credits nobody");
@@ -111,7 +106,6 @@ contract WwxrpVaultMintTest is DeployProtocol {
 
     function testVaultCanMintToItselfAndBurnItsBalance() public {
         uint256 supply = wwxrp.totalSupply();
-        vm.prank(owner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.wwxrpMint, (VAULT, 50 ether)), 0);
         assertEq(wwxrp.balanceOf(VAULT), 50 ether);
         vm.prank(address(game));

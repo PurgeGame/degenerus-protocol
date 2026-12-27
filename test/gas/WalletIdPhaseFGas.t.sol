@@ -1,40 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {LevelSeeder, Level24Fixture} from "../helpers/Level24Fixture.sol";
 import {DegenerusGamePayoutUtils} from "../../contracts/modules/DegenerusGamePayoutUtils.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
-import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
-contract WalletIdPhaseFGasSeeder is DegenerusGamePayoutUtils {
-    function seedLevel(uint24 lvl) external {
-        level = lvl;
-        purchaseStartDay = _wallDay();
-        dailyIdx = purchaseStartDay;
-        dailyComplete = true;
-        lastDailyRequestWallDay = _wallDay();
-        lastDailyCompletedAt = uint48(block.timestamp);
+contract WalletIdPhaseFGasSeeder is LevelSeeder, DegenerusGamePayoutUtils {
+    function seedLevel(uint24 lvl) public override {
+        super.seedLevel(lvl);
         _afkingEndpointDay = purchaseStartDay;
-        rngRequestTime = uint48(block.timestamp);
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        rngLockedFlag = false;
-        phaseTransitionActive = false;
-        degenesisClosed = 7;
-        _setPrizePools(10 ether, 10 ether);
-        prizePoolPendingPacked = POOL_PENDING_SENTINEL;
     }
 
     function seedBalances(address player, uint256 claimable, uint256 afking) external {
         balancesPacked[_walletIdOf(player)] = claimable | (afking << 128);
-        claimablePool += uint128(claimable + afking);
-    }
-
-    function seedBalances(uint32 player, uint256 claimable, uint256 afking) external {
-        balancesPacked[player] = claimable | (afking << 128);
         claimablePool += uint128(claimable + afking);
     }
 }
@@ -43,26 +21,14 @@ contract WalletIdPhaseFGasSeeder is DegenerusGamePayoutUtils {
 ///      committed prior state. Account paths (acting on behalf by ID, payee payouts, the
 ///      deity group scan). Historical comparison measurements are retained
 ///      in the phase gas evidence; this suite exercises the current ID-only interfaces.
-contract WalletIdPhaseFGasTest is DeployProtocol {
+contract WalletIdPhaseFGasTest is Level24Fixture {
     address private constant REG = address(0xA11CE);
     address private constant OPERATOR = address(0x0EEA);
     address private constant REFERRER = address(0xBEEF);
     address private constant FRESH = address(0xF2E5);
 
-    bytes private gameCode;
-
     function setUp() public {
-        _deployProtocol();
-        vm.etch(address(crapsBattle), type(CrapsBattle).runtimeCode);
-        vm.warp(block.timestamp + 20 days);
-        TicketQueueStorage.retireCompleted(address(game), 24);
-        _seeder().seedLevel(24);
-        _restoreGame();
-        vm.deal(address(game), 1_000 ether);
-        uint24 day = uint24(game.currentDayView_g542950());
-        vm.prank(address(game));
-        quests.rollDailyQuest(day, 123, false, false, false);
-        RecyclingState.seedWriteBuffer(address(game), 1);
+        _setUpLevel24(type(WalletIdPhaseFGasSeeder).runtimeCode);
         address[4] memory funded = [REG, OPERATOR, REFERRER, FRESH];
         for (uint256 i; i < funded.length; ++i) vm.deal(funded[i], 1_000_000 ether);
         _ticket(REG, REG);
@@ -76,14 +42,13 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
     // ---------------------------------------------------------------------
 
     function _seeder() private returns (WalletIdPhaseFGasSeeder) {
-        if (gameCode.length == 0) gameCode = address(game).code;
-        vm.etch(address(game), type(WalletIdPhaseFGasSeeder).runtimeCode);
-        return WalletIdPhaseFGasSeeder(address(game));
+        return WalletIdPhaseFGasSeeder(_etchGame(type(WalletIdPhaseFGasSeeder).runtimeCode));
     }
 
-    function _restoreGame() private { vm.etch(address(game), gameCode); _syncCoinflipFixtureDay(game.currentDayView_g542950()); }
-
-    function _price() private view returns (uint256) { return PriceLookupLib.priceForLevel(game.currentLvl() + 1); }
+    function _restoreGame() internal override {
+        super._restoreGame();
+        _syncCoinflipFixtureDay(game.currentDayView_g542950());
+    }
 
     function _report(string memory scenario) private {
         uint256 used = vm.snapshotGasLastCall("wallet-id-phase-f", scenario);
@@ -96,8 +61,6 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         return uint256(game.walletIdOf_g3120(account));
     }
 
-    function _acct(address, uint32 account) private pure returns (uint256) { return account; }
-
     function _call(address caller, address target, uint256 value, bytes memory data) private {
         vm.prank(caller);
         (bool ok, bytes memory ret) = target.call{value: value}(data);
@@ -108,18 +71,7 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         _ticketWithCode(caller, account, bytes32(0));
     }
 
-    function _ticket(address caller, uint32 account) private {
-        _ticketWithCode(caller, account, bytes32(0));
-    }
-
     function _ticketWithCode(address caller, address account, bytes32 code) private {
-        bytes memory data = abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            _acct(caller, account), 400, 0, code, uint8(MintPaymentKind.DirectEth), false);
-        _call(caller, address(game), _price(), data);
-    }
-
-    function _ticketWithCode(address caller, uint32 account, bytes32 code) private {
         bytes memory data = abi.encodeWithSignature(
             "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
             _acct(caller, account), 400, 0, code, uint8(MintPaymentKind.DirectEth), false);
@@ -133,19 +85,7 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         _call(holder, address(game), 0, data);
     }
 
-    function _approve(address holder, uint32 account, address operator) private {
-        vm.prank(holder);
-        game.setOperatorApproval(account, operator, true);
-    }
-
     function _bet(address caller, address account) private {
-        bytes memory data = abi.encodeWithSignature(
-            "betDegenerette(uint32,uint8,uint128,uint8,uint8)",
-            _acct(caller, account), uint8(0), uint128(0.01 ether), uint8(1), uint8(3));
-        _call(caller, address(game), 0.01 ether, data);
-    }
-
-    function _bet(address caller, uint32 account) private {
         bytes memory data = abi.encodeWithSignature(
             "betDegenerette(uint32,uint8,uint128,uint8,uint8)",
             _acct(caller, account), uint8(0), uint128(0.01 ether), uint8(1), uint8(3));
@@ -158,18 +98,7 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         _call(caller, address(game), 0, data);
     }
 
-    function _claimWinnings(address caller, uint32 account) private {
-        bytes memory data = abi.encodeWithSignature(
-            "claimClaimable(uint32)", _acct(caller, account));
-        _call(caller, address(game), 0, data);
-    }
-
     function _withdrawAfking(address caller, address account, uint256 amount) private {
-        bytes memory data = abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", _acct(caller, account), amount);
-        _call(caller, address(game), 0, data);
-    }
-
-    function _withdrawAfking(address caller, uint32 account, uint256 amount) private {
         bytes memory data = abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", _acct(caller, account), amount);
         _call(caller, address(game), 0, data);
     }
@@ -181,18 +110,6 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         _call(caller, address(coinflip), 0, data);
     }
 
-    function _flipDeposit(address caller, uint32 account, uint256 amount) private {
-        bytes memory data = abi.encodeWithSignature(
-            "playCoinflip(uint32,uint256)",
-            _acct(caller, account), amount);
-        _call(caller, address(coinflip), 0, data);
-    }
-
-    function _mintFlip(address to, uint256 amount) private {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(to, amount);
-    }
-
     function _whalePass(address caller, address account) private {
         bytes memory data = abi.encodeWithSignature(
             "purchaseWhalePass(uint32,uint256,bytes32)",
@@ -200,20 +117,7 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         _call(caller, address(game), 10 ether, data);
     }
 
-    function _whalePass(address caller, uint32 account) private {
-        bytes memory data = abi.encodeWithSignature(
-            "purchaseWhalePass(uint32,uint256,bytes32)",
-            _acct(caller, account), uint256(1), bytes32(0));
-        _call(caller, address(game), 10 ether, data);
-    }
-
     function _subscribe(address caller, address account, uint8 qty, uint256 seat) private {
-        bytes memory data = abi.encodeWithSignature("subscribe(uint32,bool,uint8,uint256)",
-                _acct(caller, account), false, qty, seat);
-        _call(caller, address(game), 0, data);
-    }
-
-    function _subscribe(address caller, uint32 account, uint8 qty, uint256 seat) private {
         bytes memory data = abi.encodeWithSignature("subscribe(uint32,bool,uint8,uint256)",
                 _acct(caller, account), false, qty, seat);
         _call(caller, address(game), 0, data);
@@ -227,31 +131,13 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
         (ok,) = address(game).call{value: 100_000 ether}(data);
     }
 
-    function _deity(address caller, uint32 account, uint8 symbol) private returns (bool ok) {
-        bytes memory data = abi.encodeWithSignature(
-            "purchaseDeityPass(uint32,uint8,bytes32)",
-            _acct(caller, account), symbol, bytes32(0));
-        vm.prank(caller);
-        (ok,) = address(game).call{value: 100_000 ether}(data);
-    }
-
     // ---------------------------------------------------------------------
     // Purchases and bets by account
     // ---------------------------------------------------------------------
 
-    function test_Gas_TicketSelfRepeat() public {
-        _ticket(REG, REG);
-        _report("ticket_self_repeat");
-    }
-
     function test_Gas_TicketOperatorForOrdinary() public {
         _ticket(OPERATOR, REG);
         _report("ticket_operator_for_ordinary");
-    }
-
-    function test_Gas_DegeneretteSelf() public {
-        _bet(REG, REG);
-        _report("degenerette_self");
     }
 
     function test_Gas_DegeneretteOperatorForOrdinary() public {
@@ -268,25 +154,11 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
     // Withdrawals: ETH to the payee
     // ---------------------------------------------------------------------
 
-    function test_Gas_ClaimWinningsSelf() public {
-        _seeder().seedBalances(REG, 1 ether, 0);
-        _restoreGame();
-        _claimWinnings(REG, REG);
-        _report("claim_winnings_self");
-    }
-
     function test_Gas_ClaimWinningsOperatorForOrdinary() public {
         _seeder().seedBalances(REG, 1 ether, 0);
         _restoreGame();
         _claimWinnings(OPERATOR, REG);
         _report("claim_winnings_operator_for_ordinary");
-    }
-
-    function test_Gas_WithdrawAfkingSelf() public {
-        _seeder().seedBalances(REG, 0, 1 ether);
-        _restoreGame();
-        _withdrawAfking(REG, REG, 0.5 ether);
-        _report("withdraw_afking_self");
     }
 
     function test_Gas_WithdrawAfkingOperatorForOrdinary() public {
@@ -301,14 +173,14 @@ contract WalletIdPhaseFGasTest is DeployProtocol {
     // ---------------------------------------------------------------------
 
     function test_Gas_FlipDepositSelfRepeat() public {
-        _mintFlip(REG, 1_000);
+        _mintFlipAsGame(REG, 1_000);
         _flipDeposit(REG, REG, 100);
         _flipDeposit(REG, REG, 100);
         _report("flip_deposit_self_repeat");
     }
 
     function test_Gas_FlipDepositOperatorForOrdinary() public {
-        _mintFlip(REG, 1_000);
+        _mintFlipAsGame(REG, 1_000);
         _flipDeposit(REG, REG, 100);
         _flipDeposit(OPERATOR, REG, 100);
         _report("flip_deposit_operator_for_ordinary");

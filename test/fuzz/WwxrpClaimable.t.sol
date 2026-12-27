@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {WWXRP} from "../../contracts/WWXRP.sol";
@@ -66,7 +65,7 @@ contract WwxrpClaimableTest is DeployProtocol {
 
     function test_DrawSpendsClaimableBeforeHeldAndRollsBackOnShortfall() public {
         _credit(aliceId, 50);
-        vm.prank(ContractAddresses.VAULT); OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, 30)), 0);
+        OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, 30)), 0);
         uint256 supply = wwxrp.totalSupply();
         vm.prank(alice); wwxrp.enterDraw(0, 25);
         assertEq(wwxrp.claimable(aliceId), 25);
@@ -82,10 +81,9 @@ contract WwxrpClaimableTest is DeployProtocol {
     }
 
     function test_ScaleFreezesAtCreditAndWithdrawalDoesNotRescale() public {
-        vm.mockCall(ContractAddresses.VAULT, abi.encodeWithSignature("isVaultOwner(address)", alice), abi.encode(true));
-        vm.prank(alice); OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (3)), 0);
+        OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (3)), 0);
         _credit(aliceId, 10);
-        vm.prank(alice); OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (0)), 0);
+        OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (0)), 0);
         _credit(aliceId, 10);
         assertEq(wwxrp.claimable(aliceId), 30);
         vm.prank(alice); wwxrp.withdraw(0, 0);
@@ -93,7 +91,7 @@ contract WwxrpClaimableTest is DeployProtocol {
     }
 
     function test_SaturationCannotRevertAwardsAndWithdrawalPreservesUnmintableRemainder() public {
-        vm.prank(ContractAddresses.VAULT); OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, type(uint256).max)), 0);
+        OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (alice, type(uint256).max)), 0);
         _credit(aliceId, type(uint256).max - 5);
         _credit(aliceId, 10);
         assertEq(wwxrp.claimable(aliceId), type(uint256).max - 1);
@@ -121,10 +119,12 @@ contract WwxrpClaimableTest is DeployProtocol {
     function testFuzz_CreditWithdrawConsumeConserves(uint96 credited, uint96 wanted, uint96 spent) public {
         _credit(aliceId, credited);
         uint256 take = wanted == 0 || wanted > credited ? credited : wanted;
-        vm.prank(alice); wwxrp.withdraw(0, wanted);
+        vm.prank(alice); assertEq(wwxrp.withdraw(0, wanted), take);
+        assertEq(wwxrp.balanceOf(alice), take);
         uint256 burn = uint256(spent) % (uint256(credited) + 1);
+        uint256 unwithdrawn = uint256(credited) - take;
         vm.prank(address(game)); wwxrp.burnForAccount(aliceId, burn);
         assertEq(wwxrp.balanceOf(alice) + wwxrp.claimable(aliceId), uint256(credited) - burn);
-        assertLe(wwxrp.balanceOf(alice), take);
+        assertEq(wwxrp.balanceOf(alice), take - (burn > unwithdrawn ? burn - unwithdrawn : 0));
     }
 }

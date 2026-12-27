@@ -8,10 +8,6 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 contract AffiliateStorageReuseTest is Test {
     mapping(uint24 => uint256) private ledger;
 
-    function add(uint256 word, uint24 level, uint256 amount) external pure returns (uint256, uint256, uint256) {
-        return E.add(word, level, amount);
-    }
-
     function testFuzz_allRolloverDistancesPreserveScoresBonusAndCache(uint256 seed, uint256 cacheSeed) public {
         uint256 cache = cacheSeed & ((uint256(1) << 66) - 1);
         uint256 word = cache << 189;

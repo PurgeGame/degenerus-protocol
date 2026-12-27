@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";

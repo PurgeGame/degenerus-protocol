@@ -23,14 +23,10 @@ contract BoxEnqueueDegenesis is BoxEnqueue, DegenesisWeekOpening {
         _degenesisWeek(true);
         vm.deal(address(game), address(game).balance + 5_000_000 ether);
         mockVRF.fundSubscription(1, 100e18);
-        handler = new BoxCreationHandler(game, deityPass, mockVRF, 5);
+        handler = new BoxCreationHandler(game, mockVRF, 5);
         targetContract(address(handler));
         bytes4[] memory excluded = new bytes4[](1);
         excluded[0] = BoxCreationHandler.debugRewriteEntry.selector;
         excludeSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: excluded}));
-    }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 }

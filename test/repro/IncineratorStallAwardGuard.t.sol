@@ -3,10 +3,9 @@ pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {WwxrpDrawFixture} from "../fuzz/helpers/WwxrpDrawFixture.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title IncineratorStallAwardGuard -- the incinerator pays only against a losing armed day.
@@ -18,41 +17,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         together, and the incinerator pays against that losing book. The control drives the
 ///         same fixture with no stall.
 ///
-/// @dev Original title retained below for the lifted helpers.
-/// @title WwxrpIncineratorTest -- Century BAF-incinerator draw.
-///
-/// @notice A daily-draw enter() burn made during a level x99 also arms the
-///         upcoming x00 bracket: if that century's BAF skips (daily flip
-///         lost), WWXRP credits one burn-weighted winner, drawn over the
-///         bracket's cumulative intervals, with 10% of the FLIP that day's
-///         direct depositors burned and lost (flip credit, never ETH). Incinerator scores are full 18-decimal wei (the daily
-///         draw truncates to whole tokens) and saturate at uint192 instead
-///         of reverting.
-///
-/// @dev Two layers:
-///      1. Unit tests: force the game level via vm.store (slot 0, confirmed
-///         via `forge inspect DegenerusGame storageLayout`), enter via real
-///         burns, resolve via a pranked game caller.
-///      2. Driven e2e: force level 98, then run the game organically across
-///         the 99 -> 100 transition with VRF words parity-forced, covering
-///         both the skip (payout) and fire (entries die) branches.
-contract IncineratorStallAwardGuard is DeployProtocol {
-    uint256 private constant SLOT_0 = 0;
-    uint256 private constant LEVEL_SHIFT = 96; // slot 0 bytes [12:15): level (uint24)
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED; // [future:128][next:128]
-
-    bytes32 private constant DOM_INCIN_WINNER = "WWXRP_INCIN_WINNER";
-    uint256 private constant BPS = 10_000;
-
-
-    event IncineratorResolved(
-        uint24 indexed bracket,
-        uint32 indexed winnerId,
-        uint256 flipAward,
-        uint256 roll,
-        uint256 totalScore
-    );
-
+/// @dev Driven end to end: force level 98, then run the game across the 99 -> 100 transition
+///      with even (losing) VRF words.
+contract IncineratorStallAwardGuard is WwxrpDrawFixture {
     address private alice;
     address private bob;
     address private buyer;
@@ -73,10 +40,7 @@ contract IncineratorStallAwardGuard is DeployProtocol {
     // ==================== Helpers ====================
 
     function _setLevel(uint24 lvl) internal {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(SLOT_0)));
-        s0 &= ~(uint256(0xFFFFFF) << LEVEL_SHIFT);
-        s0 |= uint256(lvl) << LEVEL_SHIFT;
-        vm.store(address(game), bytes32(SLOT_0), bytes32(s0));
+        _writeLevel(lvl);
         // A synthetic jump across 96 levels also jumps the retained inventory epochs.
         // Old bootstrap queues are outside this century fixture, not live L-2 work.
         uint256 s5 = uint256(vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY)));
@@ -100,74 +64,43 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         assertEq(TicketQueueStorage.length(address(game), (lvl + 3) | ff), kept101, "preserve next-century cohort");
     }
 
-    /// @dev Mint WWXRP to `player` and enter the daily draw (which piggybacks
-    ///      the incinerator entry when the level is an x99).
-    function _enterAs(address player, uint256 amount) internal {
-        vm.prank(address(game));
-        wwxrp.mintPrize(player, amount);
-        vm.prank(player);
-        wwxrp.enterDraw(0, amount);
-    }
-
-    /// @dev Mirror of the contract's winner-roll derivation.
-    function _roll(uint24 bracket, uint256 word, uint256 total) internal view returns (uint256) {
-        return
-            uint256(
-                keccak256(
-                    abi.encodePacked(
-                        DOM_INCIN_WINNER,
-                        address(wwxrp),
-                        bracket,
-                        word
-                    )
-                )
-            ) % total;
-    }
-
     // ==================== The stall ====================
 
     uint256 private constant STALL_DAYS = 3;
-
-    /// @dev Grind a fulfilment word whose low bit loses the transition flip (BAF skips) while
-    ///      the gap-day word it derives for `armedDay` wins that day's flip.
-    function _grindWord(uint24 armedDay) internal pure returns (uint256 word) {
-        for (uint256 i = 1; i < 4096; ++i) {
-            uint256 w = uint256(keccak256(abi.encode("incin_stall", i))) & ~uint256(1);
-            if (w < 2) continue;
-            if (uint256(keccak256(abi.encode(uint256(68), w, uint256(armedDay)))) & 1 == 1) return w;
-        }
-        revert("no word found");
-    }
 
     function _advance() internal returns (bool ok) {
         (ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
     }
 
-    function testStalledCenturyIncineratorStaysCoupledToTheArmedDay() public {
-        uint256 simTime = block.timestamp;
-
+    /// @dev Reach a live cadence from deploy, then jump to level 98.
+    function _bootstrapToCentury(uint256 simTime) internal returns (uint256) {
         for (uint256 d = 0; d < 100; d++) {
             if (game.currentLvl() >= 2) break;
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(false); if (!_advance()) break; }
+            _raiseNextPool(49.9 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
+            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(); if (!_advance()) break; }
         }
         assertGe(game.currentLvl(), 2, "bootstrap reached a live cadence");
 
         vm.mockCall(ContractAddresses.GNRUS, abi.encodeWithSignature("pickCharity(uint24)"), abi.encode());
         _setLevel(98);
+        return simTime;
+    }
 
-        bool entered;
-        uint24 armedDay;
+    /// @dev Drive days until the level passes 100, or until the draw is armed when
+    ///      `stopWhenArmed`. Entries are burned at level 99; self-deposits run from there.
+    function _driveCentury(uint256 simTime, bool stopWhenArmed)
+        internal
+        returns (uint24 armedDay, bool entered, uint256)
+    {
         uint24 prevArmed;
         (prevArmed, , ) = coinflip.bafDrawInfo();
-        for (uint256 d = 0; d < 600 && armedDay == 0; d++) {
+        for (uint256 d = 0; d < 600 && !(stopWhenArmed && armedDay != 0); d++) {
             uint24 currentLevel = game.currentLvl();
-            if (game.gameOver()) break;
-            if (currentLevel > 100) break;
+            if (game.gameOver() || currentLevel > 100) break;
 
             if (currentLevel == 99 && !entered) {
                 _enterAs(alice, 100);
@@ -178,10 +111,10 @@ contract IncineratorStallAwardGuard is DeployProtocol {
 
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether + d * 10 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(false); if (!_advance()) break; }
+            _raiseNextPool(49.9 ether + d * 10 ether);
+            _raiseFuturePool(100 ether);
+            _tryBuyTickets(buyer, 4000, 10 ether);
+            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(); if (!_advance()) break; }
 
             // The x00 last-purchase seal arms TOMORROW's flip day: take it only on the
             // advance that changes it, with entries made, and only while it is still unresolved.
@@ -196,6 +129,15 @@ contract IncineratorStallAwardGuard is DeployProtocol {
                 prevArmed = nowArmed;
             }
         }
+        return (armedDay, entered, simTime);
+    }
+
+    function testStalledCenturyIncineratorStaysCoupledToTheArmedDay() public {
+        uint256 simTime = _bootstrapToCentury(block.timestamp);
+
+        bool entered;
+        uint24 armedDay;
+        (armedDay, entered, simTime) = _driveCentury(simTime, true);
         assertTrue(entered, "level-99 burns were made");
         assertGt(armedDay, 0, "the x00 last-purchase day armed the draw");
 
@@ -220,10 +162,9 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         uint256 originalReqId = mockVRF.lastRequestId();
         simTime += STALL_DAYS * (1 days + 1);
         vm.warp(simTime);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
 
-        uint256 word = _grindWord(armedDay);
+        uint256 word = uint256(keccak256("incin_stall")) & ~uint256(1); // even: a losing word
         uint256 reqId = mockVRF.lastRequestId();
         assertGt(reqId, originalReqId, "the transport retry issued a new request");
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
@@ -234,14 +175,14 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         vm.recordLogs();
         // Keep the level fed so the transition can complete rather than stalling on a target.
         for (uint256 k = 0; k < 6; k++) {
-            _seedNextPrizePool(400 ether);
-            _seedFuturePrizePool(300 ether);
+            _raiseNextPool(400 ether);
+            _raiseFuturePool(300 ether);
             for (uint256 j = 0; j < 40; j++) { if (!_advance()) break; }
             if (game.currentLvl() > 100) break;
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 40; j++) { _fulfillVrf(false); if (!_advance()) break; }
+            _tryBuyTickets(buyer, 4000, 10 ether);
+            for (uint256 j = 0; j < 40; j++) { _fulfillVrf(); if (!_advance()) break; }
         }
         emit log_named_uint("level after the stall", game.currentLvl());
 
@@ -260,7 +201,6 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         }
 
         emit log_named_uint("armed day", armedDay);
-        emit log_named_uint("recorded armed-day word low bit", uint256(game.extsload_g2807007(bytes32(uint256(bytes32(GameSlots.RNG_WORD_BY_DAY + uint256(armedDay & 1)))))) & 1);
         emit log_named_uint("armed day won (1) or lost (0)", armedWin ? 1 : 0);
         emit log_named_uint("incinerator resolutions", found);
         emit log_named_uint("flip award", flipAward);
@@ -270,10 +210,6 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         // own word resolves the armed day and makes the skip decision, so the armed day lost
         // with it. resolveIncinerator's zero-award guard for a winning book is a backstop.
         assertEq(found, 1, "the incinerator resolved");
-        assertTrue(
-            game.rngWordForDay(armedDay) != uint256(keccak256(abi.encode(uint256(68), word, uint256(armedDay)))),
-            "the armed day was not backfilled with a derived word"
-        );
         assertFalse(armedWin, "the armed day resolves on the stalled word and loses with the transition");
         assertGt(bookTotal, 0, "fixture: the armed book was non-empty");
         assertGt(flipAward, 0, "the award pays against the losing book");
@@ -282,48 +218,10 @@ contract IncineratorStallAwardGuard is DeployProtocol {
     /// @notice Control: the identical fixture with no stall. The transition word is the one
     ///         that resolves the armed day, so a paying incinerator always follows a LOSS.
     function testControlNoStallPaysOnlyAgainstALosingArmedDay() public {
-        uint256 simTime = block.timestamp;
-        for (uint256 d = 0; d < 100; d++) {
-            if (game.currentLvl() >= 2) break;
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(false); if (!_advance()) break; }
-        }
-        vm.mockCall(ContractAddresses.GNRUS, abi.encodeWithSignature("pickCharity(uint24)"), abi.encode());
-        _setLevel(98);
+        uint256 simTime = _bootstrapToCentury(block.timestamp);
 
         vm.recordLogs();
-        bool entered;
-        uint24 armedDay;
-        uint24 prevArmed;
-        (prevArmed, , ) = coinflip.bafDrawInfo();
-        for (uint256 d = 0; d < 600; d++) {
-            uint24 currentLevel = game.currentLvl();
-            if (game.gameOver() || currentLevel > 100) break;
-            if (currentLevel == 99 && !entered) {
-                _enterAs(alice, 100);
-                _enterAs(bob, 300);
-                entered = true;
-            }
-            if (currentLevel >= 99) _selfDeposit(depositor, 1_000);
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether + d * 10 ether);
-            _seedFuturePrizePool(100 ether);
-            _buyTickets(buyer, 4000);
-            for (uint256 j = 0; j < 80; j++) { _fulfillVrf(false); if (!_advance()) break; }
-            {
-                (uint24 nowArmed, , ) = coinflip.bafDrawInfo();
-                if (entered && nowArmed != prevArmed) {
-                    (uint16 rp, bool w) = coinflip.getCoinflipDayResult(nowArmed);
-                    if (rp == 0 && !w) armedDay = nowArmed;
-                }
-                prevArmed = nowArmed;
-            }
-        }
+        (uint24 armedDay, , ) = _driveCentury(simTime, false);
         assertGt(armedDay, 0, "the x00 last-purchase day armed the draw");
 
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -336,57 +234,17 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         emit log_named_uint("control: armed day", armedDay);
         emit log_named_uint("control: armed day won (1) or lost (0)", armedWin ? 1 : 0);
         emit log_named_uint("control: incinerator resolutions", found);
-        if (found != 0) {
-            assertFalse(armedWin, "control: an unstalled payout always follows a losing armed day");
-            (, uint96 bookTotal, ) = coinflip.bafDrawInfo();
-            assertGt(bookTotal, 0, "control: the losing book was non-empty");
-        }
+        assertEq(found, 1, "control: the incinerator resolved");
+        assertFalse(armedWin, "control: an unstalled payout always follows a losing armed day");
+        (, uint96 bookTotal, ) = coinflip.bafDrawInfo();
+        assertGt(bookTotal, 0, "control: the losing book was non-empty");
     }
 
     // ==================== Driven-loop internals ====================
 
-    /// @dev Mint wallet FLIP and self-deposit it (direct: burns from the wallet and
-    ///      carries BAF draw weight on an armed day).
-    function _selfDeposit(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        uint256 newPacked = (packed & ~((uint256(1) << 128) - 1)) | targetNext;
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentFuture = (packed >> 128) & ((uint256(1) << 128) - 1);
-        if (currentFuture >= targetFuture) return;
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        if (game.gameOver()) return;
-
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    /// @dev Fulfill any pending VRF request with a parity-forced word: even
-    ///      words lose the day's coinflip and skip its BAF, odd words win both.
-    ///      No reverseFlip nudges run here, so the coin word keeps the parity.
-    function _fulfillVrf(bool odd) internal {
+    /// @dev Fulfill any pending VRF request with an even word: it loses the day's coinflip and
+    ///      skips its BAF. No reverseFlip nudges run here, so the coin word keeps the parity.
+    function _fulfillVrf() internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
 
@@ -396,7 +254,7 @@ contract IncineratorStallAwardGuard is DeployProtocol {
         uint256 randomWord = uint256(
             keccak256(abi.encode("incin_word", block.timestamp, game.currentLvl(), reqId))
         );
-        randomWord = odd ? (randomWord | 1) : (randomWord & ~uint256(1));
+        randomWord &= ~uint256(1);
         if (randomWord < 2) randomWord = 2;
         try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }

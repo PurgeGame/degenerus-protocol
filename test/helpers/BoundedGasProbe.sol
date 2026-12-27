@@ -4,6 +4,87 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "./GlamsterdamReprice.sol";
+import {ColdAccessPremium} from "./ColdAccessPremium.sol";
+
+/// @dev Drops the cheatcode records and `self`'s own, compacting `acc` in place. Forge can attach a
+///      resumed callee's storage accesses to a wrapper Resume record after a mocked nested call.
+///      Each storage access has its own authoritative account, so those records are retained.
+function measuredRecords(VmSafe.AccountAccess[] memory acc, address cheatcodes, address self)
+    pure
+    returns (VmSafe.AccountAccess[] memory)
+{
+    uint256 n;
+    for (uint256 i; i < acc.length; ++i) {
+        if (acc[i].account == cheatcodes) continue;
+        if (acc[i].account == self && acc[i].kind != VmSafe.AccountAccessKind.Resume) continue;
+        acc[n++] = acc[i];
+    }
+    assembly ("memory-safe") { mstore(acc, n) }
+    return acc;
+}
+
+/// @dev Digest of the current value of every slot `acc` touched, in access order.
+function touchedState(VmSafe vm, VmSafe.AccountAccess[] memory acc) view returns (bytes32 digest) {
+    for (uint256 i; i < acc.length; ++i) {
+        VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
+        for (uint256 j; j < sa.length; ++j) {
+            digest = keccak256(abi.encode(digest, sa[j].account, sa[j].slot, vm.load(sa[j].account, sa[j].slot)));
+        }
+    }
+}
+
+/// @dev An access list naming every account and slot `accesses` touched, so a replay runs fully warm.
+function coveringAccessList(VmSafe.AccountAccess[] memory accesses) pure returns (VmSafe.AccessListItem[] memory list) {
+    uint256 n = accesses.length;
+    for (uint256 i; i < accesses.length; ++i) n += accesses[i].storageAccesses.length;
+    list = new VmSafe.AccessListItem[](n);
+    uint256 next;
+    for (uint256 i; i < accesses.length; ++i) {
+        list[next++] = VmSafe.AccessListItem(accesses[i].account, new bytes32[](0));
+        for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
+            VmSafe.StorageAccess memory a = accesses[i].storageAccesses[j];
+            bytes32[] memory keys = new bytes32[](1);
+            keys[0] = a.slot;
+            list[next++] = VmSafe.AccessListItem(a.account, keys);
+        }
+    }
+}
+
+/// @dev ColdAccessPremium with the sender warm as well. A first write's surcharge exceeds a first
+///      read's, which counts the slots first written.
+function coldSurcharge(VmSafe.AccountAccess[] memory acc, address sender, address target)
+    pure returns (uint256 charge, uint256 accountCount, uint256 firstWrites)
+{
+    uint256 slotCount;
+    (charge, accountCount, slotCount) = ColdAccessPremium.premium(acc, target);
+    firstWrites = (charge - accountCount * ColdAccessPremium.ACCOUNT - slotCount * ColdAccessPremium.SLOAD)
+        / (ColdAccessPremium.SSTORE - ColdAccessPremium.SLOAD);
+    if (sender == target || uint160(sender) <= 0x100) return (charge, accountCount, firstWrites);
+    for (uint256 i; i < acc.length; ++i) {
+        if (acc[i].account == sender && acc[i].kind != VmSafe.AccountAccessKind.Resume) {
+            charge -= ColdAccessPremium.ACCOUNT;
+            --accountCount;
+            break;
+        }
+    }
+}
+
+/// @dev Value-bearing calls inside the frame and the accounts they create.
+function valueCallCensus(VmSafe.AccountAccess[] memory acc) pure returns (uint256 calls, uint256 created) {
+    for (uint256 i = 1; i < acc.length; ++i) {
+        if (acc[i].kind == VmSafe.AccountAccessKind.Call && acc[i].value != 0) {
+            ++calls;
+            if (!acc[i].initialized) ++created;
+        }
+    }
+}
+
+/// @dev EXTCODESIZE and EXTCODECOPY steps outside `self`.
+function extcodeCensus(VmSafe.DebugStep[] memory steps, address self) pure returns (uint256 n) {
+    for (uint256 i; i < steps.length; ++i) {
+        if (steps[i].contractAddr != self && (steps[i].opcode == 0x3b || steps[i].opcode == 0x3c)) ++n;
+    }
+}
 
 /// @dev One measurement per test. Cold execution precedes state-diff recording;
 ///      the warmed replay must reproduce its exact cold-access surcharge.
@@ -40,36 +121,11 @@ abstract contract BoundedGasProbe is Test {
         VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
         vm.stopMappingRecording();
         assertTrue(vm.revertToState(snapshot));
-        {
-            uint256 n = accesses.length;
-            for (uint256 i; i < accesses.length; ++i) n += accesses[i].storageAccesses.length;
-            VmSafe.AccessListItem[] memory list = new VmSafe.AccessListItem[](n);
-            uint256 next;
-            for (uint256 i; i < accesses.length; ++i) {
-                list[next++] = VmSafe.AccessListItem(accesses[i].account, new bytes32[](0));
-                for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
-                    VmSafe.StorageAccess memory a = accesses[i].storageAccesses[j];
-                    bytes32[] memory keys = new bytes32[](1);
-                    keys[0] = a.slot;
-                    list[next++] = VmSafe.AccessListItem(a.account, keys);
-                }
-            }
-            vm.accessList(list);
-        }
+        vm.accessList(coveringAccessList(accesses));
         (uint256 warmGas, int64 warmRefund) = this.boundedMeasured(target, sender, value, data);
         vm.noAccessList();
-        VmSafe.AccountAccess[] memory acc = accesses;
-        uint256 count;
-        for (uint256 i; i < acc.length; ++i) {
-            // Forge can attach a resumed callee's storage accesses to a wrapper
-            // Resume record after a mocked nested call. Each storage access has
-            // its own authoritative account; retain these records.
-            if (acc[i].account == address(vm)) continue;
-            if (acc[i].account == address(this) && acc[i].kind != VmSafe.AccountAccessKind.Resume) continue;
-            acc[count++] = acc[i];
-        }
-        assembly ("memory-safe") { mstore(acc, count) }
-        (uint256 surcharge, uint256 coldAccounts, uint256 firstWrites) = _surcharge(acc, sender, target);
+        VmSafe.AccountAccess[] memory acc = measuredRecords(accesses, address(vm), address(this));
+        (uint256 surcharge, uint256 coldAccounts, uint256 firstWrites) = coldSurcharge(acc, sender, target);
         emit log_named_uint("cold_frame_crosscheck", coldGas);
         emit log_named_uint("warm_frame_crosscheck", warmGas);
         emit log_named_uint("cold_surcharge", surcharge);
@@ -78,19 +134,7 @@ abstract contract BoundedGasProbe is Test {
         vm.startDebugTraceRecording();
         this.boundedMeasured(target, sender, value, data);
         VmSafe.DebugStep[] memory steps = vm.stopAndReturnDebugTraceRecording();
-        uint256 extcodes;
-        for (uint256 i; i < steps.length; ++i) {
-            if (steps[i].contractAddr != address(this) &&
-                (steps[i].opcode == 0x3b || steps[i].opcode == 0x3c)) ++extcodes;
-        }
-        uint256 valueCalls;
-        uint256 newAccounts;
-        for (uint256 i = 1; i < acc.length; ++i) {
-            if (acc[i].kind == VmSafe.AccountAccessKind.Call && acc[i].value != 0) {
-                ++valueCalls;
-                if (!acc[i].initialized) ++newAccounts;
-            }
-        }
+        uint256 extcodes = extcodeCensus(steps, address(this));
         uint256 used = warm ? warmGas : coldGas;
         int64 refund = warm ? warmRefund : coldRefund;
         (address[] memory neAccount, bytes32[] memory neSlot) = _boundedNeverEmpty(acc);
@@ -105,8 +149,11 @@ abstract contract BoundedGasProbe is Test {
         // The repricer counts value calls, new accounts and code reads from the access records;
         // the opcode census and the record scan must agree with it.
         assertEq(g.codeReads, extcodes, "EXTCODESIZE/EXTCODECOPY census matches the access records");
-        assertEq(g.valueCalls, valueCalls, "value calls inside the frame");
-        assertEq(g.newAccounts, newAccounts, "accounts created by value calls");
+        {
+            (uint256 valueCalls, uint256 newAccounts) = valueCallCensus(acc);
+            assertEq(g.valueCalls, valueCalls, "value calls inside the frame");
+            assertEq(g.newAccounts, newAccounts, "accounts created by value calls");
+        }
         projectedExec = uint256(int256(used) + g.execDelta - int256(g.coldAccounts * 400))
             + (warm ? 0 : coldAccounts * 400) - (warm ? 0 : firstWrites * 100);
         projectedState = g.stateGas;
@@ -123,11 +170,11 @@ abstract contract BoundedGasProbe is Test {
         emit log_named_uint("projected_glamsterdam_exec", projectedExec);
         emit log_named_uint("projected_glamsterdam_state", projectedState);
         emit log_named_uint("projected_glamsterdam_total", projectedExec + projectedState);
-        emit log_named_uint("value_calls", valueCalls);
-        emit log_named_uint("extcode_operations", extcodes);
+        emit log_named_uint("value_calls", g.valueCalls);
+        emit log_named_uint("extcode_operations", g.codeReads);
         emit log_named_uint("first_write_cold_slots", firstWrites);
         emit log_named_uint("cold_accounts", coldAccounts);
-        emit log_named_uint("new_accounts", newAccounts);
+        emit log_named_uint("new_accounts", g.newAccounts);
         emit log_named_uint("new_slots", g.newSlots);
         emit log_named_uint("sstores", g.sstores);
 
@@ -157,32 +204,4 @@ abstract contract BoundedGasProbe is Test {
             emit log_named_uint("  raised_glamsterdam", g.raisedGlamsterdam[i]);
         }
     }
-
-    function _surcharge(VmSafe.AccountAccess[] memory acc, address sender, address target) private view returns (uint256 charge, uint256 accountCount, uint256 firstWrites) {
-        address[] memory accounts = new address[](acc.length);
-        address[] memory slotAccounts = new address[](4096);
-        bytes32[] memory slots = new bytes32[](4096);
-        uint256 na;
-        uint256 ns;
-        for (uint256 i; i < acc.length; ++i) {
-            address account = acc[i].account;
-            if (acc[i].kind != VmSafe.AccountAccessKind.Resume && account != sender
-                && account != target && uint160(account) > 0x100) {
-                bool seen;
-                for (uint256 j; j < na; ++j) if (accounts[j] == account) seen = true;
-                if (!seen) { accounts[na++] = account; charge += 2500; ++accountCount; }
-            }
-            for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
-                VmSafe.StorageAccess memory a = acc[i].storageAccesses[j];
-                bool seen;
-                for (uint256 k; k < ns; ++k) if (slotAccounts[k] == a.account && slots[k] == a.slot) seen = true;
-                if (seen) continue;
-                require(ns < 4096, "surcharge capacity");
-                slotAccounts[ns] = a.account; slots[ns++] = a.slot;
-                charge += a.isWrite ? 2100 : 2000;
-                if (a.isWrite) ++firstWrites;
-            }
-        }
-    }
-
 }

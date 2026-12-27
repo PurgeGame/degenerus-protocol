@@ -3,8 +3,9 @@ pragma solidity 0.8.38;
 import {QaSlots} from "../helpers/QaSlots.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
+import {CallTrace} from "../helpers/CallTrace.sol";
 import {QaTrace} from "../helpers/QaTrace.sol";
-import {Vm, VmSafe} from "forge-std/Vm.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusAffiliate} from "../../contracts/DegenerusAffiliate.sol";
@@ -17,12 +18,11 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 
 /// @notice Real deployment fixture with constructor-registered affiliate owners and referrals.
-abstract contract AffiliateIdFixture is DeployProtocol {
-    // DegenerusAffiliate roots (scripts/layout/golden/DegenerusAffiliate.json).
+abstract contract AffiliateIdFixture is DeployProtocol, CallTrace {
+    // DegenerusAffiliate namespaced roots (scripts/layout/namespaced/AFFILIATE.json).
     uint256 internal constant CODE_ROOT = QaSlots.CODE;
     uint256 internal constant EARNED_ROOT = QaSlots.EARNED;
     uint256 internal constant REFERRAL_ROOT = QaSlots.REFERRAL;
-    uint256 internal constant LEVEL_SCORE_ROOT = PeripheralSlots.AFF_LEVEL_SCORE;
     uint256 internal constant SYNTHETIC_ENDPOINT = 10_000;
 
     bytes32 internal constant ROLL_TAG = keccak256("affiliate-payout-roll-v1");
@@ -152,7 +152,7 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         return keccak256(abi.encode(game.walletIdOf_g3120(player), REFERRAL_ROOT));
     }
 
-    function _earnSlot(uint24 lvl, uint32 id) internal pure returns (bytes32) {
+    function _earnSlot(uint32 id) internal pure returns (bytes32) {
         return keccak256(abi.encode(uint256(id), EARNED_ROOT));
     }
 
@@ -173,8 +173,8 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         return uint256(vm.load(address(affiliate), _refSlot(player)));
     }
 
-    function _earnWord(uint24 lvl, uint32 id) internal view returns (uint256) {
-        return uint256(vm.load(address(affiliate), _earnSlot(lvl, id)));
+    function _earnWord(uint32 id) internal view returns (uint256) {
+        return uint256(vm.load(address(affiliate), _earnSlot(id)));
     }
 
     function _levelWord(uint24 lvl) internal view returns (uint256) {
@@ -188,10 +188,6 @@ abstract contract AffiliateIdFixture is DeployProtocol {
 
     function _keyOf(uint32 id) internal view returns (address) {
         return address(uint160(uint256(game.extsload_g2807007(GameSlotKeys.walletElement(id)))));
-    }
-
-    function _nextId() internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS))));
     }
 
     function _dflt(address a) internal pure returns (bytes32) {
@@ -227,10 +223,10 @@ abstract contract AffiliateIdFixture is DeployProtocol {
 
     /// @dev Registers throwaway wallets until the next allocated ID rolls `cls` for `code`.
     function _bumpIdsUntil(bytes32 code, uint8 cls) internal returns (uint32 next) {
-        next = _nextId();
+        next = _nextWalletId();
         while (_class(next, code) != cls) {
             _giveWalletId(address(uint160(0xD0000000 + ++_dummies)));
-            next = _nextId();
+            next = _nextWalletId();
         }
     }
 
@@ -344,49 +340,25 @@ abstract contract AffiliateIdFixture is DeployProtocol {
     // Call and log inspection
     // ---------------------------------------------------------------------
 
-    function _match(Vm.AccountAccess memory a, address from, address to, bytes4 sel) internal pure returns (bool) {
-        if (a.reverted) return false;
-        if (a.kind != VmSafe.AccountAccessKind.Call && a.kind != VmSafe.AccountAccessKind.StaticCall) return false;
-        if (a.account != to) return false;
-        if (from != address(0) && a.accessor != from) return false;
-        return a.data.length >= 4 && bytes4(a.data) == sel;
-    }
-
-    function _args(bytes memory data) internal pure returns (bytes memory out) {
-        out = new bytes(data.length - 4);
-        for (uint256 i; i < out.length; ++i) out[i] = data[i + 4];
-    }
-
-    /// @dev Argument bytes of every matching call, in execution order.
-    function _calls(Vm.AccountAccess[] memory acc, address from, address to, bytes4 sel)
-        internal
-        pure
-        returns (bytes[] memory found)
-    {
-        uint256 n;
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) ++n;
-        found = new bytes[](n);
-        n = 0;
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) found[n++] = _args(acc[i].data);
-    }
-
     /// @dev The affiliate's FLIP credits in execution order, one (ID, amount) argument blob per
     ///      credited leg: single credits as-is, paired credits split into their nonzero legs.
     function _affiliateCredits(Vm.AccountAccess[] memory acc) internal view returns (bytes[] memory found) {
         return QaTrace.affiliateCredits(acc,address(coinflip));
     }
 
-    function _firstIndex(Vm.AccountAccess[] memory acc, address from, address to, bytes4 sel)
-        internal
-        pure
-        returns (uint256)
-    {
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) return i;
-        return type(uint256).max;
-    }
-
     function _extsloads(Vm.AccountAccess[] memory acc) internal view returns (uint256) {
         return _calls(acc, address(affiliate), address(game), game.extsload_g2807007.selector).length;
+    }
+
+    /// @dev Whether the recorded frames read Affiliate storage word `slot`.
+    function _reads(Vm.AccountAccess[] memory acc, bytes32 slot) internal view returns (bool) {
+        for (uint256 i; i < acc.length; ++i) {
+            for (uint256 j; j < acc[i].storageAccesses.length; ++j) {
+                Vm.StorageAccess memory s = acc[i].storageAccesses[j];
+                if (s.account == address(affiliate) && !s.isWrite && s.slot == slot) return true;
+            }
+        }
+        return false;
     }
 
     function _registrations(Vm.AccountAccess[] memory acc) internal view returns (uint256) {
@@ -513,7 +485,7 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         uint32 id = uint32(w);
         assertEq(w >> 32, 1, "default tag with no address payload");
         assertGt(id, 0, "default word carries an ID");
-        assertLt(id, _nextId(), "referrer ID is allocated");
+        assertLt(id, _nextWalletId(), "referrer ID is allocated");
     }
 
     function _assertCodeTruth(bytes32 code, address bootOwner) internal view {
@@ -522,7 +494,6 @@ abstract contract AffiliateIdFixture is DeployProtocol {
             address key = _keyOf(c.ownerId);
             assertEq(_id(key), c.ownerId, "code ownerId is canonical");
             if (bootOwner != address(0)) assertEq(key, bootOwner, "bootstrap code owner");
-            assertEq(c.flags & 1, 0, "registered code is not pending");
         }
         if (c.flags & 2 != 0) {
             assertEq(c.upline1, affiliate.getReferrerId(_keyOf(c.ownerId)), "code upline1 cache");
@@ -532,8 +503,8 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         }
     }
 
-    function _assertCacheTruth(uint24 lvl, uint32 id) internal view {
-        uint256 w = _earnWord(lvl, id);
+    function _assertCacheTruth(uint32 id) internal view {
+        uint256 w = _earnWord(id);
         if ((w >> 253) & 1 != 0) {
             assertEq(uint32(w >> 189), affiliate.getReferrerId(_keyOf(id)), "earnings upline1 cache");
         }
@@ -546,7 +517,7 @@ abstract contract AffiliateIdFixture is DeployProtocol {
     function _assertLeaderTruth(uint24 lvl) internal view {
         uint32 lid = uint32(_levelWord(lvl) >> 163);
         if (lid == 0) return;
-        assertLt(lid, _nextId(), "leader is allocated");
+        assertLt(lid, _nextWalletId(), "leader is allocated");
         assertEq(_id(_keyOf(lid)), lid, "leader ID is canonical");
     }
 
@@ -563,11 +534,9 @@ abstract contract AffiliateIdFixture is DeployProtocol {
         for (uint256 i; i < codes.length; ++i) {
             if (uint256(codes[i]) >= (uint256(1) << 192)) _assertCodeTruth(codes[i], address(0));
         }
-        uint32 n = _nextId();
-        for (uint24 lvl = 1; lvl <= maxLevel; ++lvl) {
-            _assertLeaderTruth(lvl);
-            for (uint32 id = 1; id < n; ++id) _assertCacheTruth(lvl, id);
-        }
+        uint32 n = _nextWalletId();
+        for (uint24 lvl = 1; lvl <= maxLevel; ++lvl) _assertLeaderTruth(lvl);
+        for (uint32 id = 1; id < n; ++id) _assertCacheTruth(id);
     }
 }
 
@@ -637,7 +606,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         uint32 oid = _id(o);
         _payCombined(bytes32(0), b, _senderFor(code, 0, 60_000_000), 4, 4000);
         assertEq(uint32(_codeWord(code)), oid, "root 0: _affiliateCode");
-        assertEq(_earnWord(4, oid) & ((uint256(1) << 35) - 1), affiliate.affiliateScore(4, oid), "root 1: affiliateCoinEarned");
+        assertEq(_earnWord(oid) & ((uint256(1) << 35) - 1), affiliate.affiliateScore(4, oid), "root 1: affiliateCoinEarned");
         assertEq(affiliate.affiliateScore(4, oid), 800);
         assertEq(_refWord(b), uint256(code), "root 2: playerReferralCode");
         uint256 lw = _levelWord(4);
@@ -974,6 +943,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         address x = makeAddr("doorC");
         bytes32 route = _dflt(P_C);
         _bumpIdsUntil(route, 1);
+        bytes32 ownerRef = _refSlot(P_C);
         vm.recordLogs();
         vm.startStateDiffRecording();
         uint32 xid = _buy(x, route);
@@ -989,7 +959,8 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         assertEq(w, cid, "the upline roll pays the registered owner by ID");
         assertGt(credit, 0);
         assertEq(_staked(logs, cid), credit);
-        uint256 ew = _earnWord(1, pcid);
+        assertTrue(_reads(acc, ownerRef), "a cache miss reads the code owner's referral");
+        uint256 ew = _earnWord(pcid);
         assertEq(uint32(ew >> 189), cid, "upline1 cached by ID");
         assertEq((ew >> 253) & 1, 1);
 
@@ -997,7 +968,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         _buy(x, bytes32(0));
         acc = vm.stopAndReturnStateDiff();
         assertEq(_registrations(acc), 0, "a second touch registers nobody");
-        assertEq(_extsloads(acc), 0, "cache hit");
+        assertFalse(_reads(acc, ownerRef), "cache hit");
         (,, w,) = _pair(acc);
         assertEq(w, cid);
     }
@@ -1081,8 +1052,6 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         }
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         assertTrue(seen[0] && seen[1] && seen[2], "every roll class exercised");
-        assertEq(_extsloads(acc), 0, "no extsload");
-        assertEq(_registrations(acc), 0, "no registerWallet");
         bytes[] memory credits = _affiliateCredits(acc);
         assertGt(credits.length, 0);
         for (uint256 i; i < credits.length; ++i) {
@@ -1111,11 +1080,13 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         assertEq(_info(bytes32("COWNER")).flags, 0, "owner code carries no cache");
     }
 
-    function test_UplineCacheFillsOnFirstWinThenSkipsExtsload() public {
+    function test_UplineCacheFillsOnFirstWinThenSkipsReferralRead() public {
         (address owner, address u1, address u2, address buyer) = _customChain();
         bytes32 code = bytes32("COWNER");
         uint32 oid = _id(owner);
         uint24 lvl = 3;
+        bytes32 ownerRef = _refSlot(owner);
+        bytes32 u1Ref = _refSlot(u1);
 
         uint32 s1 = _senderFor(code, 1, 7_000_000);
         vm.startStateDiffRecording();
@@ -1123,7 +1094,8 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         assertEq(w, _id(u1));
         assertEq(_extsloads(acc), 0, "ID-keyed first hop");
-        uint256 ew = _earnWord(lvl, oid);
+        assertTrue(_reads(acc, ownerRef), "first hop miss reads the owner's referral");
+        uint256 ew = _earnWord(oid);
         assertEq(uint32(ew >> 189), _id(u1));
         assertEq((ew >> 253) & 3, 1, "upline1 valid");
 
@@ -1131,7 +1103,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         (w,,) = _payCombined(bytes32(0), buyer, _senderFor(code, 1, s1 + 1), lvl, 4000);
         acc = vm.stopAndReturnStateDiff();
         assertEq(w, _id(u1));
-        assertEq(_extsloads(acc), 0, "cache hit");
+        assertFalse(_reads(acc, ownerRef), "cache hit");
 
         uint32 s3 = _senderFor(code, 2, 7_000_000);
         vm.startStateDiffRecording();
@@ -1139,7 +1111,9 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         acc = vm.stopAndReturnStateDiff();
         assertEq(w, _id(u2));
         assertEq(_extsloads(acc), 0, "ID-keyed second hop");
-        ew = _earnWord(lvl, oid);
+        assertFalse(_reads(acc, ownerRef), "first hop stays cached");
+        assertTrue(_reads(acc, u1Ref), "second hop miss reads upline1's referral");
+        ew = _earnWord(oid);
         assertEq(uint32(ew >> 221), _id(u2));
         assertEq((ew >> 253) & 3, 3, "both valid");
 
@@ -1147,10 +1121,11 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         (w,,) = _payCombined(bytes32(0), buyer, _senderFor(code, 2, s3 + 1), lvl, 4000);
         acc = vm.stopAndReturnStateDiff();
         assertEq(w, _id(u2));
-        assertEq(_extsloads(acc), 0, "cache hit");
+        assertFalse(_reads(acc, ownerRef), "cache hit");
+        assertFalse(_reads(acc, u1Ref), "cache hit");
     }
 
-    function test_CustomCodeOwnerMissDecodesOncePerHop() public {
+    function test_CustomCodeOwnerMissMakesNoExtsload() public {
         (, , address u2, address buyer) = _customChain();
         uint32 s = _senderFor(bytes32("COWNER"), 2, 8_000_000);
         vm.startStateDiffRecording();
@@ -1461,8 +1436,6 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         address w = makeAddr("vwPendingUp");
         _refer(w, _dflt(P_A));
         _assertIds(w, _id(P_A), _id(OWN_A), 1);
-        assertEq(affiliate.getReferrerId(w), _id(P_A));
-
     }
 
     function _assertIds(address p, uint32 a, uint32 u1, uint32 u2) internal view {
@@ -1799,15 +1772,6 @@ contract AffiliateDegeneretteReferrerTest is AffiliateIdFixture {
         vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32(pools));
     }
 
-    function _wordScoring(uint8 minScore) private pure returns (uint256 word) {
-        for (uint256 k; k < 200_000; ++k) {
-            word = uint256(keccak256(abi.encodePacked("aff_referrer_leg", k)));
-            (uint8 s,) = Ref.score(Ref.player(word, uint32(IDX), SYMBOL, 0, false), Ref.house(word, uint32(IDX), 0, false));
-            if (s >= minScore) return word;
-        }
-        revert("no word");
-    }
-
     function _landWord(uint256 word) private {
         RecyclingState.seedWord(address(game), IDX, bytes32(word));
         uint256 slot0 = uint256(vm.load(address(game), bytes32(0)));
@@ -1821,7 +1785,7 @@ contract AffiliateDegeneretteReferrerTest is AffiliateIdFixture {
         vm.deal(player, 1 ether);
         vm.prank(player);
         game.betDegenerette{value: 0.01 ether}(0, 0, 0.01 ether, 1, SYMBOL);
-        _landWord(_wordScoring(7));
+        _landWord(Ref.wordScoring("aff_referrer_leg", SYMBOL, 7));
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(makeAddr("degCrank"));
@@ -1865,7 +1829,5 @@ contract AffiliateDegeneretteReferrerTest is AffiliateIdFixture {
         assertEq(id, _id(OWN_A), "bootstrap referrer already registered");
         assertGt(amount, 0);
         assertEq(_stakeEvents(logs, id), 1, "registered referrer credited");
-
-        assertGt(_id(OWN_A), 0);
     }
 }

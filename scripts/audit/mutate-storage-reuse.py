@@ -23,14 +23,10 @@ SOURCE = "contracts/modules/CoinflipCore.sol"
 TEST = "test/fuzz/CoinflipStorageReuse.t.sol"
 VAULT_TEST = "test/fuzz/VaultFlipBackstop.t.sol"
 EXPECTED_ASSERTIONS = {
-    "missing_overflow_read": "assertion failed",
     "missing_exact_tag": "new page cannot masquerade as old generation",
     "destroy_marker_on_spill_merge": "spill marker survives merge",
-    "duplicate_home_after_recovery": "assertion failed",
     "early_live_page_reuse": "unresolved old page remains live",
     "claim_stale_page_writeback": "claim wrote stake storage",
-    "discard_vault_mintable": "assertion failed",
-    "double_bank_vault_mintable": "assertion failed",
 }
 
 

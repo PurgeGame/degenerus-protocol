@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {MintBucketSeed} from "../helpers/MintBucketSeed.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+import {TicketWorkHost} from "../helpers/TicketWorkHost.sol";
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
@@ -11,7 +10,6 @@ import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
@@ -32,7 +30,7 @@ contract TicketChunkRepricer {
 /// @dev Extends Game storage so the ticket worker runs in THIS contract's
 ///      storage through the metered `runTicketWork_g1150` entry the miner uses; adds queue seeders
 ///      only.
-contract ChunkHarness is MintBucketSeed {
+contract ChunkHarness is TicketWorkHost {
     /// @dev Pin `level` so `lvl` sits inside the minted read window the drain walks: the sweep
     ///      covers [anchor-1 .. _mintCeiling()] and the measured call passes anchor = lvl + 1
     ///      (the purchase level), so level = lvl gives the window [lvl .. lvl + 1] and routes a
@@ -60,7 +58,6 @@ contract ChunkHarness is MintBucketSeed {
     function seedViaPurchase(uint24 lvl, uint256 n, uint32 entriesScaled, uint160 base, bool warm) external {
         _pinWindow(lvl);
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("chunk-gas-entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
         for (uint256 i; i < n; ++i) {
             address p = address(base + uint160(i + 1));
@@ -77,7 +74,6 @@ contract ChunkHarness is MintBucketSeed {
     function seedDust(uint24 lvl, uint256 n, uint160 base, bool warm) external {
         _pinWindow(lvl);
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("chunk-gas-entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
         uint24 rk = _tqReadKey(lvl);
         for (uint256 i; i < n; ++i) {
@@ -103,7 +99,6 @@ contract ChunkHarness is MintBucketSeed {
     ///      lanes hold whole entries only, so `entriesScaled` must be a multiple of QTY_SCALE.
     function seedFrozenPool(uint24 lvl, uint256 n, uint32 entriesScaled, uint160 base, bool warm) external {
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("chunk-gas-entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
         // Before the seal: level = lvl - 2, ceiling lvl - 1, so `lvl` routes far-future.
         level = lvl - 2;
@@ -186,16 +181,6 @@ contract ChunkHarness is MintBucketSeed {
             if (_bucketLengthUnchecked(lvl, trait) > oldWords * 8) ++n;
     }
 
-    /// @dev The metered ticket worker exactly as the miner calls it: `allowance` bounds the
-    ///      admitted steps and their complete checkpoint tail.
-    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_TICKET_MODULE.delegatecall(
-            abi.encodeWithSelector(DegenerusGameTicketModule.runTicketWork_g1150.selector, anchor, allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
-    }
-
     function cursor() external view returns (uint256) {
         return ticketCursor;
     }
@@ -233,7 +218,6 @@ contract ChunkHarness is MintBucketSeed {
     function seed(uint24 lvl, uint256 n, uint32 owedEach, uint160 base, bool warm) external {
         _pinWindow(lvl);
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("chunk-gas-entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
         uint24 rk = _tqReadKey(lvl);
         // Position zero stays out of the seeded set (a zero lane makes word stores no-ops).
@@ -310,6 +294,29 @@ abstract contract TicketChunkProbe is Test {
         else hit = sig != bytes32(0) && (first == bytes32(0) || sig == first);
     }
 
+    /// @dev Bisects, to within `tolerance`, the allowance at which a cold call first admits the
+    ///      step: `lo` rejects and `hi` admits. `first` is the reference call's first solo run.
+    ///      Leaves the state at `snap`.
+    function _admissionBounds(uint24 anchor, Step step, uint256 snap, uint256 tolerance, string memory missing)
+        private
+        returns (uint256 lo, uint256 hi, bytes32 first)
+    {
+        bool refHit;
+        (refHit, first,) = _probe(anchor, EIP7825_TX_GAS_CAP, step, bytes32(0));
+        assertTrue(refHit, missing);
+        assertTrue(vm.revertToState(snap));
+        // Below SELECT + TAIL the worker admits nothing.
+        lo = GasBounds.TICKET_SELECT_MAX + GasBounds.TICKET_TAIL + MineFlipGas.CHECK_RESERVE;
+        hi = EIP7825_TX_GAS_CAP;
+        while (hi - lo > tolerance) {
+            uint256 mid = (lo + hi) / 2;
+            (bool ok,,) = _probe(anchor, mid, step, first);
+            assertTrue(vm.revertToState(snap));
+            if (ok) hi = mid;
+            else lo = mid;
+        }
+    }
+
     /// @dev Smallest allowance (to 1k) whose cold call admits the step, then the call at exactly
     ///      that allowance measured cold. That allowance is the step's declared reservation plus
     ///      the measured prefix and tail. For Round the call runs exactly one round; for Solo the
@@ -320,19 +327,9 @@ abstract contract TicketChunkProbe is Test {
         returns (uint256 allowance, uint256 used)
     {
         uint256 snap = vm.snapshotState();
-        (bool refHit, bytes32 first,) = _probe(anchor, EIP7825_TX_GAS_CAP, step, bytes32(0));
-        assertTrue(refHit, string.concat(tag, ": fixture never reaches the probed step"));
-        assertTrue(vm.revertToState(snap));
-        // Below SELECT + TAIL the worker admits nothing.
-        uint256 lo = GasBounds.TICKET_SELECT_MAX + GasBounds.TICKET_TAIL + MineFlipGas.CHECK_RESERVE;
-        uint256 hi = EIP7825_TX_GAS_CAP;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            (bool ok,,) = _probe(anchor, mid, step, first);
-            assertTrue(vm.revertToState(snap));
-            if (ok) hi = mid;
-            else lo = mid;
-        }
+        (, uint256 hi, bytes32 first) = _admissionBounds(
+            anchor, step, snap, 1_000, string.concat(tag, ": fixture never reaches the probed step")
+        );
         bool admitted;
         (admitted,, used) = _probe(anchor, hi, step, first);
         allowance = hi;
@@ -357,18 +354,11 @@ abstract contract TicketChunkProbe is Test {
     ///      The difference also carries the tail writes the admitted step adds.
     function _stepGas(uint24 anchor, Step step) internal returns (uint256 item, uint256 lo) {
         uint256 snap = vm.snapshotState();
-        (bool refHit, bytes32 first,) = _probe(anchor, EIP7825_TX_GAS_CAP, step, bytes32(0));
-        assertTrue(refHit, "fixture never reaches the probed step");
-        assertTrue(vm.revertToState(snap));
-        lo = GasBounds.TICKET_SELECT_MAX + GasBounds.TICKET_TAIL + MineFlipGas.CHECK_RESERVE;
-        uint256 hi = EIP7825_TX_GAS_CAP;
-        while (hi - lo > ADMISSION_PROBE_TOLERANCE_GAS) {
-            uint256 mid = (lo + hi) / 2;
-            (bool ok,,) = _probe(anchor, mid, step, first);
-            assertTrue(vm.revertToState(snap));
-            if (ok) hi = mid;
-            else lo = mid;
-        }
+        uint256 hi;
+        bytes32 first;
+        (lo, hi, first) = _admissionBounds(
+            anchor, step, snap, ADMISSION_PROBE_TOLERANCE_GAS, "fixture never reaches the probed step"
+        );
         (, , item) = _probe(anchor, hi, step, first);
         assertTrue(vm.revertToState(snap));
         (, , uint256 below) = _probe(anchor, lo, step, first);

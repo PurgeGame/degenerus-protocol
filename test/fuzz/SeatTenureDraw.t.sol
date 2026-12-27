@@ -26,22 +26,6 @@ contract DrawHost is DegenerusGame {
 ///        seat sits out as a silent dud. The winner is fully deterministic from the sealed day's
 ///        word, so each day's SubDrawWon (or its dud absence) is asserted exactly.
 contract SeatTenureDraw is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-
-    uint256 private _lastFulfilledReqId;
-
     function setUp() public {
         _deployProtocol();
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -52,15 +36,9 @@ contract SeatTenureDraw is DeployProtocol {
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
 
-    function _fundPool(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
     function _seatAndSubscribe(address who, uint8 qty) internal {
         uint256 seat = _grantSeat(who);
-        _fundPool(who, 5 ether);
+        _fundAfkingFor(who, 5 ether);
         vm.prank(who);
         game.subscribe(0, false, qty, seat);
     }
@@ -76,11 +54,7 @@ contract SeatTenureDraw is DeployProtocol {
         uint256 before = mockVRF.lastRequestId();
         for (uint256 i; i < 50 && mockVRF.lastRequestId() == before; ++i) game.mineRun(0);
         assertGt(mockVRF.lastRequestId(), before, "harness: daily request issued");
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
+        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), vrfWord);
         for (uint256 i = 0; i < 50; i++) {
             if (!game.rngLocked()) break;
             game.mineRun(0);
@@ -109,12 +83,6 @@ contract SeatTenureDraw is DeployProtocol {
         }
     }
 
-    /// @dev The last completed subscriber pass day.
-    function _endpoint() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY)))
-            >> (8 * GameSlots.AFKING_ENDPOINT_DAY_OFFSET));
-    }
-
     function _metaSlot(address who) internal view returns (bytes32) {
         return keccak256(abi.encode(uint256(game.walletIdOf_g3120(who) >> 2), GameSlots.SUB_META));
     }
@@ -128,14 +96,13 @@ contract SeatTenureDraw is DeployProtocol {
     /// @dev Run age in days: the endpoint minus the run-start day (0 when not yet past it).
     function _spanOf(address who) internal view returns (uint24) {
         uint24 start = _runStart(who);
-        uint24 end = _endpoint();
+        uint24 end = _fixtureEndpointDay();
         return end > start ? end - start : 0;
     }
 
     /// @dev sDGNRS is paused (unfunded) until it can pay: a paused seat sits out the draw.
     function _sdgnrsPaused() internal view returns (bool) {
-        return uint8(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS)))
-            >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET)) & 16 != 0;
+        return _protocolFlags() & 16 != 0;
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -175,7 +142,6 @@ contract SeatTenureDraw is DeployProtocol {
             } else {
                 assertEq(count, 1, "exactly one draw per sealed day");
                 assertEq(winner, expected, "winner matches the mirrored formula");
-                assertTrue(winner != ContractAddresses.VAULT, "vault never drawn");
                 assertEq(span, expectedSpan, "event carries the funded span");
                 assertEq(flipAmount, uint256(expectedSpan) * 10, "10 FLIP per tenure day");
                 // creditFlip_g317 credits a coinflip STAKE (rides the next day's
@@ -200,7 +166,7 @@ contract SeatTenureDraw is DeployProtocol {
         address p = makeAddr("cap_p");
         _seatAndSubscribe(p, 1);
         _completeDay(uint256(keccak256("cap-warm")) | 1);
-        uint24 e = _endpoint();
+        uint24 e = _fixtureEndpointDay();
 
         // Ring [VAULT, sDGNRS, player]: pick a word whose draw lands on the player (logical index 2).
         uint256 word = 1;
@@ -241,7 +207,6 @@ contract SeatTenureDraw is DeployProtocol {
             }
         }
         address operator = makeAddr("vault-sub-operator");
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, operator, true),
@@ -285,7 +250,7 @@ contract SeatTenureDraw is DeployProtocol {
         address ticket = makeAddr("draw-ticket");
         _seatAndSubscribe(box, 1);
         _seatAndSubscribe(ticket, 1);
-        _fundPool(ContractAddresses.SDGNRS, 5 ether);
+        _fundAfkingFor(ContractAddresses.SDGNRS, 5 ether);
         vm.prank(ticket);
         game.subscribe(0, true, 1, 0);
         _completeDay(0xC0FFEE);

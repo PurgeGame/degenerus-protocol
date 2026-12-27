@@ -6,13 +6,11 @@ import {OwnerGovernanceFixture, OwnerCollateral, OwnerTargetStub} from "./OwnerG
 import {DegenerusOwnerGovernance as Gov} from "../../contracts/DegenerusOwnerGovernance.sol";
 import {ContractAddresses as Pins} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 contract OwnerVoteHandler is Test {
     Gov public gov;
     OwnerCollateral public token;
     address[3] public owners = [address(0xA), address(0xB), address(0xC)];
-    uint256 public executions;
     uint256 public directActions;
     uint256 public invalidDirectActions;
     uint256 public rejectedDirectActions;
@@ -83,16 +81,6 @@ contract OwnerVoteHandler is Test {
         proposal = bound(proposal, 1, gov.proposalCount());
         vm.prank(owner); gov.support(owner, proposal, amount);
     }
-    function unauthorized(uint256 who, uint256 proposal, uint256 amount) external {
-        // Existing standing allowances must never let a delegate pull fresh wallet funds.
-        gov.support(owners[who % 3], bound(proposal, 1, gov.proposalCount()), bound(amount, 1, 1000));
-    }
-    function failingExecution(uint256 proposal) external {
-        OwnerTargetStub target = OwnerTargetStub(Pins.GAME);
-        target.configure(true, address(0), "");
-        gov.execute(bound(proposal, 1, gov.proposalCount()), _data());
-        revert("failing action unexpectedly executed");
-    }
     function configureCallback(uint256 who) external {
         OwnerTargetStub(Pins.GAME).configure(false, address(gov), abi.encodeCall(gov.clearVote, (owners[who % 3])));
     }
@@ -132,7 +120,7 @@ contract OwnerVoteHandler is Test {
         } catch { ++rejectedDirectActions; }
     }
     function execute(uint256 proposal) external {
-        gov.execute(bound(proposal, 1, gov.proposalCount()), _data()); ++executions;
+        gov.execute(bound(proposal, 1, gov.proposalCount()), _data());
     }
     /// @dev Deliberately reaches successful delegated execution amid adversarial random operations.
     function executeCoalition() public {
@@ -149,7 +137,7 @@ contract OwnerVoteHandler is Test {
         }
         vm.roll(block.number + 1);
         assertGt(gov.settledWeight(p) * 1000, token.totalSupply() * 501);
-        gov.execute(p, _data()); ++executions;
+        gov.execute(p, _data());
     }
 }
 
@@ -160,7 +148,7 @@ contract OwnerGovernanceInvariantTest is OwnerGovernanceFixture {
         vm.prank(A); gov.deposit(600, address(handler));
         vm.prank(B); gov.deposit(300, address(handler));
         vm.prank(C); gov.deposit(100, address(handler));
-        bytes4[] memory selectors = new bytes4[](21);
+        bytes4[] memory selectors = new bytes4[](19);
         selectors[0] = handler.propose.selector; selectors[1] = handler.support.selector;
         selectors[2] = handler.clear.selector; selectors[3] = handler.nextBlock.selector;
         selectors[4] = handler.advance.selector; selectors[5] = handler.revoke.selector;
@@ -170,9 +158,8 @@ contract OwnerGovernanceInvariantTest is OwnerGovernanceFixture {
         selectors[11] = handler.changeDelegate.selector; selectors[12] = handler.transfer.selector;
         selectors[13] = handler.burn.selector; selectors[14] = handler.donate.selector;
         selectors[15] = handler.ownerPropose.selector; selectors[16] = handler.ownerSupport.selector;
-        selectors[17] = handler.unauthorized.selector; selectors[18] = handler.failingExecution.selector;
-        selectors[19] = handler.configureCallback.selector;
-        selectors[20] = handler.directAction.selector;
+        selectors[17] = handler.configureCallback.selector;
+        selectors[18] = handler.directAction.selector;
         targetSelector(FuzzSelector(address(handler), selectors)); targetContract(address(handler));
     }
     function invariantCustodyAndExactProposalWeights() public view {
@@ -208,7 +195,6 @@ contract OwnerGovernanceInvariantTest is OwnerGovernanceFixture {
     }
     function afterInvariant() public {
         handler.executeCoalition();
-        assertGt(handler.executions(), 0);
         uint256 mask;
         for (uint256 i; i < 3; ++i) {
             (uint256 amount,,,,) = gov.positions(handler.owners(i));

@@ -84,27 +84,6 @@ contract AcquiredAccountAuthorityTest is AccountFixture {
     }
 
     // ---------------------------------------------------------------------
-    // Ordinary control
-    // ---------------------------------------------------------------------
-
-    function test_OrdinaryAccount_WalletAndOperatorControlStrangerDoesNot() public {
-        assertTrue(_authorized(id, seller), "the wallet");
-        assertTrue(_authorized(id, operator), "its operator");
-        assertFalse(_authorized(id, stranger), "a stranger");
-        assertEq(game.acquiredBuyer(id), 0);
-        ext.x_creditClaimable(id, 1 ether);
-        uint256 raw = _fixtureClaimable(id);
-        vm.prank(stranger);
-        vm.expectRevert(NotApproved.selector);
-        game.claimClaimable(id);
-        uint256 before = seller.balance;
-        vm.prank(operator);
-        game.claimClaimable(id);
-        assertEq(seller.balance - before, raw - 1, "the operator's claim paid the wallet");
-        assertEq(operator.balance, 100 ether, "the operator receives nothing");
-    }
-
-    // ---------------------------------------------------------------------
     // Seizure: authority and routing
     // ---------------------------------------------------------------------
 
@@ -123,6 +102,7 @@ contract AcquiredAccountAuthorityTest is AccountFixture {
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, seller, 3e12);
         assertGt(sdgnrs.balanceOf(seller), 0, "fixture: the seller holds sDGNRS");
 
+        assertTrue(_authorized(id, operator), "fixture: the operator is authorized before the seizure");
         _acquire(seller, id, lender);
 
         // Ownership: one hop to the lender.
@@ -135,6 +115,7 @@ contract AcquiredAccountAuthorityTest is AccountFixture {
         assertEq(game.walletIdOf_g3120(seller), 0, "the seller's default ID cleared");
         assertEq(sdgnrs.balanceOf(seller), 0, "the seller's native sDGNRS burned");
         _assertResolversAgree(id, lenderAddr);
+        _assertLenderOperatorUnauthorized(lenderAddr);
 
         // The seller and the prior operator are rejected on the account's doors.
         address[2] memory losers = [seller, operator];
@@ -185,18 +166,18 @@ contract AcquiredAccountAuthorityTest is AccountFixture {
         assertEq(wwxrp.balanceOf(seller) + wwxrp.balanceOf(stranger), 0);
     }
 
+    /// @dev The lender manages the account's approvals, but no operator authorizes for it.
+    function _assertLenderOperatorUnauthorized(address lenderAddr) private {
+        address lenderOperator = makeAddr("acq_lender_operator");
+        vm.prank(lenderAddr);
+        game.setOperatorApproval(id, lenderOperator, true);
+        assertFalse(_authorized(id, lenderOperator), "no operator authorizes for an acquired account");
+    }
+
     function test_WithdrawAcquiredRejectsOrdinaryAccounts() public {
         _creditWwxrp(id, 5);
         vm.expectRevert(WWXRP.NotApproved.selector);
         wwxrp.withdrawAcquired(id);
-    }
-
-    function test_SweepRejectsOrdinaryAccounts() public {
-        uint32[] memory ids = new uint32[](1);
-        ids[0] = id;
-        vm.prank(seller);
-        vm.expectRevert(E.selector);
-        game.sweepAccounts(ids);
     }
 
     // ---------------------------------------------------------------------
@@ -262,14 +243,14 @@ contract AcquiredAccountAuthorityTest is AccountFixture {
         uint256 keep = _fixtureBalances(otherId);
         vm.prank(other);
         game.borrow(otherId, 2, type(uint256).max, q.principal);
-        ext.x_setBalances(otherId, uint128(keep), uint128(keep >> 128));
+        ext.setBalances(otherId, uint128(keep), uint128(keep >> 128));
 
         _acquire(seller, id, VAULT_ID);
         _assertResolversAgree(id, ContractAddresses.VAULT);
         _assertResolversAgree(otherId, other);
 
-        ext.x_enterDue(2);
-        ext.x_runSeizure();
+        ext.enterDue(2);
+        ext.seize();
         assertEq(game.acquiredBuyer(otherId), SDGNRS_ID);
         _assertResolversAgree(otherId, ContractAddresses.SDGNRS);
         _assertResolversAgree(id, ContractAddresses.VAULT);

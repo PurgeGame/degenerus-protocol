@@ -2,8 +2,8 @@
 pragma solidity 0.8.38;
 
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {VaultBafRig} from "./VaultBafSettlement.t.sol";
@@ -30,31 +30,10 @@ contract SweepVaultSeeder is CoinflipStakeSetter {
 }
 
 /// @dev Production Game plus native seams to stop the daily cycle at a chosen first action.
-contract SweepHost is DegenerusGame {
-    function publishOnly() external {
-        _native(ContractAddresses.GAME_RNG_MODULE, abi.encodeWithSignature("publishRng_g4514()"));
-    }
-
+contract SweepHost is NativeStageHost {
     function ticketsOnly() external returns (bool done) {
         uint24 anchor = !jackpotPhaseFlag && lastPurchaseDay && rngLockedFlag ? level : level + 1;
-        MineFlipGas.Result memory result = abi.decode(_native(ContractAddresses.GAME_TICKET_MODULE,
-            abi.encodeWithSignature("runTicketWork_g1150(uint24,uint256)", anchor, uint256(9_000_000))),
-            (MineFlipGas.Result));
-        done = result.done;
-        if (done) {
-            ticketsFullyProcessed = true;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        }
-    }
-
-    function applyOnly() external {
-        _native(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("applyDailyWord_g1652()"));
-    }
-
-    function _native(address target, bytes memory data) private returns (bytes memory result) {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-        return reason;
+        return _ticketWork(anchor);
     }
 }
 

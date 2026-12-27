@@ -4,7 +4,7 @@ pragma solidity 0.8.38;
 import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
 import {BattlePaidMinerProbe, BattleConstructionGameSeed,
-    BattleConstructionTableSeed} from "./JackpotBattleConstructionGas.t.sol";
+    BattleConstructionTableSeed, coolBattleAccounts, depleteCompLane} from "./JackpotBattleConstructionGas.t.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
@@ -17,6 +17,7 @@ import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.s
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
+import {txIntrinsicGas} from "../helpers/TxIntrinsicGas.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 contract BattleMaximumTableSeed is BattleConstructionTableSeed {
@@ -44,21 +45,15 @@ contract BattleMaximumTableSeed is BattleConstructionTableSeed {
     }
 }
 
-/// @notice Adversarial maximum search using production construction and full mineFlip calls.
-/// Gas comes from physically cold isolated calls; all seeding/search/assertions are outside
-/// the measured call. Run with FOUNDRY_ISOLATE=true. A search maximum is not a universal proof.
-contract JackpotBattleConstructionMaximumGasTest is DeployProtocol {
-    uint256 private constant WORKER_FRAME_GAS = 100_000;
-    // Fund both delegatecall hops and their EIP-150 retention above the logical allowance.
-    uint256 private constant WORKER_CALL_GAS = 6_000_000;
-
-    uint24 private constant CEILING = 40;
-    address private constant MINER = address(0xA11CE888);
-    bytes private gameCode;
+/// @dev Seeds a locked jackpot battle whose construction draws from the queues of a `Case`.
+abstract contract JackpotBattleConstructionRig is DeployProtocol {
+    uint24 internal constant CEILING = 40;
+    address internal constant MINER = address(0xA11CE888);
+    bytes internal gameCode;
     bytes private tableCode;
-    uint64 private activeSlot;
-    bool private isolated;
-    BattlePaidMinerProbe private paidProbe;
+    uint64 internal activeSlot;
+    bool internal isolated;
+    BattlePaidMinerProbe internal paidProbe;
 
     struct Case {
         uint256 word;
@@ -135,36 +130,29 @@ contract JackpotBattleConstructionMaximumGasTest is DeployProtocol {
         vm.prank(address(game));
         JackpotBattle(address(crapsBattle)).lockJackpotBattle(day, pool, CEILING);
         (activeSlot,,,) = JackpotBattle(address(crapsBattle)).jackpotProgress();
-        if (c.depletedComps) {
-            bytes32 lane = bytes32(uint256(1));
-            vm.store(address(coin), lane, bytes32(uint256(vm.load(address(coin), lane))
-                & ~(uint256(type(uint128).max) << 8)));
-        }
+        if (c.depletedComps) depleteCompLane(vm);
         vm.etch(address(game), type(BattleConstructionGameSeed).runtimeCode);
     }
+}
 
-    function _cool() private {
-        vm.cool(address(game)); vm.cool(address(crapsBattle)); vm.cool(address(coin)); vm.cool(address(coinflip));
-        vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_MODULE); vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
-        vm.cool(ContractAddresses.JACKPOT_BATTLE);
-    }
-
-    function _intrinsic(bytes memory data) private pure returns (uint256 gas) {
-        gas = 21_000;
-        for (uint256 i; i < data.length; ++i) gas += data[i] == 0 ? 4 : 16;
-    }
+/// @notice Adversarial maximum search using production construction and full mineFlip calls.
+/// Gas comes from physically cold isolated calls; all seeding/search/assertions are outside
+/// the measured call. Run with FOUNDRY_ISOLATE=true. A search maximum is not a universal proof.
+contract JackpotBattleConstructionMaximumGasTest is JackpotBattleConstructionRig {
+    uint256 private constant WORKER_FRAME_GAS = 100_000;
+    // Fund both delegatecall hops and their EIP-150 retention above the logical allowance.
+    uint256 private constant WORKER_CALL_GAS = 6_000_000;
 
     function _worker(Case memory c, uint256 allowance, uint256 supplied)
         private returns (uint256 executionGas, bool progressed)
     {
         allowance = MineFlipGas.budget(allowance, type(uint32).max, true);
         bytes memory data = abi.encodeCall(BattleConstructionGameSeed.runDraw, (CEILING, c.word, allowance));
-        _cool();
+        coolBattleAccounts(vm);
         MineFlipGas.Result memory result = BattleConstructionGameSeed(address(game)).runDraw{gas: supplied}(
             CEILING, c.word, allowance);
         Vm.Gas memory used = vm.lastCallGas();
-        executionGas = used.gasTotalUsed - (isolated ? _intrinsic(data) : 0);
+        executionGas = used.gasTotalUsed - (isolated ? txIntrinsicGas(data) : 0);
         assertEq(used.gasRefunded, 0, "construction gas must not be masked by refunds");
         progressed = result.progressed;
         assertFalse(result.done, "construction must remain separate from simulation");
@@ -228,7 +216,7 @@ contract JackpotBattleConstructionMaximumGasTest is DeployProtocol {
     }
 
     function _mine(uint256 supplied) private returns (bool ok, uint256 transactionGas) {
-        _cool();
+        coolBattleAccounts(vm);
         bytes memory reason;
         Vm.Gas memory used;
         (ok, used, reason) = paidProbe.run(address(game), MINER, supplied);

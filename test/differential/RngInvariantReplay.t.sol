@@ -3,14 +3,12 @@ pragma solidity 0.8.38;
 
 import {StorageCensusLongRunTest} from "../census/StorageCensusLongRun.t.sol";
 import {SolvencyObligations} from "../fuzz/helpers/SolvencyObligations.sol";
-import {console} from "forge-std/console.sol";
 
 /// @dev Runs the census workload. Random recipients and quantities may change, but every
 /// transaction must conserve ETH and every checkpoint must retain backing and valid tagged queue
 /// boundaries. No ledger or entire storage contract is whitelisted.
 contract RngInvariantReplayTest is StorageCensusLongRunTest {
     address[] private holders;
-    uint256 private invariantChecks;
 
     function setUp() public override {
         super.setUp();
@@ -46,7 +44,6 @@ contract RngInvariantReplayTest is StorageCensusLongRunTest {
         // The raw queue oracle allocates memory for cheatcode reads. Isolate each
         // checkpoint so thousands of checks do not grow the long-run parent frame.
         this.checkRngInvariants(beforeEth, label);
-        ++invariantChecks;
     }
 
     function checkRngInvariants(uint256 beforeEth, string calldata label) external view {
@@ -54,10 +51,5 @@ contract RngInvariantReplayTest is StorageCensusLongRunTest {
         assertEq(_eth(), beforeEth, string.concat("ETH conservation: ", label));
         assertGe(SolvencyObligations.backing(game), SolvencyObligations.obligations(game),
             string.concat("ETH backing and queue boundaries: ", label));
-    }
-
-    function _censusEnd() internal override {
-        super._censusEnd();
-        console.log("RNGINVARIANTS|ETH-conservation|solvency|queue-boundaries|PASS", invariantChecks);
     }
 }

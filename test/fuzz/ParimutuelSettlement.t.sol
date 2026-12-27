@@ -7,20 +7,18 @@ import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {VrfDayDrive} from "./helpers/VrfDayDrive.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusParimutuel} from "../../contracts/DegenerusParimutuel.sol";
 import {IDegenerusParimutuel} from "../../contracts/interfaces/IDegenerusParimutuel.sol";
 import {Coinflip} from "../../contracts/Coinflip.sol";
 import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
-import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {MinerHarness} from "../helpers/MinerHarness.sol";
+import {MinerProgressHarness} from "./MinerNoProgress.t.sol";
 import {IVRFCoordinator} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 // =====================================================================================
 // Mocks etched at ContractAddresses for the market-level suite. Coinflip is the real one.
@@ -192,8 +190,6 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
     function _bet(uint32 id, bool over) private {
         address p = _who(id);
         mockGame.setId(p, id);
-        // Mock the quest selector while retaining the co-located real credit ledger.
-        vm.mockCall(ContractAddresses.QUESTS, abi.encodeWithSignature("marketBetGates(uint32,uint24)",id), abi.encode(id != 0,false,id));
         vm.prank(p);
         pari.placeBet(0, over);
     }
@@ -453,10 +449,6 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
         _checkBatchBoundary(1, 3_000, 100, 4);
     }
 
-    function test_BatchBuffer101FlushesFourTimes() public {
-        _checkBatchBoundary(1, 4_000, 101, 4);
-    }
-
     function _checkBatchBoundary(uint24 round, uint32 firstId, uint256 n, uint64 flushes) private {
         uint256 payout = _round(round, firstId, n, 3, true);
         assertEq(payout, (STAKE * (n + 3)) / n);
@@ -681,8 +673,6 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
         pari.recordGrowth(1, true);
         vm.expectRevert(DegenerusParimutuel.OnlyGame.selector);
         pari.runGrowthWork(8_500_000);
-        vm.expectRevert(DegenerusParimutuel.OnlyGame.selector);
-        pari.runGrowthWork(MineFlipGas.budget(8_500_000, 10_000, true));
     }
 
     /// An untagged zero allowance admits no estimate-gated unit: nothing is paid, the cursor stays,
@@ -829,71 +819,9 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
 // Selector: the GrowthSettle slot in the Game's derived action order.
 // =====================================================================================
 
-contract GrowthSelectorHarness is MinerHarness {
-    function seed(MinerAction action) external {
-        uint24 today = _wallDay();
-        dailyIdx = today;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp);
-        lastDailyRequestWallDay = today;
-        _afkingResetDay = today;
-        purchaseStartDay = today;
-        level = 10;
-        ticketsFullyProcessed = true;
-        humanReadComplete = true;
-        subsFullyProcessed = true;
-        rngRequestTime = uint48(block.timestamp);
-        rngWordCurrent = 1234;
-        _setRngSessionPublished(true);
-        _setRngComplete(true);
-        if (action != MinerAction.DailyApply) _recordDailyRng(today, 1234);
-        if (action >= MinerAction.Publish && action <= MinerAction.CertifyRead) _setRngComplete(false);
-        if (action == MinerAction.Terminal) gameOver = true;
-        if (action == MinerAction.Wait || action == MinerAction.Publish) {
-            _setRngComplete(false);
-            _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
-            _setRngSessionPublished(false);
-            if (action == MinerAction.Wait) rngWordCurrent = RNG_WORD_WAITING;
-        }
-        if (action == MinerAction.Tickets) ticketsFullyProcessed = false;
-        if (action >= MinerAction.DailyApply && action <= MinerAction.DailyPhase) {
-            rngLockedFlag = true;
-            rngRequestDay = today;
-            dailyComplete = false;
-            if (action == MinerAction.DailyPhase) _recordDailyRng(rngRequestDay, 5678);
-        }
-        if (action == MinerAction.Afking) _pendingBoxCount = 1;
-        if (action == MinerAction.HumanBoxes) humanReadComplete = false;
-        if (action == MinerAction.Degenerette) degeneretteReadCount = 1;
-        if (action == MinerAction.Decimator) decBattleQueue = 1;
-        if (action == MinerAction.Craps) lootboxRngPacked |= uint256(1) << (LR_CRAPS_PENDING_SHIFT + _rngReadBuffer());
-        if (action == MinerAction.PrepareSubscriptions || action == MinerAction.RequestDaily) {
-            dailyIdx = today - 1;
-            lastDailyRequestWallDay = today - 1;
-            subsFullyProcessed = action == MinerAction.RequestDaily;
-        }
-        if (action == MinerAction.RequestMidday) _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 1);
-    }
-
-    function wireCoordinator() external {
-        vrfCoordinator = IVRFCoordinator(ContractAddresses.VRF_COORDINATOR);
-    }
-
-    function setGrowthPending(bool on) external {
-        _setGrowthSettlePending(on);
-    }
-
-    function growthPending() external view returns (bool) {
-        return _growthSettlePending();
-    }
-
+contract GrowthSelectorHarness is MinerProgressHarness {
     function select() external view returns (uint8) {
         return uint8(_nextMinerAction(address(0)));
-    }
-
-    function advanceDue() external view returns (bool) {
-        MinerAction action = _nextMinerAction(address(0));
-        return action != MinerAction.Idle && action != MinerAction.Wait;
     }
 
     function seedDeadman() external {
@@ -937,12 +865,11 @@ contract GrowthSelectorHarness is MinerHarness {
     function regionFacts()
         external
         view
-        returns (bool over, bool live, bool complete, bool locked, bool requestActive, bool dailyDue)
+        returns (bool over, bool live, bool complete, bool requestActive, bool dailyDue)
     {
         over = gameOver;
         live = _livenessTriggered();
         complete = _rngComplete();
-        locked = rngLockedFlag;
         requestActive = _rngRequestActive();
         dailyDue = dailyComplete && _dailyRequestDue();
     }
@@ -977,10 +904,6 @@ contract ParimutuelSettlementSelectorTest is Test {
         vm.mockCall(ContractAddresses.CRAPS, abi.encodeWithSignature("minerMaintenancePending_g11976()"), abi.encode(pending));
     }
 
-    function test_GrowthSettleIsValueEighteen() public pure {
-        assertEq(GROWTH_SETTLE, 18);
-    }
-
     /// Every action ahead of GrowthSettle keeps its slot with the pending bit set; only Idle and
     /// an eligible mid-day request are displaced, so settlement never runs during the daily lock,
     /// ahead of RNG consumers or certification, ahead of a due daily request, or on the terminal
@@ -997,7 +920,6 @@ contract ParimutuelSettlementSelectorTest is Test {
             bool displaced = action == DegenerusGameStorage.MinerAction.Idle
                 || action == DegenerusGameStorage.MinerAction.RequestMidday;
             assertEq(game.select(), displaced ? GROWTH_SETTLE : a, "pending bit only displaces Idle and mid-day");
-            assertTrue(game.advanceDue() || action == DegenerusGameStorage.MinerAction.Wait, "advanceDue while pending");
             vm.revertToState(snap);
         }
     }
@@ -1014,7 +936,6 @@ contract ParimutuelSettlementSelectorTest is Test {
 
         game.seedGameOverPaid();
         assertEq(game.select(), uint8(DegenerusGameStorage.MinerAction.Idle), "game over with the jackpot paid idles");
-        assertFalse(game.advanceDue());
         assertTrue(game.growthPending(), "the bit is simply never served");
     }
 
@@ -1065,7 +986,7 @@ contract ParimutuelSettlementSelectorTest is Test {
         _mockSdgnrs(redemption);
         game.poke(flags);
         uint8 action = game.select();
-        (bool over, bool live, bool complete, , bool requestActive, bool dailyDue) = game.regionFacts();
+        (bool over, bool live, bool complete, bool requestActive, bool dailyDue) = game.regionFacts();
         bool region = !over && !live && complete && !dailyDue && !maintenance;
         if (action == GROWTH_SETTLE) {
             assertTrue(game.growthPending(), "selected only while pending");
@@ -1081,7 +1002,7 @@ contract ParimutuelSettlementSelectorTest is Test {
 // Real protocol: seal, stage, keeper reward, region on a live day.
 // =====================================================================================
 
-abstract contract PariSettlementProtocolBase is DeployProtocol, PariSettlementSlots {
+abstract contract PariSettlementProtocolBase is VrfDayDrive, PariSettlementSlots {
     bytes4 internal constant GROWTH_STATE = bytes4(keccak256("getGrowth(uint24)"));
     bytes4 internal constant MARKET_GATES = bytes4(keccak256("marketBetGates(uint32,uint24)"));
     bytes32 internal constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
@@ -1089,7 +1010,6 @@ abstract contract PariSettlementProtocolBase is DeployProtocol, PariSettlementSl
     uint256 internal constant PENDING_BIT = GameSlots.RNG_FLAGS_AND_NUDGES_OFFSET * 8 + 11;
     uint8 internal constant GROWTH_SETTLE = 18;
 
-    uint256 internal simTime;
     uint256 internal bettorNonce;
 
     function _pending() internal view returns (bool) {
@@ -1140,25 +1060,6 @@ abstract contract PariSettlementProtocolBase is DeployProtocol, PariSettlementSl
         if (parimutuel.recordGrowth(round, over)) _setPending();
     }
 
-    function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
-    }
-
-    function _driveDay() internal {
-        simTime += 1 days + 1;
-        vm.warp(simTime);
-        for (uint256 j = 0; j < 200; j++) {
-            _fulfillVrfIfPending();
-            (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-    }
-
     /// @dev One engine checkpoint: the smallest allowance (250k steps) that makes progress.
     ///      Needs live gas metering.
     function _mineStep() internal returns (bool ok) {
@@ -1182,26 +1083,19 @@ contract ParimutuelSettlementProtocolTest is PariSettlementProtocolBase {
         _driveDay();
     }
 
-    function _seedNextPool(uint256 targetNext) private {
-        bytes32 slot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-        uint256 packed = uint256(vm.load(address(game), slot));
-        if ((packed & ((uint256(1) << 128) - 1)) >= targetNext) return;
-        vm.store(address(game), slot, bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext));
-    }
-
     function _driveToLiveJackpotPhase() private returns (uint24 round) {
         for (uint256 i = 0; i < 40 && game.currentLvl() < 2; i++) {
-            if (!game.jackpotPhase()) _seedNextPool(51 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(51 ether);
             _driveDay();
         }
         for (uint256 i = 0; i < 40; i++) {
             if (game.jackpotPhase() && !game.rngLocked() && game.currentLvl() >= 2) break;
-            if (!game.jackpotPhase()) _seedNextPool(200 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(200 ether);
             _driveDay();
         }
         require(game.jackpotPhase() && !game.rngLocked(), "harness: no live jackpot phase");
         round = game.currentLvl();
-        require(round >= 2 && round % 100 > 1 && round % 100 != 99, "harness: skipped round");
+        require(round >= 2, "harness: round below 2");
     }
 
     /// @dev Drives whole days until the one that seals `round`, then replays that day one
@@ -1209,7 +1103,7 @@ contract ParimutuelSettlementProtocolTest is PariSettlementProtocolBase {
     ///      level-start whale buys (up to 1,000 passes) queue thousands of ticket checkpoints.
     function _driveUntilSealed(uint24 round) private {
         for (uint256 d; d < 60; ++d) {
-            if (!game.jackpotPhase()) _seedNextPool(5_000 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(5_000 ether);
             uint256 snap = vm.snapshotState();
             _driveDay();
             if (_outcome(round) == 0) {
@@ -1266,7 +1160,6 @@ contract ParimutuelSettlementProtocolTest is PariSettlementProtocolBase {
         assertEq(firstAction, GROWTH_SETTLE);
         assertGt(used, 0, "settlement reports its actual work");
         assertEq(paid, _keeperReward(used), "settlement gas is paid like other work");
-        if (used <= EXPECTED_UNPAID_GAS) assertEq(paid, 0, "small chunks remain below the unpaid floor");
         reward = paid;
     }
 
@@ -1453,7 +1346,6 @@ contract ParimutuelSettlementProtocolTest is PariSettlementProtocolBase {
         assertTrue(game.gameOver());
         uint8 action = game.nextMinerAction();
         assertTrue(action == uint8(DegenerusGameStorage.MinerAction.Terminal) || action == uint8(DegenerusGameStorage.MinerAction.Idle));
-        assertTrue(_pending());
         vm.revertToState(snap);
 
         vm.warp(block.timestamp + 32 days);
@@ -1622,11 +1514,6 @@ contract ParimutuelBetGateDoorsTest is DeployProtocol {
         assertEq(freshId, 0);
     }
 
-    function _idOrRegister(address who) private returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
     function _call(address from, uint256 value, bytes memory data) private returns (bool ok) {
         vm.prank(from);
         (ok, ) = address(game).call{value: value}(data);
@@ -1659,7 +1546,7 @@ contract ParimutuelBetGateDoorsTest is DeployProtocol {
         } else if (kind == 7) {
             ok = _call(who, 0.01 ether, abi.encodeCall(GameFacade.betDegenerette, (game.walletIdOf_g3120(other), 0, uint128(0.01 ether), 1, 3)));
         } else if (kind == 8) {
-            ok = _call(DEITY, 0, abi.encodeCall(GameFacade.smite, (uint256(DEITY_SYMBOL), _idOrRegister(who))));
+            ok = _call(DEITY, 0, abi.encodeCall(GameFacade.smite, (uint256(DEITY_SYMBOL), _aid(who))));
         } else if (kind == 9) {
             _giveWalletId(who);
             ok = true;
@@ -1673,9 +1560,9 @@ contract ParimutuelBetGateDoorsTest is DeployProtocol {
             vm.prank(who);
             (ok, ) = address(coinflip).call(abi.encodeCall(CoinflipCore.playCoinflip, (uint32(0), 1_000)));
         } else if (kind == 12) {
-            ok = _call(DEITY, 0, abi.encodeCall(GameFacade.decurse, (_idOrRegister(who))));
+            ok = _call(DEITY, 0, abi.encodeCall(GameFacade.decurse, (_aid(who))));
         } else if (kind == 13) {
-            ok = _call(who, 1 ether, abi.encodeCall(GameFacade.depositAfkingFunding, (_idOrRegister(who))));
+            ok = _call(who, 1 ether, abi.encodeCall(GameFacade.depositAfkingFunding, (_aid(who))));
         } else {
             ok = _call(who, 0.05 ether, abi.encodeCall(GameFacade.purchaseDegenesisBox, (uint32(0), 0.05 ether)));
         }

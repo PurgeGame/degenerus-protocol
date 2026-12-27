@@ -244,17 +244,17 @@ Limits).
 
 ## Validation
 
-**Self-tests** (`--self-test`, also `test/unit/test_writeset.py`): 37 cases on a compiled fixture, each a
+**Self-tests** (`--self-test`, also `test/unit/test_writeset.py`): 36 cases on a compiled fixture, each a
 soundness requirement or a refinement's boundary: packed slots through `x.slot` and literal slots cover
 every field, a Solidity write is exact; storage pointers through parameters and returns; ERC-7201
 namespaces; mapping elements and member offsets by assembly keccak; dynamic array length and data;
 `extsload` (single and calldata array) resolved in the target's layout; delegatecall writes the caller,
-call writes the callee, a view call writes nothing; unknown targets bind by selector and reach outside;
-virtual dispatch; a readable zero default keeps slot 0, a flag-guarded one does not, a parameter flag
-guards nothing; bounded and unbounded loop offsets; dispatcher correlation; `msg.data` forwarding; slots in
-memory struct fields and in memory arguments the callee fills; a raw offset inside a static struct array
-element; allowlist and selector guards; recursion; foreign-layout delegatecalls landing by slot; an
-unresolved slot is TOP.
+call writes only the callee's variables that the called function writes; unknown targets bind by
+selector and reach outside; virtual dispatch; a readable zero default keeps slot 0, a flag-guarded one
+does not, a parameter flag guards nothing; bounded and unbounded loop offsets; dispatcher
+correlation; `msg.data` forwarding; slots in memory struct fields and in memory arguments the
+callee fills; a raw offset inside a static struct array element; allowlist and selector guards;
+recursion; foreign-layout delegatecalls landing by slot; an unresolved slot is TOP.
 
 **The 38 items found missing from rng_flow's writer facts** (`known-misses-check.tsv`): every one of
 the 33 storage items is in the read sets.

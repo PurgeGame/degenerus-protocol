@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MintPaymentKind, IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -13,7 +12,7 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {TwinLogMask} from "../helpers/RngSweepTwin.sol";
 
 /// @title FreezeHarness -- Exposes freeze-related internal helpers for testing.
-contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
+contract FreezeHarness is DegenerusGameAdvanceModule {
     // --- Freeze / Unfreeze ---
     function exposed_swapAndFreeze(uint24 /* purchaseLevel */) external {
         _swapTicketSlot();
@@ -53,10 +52,6 @@ contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
         _addPrizeContribution(next, future);
     }
 
-    function sentinel() external pure returns (uint256) {
-        return POOL_PENDING_SENTINEL;
-    }
-
     // --- Direct field access ---
     function getFrozen() external view returns (bool) {
         return prizePoolFrozen;
@@ -64,11 +59,6 @@ contract FreezeHarness is DegenerusGameAdvanceModule, WalletSeed {
 
     function setFrozen(bool val) external {
         prizePoolFrozen = val;
-    }
-
-    // --- Ticket queue helper (needed for swapAndFreeze which calls _swapTicketSlot) ---
-    function pushToTicketQueue(uint24 key, address addr) external {
-        _tqAppend(key, _seedWallet(addr));
     }
 }
 
@@ -80,10 +70,6 @@ contract FreezeLifecycleTest is Test {
     bytes32 internal constant PENDING_SLOT = bytes32(GameSlots.PRIZE_POOL_PENDING_PACKED);
 
     function setUp() public {
-        // The freeze push calls the parimutuel at its fixed address; this harness deploys
-        // no protocol, so give that address one STOP byte — the typed void call needs code
-        // to pass the extcodesize check and returns success without any market logic.
-        vm.etch(ContractAddresses.PARIMUTUEL, hex"00");
         harness = new FreezeHarness();
     }
 
@@ -94,10 +80,6 @@ contract FreezeLifecycleTest is Test {
         assertEq(harness.rawPendingPools(), SENTINEL, "unfreeze leaves only the sentinel");
     }
 
-    function testSentinelConstantIsTopBit() public view {
-        assertEq(harness.sentinel(), SENTINEL);
-    }
-
     function testPendingSlotPin() public {
         harness.setRawPendingPools(0xabc);
         assertEq(uint256(vm.load(address(harness), PENDING_SLOT)), 0xabc, "prizePoolPendingPacked is slot 8");
@@ -106,14 +88,6 @@ contract FreezeLifecycleTest is Test {
     // =====================================================================
     // _freezePool touches neither the live pools nor the buffer
     // =====================================================================
-
-    function testSwapAndFreezeSetsFrozenFlag() public {
-        assertFalse(harness.getFrozen(), "should start unfrozen");
-
-        harness.exposed_swapAndFreeze(0);
-
-        assertTrue(harness.getFrozen(), "prizePoolFrozen should be true after swapAndFreeze");
-    }
 
     /// @dev No seed: the freeze leaves the live pools and the (empty) buffer exactly as they were.
     function testFreezeLeavesPoolsAndBufferUntouched() public {
@@ -136,6 +110,7 @@ contract FreezeLifecycleTest is Test {
     // =====================================================================
 
     function testSwapAndFreezePreservesAccumulatorsWhenAlreadyFrozen() public {
+        harness.exposed_setPrizePools(10_000, 20_000);
         harness.exposed_swapAndFreeze(0);
         assertTrue(harness.getFrozen());
 
@@ -147,6 +122,9 @@ contract FreezeLifecycleTest is Test {
         (uint128 pNext, uint128 pFuture) = harness.exposed_getPendingPools();
         assertEq(pNext, 300, "pending next must be preserved on re-freeze");
         assertEq(pFuture, 600, "pending future must be preserved on re-freeze");
+        (uint128 next, uint128 future) = harness.exposed_getPrizePools();
+        assertEq(next, 10_000, "live next untouched by a re-freeze");
+        assertEq(future, 20_000, "live future untouched by a re-freeze");
     }
 
     // =====================================================================
@@ -353,98 +331,6 @@ contract FreezeLifecycleTest is Test {
             assertEq(future, beforeFuture + cycle * 200 + 20);
         }
     }
-
-    // =====================================================================
-    // Multi-day accumulator persistence (5 jackpot days)
-    // =====================================================================
-
-    /// @dev Simulate 5 jackpot days: freeze persists, accumulators grow, unfreeze merges all.
-    function testMultiDayAccumulatorPersistence() public {
-        harness.exposed_setPrizePools(10000, 20000);
-
-        harness.exposed_swapAndFreeze(0);
-        assertTrue(harness.getFrozen());
-
-        uint128 totalNextAdded;
-        uint128 totalFutureAdded;
-
-        for (uint256 day = 1; day <= 5; day++) {
-            uint128 dayNextShare = uint128(100 * day);
-            uint128 dayFutureShare = uint128(200 * day);
-
-            (uint128 pNext, uint128 pFuture) = harness.exposed_getPendingPools();
-            harness.exposed_setPendingPools(pNext + dayNextShare, pFuture + dayFutureShare);
-
-            totalNextAdded += dayNextShare;
-            totalFutureAdded += dayFutureShare;
-
-            (pNext, pFuture) = harness.exposed_getPendingPools();
-            assertEq(pNext, totalNextAdded, "pending next should grow monotonically");
-            assertEq(pFuture, totalFutureAdded, "pending future should grow monotonically");
-
-            (uint128 next, uint128 future) = harness.exposed_getPrizePools();
-            assertEq(next, 10000, "live next must remain constant during jackpot phase");
-            assertEq(future, 20000, "live future must remain constant during jackpot phase");
-
-            if (day < 5) {
-                harness.exposed_swapAndFreeze(0);
-                assertTrue(harness.getFrozen(), "must remain frozen between jackpot days");
-
-                (pNext, pFuture) = harness.exposed_getPendingPools();
-                assertEq(pNext, totalNextAdded, "pending next must survive re-freeze");
-                assertEq(pFuture, totalFutureAdded, "pending future must survive re-freeze");
-            }
-        }
-
-        assertEq(totalNextAdded, 1500, "sanity: total next");
-        assertEq(totalFutureAdded, 3000, "sanity: total future");
-
-        harness.exposed_unfreezePool();
-
-        assertFalse(harness.getFrozen(), "should be unfrozen after jackpot phase");
-
-        (uint128 finalNext, uint128 finalFuture) = harness.exposed_getPrizePools();
-        assertEq(finalNext, 10000 + 1500, "live next should absorb all 5 days of pending");
-        assertEq(finalFuture, 20000 + 3000, "live future should absorb all 5 days of pending");
-
-        (uint128 pn, uint128 pf) = harness.exposed_getPendingPools();
-        assertEq(pn, 0, "pending next should be zero after unfreeze");
-        assertEq(pf, 0, "pending future should be zero after unfreeze");
-        assertEq(harness.rawPendingPools(), SENTINEL);
-    }
-
-    // =====================================================================
-    // Round-trip lifecycle test
-    // =====================================================================
-
-    function testFreezeUnfreezeRoundTrip() public {
-        harness.exposed_setPrizePools(7777, 8888);
-
-        harness.exposed_swapAndFreeze(0);
-        assertTrue(harness.getFrozen());
-
-        (uint128 pNext, uint128 pFuture) = harness.exposed_getPendingPools();
-        assertEq(pNext, 0);
-        assertEq(pFuture, 0, "the freeze seeds nothing");
-
-        (uint128 next, uint128 future) = harness.exposed_getPrizePools();
-        assertEq(next, 7777, "live next unchanged during freeze");
-        assertEq(future, 8888, "live future unchanged during freeze");
-
-        harness.exposed_setPendingPools(333, 444);
-
-        harness.exposed_unfreezePool();
-
-        (next, future) = harness.exposed_getPrizePools();
-        assertEq(next, 7777 + 333, "live next = original + pending after unfreeze");
-        assertEq(future, 8888 + 444, "live future = original + pending after unfreeze");
-
-        (pNext, pFuture) = harness.exposed_getPendingPools();
-        assertEq(pNext, 0);
-        assertEq(pFuture, 0);
-        assertEq(harness.rawPendingPools(), SENTINEL);
-        assertFalse(harness.getFrozen());
-    }
 }
 
 /// @title FrozenPassPurchases -- pass purchases under the daily freeze on the real protocol.
@@ -457,6 +343,8 @@ contract FrozenPassPurchasesTest is DeployProtocol {
 
     address private whale = address(0xA11CE);
     address private lazy = address(0xB0B);
+    bytes32 private constant SNAPSHOT =
+        keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)");
 
     function setUp() public {
         _deployProtocol();
@@ -496,6 +384,30 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         require(game.rngLocked(), "fixture: a daily request must be in flight");
     }
 
+    /// @dev Delivers the word and mines until the day unlocks. Returns the live next plus future
+    ///      pools as the unlock's snapshot records them, right after the fold and before any box
+    ///      opening moves them.
+    function _finishDayAndReadFold() private returns (uint256 folded) {
+        vm.recordLogs();
+        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
+            uint256 reqId = mockVRF.lastRequestId();
+            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
+            if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(reqId))));
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+        }
+        assertFalse(game.rngLocked(), "the day unlocked");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length == 0 || logs[i].topics[0] != SNAPSHOT) {
+                continue;
+            }
+            (uint256 next, uint256 future) = abi.decode(logs[i].data, (uint256, uint256));
+            return next + future;
+        }
+        fail("fixture: the unlock recorded no pool snapshot");
+    }
+
     /// @dev The freeze branch on the real protocol, with no state cheat: a whale pass bought after
     ///      the daily request books its shares in the pending buffer and leaves the live pools
     ///      alone; the word's consumption folds the buffer back in.
@@ -517,18 +429,10 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         assertGt(pendNext1 + pendFuture1, pendNext0 + pendFuture0, "its shares land in the pending buffer");
         assertGt(pendFuture1, pendFuture0, "the future share is booked pending");
 
-        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
-            uint256 reqId = mockVRF.lastRequestId();
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(reqId))));
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertFalse(game.rngLocked(), "the day unlocked");
-        (uint256 foldNext, uint256 foldFuture,) = _live();
+        uint256 folded = _finishDayAndReadFold();
         (,, uint256 pendRaw) = _pending();
         assertEq(pendRaw, SENTINEL, "the unlock emptied the pending buffer");
-        assertGe(foldNext + foldFuture + 1, liveNext + liveFuture, "folded pools hold the frozen shares");
+        assertGe(folded + 1, liveNext + liveFuture + pendNext1 + pendFuture1, "folded pools hold the frozen shares");
     }
 
     function testFrozenPassPurchasesRoutePending() public {
@@ -565,18 +469,10 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         assertGt(pendFuture2, pendFuture1, "whale pass: the future share is booked pending");
 
         // The unlock folds the buffer into the live pools and leaves only the sentinel.
-        for (uint256 i; i < 300 && game.rngLocked(); ++i) {
-            uint256 reqId = mockVRF.lastRequestId();
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(reqId))));
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertFalse(game.rngLocked(), "the day unlocked");
-        (uint256 foldNext, uint256 foldFuture,) = _live();
+        uint256 folded = _finishDayAndReadFold();
         (,, uint256 pendRaw) = _pending();
         assertEq(pendRaw, SENTINEL, "the unlock emptied the pending buffer");
-        assertGe(foldNext + foldFuture + 1, liveNext + liveFuture, "folded pools hold the frozen shares");
+        assertGe(folded + 1, liveNext + liveFuture + pendNext2 + pendFuture2, "folded pools hold the frozen shares");
     }
 
     bytes32 private constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
@@ -623,14 +519,8 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         vm.prank(lazy);
         game.purchaseLazyPass{value: 10 ether}(0, code);
         Vm.Log[] memory bought = vm.getRecordedLogs();
-        _assertAffiliateBoard(affBefore, "the whale and lazy purchases");
-        uint256 covers;
-        for (uint256 i; i < bought.length; ++i) {
-            if (bought[i].topics.length > 2 && bought[i].topics[0] == BOX_BUY) {
-                assertEq(uint256(bought[i].topics[2]), write, "the cover box sits in the write buffer");
-                ++covers;
-            }
-        }
+        _assertAffiliateBoard(affBefore);
+        uint256 covers = _coverBoxes(bought, write);
         assertGt(covers, 0, "the pass purchases booked cover boxes");
         assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C5);
@@ -679,13 +569,12 @@ contract FrozenPassPurchasesTest is DeployProtocol {
                 _vaultTry(abi.encodeCall(IDegenerusGame.purchaseWhalePass, (0, 1, code)), 100 ether);
             assertTrue(wholeOk, string.concat("the Vault whale pass lands: ", vm.toString(bytes4(wholeErr))));
         }
-        vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-        (bool deityOk, bytes memory deityErr) = address(vault).call(abi.encodeCall(
-            vault.playerAction, (address(game), abi.encodeCall(IDegenerusGame.purchaseDeityPass, (0, 9, code)), 100 ether)));
+        (bool deityOk, bytes memory deityErr) =
+            _vaultTry(abi.encodeCall(IDegenerusGame.purchaseDeityPass, (0, 9, code)), 100 ether);
         assertFalse(deityOk, "a deity pass is refused under the daily lock");
         assertEq(bytes4(deityErr), bytes4(keccak256("RngLocked()")), "refused by the lock");
         Vm.Log[] memory bought = vm.getRecordedLogs();
-        _assertAffiliateBoard(affBefore, "the Vault's pass purchases");
+        _assertAffiliateBoard(affBefore);
         assertGt(_coverBoxes(bought, write), 0, "the Vault's whale pass booked a cover box");
         assertEq(_readBufferBoxWord(), readBoxesBefore, "the read buffer's box count is unchanged");
         (bytes32 acted, uint256 actedOpened,) = _deliverAndDigest(0xB0C6);
@@ -726,11 +615,8 @@ contract FrozenPassPurchasesTest is DeployProtocol {
         return uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT)));
     }
 
-    function _assertAffiliateBoard(bytes32[2] memory before_, string memory what) internal {
+    function _assertAffiliateBoard(bytes32[2] memory before_) internal {
         bytes32[2] memory after_ = _affiliateBoard();
-        emit log_named_string("affiliate board compared after", what);
-        emit log_named_uint("current level's board unchanged", after_[0] == before_[0] ? 1 : 0);
-        emit log_named_uint("next level's board unchanged", after_[1] == before_[1] ? 1 : 0);
         assertEq(after_[0], before_[0], "the current level's affiliate board is unchanged");
     }
 

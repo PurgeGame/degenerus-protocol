@@ -28,6 +28,12 @@ library GameFunding {
         uint256 word = uint256(vm.load(game, key));
         uint256 old = uint128(word);
         vm.store(game, key, bytes32((word & ~uint256(type(uint128).max)) | amount));
+        _moveBacking(old, amount);
+    }
+
+    /// @dev Move claimablePool and the Game's ETH by the difference between `old` and `amount`.
+    function _moveBacking(uint256 old, uint256 amount) private {
+        address game = ContractAddresses.GAME;
         if (amount >= old) {
             addPool(amount - old);
             vm.deal(game, game.balance + (amount - old));
@@ -54,16 +60,7 @@ library GameFunding {
         address game = ContractAddresses.GAME;
         uint256 old = uint256(vm.load(game, bytes32(GameSlots.REDEMPTION_RESERVE_STORED))) - 1;
         vm.store(game, bytes32(GameSlots.REDEMPTION_RESERVE_STORED), bytes32(amount + 1));
-        if (amount >= old) {
-            addPool(amount - old);
-            vm.deal(game, game.balance + (amount - old));
-        } else {
-            uint256 down = old - amount;
-            uint256 s1 = uint256(vm.load(game, bytes32(GameSlots.CLAIMABLE_POOL)));
-            vm.store(game, bytes32(GameSlots.CLAIMABLE_POOL),
-                bytes32((s1 & type(uint128).max) | (((s1 >> 128) - down) << 128)));
-            vm.deal(game, game.balance > down ? game.balance - down : 0);
-        }
+        _moveBacking(old, amount);
     }
 
     /// @dev Add `amount` to the Game's redemption reserve and claimablePool, backed by ETH.

@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfterRequestBase} from "./helpers/AfterRequestBase.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -46,7 +46,7 @@ contract RewardDoorSpinCheck is DegenerusGameDegeneretteModule {
 ///         record is kept out of the ordered comparison and each one must name a player whose
 ///         resolution is in the session. The award amount reads the live Reward pool, so a door
 ///         that draws that pool changes it and the mid-day test reports both.
-contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
+contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
     uint256 private constant WORD = 110886797286410236826923094634442968356882812948796104763735715001506240525673;
     uint8 private constant SYMBOL = 0;
     uint8 private constant WIN_SPIN = 9;
@@ -55,8 +55,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
     bytes32 private constant PAYOUT_CAPPED_SIG = keccak256("PayoutCapped(uint32,uint256,uint256)");
     bytes32 private constant AFF_CLAIMED_SIG = keccak256("AffiliateDgnrsClaimed(uint32,uint24,address,uint256,uint256)");
     bytes32 private constant FOIL_CLAIMED_SIG = keccak256("FoilMatchClaimed(uint32,uint24,uint256,uint8,uint256)");
-    bytes32 private constant PRIZE_POOLS_SLOT = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
     uint256 private constant FOIL_LINES_SHIFT = 56;
     uint256 private constant FOIL_DRAW_SEED_SHIFT = 88;
     uint256 private constant FOIL_BUYERS = 4;
@@ -88,7 +86,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 100_000 ether);
-        _complete();
+        _mineToIdle();
         address[7] memory who = [bettor, bob, carol, claimer, keeper, buyer, deityBuyer];
         for (uint256 i; i < who.length; ++i) {
             _giveWalletId(who[i]);
@@ -238,8 +236,8 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         for (uint256 day; day < 200; ++day) {
             simTime += 1 days + 1;
             vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(4000);
+            _raiseNextPool(500 ether);
+            _tryBuyTickets(buyer, 4000, 0);
             uint256 snap = vm.snapshotState();
             _mineUntilLevelOrIdle();
             if (game.currentLvl() >= 1) {
@@ -296,7 +294,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
 
         vm.prank(bettor);
         game.betDegenerette{value: 0.1 ether}(0, 0, 0.01 ether, SPINS, SYMBOL);
-        _midDayRequest();
+        _midDayRequest(keeper);
         uint256 knownReq = mockVRF.lastRequestId();
         uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         uint256 snap = vm.snapshotState();
@@ -306,7 +304,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         assertGt(quietLogs, 0, "twin A: the pending word's session has records");
         bytes32[] memory quietHeads = _heads;
         bytes[] memory quietRecords = _records;
-        emit log_named_uint("ETH wins split at the pool cap in twin A", _capped);
+        emit log_named_uint("ETH wins split at the pool cap in twin A", _cappedIds.length);
         assertGt(awardA, 0, "twin A: the Degenerette DGNRS award paid the bettor");
         assertGt(rewardBefore - _rewardAfterKnown, 0, "twin A: the award drew the Reward pool");
 
@@ -325,8 +323,9 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
             emit log_named_uint("door mode", mode);
             emit log_named_uint("award twin A", awardA);
             emit log_named_uint("award twin B", awardB);
-            emit log_named_uint("ETH wins split at the pool cap in twin B", _capped);
-            same[mode] = _sameRecords(quietHeads, quietLogs, quiet, actedLogs, acted);
+            emit log_named_uint("ETH wins split at the pool cap in twin B", _cappedIds.length);
+            same[mode] = actedLogs == quietLogs && acted == quiet;
+            if (!same[mode]) _reportRecords(quietHeads);
         }
         assertTrue(same[0], "the deity pass changes no identity record of the mid-day word");
         assertTrue(same[1], "the single foil claim changes no identity record of the mid-day word");
@@ -399,8 +398,8 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
             if (game.currentLvl() == 0) {
                 // Just past the target: level 1 opens, and with no later purchases its purchase phase
                 // stays open, so each later day seals a level 1 board.
-                _seedNextPrizePool(game.prizePoolTargetView() + 1 ether);
-                _buyTickets(4000);
+                _raiseNextPool(game.prizePoolTargetView() + 1 ether);
+                _tryBuyTickets(buyer, 4000, 0);
             }
             _completeDay(uint256(keccak256(abi.encode("rpd-day", d))) | 2);
             day = game.currentDayView_g542950();
@@ -428,11 +427,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         day = game.currentDayView_g542950();
         (, uint24 drawLevel) = _foilDraw(day);
         assertEq(drawLevel, lvl, "fixture: the next sealed draw is at the packs' level");
-        uint256 draw = uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + uint256(day & 1))));
-        emit log_named_uint(
-            "the sealed payout seed is the searched word's",
-            uint128(draw >> FOIL_DRAW_SEED_SHIFT) == uint128(EntropyLib.hash2(RngTags.FOIL_PAYOUT, word)) ? 1 : 0
-        );
     }
 
     function _searchBoardWord(uint256 salt) private view returns (uint256 word) {
@@ -528,7 +522,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
     bytes32[] private _heads;
     bytes[] private _records;
     bytes[] private _quietRecords;
-    uint256 private _capped;
 
     function _identity(address emitter, bytes32 topic0, bytes memory data) private view returns (bytes memory kept) {
         kept = bytes.concat(data);
@@ -556,7 +549,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         delete _records;
         delete _cappedIds;
         delete _resolvedIds;
-        _capped = 0;
         _rewardAfterKnown = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
         bool done;
         for (uint256 i; i < 300; ++i) {
@@ -584,7 +576,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
                     // Whether an ETH win meets the cap is a live read of the future pool, so the
                     // record's presence is an amount; its player must be one whose resolution
                     // (compared below) is in the session.
-                    ++_capped;
                     _cappedIds.push(l.topics[1]);
                     continue;
                 }
@@ -614,50 +605,8 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         }
     }
 
-    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
-    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
-    ///      account, the day, the pool) are compared.
-    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
-        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
-        return 0;
-    }
-
-
-    function _isProtocol(address a) private pure returns (bool) {
-        address[41] memory set = [
-            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
-            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
-            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
-            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
-            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
-            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
-            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
-            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
-            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
-            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
-            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
-            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
-            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
-            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
-            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
-            ContractAddresses.OWNER_GOVERNANCE
-        ];
-        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
-        return false;
-    }
-
-    /// @dev Like `_compare`, without stopping: reports the records of both twins when they differ.
-    function _sameRecords(
-        bytes32[] memory quietHeads,
-        uint256 quietLogs,
-        bytes32 quiet,
-        uint256 actedLogs,
-        bytes32 acted
-    ) private returns (bool same) {
-        same = actedLogs == quietLogs && acted == quiet;
-        if (same) return true;
+    /// @dev Reports the records of both twins and the first one that differs.
+    function _reportRecords(bytes32[] memory quietHeads) private {
         for (uint256 i; i < _heads.length && i < quietHeads.length; ++i) {
             if (_heads[i] != quietHeads[i]) {
                 emit log_named_uint("first differing identity record", i);
@@ -675,16 +624,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         uint256 actedLogs,
         bytes32 acted
     ) private {
-        for (uint256 i; i < _heads.length && i < quietHeads.length; ++i) {
-            if (_heads[i] != quietHeads[i]) {
-                emit log_named_uint("first differing identity record", i);
-                break;
-            }
-        }
-        if (actedLogs != quietLogs || acted != quiet) {
-            for (uint256 i; i < _quietRecords.length; ++i) emit log_named_bytes("quiet record", _quietRecords[i]);
-            for (uint256 i; i < _records.length; ++i) emit log_named_bytes("acted record", _records[i]);
-        }
+        if (actedLogs != quietLogs || acted != quiet) _reportRecords(quietHeads);
         assertEq(actedLogs, quietLogs, "the same number of protocol records under the pending word");
         assertEq(acted, quiet, "the identity records of the pending word match with amount words masked");
     }
@@ -699,21 +639,6 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
         vm.prank(who);
         game.purchaseOrderFor{value: 1.01 ether}(
             0, 400, BoxOrderLib.boCustomFloor(1 ether), code, MintPaymentKind.DirectEth, false);
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), PRIZE_POOLS_SLOT));
-        if ((packed & POOL_HALF_MASK) >= targetNext) return;
-        vm.store(address(game), PRIZE_POOLS_SLOT, bytes32((packed & ~POOL_HALF_MASK) | targetNext));
-    }
-
-    function _buyTickets(uint256 qty) private {
-        (,,, bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        vm.prank(buyer);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
     }
 
     function _fulfillIfPending() private {
@@ -738,33 +663,5 @@ contract DgnrsRewardPoolDoorsAfterRequest is DeployProtocol {
             if (!ok && game.rngComplete() && !game.rngLocked()) return;
         }
         revert("fixture: the day did not complete");
-    }
-
-    function _midDayRequest() private {
-        _complete();
-        vm.prank(keeper);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
-        uint256 before = mockVRF.lastRequestId();
-        for (uint256 i; i < 100 && mockVRF.lastRequestId() == before; ++i) {
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertGt(mockVRF.lastRequestId(), before, "a mid-day request is out");
-        assertFalse(game.rngLocked(), "a mid-day request takes no daily lock");
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {QaSlots} from "../helpers/QaSlots.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
@@ -17,13 +16,6 @@ import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 ///         values are read from the stored foil record through the lens. Only the manual quest
 ///         streak is written with vm.store.
 contract FoilScoreUsesFloor is DeployProtocol {
-    /// @dev questPlayerState mapping root in DegenerusQuests; byte offsets within the packed
-    ///      PlayerQuestState: lastSyncDay u24 off6, streak u16 off9, baseStreak u16 off11.
-    uint256 private constant QUESTSTATE_SLOT = QaSlots.STATE;
-    uint256 private constant OFF_QS_SYNCDAY = 6;
-    uint256 private constant OFF_QS_STREAK = 9;
-    uint256 private constant OFF_QS_BASESTREAK = 11;
-
     uint256 private constant FOIL_STREAK_FLOOR = 12;
 
     DegenerusGameLens private lens;
@@ -40,23 +32,10 @@ contract FoilScoreUsesFloor is DeployProtocol {
     // Helpers
     // =====================================================================
 
-    /// @dev Drive `player`'s effective manual quest streak to `q`: streak and baseStreak both
-    ///      carry `q`, lastSyncDay is a past day and the day anchors stay 0, so the decay branch
-    ///      is inert and both the unsynced read and the day's snapshot return `q`.
-    function _setManualQuestStreak(address player, uint16 q) internal {
-        uint32 id = game.walletIdOf_g3120(player);
-        if (id == 0) id = _giveWalletId(player);
-        bytes32 slot = keccak256(abi.encode(uint256(id), QUESTSTATE_SLOT));
-        uint256 word = (uint256(q) << (OFF_QS_STREAK * 8)) |
-            (uint256(q) << (OFF_QS_BASESTREAK * 8)) |
-            (uint256(1) << (OFF_QS_SYNCDAY * 8));
-        vm.store(address(quests), slot, bytes32(word));
-    }
-
     /// @dev A manual buyer whose effective quest streak is `q` at its foil purchase.
     function _manualBuyer(string memory label, uint16 q) internal returns (address who) {
         who = makeAddr(label);
-        _setManualQuestStreak(who, q);
+        _seedQuestStreak(who, q);
         (uint32 seen, bool afking) =
             quests.effectiveBaseStreakAndAfking_g1521(game.walletIdOf_g3120(who), _fixtureGameDay());
         assertEq(uint256(seen), uint256(q), "fixture: the score reads the driven manual streak");
@@ -72,30 +51,6 @@ contract FoilScoreUsesFloor is DeployProtocol {
         if (!f.present) f = lens.foilRecordOf(address(game), game.currentLvl() + 1, who);
         assertTrue(f.present, "non-vacuity: the pack's record was written");
         return (f.activityScore, f.multBps);
-    }
-
-    /// @dev The live afking streak the score reads for `player`: the lane's checkpoint streak
-    ///      plus the credited days past its checkpoint, 0 for a non-member.
-    function _liveAfkingStreakOf(address player) internal view returns (uint32) {
-        (uint256 lane, uint256 position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(player));
-        if (position1 == 0) return 0;
-        uint256 day = (lane >> 46) & 0x3fffff;
-        uint256 endpoint = (uint256(vm.load(address(game), bytes32(GameSlots.AFKING_ENDPOINT_DAY)))
-            >> (GameSlots.AFKING_ENDPOINT_DAY_OFFSET * 8)) & 0xffffff;
-        return uint32(((lane >> 69) & 0xffff) + (endpoint > day ? endpoint - day : 0));
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        uint32 id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-        game.depositAfkingFunding{value: amount}(id);
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who); // a new run burns a seat the subscriber holds
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
     }
 
     // =====================================================================
@@ -144,16 +99,16 @@ contract FoilScoreUsesFloor is DeployProtocol {
     ///         reads the same floored run streak.
     function test_SubscriberFreezesItsFlooredRunStreak() public {
         address sub = makeAddr("foil_subscriber");
-        _fundPool(sub, 50 ether);
+        _fundAfkingFor(sub, 50 ether);
         _subscribeLootbox(sub, 1);
         (, uint256 position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(sub));
         assertGt(position1, 0, "fixture: a live run");
-        assertLt(uint256(_liveAfkingStreakOf(sub)), FOIL_STREAK_FLOOR, "fixture: the run starts below the floor");
+        assertLt(uint256(GameSlotKeys.liveAfkingStreak(address(game), game.walletIdOf_g3120(sub))), FOIL_STREAK_FLOOR, "fixture: the run starts below the floor");
 
         (uint256 score, uint256 multBps) = _buyFoil(sub);
 
         // The pack floored the run streak before the score was frozen.
-        assertGe(uint256(_liveAfkingStreakOf(sub)), FOIL_STREAK_FLOOR, "the run streak is at least the floor");
+        assertGe(uint256(GameSlotKeys.liveAfkingStreak(address(game), game.walletIdOf_g3120(sub))), FOIL_STREAK_FLOOR, "the run streak is at least the floor");
         // The frozen score is the one the floored run streak gives: the post-purchase activity
         // score reads that same run streak and the same post-purchase mint state.
         assertEq(score, activityScoreOf(address(game), sub), "subscriber: frozen score uses the run streak");

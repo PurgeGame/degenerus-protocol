@@ -5,7 +5,6 @@ import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {RngWindowFreezeHandler} from "../handlers/RngWindowFreezeHandler.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
 import {RunFloors} from "../helpers/RunFloors.sol";
 
 /// @title RngWindowFreeze — canonical RNG-FREEZE durable invariant.
@@ -45,9 +44,8 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///         ghost_windowsOpened / ghost_inWindowActions AND their mid-day counterparts moving beyond the
 ///         setUp priming (a "passes because nothing happened" green is impossible for either window shape).
 ///
-/// @dev Test-only: ZERO contracts/*.sol mutation. The only vm.store is the standard slot-33 lootbox-index
-///      seed inside the handler (mirroring RngFreezeAndRemovalProofs.setUp) so an active index exists to
-///      snapshot, plus the seeded-violation vm.store in the falsifiability test (reverted in-test).
+/// @dev Test-only. The handler's only vm.store calls are the seeded violations in its two
+///      falsifiability hooks, each restored before returning.
 contract RngWindowFreeze is DeployProtocol {
     RngWindowFreezeHandler public handler;
 
@@ -56,10 +54,6 @@ contract RngWindowFreeze is DeployProtocol {
     uint256 internal primedInWindowActions;
     uint256 internal primedMidDayWindows;
     uint256 internal primedMidDayActions;
-
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED; // post Stage B pack: was 35
-    uint256 private constant LR_INDEX_MASK = 0xFFFFFFFFFFFF;
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY;
 
     function setUp() public {
         _deployProtocol();
@@ -135,30 +129,9 @@ contract RngWindowFreeze is DeployProtocol {
     function afterInvariant() public {
         ChainCallTally.tally("RngWindowFreeze", handler);
         ChainStallProbe.check("RngWindowFreeze", address(game), mockVRF);
-        assertGt(
-            handler.ghost_windowsOpened(),
-            0,
-            "NON-VACUITY: the campaign must open the VRF window > 0 times (else the freeze property is vacuous)"
-        );
-        assertGt(
-            handler.ghost_inWindowActions(),
-            0,
-            "NON-VACUITY: the campaign must attempt an in-window player action > 0 times (else the freeze property is vacuous)"
-        );
-        assertGt(
-            handler.ghost_midDayWindowsOpened(),
-            0,
-            "NON-VACUITY: the campaign must open the MID-DAY lootbox window > 0 times (else the mid-day freeze property is vacuous)"
-        );
-        assertGt(
-            handler.ghost_midDayInWindowActions(),
-            0,
-            "NON-VACUITY: the campaign must attempt a mid-day in-window player action > 0 times (else the mid-day freeze property is vacuous)"
-        );
-        // The four checks above are already satisfied by the setUp priming cycles. The CAMPAIGN itself must
-        // open both window kinds and act inside them, judged over the campaign (`RunFloors`): measured minima
-        // over 257 default-profile runs were 41 windows, 24 in-window actions, 35 mid-day windows and 26
-        // mid-day actions (priming included).
+        // The campaign must open both window kinds and act inside them, judged over the campaign (`RunFloors`):
+        // measured minima over 257 default-profile runs were 41 windows, 24 in-window actions, 35 mid-day
+        // windows and 26 mid-day actions (priming included).
         RunFloors.check("windows", handler.ghost_windowsOpened() - primedWindows >= 10, "NON-VACUITY: the campaign (almost) never opened the VRF window");
         RunFloors.check("inWindow", handler.ghost_inWindowActions() - primedInWindowActions >= 10, "NON-VACUITY: the campaign (almost) never acted inside the VRF window");
         RunFloors.check("midDayWindows", handler.ghost_midDayWindowsOpened() - primedMidDayWindows >= 10, "NON-VACUITY: the campaign (almost) never opened the mid-day window");
@@ -181,7 +154,7 @@ contract RngWindowFreeze is DeployProtocol {
     function test_freezeWindowIsExercised_nonVacuous() public {
         handler.openWindow(0);
         assertTrue(game.rngLocked(), "the open-window driver actually opened the VRF window");
-        assertGt(handler.ghost_windowsOpened(), 0, "non-vacuity: ghost_windowsOpened > 0 after openWindow");
+        assertGt(handler.ghost_windowsOpened(), primedWindows, "non-vacuity: openWindow moved ghost_windowsOpened");
 
         // Fire each in-window player action against the real (un-seeded) contract — none must move an
         // enumerated consumed slot in isolation.
@@ -191,8 +164,8 @@ contract RngWindowFreeze is DeployProtocol {
 
         assertGt(
             handler.ghost_inWindowActions(),
-            0,
-            "non-vacuity: ghost_inWindowActions > 0 after firing in-window actions"
+            primedInWindowActions,
+            "non-vacuity: the in-window actions moved ghost_inWindowActions"
         );
         assertEq(
             handler.ghost_frozenSlotMutations(),
@@ -251,7 +224,7 @@ contract RngWindowFreeze is DeployProtocol {
         handler.openMidDayWindow(0);
         assertGt(
             handler.ghost_midDayWindowsOpened(),
-            0,
+            primedMidDayWindows,
             "non-vacuity: the mid-day driver actually opened the lootbox VRF window"
         );
         assertFalse(game.rngLocked(), "the mid-day window holds NO daily lock (that is its defining shape)");
@@ -262,8 +235,8 @@ contract RngWindowFreeze is DeployProtocol {
 
         assertGt(
             handler.ghost_midDayInWindowActions(),
-            0,
-            "non-vacuity: ghost_midDayInWindowActions > 0 after firing mid-day in-window actions"
+            primedMidDayActions,
+            "non-vacuity: the mid-day actions moved ghost_midDayInWindowActions"
         );
         assertEq(
             handler.ghost_frozenSlotMutations(),
@@ -280,7 +253,7 @@ contract RngWindowFreeze is DeployProtocol {
     ///         asserts the detector observes it, counter-neutrally.
     function test_invariantCatchesSeededMidDayMutation() public {
         handler.openMidDayWindow(0);
-        require(handler.ghost_midDayWindowsOpened() > 0, "precondition: mid-day window opened");
+        require(handler.ghost_midDayWindowsOpened() > primedMidDayWindows, "precondition: mid-day window opened");
 
         uint256 propBefore = handler.ghost_frozenSlotMutations();
 
@@ -288,7 +261,7 @@ contract RngWindowFreeze is DeployProtocol {
 
         assertTrue(
             detected,
-            "FALSIFIABILITY: the mid-day freeze detector must catch a seeded mutation of the reserved lootbox leaf"
+            "FALSIFIABILITY: the mid-day freeze detector must catch a seeded mutation of the pending word payload"
         );
         assertEq(
             handler.ghost_frozenSlotMutations(),

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {CoinflipCore} from "../../contracts/modules/CoinflipCore.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {AutoDecimatorAdvanceHarness, AutoDecimatorGameHarness} from "../fuzz/SdgnrsAutoDecimator.t.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
@@ -237,11 +236,6 @@ contract ChainPinAfking is DeployProtocol {
         return coinflip.coinflipAmountById(id);
     }
 
-    function _flags() private view returns (uint8) {
-        uint256 word = uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS)));
-        return uint8(word >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET));
-    }
-
     function _setBalances(uint32 id, uint256 prepaid, uint256 claimable) private {
         vm.store(address(game), GameSlotKeys.balances(id), bytes32((prepaid << 128) | claimable));
     }
@@ -268,7 +262,7 @@ contract ChainPinAfking is DeployProtocol {
         _nextDay();
         _nextDay();
         emit log_string("two funded days done");
-        assertEq(_flags() & 24, 0, "both seats are funded and running");
+        assertEq(_protocolFlags() & 24, 0, "both seats are funded and running");
         uint256 vaultOwed = _info(VAULT_ID).owedFlip;
         uint256 sdgnrsOwed = _info(SDGNRS_ID).owedFlip;
         emit log_named_uint("vault owed", vaultOwed);
@@ -283,7 +277,7 @@ contract ChainPinAfking is DeployProtocol {
         emit log_string("unfunded pass done");
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        assertEq(_flags() & 24, 24, "both seats paused on the unfunded pass");
+        assertEq(_protocolFlags() & 24, 24, "both seats paused on the unfunded pass");
         assertTrue(_info(VAULT_ID).paused && _info(SDGNRS_ID).paused);
         assertTrue(_info(VAULT_ID).member && _info(SDGNRS_ID).member, "paused seats stay members");
         assertEq(_info(VAULT_ID).owedFlip, 0, "the Vault settled through its last bought day");
@@ -292,7 +286,7 @@ contract ChainPinAfking is DeployProtocol {
         assertEq(_claimedFor(logs, SDGNRS_ID), sdgnrsOwed, "sDGNRS was paid its own reward");
 
         _nextDay();
-        assertEq(_flags() & 24, 24, "a second unfunded day changes nothing and completes");
+        assertEq(_protocolFlags() & 24, 24, "a second unfunded day changes nothing and completes");
     }
 
     // ---- F-B7 ----

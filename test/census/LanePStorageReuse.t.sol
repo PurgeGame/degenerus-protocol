@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 import {StorageCensus} from "./StorageCensus.sol";
 
 /// @dev Synthetic boundary jumps are outside recorded transactions; all measured writes use production entrypoints.
-contract LanePStorageReuseCensus is StorageCensus {
+contract PeripheralStorageReuseCensus is StorageCensus {
     address private constant ALICE = address(0xA11CE);
     uint32 private id;
     function setUp() public { _deployProtocol(); id = _giveWalletId(ALICE); _censusRegisterProtocol(); }
@@ -16,7 +16,7 @@ contract LanePStorageReuseCensus is StorageCensus {
         vm.prank(ALICE); affiliate.createAffiliateCode(code, 0);
         vm.store(address(gnrus), bytes32(uint256(4)), bytes32(uint256(uint160(address(0xCAFE)))));
         vm.mockCall(address(sdgnrs), abi.encodeWithSelector(sdgnrs.balanceOf.selector, ALICE), abi.encode(uint256(100e12)));
-        _censusBegin("lane-p-generations");
+        _censusBegin("peripheral-generations");
         uint256 startTime = vm.getBlockTimestamp();
         uint24 startDay = game.currentWallDayView();
         for (uint24 generation; generation < 6; ++generation) {

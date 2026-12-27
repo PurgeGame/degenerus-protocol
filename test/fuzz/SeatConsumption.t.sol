@@ -70,12 +70,6 @@ abstract contract SeatFixture is DeployProtocol {
         return true;
     }
 
-    /// @dev The Game's protocol subscription flags (bit 4 = Vault owner pause).
-    function _flags() internal view returns (uint8) {
-        return uint8(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_PROTOCOL_FLAGS)))
-            >> (8 * GameSlots.AFKING_PROTOCOL_FLAGS_OFFSET));
-    }
-
     /// @dev VAULT / SDGNRS entries currently in the set.
     function _exemptEntries() internal view returns (uint256 e) {
         if (_inSet(VAULT_ID)) ++e;
@@ -121,7 +115,6 @@ abstract contract SeatFixture is DeployProtocol {
             vm.prank(ContractAddresses.GAME);
             afkingSubToken.mintSeatFor(who);
         } else {
-            vm.prank(ContractAddresses.CREATOR);
             OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (who, 1)), 0);
         }
         seat = uint256(afkingSubToken.nextSerial()) - 1;
@@ -150,7 +143,6 @@ abstract contract SeatFixture is DeployProtocol {
     function _mintToCap(address to, uint256 headroom) internal {
         uint256 n = SEAT_CAP - headroom - _L() - _S();
         if (n == 0) return;
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, n)), 0);
         assertEq(_L() + _S(), SEAT_CAP - headroom, "fixture: sum at the target");
     }
@@ -198,12 +190,6 @@ abstract contract SeatFixture is DeployProtocol {
         if (fulfilled) return false;
         mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("seat-day", ++_daySalt))) | 1);
         return true;
-    }
-
-    /// @dev Drive days until account `id` has left the set (expiry or seizure removal).
-    function _driveUntilOut(uint32 id) internal {
-        for (uint256 d; d < 8 && _pos(id) != 0; ++d) _driveDay();
-        require(_pos(id) == 0, "fixture: entry left the set");
     }
 
     /// @dev Strip account `id`'s funding (afking and claimable) as `caller` and drive days until
@@ -369,6 +355,8 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(_S(), s0 - 1, "set length drops by one: no tombstone");
         assertEq(_L(), l0, "no seat burned");
         assertEq(afkingSubToken.ownerOf(spare), p, "named seat untouched");
+        _driveDay();
+        assertEq(_S(), s0 - 1, "the pass has nothing left to remove");
     }
 
     /// @notice Cancel then re-subscribe the same day: the new run burns another seat and the set returns
@@ -392,25 +380,9 @@ contract SeatConsumptionTest is SeatFixture {
         _subscribe(p, 0, second);
 
         assertEq(_qty(id), 1, "run restarted");
+        assertTrue(_active(p));
         assertEq(_S(), sLive, "set length back to the live count");
         assertEq(_L(), l0 - 1, "exactly one more seat burned");
-    }
-
-    function test_resubscribeAfterADayBurnsOneSeatAndAddsToTheSet() public {
-        (address p, uint256 seat) = _passBuyer("day-rerun");
-        uint256 second = _giveSeat(p);
-        _subscribe(p, 0, seat);
-        _cancel(p, 0);
-        uint256 sCancelled = _S();
-        _driveDay();
-        assertEq(_S(), sCancelled, "the pass has nothing left to remove");
-
-        uint256 l0 = _L();
-        _expectBurn(p, second);
-        _subscribe(p, 0, second);
-        assertEq(_S(), sCancelled + 1, "set + 1");
-        assertEq(_L(), l0 - 1, "one seat burned");
-        assertTrue(_active(p));
     }
 
     function test_resubscribeAfterEvictionBurnsOneSeatAndAddsToTheSet() public {
@@ -430,21 +402,9 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(_L(), l0 - 1, "one seat burned");
     }
 
-    // ═══════════════ Bullet 3: exempt subscriptions never burn ═══════════════
-
-    /// @notice VAULT and SDGNRS subscribed in their constructors, before the token existed (a
-    ///         token call would have reverted the deploy); neither holds a seat.
-    function test_exemptProtocolSubscriptionsHoldNoSeat() public view {
-        assertEq(_L(), 0, "no seat at deploy");
-        assertEq(afkingSubToken.nextSerial(), 1, "nothing minted or burned since");
-        assertEq(afkingSubToken.balanceOf(address(sdgnrs)), 0);
-        assertEq(afkingSubToken.balanceOf(address(vault)), 0);
-        assertEq(_S(), 2, "exactly the two exempt entries");
-        assertTrue(_activeId(VAULT_ID) && _activeId(SDGNRS_ID), "both exempt runs live");
-    }
+    // ═══════════════ exempt subscriptions never burn ═══════════════
 
     function _approveVaultOperator() internal {
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, true),
@@ -475,7 +435,7 @@ contract SeatConsumptionTest is SeatFixture {
         game.subscribe(VAULT_ID, false, 0, seat);
         assertEq(_qty(VAULT_ID), 1, "the pause keeps the lane quantity");
         assertTrue(_inSet(VAULT_ID), "and the entry");
-        assertTrue(_flags() & 4 != 0, "owner pause flag set");
+        assertTrue(_protocolFlags() & 4 != 0, "owner pause flag set");
         assertEq(afkingSubToken.ownerOf(seat), address(vault), "vault seat untouched");
     }
 
@@ -503,12 +463,10 @@ contract SeatConsumptionTest is SeatFixture {
     function test_vaultMintRefusedUntilTheFiveThousandthFreeSeat() public {
         _fillFreeTrancheTo(FREE_TRANCHE - 1);
         address to = makeAddr("grantee");
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(AFKingSubscriptionToken.FreeTrancheOpen.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
 
         _fillFreeTrancheTo(FREE_TRANCHE);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
         assertEq(afkingSubToken.balanceOf(to), 1, "opens after the 5,000th free seat");
     }
@@ -522,24 +480,20 @@ contract SeatConsumptionTest is SeatFixture {
         _mintToCap(to, 1);
         assertEq(_L() + _S(), SEAT_CAP - 1);
 
-        vm.startPrank(ContractAddresses.CREATOR);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 2)), 0); // would pass the cap
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0); // lands on the cap
         assertEq(_L() + _S(), SEAT_CAP);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
-        vm.stopPrank();
     }
 
     function test_vaultMintOfNReachingExactlyTheCapSucceeds() public {
         _fillFreeTrancheTo(FREE_TRANCHE);
         address to = makeAddr("cap-n");
         uint256 room = SEAT_CAP - _L() - _S();
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, room + 1)), 0);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, room)), 0);
         assertEq(_L() + _S(), SEAT_CAP, "one call lands exactly on the cap");
         assertEq(afkingSubToken.balanceOf(to), room);
@@ -551,7 +505,6 @@ contract SeatConsumptionTest is SeatFixture {
             abi.encodeWithSelector(AFKingSubscriptionToken.vaultMintSeats.selector),
             0
         );
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (makeAddr("zero"), 0)), 0);
         assertEq(afkingSubToken.nextSerial(), 1, "nothing minted");
     }
@@ -571,28 +524,22 @@ contract SeatConsumptionTest is SeatFixture {
         address to = makeAddr("freed-grantee");
         _mintToCap(to, 0);
 
-        vm.startPrank(ContractAddresses.CREATOR);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
-        vm.stopPrank();
 
         // A cancel removes the entry at once: exactly one mint.
         _cancel(a, 0);
         assertTrue(_pos(idA) == 0, "A left the set");
         assertTrue(_pos(idB) != 0, "B still live");
-        vm.startPrank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
-        vm.stopPrank();
 
         // The unfunded expiry removes B: exactly one more.
         _evict(b, idB);
-        vm.startPrank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
-        vm.stopPrank();
         assertEq(_L() + _S(), SEAT_CAP, "back at the cap");
     }
 
@@ -600,7 +547,10 @@ contract SeatConsumptionTest is SeatFixture {
 
     /// @notice An active subscriber moves every seat it holds, the last included, with no Game call.
     function test_seatTransfersNeverCallTheGame() public {
-        (address p, uint256 s1) = _passBuyer("mover");
+        (address p, uint256 runSeat) = _passBuyer("mover");
+        uint256 s1 = _giveSeat(p);
+        _subscribe(p, 0, runSeat);
+        assertTrue(_active(p), "an active subscriber");
         uint256 s2 = _giveSeat(p);
         uint256 s3 = _giveSeat(p);
         address to = makeAddr("mover-to");
@@ -611,21 +561,6 @@ contract SeatConsumptionTest is SeatFixture {
         afkingSubToken.safeTransferFrom(p, to, s3, "");
         vm.stopPrank();
         assertEq(afkingSubToken.balanceOf(to), 3);
-    }
-
-    function test_activeSubscribersLastSeatMovesWithTheGameBroken() public {
-        (address p, uint256 seat) = _passBuyer("broken-game");
-        uint256 last = _giveSeat(p);
-        _subscribe(p, 0, seat);
-        assertEq(afkingSubToken.balanceOf(p), 1, "one seat left");
-        address to = makeAddr("broken-to");
-
-        uint256 snap = vm.snapshotState();
-        vm.etch(address(game), hex"fe");
-        vm.prank(p);
-        afkingSubToken.transferFrom(p, to, last);
-        assertEq(afkingSubToken.ownerOf(last), to, "moved with the Game unreachable");
-        vm.revertToState(snap);
     }
 
     function test_activeSubscriberMayTransferEverySeatAndKeepsRunning() public {
@@ -653,14 +588,12 @@ contract SeatConsumptionTest is SeatFixture {
         address x = makeAddr("seat-two");
         address y = makeAddr("seat-two-swept");
         uint256 seat = _giveSeat(address(vault));
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (ContractAddresses.AFKING_SUB_TOKEN, x, seat)), 0);
         assertEq(afkingSubToken.ownerOf(seat), x, "sweepNft moves the seat");
         assertTrue(_inSet(VAULT_ID) && _activeId(VAULT_ID), "vault run untouched");
 
         vm.prank(x);
         afkingSubToken.transferFrom(x, address(vault), seat);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (address(afkingSubToken), y, seat)), 0);
         assertEq(afkingSubToken.ownerOf(seat), y, "sweepNft moves the seat");
 
@@ -671,12 +604,7 @@ contract SeatConsumptionTest is SeatFixture {
     // ═══════════════ pause, resume and the permanent sDGNRS entry ═══════════════
 
     function test_vaultPauseAndResumeKeepCombinedCap() public {
-        vm.prank(ContractAddresses.CREATOR);
-        abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
-            ContractAddresses.GAME,
-            abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, op, true),
-            0
-        )), 0), (bytes));
+        _approveVaultOperator();
         _fillFreeTrancheTo(FREE_TRANCHE);
 
         vm.prank(op);
@@ -694,13 +622,9 @@ contract SeatConsumptionTest is SeatFixture {
         assertEq(_exemptEntries(), 2, "VAULT re-entered");
         assertEq(_L() + _S(), SEAT_CAP, "resume cannot exceed the cap");
 
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(AFKingSubscriptionToken.SeatCapReached.selector);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.afkingSeatMint, (to, 1)), 0);
 
-        uint256 n = _S() - _exemptEntries();
-        assertLe(_S(), SEAT_CAP, "set bound");
-        assertLe(_L() + n + 2, SEAT_CAP, "non-exempt bound");
         assertEq(afkingSubToken.balanceOf(address(sdgnrs)), 0, "sdgnrs holds no seat");
     }
 

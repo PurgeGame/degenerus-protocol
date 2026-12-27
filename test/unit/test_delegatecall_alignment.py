@@ -10,23 +10,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DelegatecallOptionsTests(unittest.TestCase):
-    def check_target(self, target, options):
+    def run_checker(self, filename, source):
         with tempfile.TemporaryDirectory() as directory:
             contracts = Path(directory)
             (contracts / "interfaces").mkdir()
             for name in ("ContractAddresses.sol", "interfaces/IDegenerusGameModules.sol", "interfaces/IGameEntryModules.sol", "interfaces/IGameActionModule.sol"):
                 shutil.copyfile(ROOT / "contracts" / name, contracts / name)
-            (contracts / "Probe.sol").write_text(
-                "contract Probe { function run() external {\n"
-                f"ContractAddresses.{target}.delegatecall{options}(\n"
-                "abi.encodeWithSelector(IDegenerusGameDecimatorModule.runDecimatorWork.selector, 1000000));\n"
-                "} }\n"
-            )
+            (contracts / filename).write_text(source)
             return subprocess.run(
                 ["bash", str(ROOT / "scripts/check-delegatecall-alignment.sh")],
                 cwd=ROOT, env={**os.environ, "CONTRACTS_DIR": str(contracts)},
                 capture_output=True, text=True,
             )
+
+    def check_target(self, target, options):
+        return self.run_checker(
+            "Probe.sol",
+            "contract Probe { function run() external {\n"
+            f"ContractAddresses.{target}.delegatecall{options}(\n"
+            "abi.encodeWithSelector(IDegenerusGameDecimatorModule.runDecimatorWork.selector, 1000000));\n"
+            "} }\n",
+        )
 
     def test_matches_plain_and_gas_limited_targets(self):
         for options in ("", "{gas: childGas}"):
@@ -41,21 +45,12 @@ class DelegatecallOptionsTests(unittest.TestCase):
         self.assertIn("expects GAME_DECIMATOR_MODULE but targets GAME_JACKPOT_MODULE", result.stdout)
 
     def check_dispatch(self, body):
-        with tempfile.TemporaryDirectory() as directory:
-            contracts = Path(directory)
-            (contracts / "interfaces").mkdir()
-            for name in ("ContractAddresses.sol", "interfaces/IDegenerusGameModules.sol", "interfaces/IGameEntryModules.sol", "interfaces/IGameActionModule.sol"):
-                shutil.copyfile(ROOT / "contracts" / name, contracts / name)
-            (contracts / "GameMiner.sol").write_text(
-                "contract GameMiner { function run() external {\n"
-                "address target; bytes memory callData;\n" + body +
-                "\ntarget.delegatecall{gas: forwarded}(callData);\n} }\n"
-            )
-            return subprocess.run(
-                ["bash", str(ROOT / "scripts/check-delegatecall-alignment.sh")],
-                cwd=ROOT, env={**os.environ, "CONTRACTS_DIR": str(contracts)},
-                capture_output=True, text=True,
-            )
+        return self.run_checker(
+            "GameMiner.sol",
+            "contract GameMiner { function run() external {\n"
+            "address target; bytes memory callData;\n" + body +
+            "\ntarget.delegatecall{gas: forwarded}(callData);\n} }\n",
+        )
 
     def test_long_nested_dispatch_keeps_its_parent_target(self):
         body = "if (request) {\ntarget = ContractAddresses.GAME_RNG_MODULE;\n"

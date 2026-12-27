@@ -11,15 +11,11 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///      entry book, claim gates and payment dispatch are the production code.
 contract WwxrpRecyclingGameMock {
     mapping(uint24 => uint256) private _words;
-    mapping(uint32 => uint256) public playerActivityScore;
     uint24 public level;
     uint24 public currentDayView_g542950;
     uint24 public latestDailyResultDay;
-    bool public livenessTriggered;
     /// @dev Day `day` requested and its word applied.
     function setDay(uint24 day) external { currentDayView_g542950 = day; latestDailyResultDay = day; }
-    /// @dev Day `day` requested (slot 0 `dailyIdx`); its word is not applied yet.
-    function setRequested(uint24 day) external { currentDayView_g542950 = day; }
     function setWord(uint24 day, uint256 word) external { _words[day] = word; }
     /// @dev The Game retains only the latest applied result day's word and the one before it.
     function rngWordForDay(uint24 day) external view returns (uint256) {
@@ -27,15 +23,14 @@ contract WwxrpRecyclingGameMock {
         if (day > latest || uint256(latest) - day > 1) return 0;
         return _words[day];
     }
-    function setActivity(address player, uint256 score) external { playerActivityScore[walletIdOf_g3120[player]] = score; }
     mapping(address => uint32) public walletIdOf_g3120;
     function setId(address player, uint32 id) external { walletIdOf_g3120[player] = id; }
     function registerWallet_g9539(address player, bool) external view returns (uint32 id) {
         id = walletIdOf_g3120[player];
         require(id != 0, "fixture actor must be registered");
     }
-    function playerActivityScoreCachedById_g975(uint32 id) external view returns (uint256) {
-        return playerActivityScore[id];
+    function playerActivityScoreCachedById_g975(uint32) external pure returns (uint256) {
+        return 0;
     }
     function setLevel(uint24 value) external { level = value; }
     function extsload_g2807007(bytes32 slot) external view returns (bytes32) {
@@ -102,7 +97,7 @@ contract WWXRPRecyclingTest is Test {
         return uint256(keccak256(abi.encode(domain, word)));
     }
 
-    function _winningWord(uint24, uint8 bucket) private pure returns (uint256 word) {
+    function _winningWord(uint8 bucket) private pure returns (uint256 word) {
         for (word = 1; ; ++word) {
             if (_hash(RngTags.WWXRP_BIG, word) % 365 != 0
                 && _hash(RngTags.WWXRP_SMALL, word) % 30 == 0
@@ -123,7 +118,7 @@ contract WWXRPRecyclingTest is Test {
     function test_ClaimsStayOpenThroughSecondDayAndCloseAtReuse() public {
         address player = _actor(2, 0, 0);
         _enter(player, 50);
-        game.setWord(3, _winningWord(2, 0));
+        game.setWord(3, _winningWord(0));
         vm.expectRevert(WWXRP.WordUnavailable.selector);
         token.claim(2, 0);
         _day(3);
@@ -149,49 +144,19 @@ contract WWXRPRecyclingTest is Test {
         assertEq(coinflip.totalCredited(), 10_000);
     }
 
-    /// @notice Day d's claims close at the day-(d+3) request, before word d+3 lands: that request
-    ///         opens day d+3's entries in day d's bank, so a later claim could otherwise read a
-    ///         reused bucket. Control: the same claim one step earlier pays.
-    function test_ClaimClosesAtDayPlusThreeRequestBeforeBankReuse() public {
-        address player = _actor(2, 0, 0);
-        _enter(player, 50);
-        _day(3);
-        game.setWord(3, _winningWord(2, 0));
-        _day(4);
-        uint256 snapshot = vm.snapshotState();
-        token.claim(2, 0);
-        assertEq(coinflip.credited(_id(player)), 10_000, "control: open on day d+2");
-        assertTrue(vm.revertToState(snapshot));
-
-        game.setRequested(5); // day-5 request out, word 5 not applied: latest stays 4
-        (bool available,,,,,,) = token.previewOutcome(2);
-        assertFalse(available, "preview closed at the d+3 request");
-        (bool found,,) = token.findWinningEntry(2);
-        assertFalse(found, "finder closed at the d+3 request");
-        vm.expectRevert(WWXRP.WordUnavailable.selector);
-        token.claim(2, 0);
-
-        // The day-5 entrant now writes day 2's bank; day 2 stays closed and unpaid.
-        _enter(_actor(5, 0, 0), 25);
-        vm.expectRevert(WWXRP.WordUnavailable.selector);
-        token.claim(2, 0);
-        assertEq(coinflip.totalCredited(), 0);
-        assertFalse(token.dayClaimed(2));
-    }
-
     function test_VrfStallCannotPayExpiredDrawOrNewDrawWithOldWord() public {
         _enter(_actor(2, 0, 0), 50);
         _day(5);
         address next = _actor(5, 0, 0);
         _enter(next, 75);
         _day(6);
-        game.setWord(3, _winningWord(2, 0));
+        game.setWord(3, _winningWord(0));
         vm.expectRevert(WWXRP.WordUnavailable.selector);
         token.claim(2, 0);
         vm.expectRevert(WWXRP.WordUnavailable.selector);
         token.claim(5, 0);
         assertEq(coinflip.totalCredited(), 0);
-        game.setWord(6, _winningWord(5, 0));
+        game.setWord(6, _winningWord(0));
         token.claim(5, 0);
         assertEq(coinflip.credited(_id(next)), 10_000);
         assertFalse(token.dayClaimed(2));
@@ -208,7 +173,7 @@ contract WWXRPRecyclingTest is Test {
         assertEq(endpoint, 0);
         _assertEmpty(2, 0, 3);
         _day(6);
-        game.setWord(6, _winningWord(5, 0));
+        game.setWord(6, _winningWord(0));
         vm.expectRevert(WWXRP.EntryMissing.selector);
         token.claim(5, 1);
         (bool found, uint32 index, uint32 winner) = token.findWinningEntry(5);
@@ -223,7 +188,7 @@ contract WWXRPRecyclingTest is Test {
     function test_AllReadersRejectWrongDayTagWithinClaimWindow() public {
         _enter(_actor(2, 0, 0), 50);
         _day(6); // day 5 is open, but the physical bank still belongs to day 2.
-        game.setWord(6, _winningWord(5, 0));
+        game.setWord(6, _winningWord(0));
         _assertEmpty(5, 0, 0);
         (bool available, bool prize,,,, uint256 total,) = token.previewOutcome(5);
         assertTrue(available);
@@ -281,7 +246,7 @@ contract WWXRPRecyclingTest is Test {
         assertEq(total, type(uint96).max);
         assertEq(count, 2);
         _day(3);
-        game.setWord(3, _winningWord(2, 0));
+        game.setWord(3, _winningWord(0));
         vm.expectRevert(WWXRP.NotWinningEntry.selector);
         token.claim(2, 1);
         _day(5);

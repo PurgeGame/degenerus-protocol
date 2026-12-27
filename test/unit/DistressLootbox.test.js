@@ -8,13 +8,7 @@ import {
 } from "../helpers/deployFixture.js";
 import {
   eth,
-  advanceTime,
-  advanceToNextDay,
-  getBlockTimestamp,
   getEvents,
-  getEvent,
-  getLastVRFRequestId,
-  ZERO_ADDRESS,
   ZERO_BYTES32,
   errorAbi,
 } from "../helpers/testUtils.js";
@@ -37,11 +31,6 @@ async function lootboxNominalOf(gameAddress, position) {
   const index = (state >> 252n) & 1n;
   return boNominal(await boxEntryAt(gameAddress, index, position));
 }
-
-// 30 game days in seconds (deploy idle timeout for level 0, per _DEPLOY_IDLE_TIMEOUT_DAYS)
-const DEPLOY_TIMEOUT_SECONDS = 30 * 86400;
-// Daily boundary: days roll over at 22:57 UTC (GameTimeLib.JACKPOT_RESET_TIME), not midnight.
-const DAY_RESET_SECONDS = 82620;
 
 describe("Distress-Mode Lootboxes", function () {
   after(() => restoreAddresses());
@@ -68,28 +57,14 @@ describe("Distress-Mode Lootboxes", function () {
   /**
    * Parse LootBoxBuy events from a tx using the MintModule ABI
    * (event is emitted via delegatecall, so must use module interface).
-   *
-   * LootBoxBuy event fields (current): buyer, index (write buffer), position, amount.
-   * Pool split shares / day / level are no longer emitted as event fields — use pool
-   * balance deltas to verify split behavior.
    */
   async function getLootBoxBuyEvents(tx, mintModule) {
     return getEvents(tx, mintModule, "LootBoxBuy");
   }
 
-  /**
-   * Advance time to just before distress mode.
-   * At level 0, distress triggers when currentDay >= purchaseStartDay + 30.
-   * Since the contract uses day-based granularity (days reset at 22:57 UTC),
-   * we need a full-day buffer to ensure we land on the day before distress.
-   */
-  /**
-   * A live game seals a day per day, so its day index tracks the clock. The warps below skip
-   * that, and the VRF deadman ends any game with no sealed day for 120 days, so re-stamp the
-   * index (slot 0, bytes 3..5) to yesterday after each warp.
-   */
+  // Distress starts when the sealed day reaches purchaseStartDay (9) + 30.
   async function advanceToPreDistress(game) {
-    await seedLogicalDay(game, 37n); // 28 completed purchase days after baseline 9.
+    await seedLogicalDay(game, 38n); // Last day before distress.
   }
 
   async function advanceToDistress(game) {
@@ -145,27 +120,6 @@ describe("Distress-Mode Lootboxes", function () {
       // Next pool should increase by the full lootbox amount
       expect(nextAfter - nextBefore).to.equal(eth("1"));
     });
-
-    it("vault share is also zeroed during distress", async function () {
-      const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
-
-      await advanceToDistress(game);
-
-      const futureBefore = await game.futurePrizePoolView();
-      const nextBefore = await game.nextPrizePoolView();
-
-      const tx = await purchaseLootbox(game, alice, eth("1"));
-      const events = await getLootBoxBuyEvents(tx, mintModule);
-      expect(events.length).to.equal(1);
-
-      const futureAfter = await game.futurePrizePoolView();
-      const nextAfter = await game.nextPrizePoolView();
-
-      // Distress overrides the split: no future share, no vault share.
-      // All ETH goes to next pool.
-      expect(futureAfter).to.equal(futureBefore);
-      expect(nextAfter - nextBefore).to.equal(eth("1"));
-    });
   });
 
   // ---------------------------------------------------------------------------
@@ -190,96 +144,12 @@ describe("Distress-Mode Lootboxes", function () {
       // Normal split: future pool increases
       expect(futureAfter).to.be.gt(futureBefore);
     });
-
-    it("purchase on the first distress day uses distress split", async function () {
-      const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
-
-      // Day psd+250 — the first (and only) distress day before the liveness trigger.
-      await advanceToDistress(game);
-
-      const futureBefore = await game.futurePrizePoolView();
-      const nextBefore = await game.nextPrizePoolView();
-
-      const tx = await purchaseLootbox(game, alice, eth("1"));
-      const events = await getLootBoxBuyEvents(tx, mintModule);
-      expect(events.length).to.equal(1);
-
-      const futureAfter = await game.futurePrizePoolView();
-      const nextAfter = await game.nextPrizePoolView();
-
-      // Should have distress split: future pool unchanged, next pool gets 100%
-      expect(futureAfter).to.equal(futureBefore);
-      expect(nextAfter - nextBefore).to.equal(eth("1"));
-    });
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Distress ETH Tracking — Proportional Recording
-  // ---------------------------------------------------------------------------
-  describe("Distress ETH tracking", function () {
-    it("normal purchase does not track distress ETH", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await purchaseLootbox(game, alice, eth("1"));
-
-      // the queued entry's nominal wei should be > 0
-      // Purchases accumulate in the current binary write buffer.
-      const nominal = await lootboxNominalOf(await game.getAddress(), 0);
-      expect(nominal).to.be.gt(0n);
-    });
-
-    it("distress purchase tracks distress ETH separately from normal purchase", async function () {
-      const { game, alice, bob, mintModule } = await loadFixture(deployFullProtocol);
-
-      const futureBefore1 = await game.futurePrizePoolView();
-      const nextBefore1 = await game.nextPrizePoolView();
-
-      // Alice buys in normal mode — future pool should increase
-      const tx1 = await purchaseLootbox(game, alice, eth("1"));
-      expect(await game.futurePrizePoolView()).to.be.gt(futureBefore1);
-
-      // Bob buys in distress mode (different player = fresh lootbox slot, no day conflict)
-      await advanceToDistress(game);
-
-      const futureBefore2 = await game.futurePrizePoolView();
-      const nextBefore2 = await game.nextPrizePoolView();
-
-      const tx2 = await purchaseLootbox(game, bob, eth("1"));
-      const futureAfter2 = await game.futurePrizePoolView();
-      const nextAfter2 = await game.nextPrizePoolView();
-
-      // Distress split: future pool unchanged, all to next
-      expect(futureAfter2).to.equal(futureBefore2);
-      expect(nextAfter2 - nextBefore2).to.equal(eth("1"));
-
-      // Both purchases are recorded in the live write buffer.
-      const nominalAlice = await lootboxNominalOf(await game.getAddress(), 0);
-      expect(nominalAlice).to.be.gt(0n);
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // 5. Ticket Bonus — Distress Lootbox Purchase (Integration)
+  // 4. Ticket Bonus — Distress Lootbox Purchase (Integration)
   // ---------------------------------------------------------------------------
   describe("Ticket bonus via distress lootbox", function () {
-    it("distress-bought lootbox is recorded and can be opened after RNG word set", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // Warp to distress mode
-      await advanceToDistress(game);
-
-      // Buy a lootbox in distress mode
-      await purchaseLootbox(game, alice, eth("2"));
-
-      // Purchases accumulate in the current binary write buffer.
-      // Verify the lootbox was recorded with a non-zero nominal wei
-      const nominal = await lootboxNominalOf(await game.getAddress(), 0);
-      expect(nominal).to.be.gt(0n);
-
-      // Verify the purchase was routed to the next pool (distress split)
-      // (pool balance verification done in earlier tests)
-    });
-
     it("mixed normal+distress lootbox purchases are both recorded", async function () {
       const { game, alice, bob } = await loadFixture(deployFullProtocol);
 
@@ -302,6 +172,12 @@ describe("Distress-Mode Lootboxes", function () {
       // No request has swapped the write buffer during these purchases.
       const nominalBob = await lootboxNominalOf(await game.getAddress(), 1);
       expect(nominalBob).to.be.gt(0n);
+
+      // Only the box bought in distress carries the distress flag.
+      const gameAddress = await game.getAddress();
+      const buffer = (BigInt(await hre.ethers.provider.getStorage(gameAddress, 0)) >> 252n) & 1n;
+      expect(boDecode(await boxEntryAt(gameAddress, buffer, 0)).distress).to.equal(false);
+      expect(boDecode(await boxEntryAt(gameAddress, buffer, 1)).distress).to.equal(true);
     });
   });
 

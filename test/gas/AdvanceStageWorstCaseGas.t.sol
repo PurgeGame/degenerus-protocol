@@ -2,15 +2,13 @@
 pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
-import {MintBucketSeed} from "../helpers/MintBucketSeed.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+import {TicketWorkHost} from "../helpers/TicketWorkHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 /// @title Fixed-work gas diagnostics for terminal awards and ticket drains.
@@ -26,12 +24,9 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 /// @dev Storage host and bucket seeder. `runTerminalJackpotWork` delegatecalls the deployed jackpot
 ///      shell at GAME_JACKPOT_MODULE (etched by ProfileModules.installGame) in THIS contract's
 ///      storage, exactly as the Game dispatches it, so the measured bytecode is the deployed one and
-///      not a module compiled into a harness. It executes the live ETH-award loop, the IDENTICAL
-///      distribution path (`_resumeEth`) used by:
-///        - stage 8  runDailyJackpot(false)  purchase-phase
-///        - stage 11 runDailyJackpot(true)   jackpot-phase
-///        - stage 12 runTerminalJackpotWork  game-over
-///      The terminal jackpot pays the fixed 152/104/48/1 = 305 geometry measured here.
+///      not a module compiled into a harness. It runs `_resumeEth`, the ETH-award loop that
+///      `runDailyJackpot` also uses. The terminal jackpot pays the fixed 152/104/48/1 = 305
+///      geometry measured here.
 contract JackpotStageHarness is BucketSeed {
     function seedBucket(uint24 lvl, uint8 traitId, uint256 count, uint160 base) external {
         _seedBucketDistinct(lvl, traitId, count, base);
@@ -55,18 +50,17 @@ contract JackpotStageHarness is BucketSeed {
 // =============================================================================
 
 /// @dev Queue seeder and delegatecall host for the live metered ticket worker.
-contract TicketBatchStageHarness is MintBucketSeed {
+contract TicketBatchStageHarness is TicketWorkHost {
     /// @dev Shared seeding: `n` distinct players each owing `owedEach` traits into the current
-    ///      read-slot queue for `lvl`, plus a non-zero lootbox entropy word at index 0 (the word
-    ///      the batch reads via _lootboxWord( _lrRead(INDEX) - 1 )).
+    ///      read-slot queue for `lvl`, plus a published non-zero session word, which the batch reads
+    ///      for the sealed read buffer.
     function _seedQueue(uint24 lvl, uint256 n, uint32 owedEach, uint160 base) internal {
         // The sweep walks [anchor-1 .. _mintCeiling()] and the measured call passes anchor = lvl
         // (the purchase level), so pin level = lvl - 1: the window is [lvl-1 .. lvl] and the
         // seeded read queue at `lvl` is inside it. The harness default level 0 caps the window at
         // level 1, which would leave every measured batch walking nothing.
         level = lvl - 1;
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
+        rngFlagsAndNudges |= uint16(1) << 12; // buffer 1 takes new writes; buffer 0 is sealed for reads
         rngWordCurrent = uint256(keccak256("367_ticketbatch_entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
 
         uint24 rk = _tqReadKey(lvl);
@@ -101,16 +95,6 @@ contract TicketBatchStageHarness is MintBucketSeed {
 
     function queueLen(uint24 lvl) external view returns (uint256) {
         return _ticketQueueLength(_tqReadKey(lvl));
-    }
-
-    /// @dev The metered ticket worker exactly as the miner dispatches it: a delegatecall into the
-    ///      production ticket module (etched at its pinned address) in THIS contract's storage.
-    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_TICKET_MODULE.delegatecall(
-            abi.encodeWithSelector(DegenerusGameTicketModule.runTicketWork_g1150.selector, anchor, allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
     }
 
     function cursor() external view returns (uint256) {
@@ -207,10 +191,10 @@ contract AdvanceStageWorstCaseGas is Test {
 
     }
 
-    /// @notice Per-ETH-winner marginal, measured loop-N-divide: (gas at 305 winners − gas at 4 winners)/301.
-    ///         Each ETH winner is one cold `claimableWinnings[w] += perWinner` SSTORE + a PlayerCredited
-    ///         event + a JackpotEthWin event + one selected array slot. Confirms the per-winner cost is a
-    ///         bounded O(1) (no scaling with player magnitude), so 305 is the binding count.
+    /// @notice Per-ETH-winner marginal, measured loop-N-divide: (gas at 305 winners − gas at 1 winner)/304.
+    ///         Each ETH winner is one cold claimable-balance write + a JackpotEthWin event + one
+    ///         selected array slot. Confirms the per-winner cost is a bounded O(1) (no scaling with
+    ///         player magnitude), so 305 is the binding count.
     function test_PerEthWinnerMarginal_Measured() public {
         (uint8[4] memory traitIds, ) = _deriveTraits(_word());
 
@@ -244,19 +228,13 @@ contract AdvanceStageWorstCaseGas is Test {
         emit log_named_uint("eth_jackpot_gas_at_low_winners", gasLo);
         emit log_named_uint("eth_jackpot_low_winner_count", loWinners);
 
-        if (gasHi > gasLo && DAILY_ETH_MAX_WINNERS > loWinners) {
-            uint256 perWinner = (gasHi - gasLo) / (DAILY_ETH_MAX_WINNERS - loWinners);
-            emit log_named_uint("per_eth_winner_marginal_gas", perWinner);
-            // A per-winner cold credit (~20-25k) is a bounded O(1); assert it cannot scale to a DoS.
-            assertLt(perWinner, 200_000, "per-ETH-winner marginal is a bounded O(1) cold credit (no magnitude scaling)");
-        } else {
-            // Guard the probe's precondition so a degenerate measurement FAILS rather than silently
-            // skipping the marginal bound: more winners (305 vs the low count) MUST cost more gas.
-            assertTrue(
-                gasHi > gasLo && DAILY_ETH_MAX_WINNERS > loWinners,
-                "degenerate ETH-jackpot measurement: 305-winner gas did not exceed the low-winner gas"
-            );
-        }
+        // A degenerate measurement fails: more winners (305 vs the low count) must cost more gas.
+        assertGt(DAILY_ETH_MAX_WINNERS, loWinners, "degenerate ETH-jackpot measurement: low probe drew no fewer winners");
+        assertGt(gasHi, gasLo, "degenerate ETH-jackpot measurement: 305-winner gas did not exceed the low-winner gas");
+        uint256 perWinner = (gasHi - gasLo) / (DAILY_ETH_MAX_WINNERS - loWinners);
+        emit log_named_uint("per_eth_winner_marginal_gas", perWinner);
+        // A per-winner cold credit (~20-25k) is a bounded O(1); assert it cannot scale to a DoS.
+        assertLt(perWinner, 200_000, "per-ETH-winner marginal is a bounded O(1) cold credit (no magnitude scaling)");
     }
 
     // =========================================================================
@@ -323,16 +301,11 @@ contract AdvanceStageWorstCaseGas is Test {
         emit log_named_uint("ticket_batch_gas_at_200_owed", gasHi);
         emit log_named_uint("ticket_batch_gas_at_100_owed", gasLo);
 
-        if (gasHi > gasLo) {
-            uint256 perTrait = (gasHi - gasLo) / (mHi - mLo);
-            emit log_named_uint("per_trait_marginal_gas", perTrait);
-            // Comparative marginal only; RoundDrainChunkGas tests the live operation envelopes.
-            assertLt(perTrait, 200_000, "per-trait cold push is a bounded O(1) write");
-        } else {
-            // Guard the probe's precondition so a degenerate measurement FAILS rather than silently
-            // skipping the per-trait marginal + analytic bound: the 200-owed batch MUST cost more
-            // gas than the 100-owed batch.
-            assertGt(gasHi, gasLo, "degenerate ticket-batch measurement: 200-owed gas did not exceed the 100-owed gas");
-        }
+        // A degenerate measurement fails: the 200-owed batch must cost more gas than the 100-owed one.
+        assertGt(gasHi, gasLo, "degenerate ticket-batch measurement: 200-owed gas did not exceed the 100-owed gas");
+        uint256 perTrait = (gasHi - gasLo) / (mHi - mLo);
+        emit log_named_uint("per_trait_marginal_gas", perTrait);
+        // Comparative marginal only; RoundDrainChunkGas tests the live operation envelopes.
+        assertLt(perTrait, 200_000, "per-trait cold push is a bounded O(1) write");
     }
 }

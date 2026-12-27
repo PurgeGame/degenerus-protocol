@@ -5,6 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {RngDoorSweep} from "./RngDoorSweep.sol";
 import {BoxOrderLib} from "./BoxOrderLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "./OpenVrfRequest.sol";
 import {MultiLevelHandler} from "../fuzz/handlers/MultiLevelHandler.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
@@ -91,7 +92,7 @@ library TwinLogMask {
 ///         (each protocol contract and the stETH token). The Game's per-call miner record
 ///         (MinerWork, MinerBounty) marks a chunk boundary and is taken out of both sequences;
 ///         every other record is kept and compared word for word, except the data words
-///         `TwinLogMask.amountMask` names for one (emitter, event) pair, each under the ruling cited
+///         `TwinLogMask.amountMask` names for one (emitter, event) pair, each with its reason
 ///         there. A control world under another word must differ from world A, so the
 ///         comparison can see a changed selection.
 ///
@@ -120,14 +121,12 @@ abstract contract RngSweepTwin is RngDoorSweep {
         Vm.Log[] recs;
         uint256 n;
         uint256 calls;
-        uint256 markers;
         uint256 applied;
     }
 
     /// @dev Set before each world; the sweep runs once in a B world.
     uint8 internal twinPoint;
     uint256 internal twinChunkAt;
-    uint256 internal twinWord;
     /// @dev Set once the world's crank has applied the day's word (a DailyRngApplied record).
     bool internal twinDailyApplied;
     /// @dev Set once the positive control (another word) has run in this test.
@@ -210,6 +209,24 @@ abstract contract RngSweepTwin is RngDoorSweep {
         game.purchaseOrderFor{value: priceWei * qty / 400}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false);
     }
 
+    /// @dev Unless locked or in the jackpot phase, buys tickets worth twice the pool target, at most
+    ///      20,000 ETH. A refused buy is ignored.
+    function _twinBuyPastTarget() internal {
+        (,,, bool locked, uint256 priceWei) = game.purchaseInfo_g1027();
+        if (locked || game.jackpotPhase()) return;
+        uint256 spend = game.prizePoolTargetView() * 2;
+        if (spend > 20_000 ether) spend = 20_000 ether;
+        uint256 qty = spend * 400 / priceWei;
+        vm.prank(TWIN_BUYER);
+        (bool ok,) = address(game).call{value: priceWei * qty / 400}(
+            abi.encodeWithSignature(
+                "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+                uint32(0), qty, uint256(0), bytes32(0), uint8(0), false
+            )
+        );
+        ok;
+    }
+
     function _twinBox(uint256 amount) internal {
         vm.prank(TWIN_BUYER);
         game.purchaseOrderFor{value: amount}(0, 0, BoxOrderLib.boCustom(amount), bytes32(0), MintPaymentKind.DirectEth, false);
@@ -227,11 +244,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
 
     function _twinFulfillAny(uint256 salt) internal returns (bool) {
         uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return false;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return false;
-        mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("twin-fixture", salt, reqId))) | 2);
-        return true;
+        return OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode("twin-fixture", salt, reqId))) | 2);
     }
 
     function _twinMine() internal returns (bool ok, bytes4 sel) {
@@ -278,21 +291,18 @@ abstract contract RngSweepTwin is RngDoorSweep {
 
     // ------------------------------------------------------------------ window hooks
 
-    /// @dev The applied-word event of the window: DailyRngApplied or LootboxRngApplied.
-    function _appliedTopic() internal view virtual returns (bytes32);
+    /// @dev The applied-word event of the window: DailyRngApplied; a mid-day window overrides it
+    ///      with LootboxRngApplied.
+    function _appliedTopic() internal view virtual returns (bytes32) {
+        return T_DAILY_APPLIED;
+    }
 
     /// @dev The selection kinds the window always runs. Each kind is a list of event signatures
     ///      (alternatives: a word may pay a daily winner in ETH or FLIP); each kind must appear.
     function _kinds() internal view virtual returns (string[][] memory kinds);
 
-    /// @dev Pins each door's outcome after the sweep at `point`.
-    function _pinDoors(uint8 point) internal virtual;
-
-    /// @dev Doors the window does not sweep at `point` (the crank door always: it mines).
-    function _skipDoors(uint8 point) internal view virtual returns (uint256) {
-        point;
-        return SWEEP_CRANK_DOORS;
-    }
+    /// @dev Pins each door's outcome after a sweep.
+    function _pinDoors() internal virtual;
 
     /// @dev True once the word is consumed: the read certificate is set and no daily lock holds.
     function _wordConsumed() internal view virtual returns (bool) {
@@ -315,13 +325,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
         else e[D_GAME_CLAIM_WHALE_PASS] = game.rngLocked() ? _err("RngLocked()") : bytes4(0);
     }
 
-    /// @dev Doors pinned to land with their effect by the last pinned sweep, for the report.
-    uint256 internal twinLandedMask;
-
-    function _err(string memory sig) internal pure returns (bytes4) {
-        return bytes4(keccak256(bytes(sig)));
-    }
-
     /// @dev Pins every swept door: a zero entry must land with its effect, DOOR_NOOP must land
     ///      without one, any other entry is the selector of the guard that must refuse it.
     function _pinTable(bytes4[DOOR_COUNT] memory e) internal {
@@ -331,44 +334,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
         if (e[D_CF_CLAIM] == DOOR_NOOP && twinFlipClaimable) e[D_CF_CLAIM] = bytes4(0);
         if (e[D_CF_CLAIM_CARRY] == DOOR_NOOP && twinCarryClaimable) e[D_CF_CLAIM_CARRY] = bytes4(0);
         string memory window = string.concat(_pointName(twinPoint), " at call ", vm.toString(twinChunkAt));
-        twinLandedMask = _pinDoorTable(window, e, _skipDoors(twinPoint));
-    }
-
-    /// @dev The doors each door's own standing guard refuses on a level-0 day with no lock, no
-    ///      stall and no ending (the sweep self-check's open table).
-    function _standingGuards() internal pure returns (bytes4[DOOR_COUNT] memory e) {
-        e[D_ADMIN_PROPOSE] = _err("NotStalled()"); // a coordinator swap needs a VRF stall
-        e[D_ADMIN_VOTE] = _err("ProposalNotActive()"); // no swap proposal exists without a stall
-        e[D_FLIP_DECIMATOR_BURN] = _err("NotDecimatorWindow()"); // no Decimator window is open
-        e[D_DGNRS_CLAIM_VESTED] = _err("Insufficient()"); // nothing vests until a level is gained
-        e[D_DGNRS_BURN] = _err("GameNotOver()"); // DGNRS redeems only after the ending
-        e[D_GAME_CLAIM_BINGO] = _err("NotSlotOwner()"); // no eight-color row is held
-        e[D_GAME_CLAIM_DEAD_VRF] = _err("E()"); // dead-VRF holdings settle only after the ending
-        e[D_GAME_SWEEP_ACCOUNTS] = _err("E()"); // no acquired (seized) account exists
-        e[D_GAME_REDEEM_FLIP] = _err("E()"); // the FLIP purchase window opens at a full pool
-        e[D_GAME_DEGENESIS_BOX] = _err("E()"); // the Degenesis sale is over
-        e[D_GAME_FOIL_MATCH] = _err("NoClaimableMatch()"); // the pack holds no scoring ticket
-        e[D_GAME_FOIL_MATCH_MANY] = _err("StaleBatch()"); // the same, through the batch door
-        e[D_GAME_GOLDEN_TICKET] = _err("NoGoldenTicket()"); // the pack holds fewer than three golds
-        e[D_GAME_AFF_DGNRS] = _err("NotStarted()"); // affiliate DGNRS claims start after level 0
-        e[D_GAME_CLAIM_WHALE_PASS] = _err("NothingToClaim()"); // no deferred half-passes
-        e[D_GNRUS_BURN] = _err("InsufficientBalance()"); // GNRUS reaches only a charity winner
-        e[D_BAF_CONSOLATION] = _err("NothingToClaim()"); // no skipped BAF bracket
-        e[D_PARI_BET] = _err("MarketClosed()"); // the growth market opens after round 0
-        e[D_SDGNRS_YEAR_SWEEP] = _err("SweepNotReady()"); // a year after the ending
-        e[D_SDGNRS_CLAIM_REDEMPTION] = _err("NotGameOver()"); // redemption claims settle after the ending
-        e[D_WWXRP_WITHDRAW_ACQUIRED] = _err("NotApproved()"); // no acquired account exists
-        e[D_WWXRP_CLAIM] = _err("NoPrize()"); // the located draw day pays no prize
-        // Doors that land and change nothing in these windows: they are not effect witnesses.
-        e[D_AFF_CLAIM] = DOOR_NOOP; // SWEEP_A's subscription holds no affiliate base to drain
-        e[D_CF_CLAIM] = DOOR_NOOP; // no-op unless SWEEP_A holds stored winnings (`_pinTable`)
-        e[D_CF_CLAIM_CARRY] = DOOR_NOOP; // no-op unless SWEEP_A holds a carry (`_pinTable`)
-        e[D_GAME_CLAIM_AFKING_FLIP] = DOOR_NOOP; // SWEEP_A's subscription holds no AFKing FLIP
-        e[D_GAME_AFF_DGNRS_MANY] = DOOR_NOOP; // the batch skips an account with nothing to claim
-        e[D_GAME_ACTIVITY_CACHE_ID] = DOOR_NOOP; // SWEEP_A's cache already holds this level
-        // SWEEP_B's cache holds the level it was written at: a level-0 window changes nothing, a
-        // window past level 0 refreshes it (`_levelGuards`).
-        e[D_GAME_ACTIVITY_CACHE] = DOOR_NOOP;
+        _pinDoorTable(window, e, SWEEP_CRANK_DOORS);
     }
 
     /// @dev The doors a window past level 0 opens on top of the standing ones: SWEEP_B's activity
@@ -413,8 +379,8 @@ abstract contract RngSweepTwin is RngDoorSweep {
     // ------------------------------------------------------------------ the twin
 
     /// @notice Runs world A, then each B point, from the pending request, and compares each B
-    ///         with A. Returns world A for window-specific checks.
-    function _twin(uint256 word, uint256 middleChunk) internal returns (World memory a) {
+    ///         with A.
+    function _twin(uint256 word) internal {
         uint256 reqId = mockVRF.lastRequestId();
         (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
         assertFalse(fulfilled, "twin: the request is pending");
@@ -422,7 +388,7 @@ abstract contract RngSweepTwin is RngDoorSweep {
         uint256 snap = vm.snapshotState();
 
         assertEq(ContractAddresses.STETH_TOKEN, address(mockStETH), "twin: the stETH mask names the deployed token");
-        a = _world(word, reqId, POINT_NONE, 0);
+        World memory a = _world(word, reqId, POINT_NONE, 0);
         assertGt(a.calls, 3, "twin: the word's processing spans several crank calls");
         _logTopicCounts(a);
         _assertKinds(a, "A");
@@ -442,10 +408,8 @@ abstract contract RngSweepTwin is RngDoorSweep {
 
         uint256[5] memory points =
             [uint256(POINT_PRE_FULFIL), POINT_PUBLIC_WORD, POINT_BETWEEN_CHUNKS, POINT_BETWEEN_CHUNKS, POINT_BETWEEN_CHUNKS];
-        uint256 mid = middleChunk == 0 ? a.calls / 2 : middleChunk;
-        if (mid >= a.calls) mid = a.calls - 1;
         // B3 after the first call, in the middle, and two calls before the word's last call.
-        uint256[5] memory chunkAt = [uint256(0), 0, 1, mid, a.calls - 2];
+        uint256[5] memory chunkAt = [uint256(0), 0, 1, a.calls / 2, a.calls - 2];
         for (uint256 p; p < points.length; ++p) {
             assertTrue(vm.revertToState(snap), "twin: revert");
             World memory b = _world(word, reqId, uint8(points[p]), chunkAt[p]);
@@ -465,7 +429,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
     function _world(uint256 word, uint256 reqId, uint8 point, uint256 chunkAt) internal returns (World memory w) {
         twinPoint = point;
         twinChunkAt = chunkAt;
-        twinWord = word;
         twinDailyApplied = false;
         w.recs = new Vm.Log[](512);
         if (point == POINT_PRE_FULFIL) _sweepAt(point);
@@ -494,7 +457,6 @@ abstract contract RngSweepTwin is RngDoorSweep {
             for (uint256 j; j < logs.length; ++j) {
                 bytes32 t0 = logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0];
                 if (TwinLogMask.isMinerRecord(logs[j])) {
-                    ++w.markers;
                     continue;
                 }
                 if ((t0 == T_DAILY_APPLIED || t0 == T_LOOTBOX_APPLIED) && logs[j].data.length >= 64) {
@@ -521,19 +483,14 @@ abstract contract RngSweepTwin is RngDoorSweep {
     }
 
     function _sweepAt(uint8 point) internal {
-        assertEq(_skipDoors(point), SWEEP_CRANK_DOORS, "twin: the sweep skips only the crank door");
         twinWhaleClaimable = game.whalePassClaimAmount(SWEEP_A) != 0 || game.whalePassClaimAmount(SWEEP_B) != 0;
         uint256 claimable = coinflip.previewClaimCoinflipsById(sweepIdA);
         twinFlipClaimable = claimable != 0;
         twinCarryClaimable = coinflip.previewFlipBackingById(sweepIdA) > claimable;
-        _sweepDoorsExcept(_skipDoors(point));
+        _sweepDoorsExcept(SWEEP_CRANK_DOORS);
         _logDoors(string.concat(_pointName(point), " at call ", vm.toString(twinChunkAt)));
-        emit log_named_uint(string.concat("doors landed at ", _pointName(point)), _popcount(doorsLanded));
-        _pinDoors(point);
-    }
-
-    function _popcount(uint256 x) internal pure returns (uint256 c) {
-        for (; x != 0; x &= x - 1) ++c;
+        emit log_named_uint(string.concat("doors landed at ", _pointName(point)), _bits(doorsLanded));
+        _pinDoors();
     }
 
     function _push(World memory w, Vm.Log memory l) internal pure {

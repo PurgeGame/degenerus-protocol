@@ -1,27 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
-import {RedemptionCloseHarness} from "./helpers/RedemptionCloseTools.sol";
-import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameFunding} from "../helpers/GameFunding.sol";
 
 /// @notice Game-held ETH and stETH back the protected reserve; live closes and claims move no ETH.
 contract RedemptionStethFallbackTest is RedemptionFixture {
     function _fundGameBacking(uint256 liquid) internal { _fundGameBacking(liquid, 1000 ether); }
     function _fundGameBacking(uint256 liquid, uint256 credit) internal {
+        GameFunding.setClaimable(game.walletIdOf_g3120(address(sdgnrs)), credit + 1);
         vm.deal(address(game), liquid);
         mockStETH.mint(address(game), credit - liquid);
-        bytes32 slot = keccak256(abi.encode(uint256(game.walletIdOf_g3120(address(sdgnrs))), GameSlots.BALANCES_PACKED));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((packed & (type(uint256).max << 128)) | uint128(credit + 1)));
-        uint256 pools = uint256(vm.load(address(game), bytes32(uint256(1))));
-        vm.store(address(game), bytes32(uint256(1)), bytes32((pools & type(uint128).max) | (uint256(credit + 1) << 128)));
-    }
-    function _fundedClose() internal {
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
-        RedemptionCloseHarness(address(game)).close();
-        vm.etch(address(game), code);
     }
     function _solvent() internal view {
         assertGe(address(sdgnrs).balance + mockStETH.balanceOf(address(sdgnrs)) + game.redemptionReserve(),
@@ -29,12 +17,12 @@ contract RedemptionStethFallbackTest is RedemptionFixture {
     }
     function _case(uint256 liquid) internal {
         _fundGameBacking(liquid);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 100);
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "burn does not pull game backing");
         uint256 claimable = game.claimableWinningsOf(address(sdgnrs));
         uint256 pool = game.claimablePoolView();
-        _fundedClose();
+        _closeAsGame();
         uint256 reserved = sdgnrs.pendingRedemptionEthValue();
         assertEq(reserved, 17.5 ether);
         assertEq(game.claimableWinningsOf(address(sdgnrs)), claimable - reserved);
@@ -74,8 +62,8 @@ contract RedemptionStethFallbackTest is RedemptionFixture {
         assertEq(preview, 10 ether, "live preview ignores token custody");
         _burn(alice, n);
         uint256 credit = game.claimableWinningsOf(address(sdgnrs));
-        _fundedClose();
-        assertEq(_claimBase(alice, 1), 10 ether);
+        _closeAsGame();
+        assertEq(_batchBase(alice, 1), 10 ether);
         uint256 beneficiaryBefore = game.claimableWinningsOf(alice);
         settlementWord = _wordForRoll(175);
         vm.mockCall(address(game), abi.encodeWithSignature("rngConsumerStage_g379()"), abi.encode(uint8(1)));
@@ -94,10 +82,10 @@ contract RedemptionStethFallbackTest is RedemptionFixture {
         // 1.5 ETH of payable backing, so a top roll could not be paid.
         _fundGameBacking(0, 1.5 ether);
         mockStETH.mint(address(sdgnrs), 100 ether);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _burn(alice, sdgnrs.totalSupply() / 100);
-        _fundedClose();
-        uint256 base = _claimBase(alice, id);
+        _closeAsGame();
+        uint256 base = _batchBase(alice, id);
         assertApproxEqAbs(base, 0.015 ether, 1e9, "priced from Game backing only");
         uint256 max = base * 175 / 100;
         assertEq(game.redemptionReserve(), max, "the whole maximum is isolated");
@@ -123,7 +111,7 @@ contract RedemptionStethFallbackTest is RedemptionFixture {
         _burn(alice, n);
         vm.deal(address(sdgnrs), 11_000 ether);
         _closeAsGame();
-        assertEq(_claimBase(alice, 1), 10 ether, "priced from Game backing only");
+        assertEq(_batchBase(alice, 1), 10 ether, "priced from Game backing only");
         assertEq(address(sdgnrs).balance, 11_000 ether, "forced ETH stays in custody");
         _solvent();
     }

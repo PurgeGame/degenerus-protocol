@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @notice Regression: ETH sent alongside a FLIP Degenerette bet — which consumes no
 ///         ETH — is credited to the funder's withdrawable afking balance (solvency-preserving via
 ///         claimablePool), not stranded in the contract. A zero-value token bet is unaffected.
 contract DegeneretteStrayEthToAfking is DeployProtocol {
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
     uint8 private constant CURRENCY_FLIP = 1;
     uint8 private constant CURRENCY_WWXRP = 3;
     uint32 private constant TICKET = 0x01020304;
@@ -23,11 +19,7 @@ contract DegeneretteStrayEthToAfking is DeployProtocol {
         player = makeAddr("stray_eth_player");
         vm.deal(player, 1_000 ether);
         vm.deal(address(game), 1_000_000 ether);
-        // LR index = 1 so placement passes NotStarted; the word stays 0 (placement needs it unfulfilled).
-        uint256 lrPacked = uint256(vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT))));
-        RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)), bytes32(lrPacked));
-        _seedFuturePrizePool(10_000_000 ether);
+        _setFuturePool(10_000_000 ether);
     }
 
     function test_flip_bet_strayEth_creditsAfking() public {
@@ -81,11 +73,5 @@ contract DegeneretteStrayEthToAfking is DeployProtocol {
 
         assertEq(game.afkingFundingOf(player), afkingBefore, "no-ETH token bet must not touch afking");
         assertEq(game.claimablePoolView(), poolBefore, "no-ETH token bet must not touch claimablePool");
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 currentPacked = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 newPacked = (currentPacked & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)), bytes32(newPacked));
     }
 }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LazyPassFixture} from "./helpers/LazyPassFixture.sol";
 import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
@@ -12,7 +11,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///         It is refused from the request that promotes the level to x00 (the last-purchase latch
 ///         with the daily lock held, before the jackpot flag is set) through the jackpot phase.
 ///         An ordinary x0 level stays open in every phase.
-contract LazyPassCenturyGate is DeployProtocol {
+contract LazyPassCenturyGate is LazyPassFixture {
     address private alice = address(0xA11CE);
 
     function setUp() public {
@@ -20,14 +19,6 @@ contract LazyPassCenturyGate is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         _giveWalletId(alice);
         vm.deal(alice, 100 ether);
-    }
-
-    function _setLevel(uint24 lvl) private {
-        TQ.retireCompleted(address(game), lvl + 1);
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        s0 &= ~(uint256(0xFFFFFF) << (GameSlots.LEVEL_OFFSET * 8));
-        s0 |= uint256(lvl) << (GameSlots.LEVEL_OFFSET * 8);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(s0));
     }
 
     function _setPhase(bool jackpotPhase, bool lastPurchase, bool rngLocked) private {
@@ -41,12 +32,6 @@ contract LazyPassCenturyGate is DeployProtocol {
     function _withFlag(uint256 word, uint256 offset, bool on) private pure returns (uint256) {
         word &= ~(uint256(0xFF) << (offset * 8));
         return on ? word | (uint256(1) << (offset * 8)) : word;
-    }
-
-    function _pass() private view returns (uint8 passType, uint24 frozenUntil) {
-        uint256 word = game.mintPackedFor(alice);
-        passType = uint8((word >> BitPackingLib.WHALE_PASS_TYPE_SHIFT) & 3);
-        frozenUntil = uint24((word >> BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT) & BitPackingLib.MASK_24);
     }
 
     function _clearPass() private {
@@ -68,13 +53,13 @@ contract LazyPassCenturyGate is DeployProtocol {
     function _holdTicketsOnEveryCoveredLevel(uint24 lvl) private {
         _setLevel(lvl);
         _buy();
-        (, uint24 frozenUntil) = _pass();
+        (, uint24 frozenUntil) = _pass(alice);
         assertEq(frozenUntil, lvl + 10, "first pass covers lvl+1..lvl+10");
         _clearPass();
     }
 
     function _assertBought(uint24 lvl) private view {
-        (uint8 passType, uint24 frozenUntil) = _pass();
+        (uint8 passType, uint24 frozenUntil) = _pass(alice);
         assertEq(passType, 1, "lazy pass recorded");
         assertEq(frozenUntil, lvl + 10, "ten levels from lvl + 1");
     }

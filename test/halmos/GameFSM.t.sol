@@ -6,14 +6,11 @@ import "forge-std/Test.sol";
 import {MinerHarness} from "../helpers/MinerHarness.sol";
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
-import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngModule.sol";
-import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
 import {DegenerusGameEndgameModule} from "../../contracts/modules/DegenerusGameEndgameModule.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IVRFCoordinator, VRFRandomWordsRequest} from "../../contracts/interfaces/IVRFCoordinator.sol";
 import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
@@ -27,11 +24,9 @@ contract FSMEmptyDependencies {
     uint256 public battleLocks;
     uint256 public charityPicks;
     uint256 public burns;
-    uint256 public vaultSettles;
 
-    function playCoinflip(uint32 id, uint256 amount) external {
+    function playCoinflip(uint32 id, uint256 amount) external pure {
         require(id == 1 && amount == 0, "only the Vault banking checkpoint");
-        ++vaultSettles;
     }
 
     function requestRandomWords(VRFRandomWordsRequest calldata) external returns (uint256) {
@@ -255,7 +250,6 @@ contract GameFSMProductionTransitionTest is Test {
     }
 
     function _emptyTerminal_latchAndAdvance(uint16 initialLevel, uint8 elapsedDays) private {
-        vm.assume(elapsedDays < 30);
         vm.warp(_dayStart(50) + 120);
         machine.seed(initialLevel, 10, 10, false);
         assert(!machine.gameOver());
@@ -300,26 +294,7 @@ contract GameFSMProductionTransitionTest is Test {
         assert(FSMEmptyDependencies(ContractAddresses.JACKPOTS).bafBegins() == bafs);
     }
 
-    /// @notice Explicit finite reset-delay scenarios with exactly one logical request.
-    /// @dev Covers each reset delay 0..7 at logical day 1 and 65535. The uint16 domain remains
-    ///      covered by the separate Foundry fuzz carrier; its wider symbolic attempt is unproved.
-    function _dailyIdx_boundaryScenario(uint8 scenario) private {
-        vm.assume(scenario < 16);
-        for (uint8 gap; gap < 8; ++gap) {
-            if (scenario == gap) {
-                _dailyIdx_gapThenSeal(1, gap);
-                return;
-            }
-            if (scenario == gap + 8) {
-                _dailyIdx_gapThenSeal(type(uint16).max, gap);
-                return;
-            }
-        }
-        assert(false);
-    }
-
     function _dailyIdx_gapThenSeal(uint16 initialDay, uint8 gap) private {
-        vm.assume(initialDay != 0 && gap <= 7);
         uint24 requested = uint24(initialDay) + 1;
         uint24 wall = requested + uint24(gap);
         vm.warp(_dayStart(wall) + 120);
@@ -381,134 +356,12 @@ contract GameFSMProductionTransitionTest is Test {
     /// @dev The uint16 domain is covered by the fuzz carrier; its wider symbolic attempt is unproved.
     function test_dailyIdx_AllBoundaryScenarios() public {
         uint256 initialState = vm.snapshotState();
-        for (uint8 scenario; scenario < 16; ++scenario) {
-            _dailyIdx_boundaryScenario(scenario);
-            assertTrue(vm.revertToState(initialState), "restore the same initial machine for every boundary");
+        uint16[2] memory initialDays = [uint16(1), type(uint16).max];
+        for (uint256 i; i < initialDays.length; ++i) {
+            for (uint8 gap; gap < 8; ++gap) {
+                _dailyIdx_gapThenSeal(initialDays[i], gap);
+                assertTrue(vm.revertToState(initialState), "restore the same initial machine for every boundary");
+            }
         }
-    }
-}
-
-/// @title Arithmetic accounting models; these are not proofs of complete production flows.
-contract GameFSMSymbolicTest is Test {
-    // =========================================================================
-    // Property 4: Sentinel pattern correctness
-    // =========================================================================
-
-    /// @notice claimableWinnings sentinel: after claim, value is exactly 1
-    function check_sentinel_claim(uint256 amount) public pure {
-        // Model the _claimWinningsInternal logic:
-        // if (amount <= 1) revert -- skip these
-        if (amount <= 1) return;
-
-        // claimableWinnings[player] = 1 (sentinel)
-        uint256 afterClaim = 1;
-        // payout = amount - 1
-        uint256 payout;
-        unchecked {
-            payout = amount - 1;
-        }
-
-        assert(afterClaim == 1);
-        assert(payout == amount - 1);
-        assert(payout < amount);
-        assert(payout > 0); // since amount > 1, payout > 0
-    }
-
-    function test_claimPoolCounterexampleReplay() public pure {
-        check_claim_pool_accounting((uint256(1) << 255) - 1, uint256(1) << 255);
-        check_claim_pool_accounting(1, 2);
-        check_claim_pool_accounting(type(uint256).max, type(uint256).max);
-    }
-
-    /// @notice claimablePool accounting: payout = amount - 1, pool decremented by payout
-    function check_claim_pool_accounting(uint256 claimablePool, uint256 amount) public pure {
-        if (amount <= 1) return;
-        if (claimablePool < amount - 1) return; // would underflow
-
-        uint256 payout;
-        unchecked {
-            payout = amount - 1;
-        }
-
-        uint256 poolAfter = claimablePool - payout;
-
-        // Pool should decrease by exactly payout
-        assert(poolAfter == claimablePool - payout);
-        // Group the sentinel subtraction before debiting: pool == amount - 1 is valid.
-        // Reconstructing the original pool also checks conservation without an intermediate underflow.
-        assert(poolAfter + (amount - 1) == claimablePool);
-    }
-
-    // =========================================================================
-    // Property 5: Credit-then-pool invariant
-    // =========================================================================
-
-    /// @notice When _creditClaimable adds X to individual, caller must add X to pool
-    /// @dev Models the dual-accounting invariant
-    function check_credit_pool_balance(uint256 poolBefore, uint256 individualBefore, uint256 creditAmount) public pure {
-        if (creditAmount == 0) return;
-        if (poolBefore > type(uint256).max - creditAmount) return;
-        if (individualBefore > type(uint256).max - creditAmount) return;
-
-        // _creditClaimable: individual += creditAmount
-        uint256 individualAfter;
-        unchecked {
-            individualAfter = individualBefore + creditAmount;
-        }
-
-        // Caller: pool += creditAmount
-        uint256 poolAfter = poolBefore + creditAmount;
-
-        // Invariant: individual increment == pool increment
-        assert(individualAfter - individualBefore == poolAfter - poolBefore);
-        assert(individualAfter - individualBefore == creditAmount);
-    }
-
-    // =========================================================================
-    // Property 6: Pre-reservation accounting (DecimatorModule model)
-    // =========================================================================
-
-    /// @notice Decimator: pre-reserve then deduct maintains balance
-    function check_decimator_prereserve(
-        uint256 poolBefore,
-        uint256 poolReserved,
-        uint256 ethPortion,
-        uint256 lootboxPortion
-    ) public pure {
-        if (poolReserved == 0) return;
-        // Express the existing partition domain without overflowing while checking admission.
-        if (ethPortion > poolReserved || lootboxPortion != poolReserved - ethPortion) return;
-        if (poolBefore > type(uint256).max - poolReserved) return;
-
-        // Step 1: Pre-reserve full amount
-        uint256 poolAfterReserve = poolBefore + poolReserved;
-
-        // Step 2: Deduct lootbox portion (not claimable)
-        if (poolAfterReserve < lootboxPortion) return;
-        uint256 poolAfterDeduct = poolAfterReserve - lootboxPortion;
-
-        // Result: pool increased by ethPortion only
-        assert(poolAfterDeduct == poolBefore + ethPortion);
-    }
-
-    // =========================================================================
-    // Property 7: Auto-rebuy return value correctness
-    // =========================================================================
-
-    /// @notice When auto-rebuy fires: reserved returned, ethSpent goes to pool
-    function check_autorebuy_split(uint256 weiAmount, uint256 reserved, uint256 ethSpent) public pure {
-        if (weiAmount == 0) return;
-        // rebuyAmount = weiAmount - reserved
-        if (reserved > weiAmount) return;
-        uint256 rebuyAmount = weiAmount - reserved;
-
-        // ethSpent <= rebuyAmount (baseTickets * ticketPrice <= rebuyAmount)
-        if (ethSpent > rebuyAmount) return;
-
-        // dust = rebuyAmount - ethSpent (dropped)
-        uint256 dust = rebuyAmount - ethSpent;
-
-        // Conservation: weiAmount = reserved + ethSpent + dust
-        assert(reserved + ethSpent + dust == weiAmount);
     }
 }

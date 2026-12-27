@@ -5,7 +5,7 @@ import {CrapsBattleCore} from "../../contracts/modules/CrapsBattleCore.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {CrapsPins, MockGame, MockFlip, MockQuests} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
+import {CrapsLifecycleRouter} from "../../contracts/modules/CrapsLifecycleRouter.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
@@ -17,12 +17,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 contract AccountsTable is CrapsViews {
     function idWord(uint32 id) external view returns (uint256) {
         return _passCreditsById[id];
-    }
-
-
-
-    function daySeatOfId(uint24 day, uint32 id) external view returns (uint256) {
-        return _loadDaySeat(uint256(day) * _BONUS_SLOTS_PER_DAY, id) & _MASK32;
     }
 }
 
@@ -41,7 +35,6 @@ contract CrapsAccountsTest is CrapsPins {
     uint32 internal constant BOARD = 5 << 27;
     uint32 internal constant BOARD_B = 2 | (1 << 3);
     uint8 internal constant UPGRADE_MASK = 1 << 1;
-    uint256 internal constant ID_SHIFT = CrapsPreferenceLib.ID_SHIFT;
     uint256 internal constant INIT = CrapsPreferenceLib.INITIALIZED;
     uint256 internal constant DAY_HIGH_MASK = uint256(0x3F) << 65;
 
@@ -174,7 +167,7 @@ contract CrapsAccountsTest is CrapsPins {
         if (door == AMEND) {
             vm.prank(ContractAddresses.GAME);
             uint24 d = c.deliverPasses(id, 1, 0);
-            arg = _dayBet(d, c.daySeatOfId(d, id));
+            arg = _dayBet(d, c.daySeatNumberOfId(d, id));
         } else if (door == PASSES) {
             vm.prank(ContractAddresses.GAME);
             c.creditPasses(id, 1, 0);
@@ -256,9 +249,7 @@ contract CrapsAccountsTest is CrapsPins {
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
         // The caller's own words are untouched when it acts for another account.
-        if (callerId != id) {
-            if (callerId != 0 && callerId != id) assertEq(c.idWord(callerId), b.callerIdWord, "caller's ID word untouched");
-        }
+        if (callerId != 0 && callerId != id) assertEq(c.idWord(callerId), b.callerIdWord, "caller's ID word untouched");
         // Burns: the payee pays; the caller never does unless it is the payee.
         if (_paying(door)) {
             assertGt(flip.burned(payee), b.payeeBurned, "the payee burned");
@@ -318,7 +309,7 @@ contract CrapsAccountsTest is CrapsPins {
             assertEq(_countReserved(id, day + 1, logs), 1, "CrapsDayReserved carries the account ID");
             if (door == PASSES) assertEq(_normal(w), _normal(b.accountWord) - 1, "the pass came off the account's ID word");
         } else if (door == UPGRADE) {
-            uint256 seat = c.daySeatOfId(day, id);
+            uint256 seat = c.daySeatNumberOfId(day, id);
             assertTrue(c.betWordOf(_dayBet(day, seat)) & (uint256(UPGRADE_MASK) << 65) != 0, "the account's ticket upgraded");
             uint256 seen;
             for (uint256 i; i < logs.length; ++i) {
@@ -333,7 +324,7 @@ contract CrapsAccountsTest is CrapsPins {
         } else if (door == RESERVED) {
             assertEq(_high(w), _high(b.accountWord) - 1, "the high pass came off the account");
             assertEq(_normal(w), _normal(b.accountWord) + 1, "the normal pass was banked back to the account");
-            uint256 seat = c.daySeatOfId(day + 1, id);
+            uint256 seat = c.daySeatNumberOfId(day + 1, id);
             assertEq(c.betWordOf(_dayBet(day + 1, seat)) & DAY_HIGH_MASK, DAY_HIGH_MASK, "the account's day turned high");
         }
     }
@@ -420,7 +411,7 @@ contract CrapsAccountsTest is CrapsPins {
     function test_amendSlipOwnershipIsTheAccounts() public {
         vm.prank(ContractAddresses.GAME);
         uint24 d = c.deliverPasses(otherBId, 1, 0);
-        uint256 betId = _dayBet(d, c.daySeatOfId(d, otherBId));
+        uint256 betId = _dayBet(d, c.daySeatNumberOfId(d, otherBId));
         assertEq(uint32(c.betWordOf(betId)), otherBId);
 
         vm.prank(other);
@@ -553,7 +544,7 @@ contract CrapsAccountsTest is CrapsPins {
         vm.stopPrank();
         assertGt(charged, 0);
         assertEq(flip.compFor(other) - seated, charged, "the upgrade comp charged the lane for the account key");
-        uint256 seat = c.daySeatOfId(day, otherId);
+        uint256 seat = c.daySeatNumberOfId(day, otherId);
         assertTrue(c.betWordOf(_dayBet(day, seat)) & (uint256(UPGRADE_MASK) << 65) != 0, "the account's seat upgraded");
         assertEq(flip.burned(other), 0);
     }
@@ -600,8 +591,8 @@ contract CrapsAccountsTest is CrapsPins {
         assertEq(_high(w), 0, "converted high spent on the upgrade");
         assertEq(_normal(w), 1, "the day's normal pass banked back to the account");
         assertEq(c.idWord(ownerId), ownerWord, "the other account's credits did not move");
-        assertEq(c.betWordOf(_dayBet(d, c.daySeatOfId(d, otherId))) & DAY_HIGH_MASK, DAY_HIGH_MASK, "the account's day is high");
-        assertEq(c.betWordOf(_dayBet(d, c.daySeatOfId(d, ownerId))) & DAY_HIGH_MASK, 0, "the other account's day is not");
+        assertEq(c.betWordOf(_dayBet(d, c.daySeatNumberOfId(d, otherId))) & DAY_HIGH_MASK, DAY_HIGH_MASK, "the account's day is high");
+        assertEq(c.betWordOf(_dayBet(d, c.daySeatNumberOfId(d, ownerId))) & DAY_HIGH_MASK, 0, "the other account's day is not");
 
         vm.prank(ContractAddresses.GAME);
         c.creditPasses(otherId, uint32(CrapsPriceLib.HIGH_EV), 0);
@@ -636,11 +627,11 @@ contract CrapsAccountsTest is CrapsPins {
     // ── 8. Stub/body alignment ───────────────────────────────────────────────
 
     function test_stubSelectorsMatchTheJackpotBattleBodies() public pure {
-        assertEq(JackpotBattle.convertNormalToHigh.selector, JackpotBattle.convertNormalToHigh.selector);
+        assertEq(CrapsLifecycleRouter.convertNormalToHigh.selector, JackpotBattle.convertNormalToHigh.selector);
         assertEq(JackpotBattle.convertNormalToHigh.selector, bytes4(keccak256("convertNormalToHigh(uint32,uint32)")));
-        assertEq(JackpotBattle.upgradeReservedDay.selector, JackpotBattle.upgradeReservedDay.selector);
+        assertEq(CrapsLifecycleRouter.upgradeReservedDay.selector, JackpotBattle.upgradeReservedDay.selector);
         assertEq(JackpotBattle.upgradeReservedDay.selector, bytes4(keccak256("upgradeReservedDay(uint32,uint24)")));
-        assertEq(JackpotBattle.createBattle.selector, JackpotBattle.createBattle.selector);
+        assertEq(CrapsLifecycleRouter.createBattle.selector, JackpotBattle.createBattle.selector);
         assertEq(
             JackpotBattle.createBattle.selector,
             bytes4(keccak256("createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)"))

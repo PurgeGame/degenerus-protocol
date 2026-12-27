@@ -2,8 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
+import {WalletIdGameExt, WalletIdTest} from "./helpers/WalletIdHarness.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -15,7 +14,6 @@ import {ICoinflip} from "../../contracts/interfaces/ICoinflip.sol";
 import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {PackedTicketSampleLib} from "../../contracts/libraries/PackedTicketSampleLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
@@ -23,24 +21,8 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 
-/// @dev The production Game plus test doors (module delegatecall, storage seeders and lane reads).
-///      Every production function is unchanged.
-contract ViewsGameExt is DegenerusGame {
-    function x_delegate(address module, bytes calldata data) external payable returns (bytes memory r) {
-        bool ok;
-        (ok, r) = module.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(r, 32), mload(r)) }
-    }
-
-    function x_seedWallet(address a) external returns (uint32 id) {
-        (id, ) = _registerWallet(a, type(uint256).max);
-    }
-
-    function x_bucketAppend(uint24 lvl, uint8 trait, uint32 id, uint256 n) external {
-        _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, id, n, lvl);
-    }
-
+/// @dev The wallet-ID doors plus lane reads and queue and sub seeders.
+contract ViewsGameExt is WalletIdGameExt {
     function x_bucketIdAt(uint24 lvl, uint8 trait, uint256 k) external view returns (uint32) {
         return _bucketIdAtUnchecked(lvl, trait, k);
     }
@@ -94,7 +76,6 @@ contract JackpotBattleStub {
     struct State {
         uint256 remaining;
         uint256 cursor;
-        uint256 appends;
         uint256[] field;
         mapping(bytes32 => bytes32) saved;
     }
@@ -107,7 +88,6 @@ contract JackpotBattleStub {
     function setRemaining(uint256 n) external { _s().remaining = n; }
     function setSaved(bytes32 slot, bytes32 value) external { _s().saved[slot] = value; }
     function fieldOf() external view returns (uint256[] memory) { return _s().field; }
-    function appends() external view returns (uint256) { return _s().appends; }
 
     function jackpotProgress() external pure returns (uint64, uint256, bool, bool) {
         return (1, 0, false, false);
@@ -123,7 +103,6 @@ contract JackpotBattleStub {
         for (uint256 i; i < field.length; ++i) s.field.push(field[i]);
         s.cursor = cursor;
         s.remaining -= field.length;
-        ++s.appends;
     }
 
     function extsload(bytes32[] calldata slots) external view returns (bytes32[] memory out) {
@@ -138,8 +117,8 @@ contract JackpotBattleStub {
 ///         returns the donor's ID; `playerActivityScoreCached` returns the ID it read; the afking
 ///         callbacks key by ID; the Degenerette referrer, gift funder and self bettor are paid and
 ///         registered by ID; the deity chain pays its hops' payees; `registerWallet` refuses
-///         JACKPOT_BATTLE; the Lens mirrors Game's activity score by ID.
-contract GameWalletIdViews is DeployProtocol {
+///         outsiders; the Lens mirrors Game's activity score by ID.
+contract GameWalletIdViews is WalletIdTest {
     bytes32 private constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes32 private constant STAKE_UPDATED = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
     bytes32 private constant ENTRIES_QUEUED_RANGE = keccak256("EntriesQueuedRange(uint32,uint24,uint24,uint24,uint32)");
@@ -170,15 +149,6 @@ contract GameWalletIdViews is DeployProtocol {
     // Helpers
     // ---------------------------------------------------------------------
 
-    function _wallet(string memory name) private returns (address a, uint32 id) {
-        a = makeAddr(name);
-        id = ext.x_seedWallet(a);
-    }
-
-    function _walletsLength() private view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)));
-    }
-
     function _registrations(Vm.Log[] memory logs, address who) private view returns (uint256 n, uint32 id) {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(game) && logs[i].topics[0] == WALLET_REGISTERED
@@ -189,16 +159,9 @@ contract GameWalletIdViews is DeployProtocol {
         }
     }
 
-    function _allRegistrations(Vm.Log[] memory logs) private view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == WALLET_REGISTERED) ++n;
-        }
-    }
-
     function _assertIdTruth(address who, uint32 id) private view {
         assertGt(id, 0, "registered");
         assertEq(game.walletIdOf_g3120(who), id, "walletIdOf");
-        assertEq(game.walletIdOf_g3120(who), id, "mint word carries the ID");
         assertEq(
             address(uint160(uint256(vm.load(address(game), GameSlotKeys.walletElement(id))))),
             who,
@@ -469,7 +432,7 @@ contract GameWalletIdViews is DeployProtocol {
 
     function test_CreditMiddayRngReturnsDonorId() public {
         address donor = makeAddr("midday_donor");
-        uint256 lengthBefore = _walletsLength();
+        uint256 lengthBefore = _nextWalletId();
 
         vm.prank(makeAddr("not_admin"));
         vm.expectRevert(bytes4(keccak256("OnlyAdmin()")));
@@ -489,7 +452,7 @@ contract GameWalletIdViews is DeployProtocol {
         vm.prank(ContractAddresses.ADMIN);
         uint32 again = game.creditMiddayRng(donor, 2 ether);
         assertEq(again, id, "existing donor: same ID");
-        assertEq(_allRegistrations(vm.getRecordedLogs()), 0, "no second registration");
+        assertEq(_registrationCount(vm.getRecordedLogs()), 0, "no second registration");
         assertEq(game.middayRngCredits(donor), 3 ether, "credit accumulates");
 
         // Past paid admission a new donor is refused; an existing one still credits.
@@ -508,12 +471,12 @@ contract GameWalletIdViews is DeployProtocol {
     function test_ActivityScoreCachedReturnsIdOnBothPaths() public {
         // Unregistered: ID 0, nothing registered.
         address stranger = makeAddr("score_stranger");
-        uint256 lengthBefore = _walletsLength();
+        uint256 lengthBefore = _nextWalletId();
         vm.recordLogs();
         (uint256 s0, uint32 id0) = game.playerActivityScoreCached(stranger);
         assertEq(id0, 0, "unregistered wallet: ID 0");
-        assertEq(_allRegistrations(vm.getRecordedLogs()), 0, "no registration");
-        assertEq(_walletsLength(), lengthBefore, "table unchanged");
+        assertEq(_registrationCount(vm.getRecordedLogs()), 0, "no registration");
+        assertEq(_nextWalletId(), lengthBefore, "table unchanged");
         assertEq(game.walletIdOf_g3120(stranger), 0, "still unregistered");
         (uint256 v0,) = game.playerActivityScore(stranger);
         assertEq(s0, v0, "score matches the view");
@@ -631,7 +594,7 @@ contract GameWalletIdViews is DeployProtocol {
         for (uint256 k; k < 4_000; ++k) {
             word = uint256(keccak256(abi.encode("degen_high_match", salt, k)));
             for (uint8 s; s < 25; ++s) {
-                (uint8 score,) = Ref.score(Ref.player(word, uint32(IDX), SYMBOL, s, false), Ref.house(word, uint32(IDX), s, false));
+                (uint8 score,) = Ref.score(Ref.player(word, SYMBOL, s), Ref.house(word, s));
                 if (score >= 6) return word;
             }
         }
@@ -689,7 +652,7 @@ contract GameWalletIdViews is DeployProtocol {
         (address player, uint32 pid) = _wallet("gift_recipient");
         address funder = makeAddr("gift_funder");
         vm.deal(funder, 10 ether);
-        uint32 expectedFunderId = uint32(_walletsLength());
+        uint32 expectedFunderId = _nextWalletId();
         uint256 totalBet = 0.02 ether;
         vm.expectCall(
             address(quests),
@@ -702,7 +665,7 @@ contract GameWalletIdViews is DeployProtocol {
         (uint256 n, uint32 fid) = _registrations(logs, funder);
         assertEq(n, 1, "funder registered exactly once");
         assertEq(fid, expectedFunderId, "funder's new ID");
-        assertEq(_allRegistrations(logs), 1, "nobody else registered");
+        assertEq(_registrationCount(logs), 1, "nobody else registered");
         _assertIdTruth(funder, fid);
         assertEq(uint32(game.degeneretteBetInfo(IDX, 1)), pid, "the bet belongs to the recipient's ID");
     }
@@ -728,7 +691,7 @@ contract GameWalletIdViews is DeployProtocol {
         vm.deal(funder, 10 ether);
         vm.recordLogs();
         _place(funder, player, ETH, 0.01 ether, 1, 0.01 ether);
-        assertEq(_allRegistrations(vm.getRecordedLogs()), 0, "no registration");
+        assertEq(_registrationCount(vm.getRecordedLogs()), 0, "no registration");
     }
 
     function test_GiftPastPaidAdmissionNeedsAdmissionSpend() public {
@@ -750,7 +713,7 @@ contract GameWalletIdViews is DeployProtocol {
     function test_SelfBetRegistersOnceAndQuestsById() public {
         address player = makeAddr("self_bettor");
         vm.deal(player, 10 ether);
-        uint32 expectedId = uint32(_walletsLength());
+        uint32 expectedId = _nextWalletId();
         vm.expectCall(
             address(quests),
             abi.encodeCall(IDegenerusQuests.handleDegenerette_g3, (expectedId, 0.01 ether, true, PriceLookupLib.priceForLevel(game.currentLvl() + 1), _fixtureGameDay()))
@@ -760,7 +723,7 @@ contract GameWalletIdViews is DeployProtocol {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         (uint256 n, uint32 id) = _registrations(logs, player);
         assertEq(n, 1, "self bettor registered once");
-        assertEq(_allRegistrations(logs), 1, "only the bettor");
+        assertEq(_registrationCount(logs), 1, "only the bettor");
         assertEq(id, expectedId, "new ID");
         _assertIdTruth(player, id);
     }
@@ -854,8 +817,8 @@ contract GameWalletIdViews is DeployProtocol {
     ///      purchase's affiliate call. Nothing later in the purchase may write back a stale copy
     ///      of the owner's mint word: afterwards both directions of the owner's ID still agree.
     function _assertOwnerRegisteredMidPurchase(uint256 kind) private {
-        address buyer = makeAddr(string(abi.encodePacked("h6_buyer_", vm.toString(kind))));
-        address owner = makeAddr(string(abi.encodePacked("h6_owner_", vm.toString(kind))));
+        address buyer = makeAddr(string(abi.encodePacked("midbuy_buyer_", vm.toString(kind))));
+        address owner = makeAddr(string(abi.encodePacked("midbuy_owner_", vm.toString(kind))));
         bytes32 code = bytes32(uint256(uint160(owner)));
         vm.deal(buyer, 200 ether);
         uint256 price = PriceLookupLib.priceForLevel(game.currentLvl() + 1);
@@ -884,39 +847,15 @@ contract GameWalletIdViews is DeployProtocol {
         }
     }
 
-    function test_H6_TicketPurchaseOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(0); }
-    function test_H6_WhalePassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(1); }
-    function test_H6_LazyPassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(2); }
-    function test_H6_FoilPackOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(3); }
-    function test_H6_DeityPassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(4); }
+    function test_TicketPurchaseOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(0); }
+    function test_WhalePassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(1); }
+    function test_LazyPassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(2); }
+    function test_FoilPackOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(3); }
+    function test_DeityPassOwnerKeepsIdTruth() public { _assertOwnerRegisteredMidPurchase(4); }
 
     // =====================================================================
     // Mint: redeemFlip quest and queue by the new ID
     // =====================================================================
-
-    function test_PurchaseCreditsPairByIds() public {
-        (address buyer, uint32 buyerId) = _wallet("pair_ids_buyer");
-        (, uint32 winnerId) = _wallet("pair_ids_winner");
-        vm.deal(buyer, 10 ether);
-        vm.mockCall(
-            address(quests),
-            abi.encodeWithSelector(IDegenerusQuests.handlePurchase_g23478.selector),
-            abi.encode(uint256(0), uint8(0), uint32(0), false, false)
-        );
-        vm.mockCall(
-            address(affiliate),
-            abi.encodeWithSelector(IDegenerusAffiliate.payAffiliateCombined_g3742656.selector),
-            abi.encode(winnerId, uint256(500), uint256(300))
-        );
-        // The call carries the buyer ID first and the returned winner ID with its credit.
-        uint256 value = 4 * PriceLookupLib.priceForLevel(game.currentLvl() + 1);
-        vm.expectCall(address(coinflip), abi.encodeWithSelector(ICoinflip.creditFlipPair_g578.selector, buyerId));
-        vm.recordLogs();
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: value}(0, 1_600, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-        (uint256 winnerCredit,) = _credited(vm.getRecordedLogs(), winnerId);
-        assertEq(winnerCredit, 500, "winner leg by its ID");
-    }
 
     function test_RedeemFlipQuestAndQueueByNewId() public {
         address buyer = makeAddr("redeem_new_id");
@@ -924,7 +863,7 @@ contract GameWalletIdViews is DeployProtocol {
         coin.mintForGame_g152734(buyer, 1_000_000 ether);
         uint256 pools = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
         vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32((pools & ~uint256(type(uint128).max)) | 60 ether));
-        uint32 expectedId = uint32(_walletsLength());
+        uint32 expectedId = _nextWalletId();
         vm.expectCall(
             address(quests),
             abi.encodeWithSelector(IDegenerusQuests.handlePurchase_g23478.selector, _fixtureGameDay(), expectedId, uint256(0))

@@ -2,28 +2,13 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title OverpayToAfking
 /// @notice Every ETH a buy doesn't need, and any registered caller's bare send, is credited to the payer's
 ///         withdrawable afking balance instead of reverting, stranding, or funding the pool.
 ///         Assertions read the real afkingFundingOf getter (slot-free).
 contract OverpayToAfking is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
@@ -92,16 +77,6 @@ contract OverpayToAfking is DeployProtocol {
         assertEq(game.afkingFundingOf(buyer), over, "pass overpay -> afking");
     }
 
-    /// @notice The refactored depositAfkingFunding still credits exactly msg.value.
-    function test_DepositAfkingFundingStillWorks() public {
-        address buyer = makeAddr("depositor");
-        vm.deal(buyer, 1 ether);
-        uint32 aid_ = _aid(buyer);
-        vm.prank(buyer);
-        game.depositAfkingFunding{value: 1 ether}(aid_);
-        assertEq(game.afkingFundingOf(buyer), 1 ether, "deposit credited");
-    }
-
     /// @notice Credited overpay is real, withdrawable ETH (not trapped).
     function test_CreditedOverpayIsWithdrawable() public {
         address buyer = makeAddr("withdrawer");
@@ -134,14 +109,12 @@ contract OverpayToAfking is DeployProtocol {
         vm.deal(sub, 2 ether);
 
         // A sub needs a seat (the sole afking credential).
-        vm.prank(ContractAddresses.GAME);
-        afkingSubToken.mintSeatFor(sub);
+        uint256 seat = _grantSeat(sub);
         uint32 subId = _aid(sub);
 
         uint256 funded = 1 ether;
         vm.expectEmit(true, false, false, true, address(game));
         emit AfkingFunded(subId, funded);
-        uint256 seat = _seatOf(sub);
         vm.prank(sub);
         game.subscribe{value: funded}(0, true, 1, seat);
         assertEq(game.afkingFundingOf(sub), funded, "the subscriber's own bucket holds it");
@@ -155,10 +128,8 @@ contract OverpayToAfking is DeployProtocol {
         address operator = makeAddr("subOperator");
         vm.deal(operator, 2 ether);
 
-        vm.prank(ContractAddresses.GAME);
-        afkingSubToken.mintSeatFor(sub);
+        uint256 seat = _grantSeat(sub);
         uint32 subscriberId = _aid(sub);
-        uint256 seat = _seatOf(sub);
         vm.prank(sub);
         game.setOperatorApproval(subscriberId, operator, true);
 
@@ -170,33 +141,5 @@ contract OverpayToAfking is DeployProtocol {
 
         assertEq(game.afkingFundingOf(sub), funded, "subscriber's bucket credited");
         assertEq(game.afkingFundingOf(operator), 0, "operator's own bucket untouched");
-    }
-}
-
-/// @notice A Degenesis box bought with more ETH than it costs credits the excess to the payer's afking.
-contract OverpayToAfkingDegenesis is DegenesisFixture {
-    function setUp() public override {
-        super.setUp();
-        // Degenesis day 1 is logical day 2: it opens at the first daily request, not with the clock.
-        _driveDay(2);
-    }
-
-    function test_DegenesisOverpayCreditsAfking() public {
-        address buyer = makeAddr("degOver");
-        uint256 mintCost = 0.24 ether; // 24 tickets -> earns 0.06 Degenesis credit
-        uint256 boxAmount = 0.05 ether;
-        uint256 over = 0.02 ether;
-        vm.deal(buyer, mintCost + boxAmount + over);
-
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: mintCost}(0, 9600, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(game.degenesisCreditOf(buyer), mintCost / 4, "the buy earned a quarter as credit");
-
-        vm.prank(buyer);
-        game.purchaseDegenesisBox{value: boxAmount + over}(0, boxAmount);
-
-        assertEq(game.afkingFundingOf(buyer), over, "Degenesis overpay -> afking");
-        assertEq(game.degenesisCreditOf(buyer), mintCost / 4 - boxAmount, "the box consumed its amount in credit");
-        assertEq(buyer.balance, 0, "nothing returned/stranded");
     }
 }

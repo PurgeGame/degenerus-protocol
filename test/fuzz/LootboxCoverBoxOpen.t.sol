@@ -2,10 +2,18 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LootboxDriveFixture} from "./helpers/LootboxDriveFixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+
+/// @dev The production EV multiplier at a frozen activity score.
+contract CoverBoxEvProbe is DegenerusGameStorage {
+    function evBps(uint256 score) external pure returns (uint256) {
+        return _lootboxEvMultiplierFromScore(score);
+    }
+}
 
 /// @title LootboxCoverBoxOpen -- a pass purchase's boxes open one per pass at their value
 /// @notice A whale pass appends its own entry through `recordCoverBox`: one custom box worth
@@ -15,90 +23,14 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///         A fresh wallet's 0.24 ETH custom box opened in the same buffer is the yardstick; the
 ///         word is searched until no box draws a spin, so a missing box can never hide behind
 ///         a spin.
-contract LootboxCoverBoxOpen is DeployProtocol {
-    address internal actor;
-
-    bytes32 internal constant OPENED =
-        keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        mockVRF.fundSubscription(1, 100e18);
-        actor = makeAddr("tierActor");
-        vm.deal(actor, 100 ether);
-    }
-
-    function _idx() internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
-    function _word(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev The `LootBoxOpened` tag of queued entry `position` in `buffer`.
-    function _tag(uint48 buffer, uint256 position) internal pure returns (uint48) {
-        return uint48((uint256(1) << 46) | (position << 1) | buffer);
-    }
-
-    /// @dev The mid-day request, issued by `caller`'s mineFlip as the engine's next action (the
-    ///      only door to a mid-day word). Returns the fresh request's ID.
-    function _mineMiddayRequest(address caller) internal returns (uint256 reqId) {
-        uint256 prior = mockVRF.lastRequestId();
-        vm.prank(caller);
-        game.mineRun(0);
-        reqId = mockVRF.lastRequestId();
-        assertGt(reqId, prior, "mineFlip issued the mid-day request");
-        assertFalse(game.rngLocked(), "a mid-day request, not the daily one");
-    }
-
-    function _driveDailyCycleOnce() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        if (priceWei != 0 && priceWei <= actor.balance) {
-            vm.prank(actor);
-            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-        }
-        for (uint256 i; i < 10 && !game.rngLocked(); i++) {
-            vm.warp(block.timestamp + 1 days);
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-            if (game.rngLocked()) break;
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("daily", i))) | 1) {} catch {}
-                }
-            }
-        }
-        for (uint256 i; i < 10 && game.rngLocked(); i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("dailyword", i))) | 1) {} catch {}
-                }
-            }
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-        }
-        // A fresh request waits for every read consumer of the day's cohort to finish. A shut
-        // craps window the day bound to the write buffer rides the next request, which the engine
-        // makes as mid-day work; answer and drain it too, until the engine is idle.
-        for (uint256 i; i < 20; i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("trailing", i))) | 1);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) break;
-            if (!game.advanceDue()) continue; // a fresh request waits for its word
-            vm.prank(actor);
-            game.mineRun(0);
-        }
-        assertTrue(game.rngComplete(), "harness: the day's cohorts all completed");
+contract LootboxCoverBoxOpen is LootboxDriveFixture {
+    /// @dev What each box of an unboosted queued entry opens at: its recorded size scaled by the
+    ///      EV multiplier at its frozen score. These orders are far below the per-level EV
+    ///      allowance, so a bonus multiplier applies to the whole box.
+    function _openValue(CoverBoxEvProbe probe, uint48 buffer, uint256 position) internal view returns (uint256) {
+        uint256 entry = RecyclingState.boxEntry(address(game), buffer, position);
+        assertEq(BoxOrderLib.boBoostBps(entry), 0, "a fresh wallet has no boost");
+        return BoxOrderLib.boSizeWei(entry) * probe.evBps(BoxOrderLib.boScore(entry)) / 10_000;
     }
 
     /// @dev Count the opens for `who` under entry tag `tag`, with the smallest and largest amount opened.
@@ -135,8 +67,11 @@ contract LootboxCoverBoxOpen is DeployProtocol {
         uint256 plainPos = RecyclingState.boxCount(address(game), N);
         assertEq(plainPos, whalePos + 1, "the pass purchase is one entry");
         vm.prank(plain);
-        game.purchaseOrderFor{value: 0.24 ether + 1 ether}(0, 400, BoxOrderLib.boOrder(0, 0, 0, 1, 0.24 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-        uint256 reqId = _mineMiddayRequest(actor);
+        game.purchaseOrderFor{value: 0.24 ether + 1 ether}(0, 400, BoxOrderLib.boCustom(0.24 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        CoverBoxEvProbe probe = new CoverBoxEvProbe();
+        uint256 coverWant = _openValue(probe, N, whalePos);
+        uint256 plainWant = _openValue(probe, N, plainPos);
+        uint256 reqId = _mineMiddayRequestAs(actor);
 
         // A box that draws a spin reports through the spin contracts, so search the word for a
         // draw where both boxes open plainly; the word never changes what a box is WORTH.
@@ -165,8 +100,9 @@ contract LootboxCoverBoxOpen is DeployProtocol {
             }
         }
         assertTrue(found, "some word opens all six boxes plainly: the pass IS five boxes");
-        assertGt(coverLo, 0, "every pass box carries its recorded value");
+        assertEq(coverLo, coverWant, "every pass box opens at its recorded value on the buyer's EV scaling");
+        assertEq(coverHi, coverWant, "no pass box opens above it");
+        assertEq(plainAmt, plainWant, "the bought box opens on the same scaling");
         assertGe(coverLo, plainAmt, "a 0.24 ETH pass box is worth at least a bought 0.24 ETH box");
-        assertLe(coverHi, 3 * plainAmt, "and its boost cannot triple it");
     }
 }

@@ -1,8 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {GameOverDriver} from "./PostGameOverShortfall.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+
+/// @dev A deployed game that can be driven to game over; holds no tests.
+abstract contract FinalSweepFixture is GameOverDriver {
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(block.timestamp + 1 days);
+        vm.deal(keeper, 100 ether);
+        mockVRF.fundSubscription(1, 100e18);
+    }
+
+    /// @dev The mock records a synthetic subscription balance; back it with ETH so the
+    ///      coordinator can refund it natively on cancellation.
+    function _backSubscription() internal returns (uint256 refund) {
+        (, uint96 balance,,,) = mockVRF.getSubscription(admin.subscriptionId());
+        refund = balance;
+        vm.deal(address(mockVRF), address(mockVRF).balance + refund);
+    }
+}
 
 /// @title FinalSweepPayoutLegs — the game-over final sweep's three bare payout calls cannot revert.
 ///
@@ -12,35 +30,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///         crank and hard-revert on failure by policy — the receivers are the protocol's own
 ///         pinned contracts, which cannot refuse. These pins drive the real crank into the sweep
 ///         with the REAL receivers and assert every leg pays: stETH-only, ETH-only, and mixed.
-contract FinalSweepPayoutLegs is DeployProtocol {
-    address internal keeper = address(0xBEEF);
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        vm.deal(keeper, 100 ether);
-        mockVRF.fundSubscription(1, 100e18);
-    }
-
-    /// @dev Latch game over through the liveness timeout and the real crank (the isolation
-    ///      suite's driver: advance, fulfil whatever VRF request is pending, repeat).
-    function _driveToGameOver() internal {
-        vm.warp(block.timestamp + 370 days);
-        for (uint256 i; i < 40 && !game.gameOver(); i++) {
-            vm.prank(keeper);
-            try game.mineRun(0) {} catch {}
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("sweep-word", i))) | 1) {}
-                        catch {}
-                }
-            }
-        }
-        require(game.gameOver(), "fixture: game over never latched");
-    }
-
+contract FinalSweepPayoutLegs is FinalSweepFixture {
     /// @dev The sweep tx itself. No try/catch: a revert here is the failure these pins exist for.
     function _sweep() internal {
         vm.warp(block.timestamp + 30 days + 1);
@@ -133,20 +123,12 @@ contract FinalSweepPayoutLegs is DeployProtocol {
             vm.prank(address(game));
             mockStETH.transfer(address(0xdead), st);
         }
+        assertGt(admin.subscriptionId(), 0, "fixture: subscription live before the sweep");
         _sweep();
-        assertEq(address(game).balance, 0);
-        assertEq(mockStETH.balanceOf(address(game)), 0);
+        assertEq(admin.subscriptionId(), 0, "the empty sweep stage did not run");
     }
 
-    // ── VRF shutdown: best-effort after the sweep commits; any failure is ignored ─────
-
-    /// @dev The mock records a synthetic subscription balance; back it with ETH so the
-    ///      coordinator can refund it natively on cancellation.
-    function _backSubscription() internal returns (uint256 refund) {
-        (, uint96 balance,,,) = mockVRF.getSubscription(admin.subscriptionId());
-        refund = balance;
-        vm.deal(address(mockVRF), address(mockVRF).balance + refund);
-    }
+    // ── VRF shutdown: a refused cancel is ignored; a failed shutdownVrf frame reverts the sweep ──
 
     /// @notice The healthy shutdown: the sweep cancels the subscription and the coordinator
     ///         refunds its native balance straight to the vault.
@@ -180,8 +162,8 @@ contract FinalSweepPayoutLegs is DeployProtocol {
         assertEq(address(mockVRF).balance, coordinatorEth, "a refused cancel moved the refund");
     }
 
-    /// @notice An empty-revert (gas-family) cancel cannot hold the sweep back: the shutdown is
-    ///         best-effort after the sweep commits, so every sink is paid and the handle is spent.
+    /// @notice An empty-revert (gas-family) cancel cannot hold the sweep back: the cancel is
+    ///         best-effort inside `shutdownVrf`, so every sink is paid and the handle is spent.
     function test_emptyCancelFailureStillCommitsSweep() public {
         _driveToGameOver();
         vm.deal(address(game), 90 ether);

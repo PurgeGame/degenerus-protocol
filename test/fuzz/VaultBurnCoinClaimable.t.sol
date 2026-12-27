@@ -5,21 +5,10 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title VaultBurnCoinClaimable — `burnCoin` must survive a vault that holds claimable coinflips
-/// @notice Covers the one state `DegenerusVault.burnCoin` was never exercised in: the vault holding
-///         a non-zero claimable coinflip balance at redemption time.
+/// @notice Redeems DGVF while the vault holds a non-zero claimable coinflip balance.
 ///
-/// @dev The uncovered path. `burnCoin` values the reserve as
-///      `vaultMintAllowance() + previewClaimCoinflips(vault)`. Its payout leg used to split that
-///      into a claimed portion paid by `flipToken.transfer` and a remainder paid by `vaultMintTo`.
-///      The transfer leg could never work: `claimCoinflips` pays through `FLIP.mintForGame_g152734` ->
-///      `FLIP._mint`, which intercepts every VAULT-destined mint into `vaultAllowance` and returns
-///      before touching `balanceOf`. `FLIP._transfer`'s own shortfall top-up routes through that
-///      same intercept, so `balanceOf[VAULT]` is structurally zero and `balanceOf[from] = balance -
-///      amount` underflowed, reverting the whole redemption.
-///
-///      Every prior suite reached this function with `previewClaimCoinflips(vault) == 0`, so the
-///      branch never ran. `VaultHandler.burnCoin` additionally wraps its call in `try/catch {}`,
-///      so an inner revert never surfaced as an invariant failure either.
+/// @dev FLIP mints to the VAULT go to its mint allowance, never to `balanceOf[VAULT]`
+///      (`FLIP._mint`), so the redemption cannot pay out of a FLIP balance.
 ///
 ///      State is seeded with `vm.store` against Coinflip's real layout — no contracts/*.sol
 ///      behaviour is mocked. `playerState` is mapping slot 2 (declaration order:
@@ -83,25 +72,6 @@ contract VaultBurnCoinClaimableTest is DeployProtocol {
             creatorBefore + flipOut,
             "the whole redemption reaches the caller"
         );
-    }
-
-    /// @notice The redemption draws the claimed portion from the vault's mint allowance, never from
-    ///         a FLIP balance the vault structurally cannot hold.
-    function test_VaultHoldsNoCirculatingFlipAcrossTheRedemption() public {
-        _seedClaimable(ContractAddresses.VAULT, SEEDED_CLAIMABLE);
-        assertEq(
-            coin.balanceOf(ContractAddresses.VAULT),
-            0,
-            "precondition: the vault holds no circulating FLIP"
-        );
-
-        vm.prank(ContractAddresses.CREATOR);
-        vault.burnCoin(DGVF_INITIAL_SUPPLY / 100);
-
-        assertEq(
-            coin.balanceOf(ContractAddresses.VAULT),
-            0,
-            "the vault still holds no circulating FLIP after the redemption"
-        );
+        assertEq(coin.balanceOf(ContractAddresses.VAULT), 0, "the vault holds no circulating FLIP");
     }
 }

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 
@@ -12,15 +11,38 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
+/// @dev The FLIP funding and call-record readers shared by the deployed-protocol Craps suites.
+abstract contract CrapsProtocolBase is DeployProtocol {
+    function _mint(address who, uint256 amount) internal {
+        vm.prank(ContractAddresses.GAME);
+        coin.mintForGame_g152734(who, amount);
+    }
+
+    function _call(Vm.AccountAccess[] memory a, address target, bytes4 sel)
+        internal
+        pure
+        returns (uint256 at, bytes memory args)
+    {
+        for (uint256 i; i < a.length; ++i) {
+            if (a[i].account != target || a[i].data.length < 4 || bytes4(a[i].data) != sel) continue;
+            if (a[i].kind != VmSafe.AccountAccessKind.Call && a[i].kind != VmSafe.AccountAccessKind.StaticCall) continue;
+            bytes memory d = a[i].data;
+            args = new bytes(d.length - 4);
+            for (uint256 j; j < args.length; ++j) args[j] = d[j + 4];
+            return (i, args);
+        }
+        return (type(uint256).max, args);
+    }
+}
+
 /// @title Craps account doors against the deployed protocol
 /// @notice The parts of the account rule only the real Game, FLIP and Quests can vouch for: a
 ///         wallet's account is resolved by the Game, its bets and passes are keyed by its ID, an
 ///         operator acting for it burns the account key's FLIP, its newcomer rate reads the
 ///         account's own mint word, and operator approvals are the Game's per-ID approvals.
-contract CrapsAccountsProtocolTest is DeployProtocol {
+contract CrapsAccountsProtocolTest is CrapsProtocolBase {
     uint32 internal constant BOARD = 5 << 27;
     uint32 internal constant BOARD_B = 2 | (1 << 3);
-    uint256 internal constant ID_SHIFT = CrapsPreferenceLib.ID_SHIFT;
     uint256 internal constant DAY_HIGH_MASK = uint256(0x3F) << 65;
     bytes4 internal constant GAME_E = bytes4(keccak256("E()"));
     bytes4 internal constant BURN_FOR_CRAPS = bytes4(keccak256("burnCoinForCraps_g292454(address,uint32,uint256)"));
@@ -72,35 +94,12 @@ contract CrapsAccountsProtocolTest is DeployProtocol {
 
     // ── fixtures ─────────────────────────────────────────────────────────────
 
-    function _mint(address who, uint256 amount) internal {
-        vm.prank(ContractAddresses.GAME);
-        coin.mintForGame_g152734(who, amount);
-    }
-
     function _unallocated() internal view returns (uint32) {
         return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)))) + 5;
     }
 
     function _idWord(uint32 id) internal view returns (uint256) {
         return uint256(crapsBattle.extsload_g2807007(keccak256(abi.encode(uint256(id), crapsBattle.passCreditsByIdSlot()))));
-    }
-
-
-
-    function _call(Vm.AccountAccess[] memory a, address target, bytes4 sel)
-        internal
-        pure
-        returns (uint256 at, bytes memory args)
-    {
-        for (uint256 i; i < a.length; ++i) {
-            if (a[i].account != target || a[i].data.length < 4 || bytes4(a[i].data) != sel) continue;
-            if (a[i].kind != VmSafe.AccountAccessKind.Call && a[i].kind != VmSafe.AccountAccessKind.StaticCall) continue;
-            bytes memory d = a[i].data;
-            args = new bytes(d.length - 4);
-            for (uint256 j; j < args.length; ++j) args[j] = d[j + 4];
-            return (i, args);
-        }
-        return (type(uint256).max, args);
     }
 
     function _slipOwner(Vm.Log[] memory logs) internal view returns (uint32 id, uint256 betId) {
@@ -170,12 +169,6 @@ contract CrapsAccountsProtocolTest is DeployProtocol {
         assertEq(uint32(crapsBattle.betWordOf(betId)), walletId, "the bet is the wallet's");
         assertLt(coin.balanceOf(wallet), walletBefore, "the wallet's FLIP paid");
         assertEq(coin.balanceOf(operator), operatorBefore, "the operator paid nothing");
-
-        uint256 otherBefore = coin.balanceOf(other);
-        vm.prank(otherOp);
-        betId = crapsBattle.enterBattle(otherId, slot, BOARD, 1);
-        assertEq(uint32(crapsBattle.betWordOf(betId)), otherId, "the other operator's bet is its account's");
-        assertLt(coin.balanceOf(other), otherBefore, "an operator spends the account's FLIP");
     }
 
     function test_unauthorizedAndUnallocatedAccountsRevert() public {

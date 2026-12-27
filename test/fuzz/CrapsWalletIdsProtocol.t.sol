@@ -3,46 +3,20 @@ pragma solidity 0.8.38;
 
 import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
-import {Vm, VmSafe} from "forge-std/Vm.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {CrapsProtocolBase} from "./CrapsAccountsProtocol.t.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
-import {CrapsViews} from "../craps/CrapsViews.sol";
-import {Craps} from "../../contracts/Craps.sol";
+import {WalletIdTable} from "../craps/CrapsWalletIds.t.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @dev The deployed table plus two fixture doors, etched over `ContractAddresses.CRAPS`
-///      (same storage layout, no immutables): a one-seat scheduled field finalized at a chosen
-///      score, and a one-seat high-roller reserve draw on a chosen word.
-contract ProtocolCrapsTable is CrapsViews {
-    function standField(bytes32 key, uint64 slot, uint32 id, uint256 score, uint256 bankrollFlip) external {
-        _storeBattle(key, 1);
-        _appendBet((uint256(slot) << 64) | 1, uint256(id));
-        Window memory w;
-        w.key = key;
-        w.bound = uint48(slot);
-        w.bankroll = uint128(bankrollFlip);
-        w.goal = uint128(bankrollFlip * _SCHED_GOAL);
-        w.played = _schedRound(bankrollFlip);
-        w.tier = 1;
-        _setSlotIndex(slot, 1);
-        (bool ok,) = address(this).call(
-            abi.encodeWithSignature("registerRngSlot_g709(uint48,uint64,bytes32)", uint48(0), slot, key)
-        );
-        require(ok, "synthetic field registration");
-        _scoreBattle(w, score, 1, 0);
-    }
-
-    function goalScore(uint256 peakFlip) external pure returns (uint256) {
-        Settlement memory s;
-        s.stop = Craps.SlipStop.Goal;
-        s.peak = peakFlip;
-        s.won = peakFlip;
-        return _compositeOf(s);
-    }
-
+/// @dev The deployed table with the wallet-ID suite's fixture doors and a one-seat high-roller
+///      reserve draw on a chosen word, etched over `ContractAddresses.CRAPS` (same storage layout,
+///      no immutables).
+contract ProtocolCrapsTable is WalletIdTable {
     function standReserve(uint64 slot, uint256 word, uint32 id, uint256 reserve) external {
         JackpotRound storage r = _jackpotRounds[slot & 511];
         r.day = uint24(slot >> 3);
@@ -65,12 +39,11 @@ contract ProtocolCrapsTable is CrapsViews {
 ///         Coinflip can vouch for: first-contact registration through the Game's allocator
 ///         ahead of the burn, the dice-run trophy following the Game's payee, and the
 ///         high-roller reserve credited to the nominee's ID on the real Coinflip.
-contract CrapsWalletIdsProtocolTest is DeployProtocol {
+contract CrapsWalletIdsProtocolTest is CrapsProtocolBase {
     uint32 internal constant BOARD = 3 | (3 << 12) | (1 << 15);
     bytes32 internal constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes32 internal constant TRANSFER = keccak256("Transfer(address,address,uint256)");
     uint256 internal constant MID_MASK = ~((uint256(1) << 73) - 1);
-    uint256 internal constant DRAW_TAG = uint256(keccak256("CrapsHighReserveDraw"));
 
     address internal alice = makeAddr("proto-wid-alice");
     address internal bob = makeAddr("proto-wid-bob");
@@ -78,23 +51,6 @@ contract CrapsWalletIdsProtocolTest is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
-    }
-
-    function _mint(address who, uint256 amount) internal {
-        vm.prank(ContractAddresses.GAME);
-        coin.mintForGame_g152734(who, amount);
-    }
-
-    function _call(Vm.AccountAccess[] memory a, address target, bytes4 sel) internal pure returns (uint256 at, bytes memory args) {
-        for (uint256 i; i < a.length; ++i) {
-            if (a[i].account != target || a[i].data.length < 4 || bytes4(a[i].data) != sel) continue;
-            if (a[i].kind != VmSafe.AccountAccessKind.Call && a[i].kind != VmSafe.AccountAccessKind.StaticCall) continue;
-            bytes memory d = a[i].data;
-            args = new bytes(d.length - 4);
-            for (uint256 j; j < args.length; ++j) args[j] = d[j + 4];
-            return (i, args);
-        }
-        return (type(uint256).max, args);
     }
 
     function _logIndex(Vm.Log[] memory logs, address emitter, bytes32 sig) internal pure returns (uint256) {
@@ -348,7 +304,7 @@ contract CrapsWalletIdsGasTest is DeployProtocol {
         vm.warp(block.timestamp + 1 hours);
         uint48 index = crapsBattle.closeBattle(slot);
         RecyclingState.seedWord(address(game), index, bytes32(uint256(keccak256("gas-settle-word"))));
-        crapsBattle.settleSlot(slot, 0);
+        crapsBattle.settleSlot(slot);
         _gas("settle a six-seat custom field");
     }
 }

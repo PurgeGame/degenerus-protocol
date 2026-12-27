@@ -98,11 +98,6 @@ deployments/*
 test/REGRESSION-BASELINE-*.md
 scripts/craps-high-water-system-sim.cpp
 scripts/craps-system-sim.cpp
-scripts/craps-emissions-report.py
-scripts/craps-engine-ev-calibration.py
-scripts/craps-entry-pricing-analysis.py
-scripts/craps-ev-analysis.py
-scripts/craps-high-roller-incentive-proposal.py
 scripts/check-craps-progressive-parity.sh
 scripts/ens-register.js
 scripts/ens-sepolia-proof.js

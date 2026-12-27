@@ -2,33 +2,20 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @notice Check the cost of a NoWork revert after draining subscriber rings of different sizes.
 /// @dev The empty-work probe should stay small as the ring grows. These measurements do not
 ///      establish admission bounds for paid work. Run with --isolate for committed SSTORE state;
 ///      vm.cool alone resets access warmth, not original storage values.
 contract OpenWalkCompositionGas is DeployProtocol {
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS; // packed 85-bit lanes
     uint256 internal constant INTRINSIC_TX_GAS = 21_192;
     uint256 internal constant RING_1000_NEW_SUBS = 998;
     uint256 internal constant RING_500_NEW_SUBS = 500;
     uint256 internal constant RING_100_NEW_SUBS = 100;
     uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
 
     function setUp() public {
         _deployProtocol();
@@ -68,26 +55,6 @@ contract OpenWalkCompositionGas is DeployProtocol {
         uint256 spread = g1000 > g100 ? g1000 - g100 : g100 - g1000;
         assertLt(spread, 25_000, "drained-ring NoWork probe cost is ring-size independent (the counter gate, not a scan)");
     }
-
-    // =========================================================================
-    // NoWork cost at a 1000-subscriber drained ring, zero human work
-    // =========================================================================
-
-    /// @notice The caller-paid cost of a `mineFlip()` call that discovers there is NOTHING to do:
-    ///         1000 fully-drained subscribers (998 new + 2 deploy), zero human backlog. The
-    ///         `_pendingBoxCount` gate answers "any afking work?" in O(1) (no ring scan), and the
-    ///         human-sweep leg's zero-work no-frontier-advance short-circuits into
-    ///         `revert NoWork()` — measured via a low-level call bracketing gasleft before/after.
-    function testNoWorkProbeCostAtThousandSubscribers() public {
-        uint256 gasUsed = _buildDrainedRingAndProbeNoWork(RING_1000_NEW_SUBS, "nowork1k_");
-
-        emit log_named_uint("nowork_probe_gas_at_1000_subscribers", gasUsed);
-        emit log_named_uint("intrinsic_tx_gas_context", INTRINSIC_TX_GAS);
-
-        // Pre-gate this probe cost ~4.9M cold (a full 1000-subscriber scan just to revert).
-        assertLt(gasUsed, 200_000, "the drained-ring NoWork probe is O(1) (the counter gate, not a ring scan)");
-    }
-
 
     // =========================================================================
     // Fixture and ID-keyed storage readers
@@ -132,7 +99,7 @@ contract OpenWalkCompositionGas is DeployProtocol {
         // `mineFlip()` does not revert NoWork. mineFlip opens them in its own stage order until it
         // reports no work (or waits on a word it requested).
         _mineAll(ringSize + 256);
-        require(_countPendingAfking() == 0, "fixture: ring fully drained pre-probe");
+        require(GameSlotKeys.pendingBoxCount(address(game)) == 0, "fixture: ring fully drained pre-probe");
 
         _coolProtocol();
         // The crank has a craps arm, so a drained RING is not a drained CRANK until the table
@@ -159,29 +126,6 @@ contract OpenWalkCompositionGas is DeployProtocol {
         assertEq(reason, abi.encodeWithSignature("NoWork()"), "measure NoWork, not another refusal");
     }
 
-    /// @dev Subscribe `n` fresh players as funded lootbox-mode subs (ported from
-    ///      V56AfkingGasMarginal._setupFundedSubs). Each is funded before it subscribes; its first
-    ///      purchase is the next day's pass.
-    function _setupFundedSubs(uint256 n, string memory prefix, uint256 poolEach, bool isTicket)
-        internal
-        returns (address[] memory subs)
-    {
-        subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, _u(i))));
-            subs[i] = who;
-            uint256 seat = _grantSeat(who); // the AFKing Subscription Token is the subscribe credential (a new run burns one seat)
-            _fundPool(who, poolEach);
-            vm.prank(who);
-            game.subscribe(0, isTicket, 1, seat);
-        }
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
     /// @dev Drive a fresh new-day STAGE then land the day's word (the per-sub stamp becomes a
     ///      ready box).
     function _runStageNewDay(uint256 vrfWord) internal {
@@ -192,61 +136,18 @@ contract OpenWalkCompositionGas is DeployProtocol {
 
     function _settleGame(uint256 vrfWord) internal {
         _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
+        _drainDelivering(vrfWord, DRAIN_MAX_ITERATIONS);
     }
 
     /// @dev A robust settle DEMANDING a clean (`!advanceDue && !rngLocked`) state before
     ///      returning — used before a mineFlip open so it reliably takes the OPEN leg.
     function _settleClean(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
+        _drainDelivering(vrfWord, 240);
     }
 
     /// @dev Fulfill the latest pending mock-VRF request (idempotent — no-op if already
     ///      fulfilled / none).
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    // ---- Subscription reads ----
-
-    function _subscriberCount() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(uint256(SUBSCRIBERS_SLOT))));
-    }
-
-    /// @dev Boxes stamped by preparation and not yet opened. This verifies the measured ring was
-    ///      fully drained.
-    function _countPendingAfking() internal view returns (uint256) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PENDING_BOX_COUNT)));
-        return uint16(packed >> (8 * GameSlots.PENDING_BOX_COUNT_OFFSET));
-    }
-
-    /// @dev Minimal uint -> decimal string for makeAddr label uniqueness.
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 }

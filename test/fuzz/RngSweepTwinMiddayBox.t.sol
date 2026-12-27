@@ -42,8 +42,7 @@ contract RngSweepTwinMiddayBox is RngSweepTwin {
 
 
     /// @dev The standing guards only: a mid-day request takes no lock.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _pinTable(e);
     }
@@ -56,7 +55,7 @@ contract RngSweepTwinMiddayBox is RngSweepTwin {
             0xfedc_ba98_7654_3210_0123_4567_89ab_cdef_f0e1_d2c3_b4a5_9687_7869_5a4b_3c2d_1e0f
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

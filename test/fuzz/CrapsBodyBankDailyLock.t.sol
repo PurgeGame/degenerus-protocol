@@ -182,8 +182,8 @@ contract CrapsBodyBankDailyLock is LogicalDaysFixture {
         assertTrue(game.rngLocked(), "fixture: daily lock held");
         assertTrue(game.isRngFulfilled(), "fixture: word delivered");
         assertEq(crapsBattle.dailyWordAt(day), 0, "fixture: word not applied");
-        bool vaultUnseated = crapsBattle.daySeatNumberOf(day, address(vault)) == 0;
-        bool houseUnseated = crapsBattle.daySeatNumberOf(day, address(sdgnrs)) == 0;
+        assertEq(crapsBattle.daySeatNumberOf(day, address(vault)), 0, "fixture: vault unseated at the request");
+        assertEq(crapsBattle.daySeatNumberOf(day, address(sdgnrs)), 0, "fixture: house unseated at the request");
 
         _assertBodyDoorsRefused(day);
         _assertPlayerDoorsOpen(day, playerId);
@@ -194,18 +194,10 @@ contract CrapsBodyBankDailyLock is LogicalDaysFixture {
         assertEq(uint256(opened), uint256(day), "fixture: the day opened");
         assertEq(crapsBattle.highMultForDay(day), 100, "fixture: a 100x day");
         // A body that held no seat at the request sits on the lane its bank held then: normal.
-        if (vaultUnseated) {
-            assertGt(crapsBattle.daySeatNumberOf(day, address(vault)), 0, "vault seated by pass");
-            assertFalse(
-                crapsBattle.daySeatIsHigh(day, address(vault)), "vault seat took a lane banked after the request"
-            );
-        }
-        if (houseUnseated) {
-            assertGt(crapsBattle.daySeatNumberOf(day, address(sdgnrs)), 0, "house seated by pass");
-            assertFalse(
-                crapsBattle.daySeatIsHigh(day, address(sdgnrs)), "house seat took a lane banked after the request"
-            );
-        }
+        assertGt(crapsBattle.daySeatNumberOf(day, address(vault)), 0, "vault seated by pass");
+        assertFalse(crapsBattle.daySeatIsHigh(day, address(vault)), "vault seat took a lane banked after the request");
+        assertGt(crapsBattle.daySeatNumberOf(day, address(sdgnrs)), 0, "house seated by pass");
+        assertFalse(crapsBattle.daySeatIsHigh(day, address(sdgnrs)), "house seat took a lane banked after the request");
 
         _assertBodyDoorsReopened();
     }

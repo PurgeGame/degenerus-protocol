@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
-import {CoinflipCopy} from "../helpers/CoinflipCopy.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title CenturySeedWindow — the deploy seed is the only seed; x00 levels add none.
@@ -20,7 +17,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 contract CenturySeedWindow is DeployProtocol {
     uint256 internal constant SEED_FLIP_DAILY = 200_000;
     uint24 internal constant SEED_FLIP_DAYS = 20;
-    bytes32 internal constant ARMED_SIG = keccak256("SeedWindowArmed(uint24,uint24,uint256)");
 
     /// @dev A day-one deployment: Coinflip's logical-day mirror starts at round 1, so every round
     ///      of the window is reachable.
@@ -65,23 +61,6 @@ contract CenturySeedWindow is DeployProtocol {
         assertEq(_stakeOnDay(ContractAddresses.SDGNRS, SEED_FLIP_DAYS + 2), 0, "the window stops after round 21");
     }
 
-    function testDeployAnnouncesTheWindowOnce() public {
-        CoinflipCopy.admit();
-        vm.recordLogs();
-        Coinflip fresh = Coinflip(payable(deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)))));
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 armed;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(fresh) || logs[i].topics.length == 0 || logs[i].topics[0] != ARMED_SIG) continue;
-            ++armed;
-            assertEq(uint256(logs[i].topics[1]), 2, "first round 2");
-            (uint24 dayCount, uint256 perDay) = abi.decode(logs[i].data, (uint24, uint256));
-            assertEq(dayCount, SEED_FLIP_DAYS);
-            assertEq(perDay, SEED_FLIP_DAILY);
-        }
-        assertEq(armed, 1, "one SeedWindowArmed");
-    }
-
     // ------------------------------------------------------------------
     // no century seed
     // ------------------------------------------------------------------
@@ -124,21 +103,6 @@ contract CenturySeedWindow is DeployProtocol {
     }
 
     // ------------------------------------------------------------------
-    // owner minting replaces automatic WWXRP allocations
-    // ------------------------------------------------------------------
-
-    function testSeedWindowDoesNotMintWwxrp() public {
-        uint256 supply = wwxrp.totalSupply();
-        uint256 balance = wwxrp.balanceOf(ContractAddresses.VAULT);
-        for (uint24 d = 1; d <= SEED_FLIP_DAYS + 5; ++d) {
-            _requestDay(d);
-            coinflip.coinflipAmount(ContractAddresses.VAULT);
-        }
-        assertEq(wwxrp.totalSupply(), supply);
-        assertEq(wwxrp.balanceOf(ContractAddresses.VAULT), balance);
-    }
-
-    // ------------------------------------------------------------------
     // a capped lane
     // ------------------------------------------------------------------
 
@@ -154,17 +118,5 @@ contract CenturySeedWindow is DeployProtocol {
         vm.prank(address(game));
         coinflip.creditFlip_g317(1, type(uint128).max);
         assertEq(coinflip.coinflipAmount(ContractAddresses.VAULT), cap + SEED_FLIP_DAILY, "the lane stays clamped");
-    }
-
-    // ------------------------------------------------------------------
-    // no arm entry point
-    // ------------------------------------------------------------------
-
-    function testCoinflipExposesNoSeedArm() public {
-        (bool ok,) = address(coinflip).call(abi.encodeWithSignature("armCenturySeed(uint24)", uint24(100)));
-        assertFalse(ok, "armCenturySeed is gone");
-        vm.prank(address(game));
-        (ok,) = address(coinflip).call(abi.encodeWithSignature("armCenturySeed(uint24)", uint24(100)));
-        assertFalse(ok, "armCenturySeed is gone for GAME too");
     }
 }

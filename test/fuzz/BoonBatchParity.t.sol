@@ -6,7 +6,6 @@ import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGameBoonModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract BoonBatchParityHarness is DegenerusGameBoxModule, WalletSeed {

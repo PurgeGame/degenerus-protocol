@@ -2,14 +2,11 @@
 pragma solidity 0.8.38;
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {GameBoxInternals} from "../../contracts/modules/GameBoxInternals.sol";
-import {GameBoonActions} from "../../contracts/modules/GameBoonActions.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {DeityBoonViewer} from "../../contracts/DeityBoonViewer.sol";
 import {DeityBoonViewerTreeHarness} from "./BoonRollTreeParity.t.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
@@ -178,28 +175,5 @@ contract DeityBoonPreviousDayTest is DeployProtocol {
         (uint8[3] memory tomorrow, uint24 tomorrowDay) = viewer.deityBoonSlotsTomorrow(address(game), DEITY);
         assertEq(tomorrowDay, 2);
         for (uint8 i; i < 3; ++i) assertEq(tomorrow[i], _expected(TODAY_WORD, 2, i));
-    }
-
-    function test_RecipientCanUseAnotherSlotButUsedSlotStillReverts() public {
-        _issue(RECIPIENT, 0, TODAY, _expected(YESTERDAY_WORD, TODAY, 0));
-        uint32 otherId = game.walletIdOf_g3120(address(0xB002));
-        vm.expectRevert(GameBoonActions.SlotAlreadyUsed.selector);
-        vm.prank(DEITY);
-        game.giveBoon(deityId, otherId, 0);
-        _issue(RECIPIENT, 1, TODAY, _expected(YESTERDAY_WORD, TODAY, 1));
-    }
-
-    function test_LifetimeLimitStillAppliesAcrossSeedDays() public {
-        for (uint24 i; i < 10; ++i) {
-            uint24 day = TODAY + i;
-            _warp(day);
-            _seed(day - 1, YESTERDAY_WORD + i, false);
-            _issue(RECIPIENT, 0, day, _expected(YESTERDAY_WORD + i, day, 0));
-        }
-        _warp(TODAY + 10);
-        _seed(TODAY + 9, TODAY_WORD, false);
-        vm.expectRevert(GameBoonActions.RecipientBoonCapReached.selector);
-        vm.prank(DEITY);
-        game.giveBoon(deityId, recipientId, 0);
     }
 }

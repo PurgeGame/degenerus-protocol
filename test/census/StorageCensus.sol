@@ -2,11 +2,14 @@
 pragma solidity 0.8.38;
 
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {console} from "forge-std/console.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
+import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
 /// @title StorageCensus -- per-transaction storage-creation census on the real deployment
 /// @notice Runs one top-level call ("transaction") under state-diff and mapping recording and logs
@@ -39,12 +42,14 @@ abstract contract StorageCensus is DeployProtocol {
     uint256 internal censusClears;
     uint256 internal censusOverwrites;
     uint256 internal censusTxs;
-    uint256 internal censusFailedTxs;
     uint24 internal censusStartDay;
     uint24 internal censusStartLevel;
 
     mapping(address => uint256) internal censusIndex; // index + 1 into censusNames
     string[] internal censusNames;
+
+    address[] internal cast;
+    DegenerusGameLens internal lens;
 
     /// @dev Keeper that cranks mineFlip and fulfils VRF in census scenarios (protocol-paid work).
     address internal constant CENSUS_KEEPER = address(0xC0FFEE0001);
@@ -116,7 +121,6 @@ abstract contract StorageCensus is DeployProtocol {
         censusClears = 0;
         censusOverwrites = 0;
         censusTxs = 0;
-        censusFailedTxs = 0;
     }
 
     function _censusEnd() internal virtual {
@@ -261,7 +265,6 @@ abstract contract StorageCensus is DeployProtocol {
         censusClears += counts[1];
         censusOverwrites += counts[2];
         ++censusTxs;
-        if (!ok) ++censusFailedTxs;
         vm.stopMappingRecording();
     }
 
@@ -438,4 +441,45 @@ abstract contract StorageCensus is DeployProtocol {
     uint256 internal censusMineReverts;
     /// @dev 0 = free VRF words, 1 = force odd (flip wins, BAF fires), 2 = force even.
     uint8 internal censusWordParity;
+
+    // ---------------------------------------------------------------------------------------
+    // Scripted players
+    // ---------------------------------------------------------------------------------------
+
+    function _warpDay(uint24 d, uint256 secs) internal {
+        vm.warp(uint256(d - 1) * 1 days + GameTimeLib.JACKPOT_RESET_TIME + secs);
+    }
+
+    function _act(string memory label, uint256 i, address to, uint256 value, bytes memory data)
+        internal
+        returns (bool ok, bytes memory ret)
+    {
+        address p = cast[i];
+        if (p.balance < value + 1 ether) vm.deal(p, p.balance + value + 100 ether);
+        return _ctx(label, false, p, to, value, data);
+    }
+
+    /// @dev Order a Degenesis box for player i, first topping up credit with a lootbox purchase when short.
+    function _degenesisOrder(uint256 i, uint256 amount) internal {
+        uint256 credit = game.degenesisCreditOf(cast[i]);
+        if (credit < amount) {
+            uint256 spend = ((amount - credit) * 4 + 0.001 ether - 1) / 0.001 ether * 0.001 ether;
+            if (spend < 0.01 ether) spend = 0.01 ether;
+            _act("purchase", i, address(game), spend, abi.encodeCall(game.purchaseOrderFor,
+                (uint32(0), 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false)));
+        }
+        _act("buyDegenesisBox", i, address(game), amount, abi.encodeCall(game.purchaseDegenesisBox, (uint32(0), amount)));
+    }
+
+    /// @dev Borrow for player i due at `due`, when the lens quotes an eligible loan.
+    function _borrow(uint256 i, uint24 due) internal returns (bool ok) {
+        uint32 id = game.walletIdOf_g3120(cast[i]);
+        if (id == 0) return false;
+        DegenerusGameLens.LoanQuote memory q;
+        try lens.previewBorrow(address(game), id, due, type(uint256).max) returns (DegenerusGameLens.LoanQuote memory r) {
+            q = r;
+        } catch {}
+        if (!q.eligible || q.principal < 0.05 ether) return false;
+        (ok,) = _act("borrow", i, address(game), 0, abi.encodeCall(game.borrow, (id, due, type(uint256).max, uint256(0))));
+    }
 }

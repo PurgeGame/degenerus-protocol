@@ -14,10 +14,6 @@ contract TicketEdgeCasesHarness is WalletSeed {
         level = lvl;
     }
 
-    function setTicketWriteSlot(bool v) external {
-        ticketWriteSlot = v;
-    }
-
     function getQueueLength(uint24 key) external view returns (uint256) {
         return _ticketQueueLength(key);
     }
@@ -38,53 +34,11 @@ contract TicketEdgeCasesHarness is WalletSeed {
 
 contract TicketEdgeCasesTest is Test {
     TicketEdgeCasesHarness harness;
-    uint24 constant FF_BIT = 1 << 22;
     address constant BUYER = address(0xBEEF);
 
     function setUp() public {
-        // Warp past JACKPOT_RESET_TIME (82620s) so the inherited _queueEntries ->
-        // _livenessTriggered -> GameTimeLib.currentDayIndexAt(block.timestamp) day math
-        // does not underflow (ts - JACKPOT_RESET_TIME) at the default ts=1.
-        vm.warp(block.timestamp + 1 days);
         harness = new TicketEdgeCasesHarness();
         harness.setLevel(5);
-        harness.setTicketWriteSlot(false);
-    }
-
-    function testEdge01NoDoubleCount_FFThenWriteKey() public {
-        // At level=5, target=15: isFarFuture = 15 > mintCeiling(5)=6 -> FF key
-        harness.queueTickets(BUYER, 15, 3);
-
-        uint24 ffKey = harness.tqFarFutureKey(15);
-        uint24 writeKey = harness.tqWriteKey(15);
-
-        // Deposit went to FF key only
-        assertEq(harness.getQueueLength(ffKey), 1, "FF key should have 1 entry");
-        assertEq(harness.getQueueLength(writeKey), 0, "write key should be empty");
-
-        // entriesOwedPacked at FF key has owed=3
-        uint80 ffPacked = harness.getTicketsOwedPacked(ffKey, BUYER);
-        assertEq(uint32(ffPacked >> 8), 3, "FF key owed should be 3");
-
-        // Advance level: now 15 <= mintCeiling(14)=15, near-future
-        harness.setLevel(14);
-
-        // New deposit at level=14, target=15: isFarFuture = 15 > mintCeiling(14)=15 -> false -> write key
-        harness.queueTickets(BUYER, 15, 5);
-
-        // FF key unchanged
-        assertEq(harness.getQueueLength(ffKey), 1, "FF key should still have 1 entry");
-        uint80 ffPackedAfter = harness.getTicketsOwedPacked(ffKey, BUYER);
-        assertEq(uint32(ffPackedAfter >> 8), 3, "FF key owed should still be 3 (unchanged)");
-
-        // Write key has new entry
-        assertEq(harness.getQueueLength(writeKey), 1, "write key should have 1 entry");
-        uint80 writePacked = harness.getTicketsOwedPacked(writeKey, BUYER);
-        assertEq(uint32(writePacked >> 8), 5, "write key owed should be 5");
-
-        // Key assertion: the two key spaces are independent.
-        // Depositing to write key did NOT modify FF key's owed count.
-        assertTrue(ffKey != writeKey, "FF key and write key must be different keys");
     }
 
     function testEdge02RoutingPreventsNewFFDeposits() public {

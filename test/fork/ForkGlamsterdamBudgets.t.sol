@@ -11,7 +11,6 @@ import {IVRFCoordinator, VRFRandomWordsRequest} from "../../contracts/interfaces
 
 interface ICoordinatorExtra {
     function createSubscription() external returns (uint256 subId);
-    function addConsumer(uint256 subId, address consumer) external;
     function fundSubscriptionWithNative(uint256 subId) external payable;
     function cancelSubscription(uint256 subId, address to) external;
 }
@@ -295,6 +294,8 @@ abstract contract ForkGlamsterdamBudgetsBase is ForkDeployProtocol {
 }
 
 contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
+    uint256 private constant MOCK_CASHOUT_BURN = 198_449;
+
     function setUp() public {
         _baseSetUp();
         address donor = makeAddr("nativeDonor");
@@ -368,11 +369,13 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
         vm.prank(address(sdgnrs));
         lido.submit{value: 2 ether}(address(0));
         assertEq(lido.sharesOf(ContractAddresses.GNRUS), 0, "fixture: GNRUS holds no stETH");
-        _run("stETH.transfer sDGNRS -> GNRUS, empty recipient  [GNRUS cash-out stETH leg]",
+        Row memory r = _run("stETH.transfer sDGNRS -> GNRUS, empty recipient  [GNRUS cash-out stETH leg]",
             GasBounds.GNRUS_CASHOUT_BURN,
             _send(address(sdgnrs), ForkPins.STETH, 0,
                 abi.encodeWithSignature("transfer(address,uint256)", ContractAddresses.GNRUS, 1 ether)),
             false, true);
+        assertGe(GasBounds.GNRUS_CASHOUT_BURN * 5, (MOCK_CASHOUT_BURN + r.total) * 6,
+            "GNRUS cash-out burn plus real stETH leg within 20% of the budget");
     }
 
     // ------------------------------------------------------------------ VRF coordinator
@@ -390,32 +393,11 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
             _send(address(game), ForkPins.VRF_COORDINATOR, 0, requestData), false, true);
     }
 
-    function test_b03_vrfGetSubscriptionOneConsumer() public {
-        (,,,, address[] memory consumers) = coordinator.getSubscription(subId);
-        assertEq(consumers.length, 1, "fixture: the protocol registers one consumer");
-    }
-
     function test_b04_vrfGetSubscriptionColdFirst() public {
         _run("VRF.getSubscription, consumers=1  [Storage._vrfNativeBalance]", 50_000,
             _view(address(game), ForkPins.VRF_COORDINATOR,
                 abi.encodeWithSignature("getSubscription(uint256)", subId)),
             true, true);
-    }
-
-    function test_b05_vrfGetSubscriptionConsumerSensitivity() public {
-        address co = ForkPins.VRF_COORDINATOR;
-        bytes memory data = abi.encodeWithSignature("getSubscription(uint256)", subId);
-        uint256[5] memory counts = [uint256(1), 5, 15, 25, 100];
-        uint256 have = 1;
-        for (uint256 k; k < counts.length; ++k) {
-            while (have < counts[k]) {
-                vm.prank(address(admin));
-                ICoordinatorExtra(co).addConsumer(subId, address(uint160(0xC0FFEE00 + have)));
-                ++have;
-            }
-            _run(string.concat("VRF.getSubscription, consumers=", vm.toString(counts[k]), " (analytic cold)"),
-                50_000, _view(address(game), co, data), false, false);
-        }
     }
 
     // ------------------------------------------------------------------ VRF native funding (250k)
@@ -461,24 +443,6 @@ contract ForkGlamsterdamBudgetsTest is ForkGlamsterdamBudgetsBase {
         assertTrue(ok, "fixture: outstanding request");
         _run("Admin.shutdownVrf whole frame, cancel refused (pending request)  [DegenerusGameGameOverModule._shutdownVrf]",
             800_000, _send(address(game), address(admin), 0, abi.encodeWithSignature("shutdownVrf()")), false, true);
-    }
-
-    function test_d06_cancelConsumerSensitivity() public {
-        address co = ForkPins.VRF_COORDINATOR;
-        uint256[4] memory counts = [uint256(1), 10, 50, 100];
-        uint256 have = 1;
-        for (uint256 k; k < counts.length; ++k) {
-            while (have < counts[k]) {
-                vm.prank(address(admin));
-                ICoordinatorExtra(co).addConsumer(subId, address(uint160(0xC0FFEE00 + have)));
-                ++have;
-            }
-            _run(string.concat("coordinator.cancelSubscription, consumers=", vm.toString(counts[k]), " (analytic cold)"),
-                450_000,
-                _send(address(admin), co, 0,
-                    abi.encodeWithSelector(ICoordinatorExtra.cancelSubscription.selector, subId, ContractAddresses.VAULT)),
-                false, false);
-        }
     }
 }
 

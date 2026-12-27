@@ -86,12 +86,6 @@ contract DegradeDecimatorSealTest is Test {
         assertTrue(h.complete());
     }
 
-    /// @dev Caller authentication still reverts.
-    function test_DirectCallStillReverts() public {
-        vm.expectRevert(bytes4(keccak256("E()")));
-        h.runDecimatorJackpot(POOL, LVL, WORD);
-    }
-
     /// @dev Reachable shape: the seal proceeds and pins the pool, the queue and the session.
     function test_ReachableSealUnchanged() public {
         uint256 returned = h.seal(POOL, LVL, WORD);

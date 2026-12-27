@@ -4,16 +4,16 @@ pragma solidity 0.8.38;
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {FSMHandler} from "../handlers/FSMHandler.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title GameFSMInvariant -- Proves game FSM transitions are valid
 /// @notice Asserts level monotonicity, gameOver terminality + terminal level freeze, VRF-progress
 ///         clock monotonicity, and bounded no-brick liveness.
-/// @dev The random walk alone never left level 0 (measured: 0 level-ups over 1,285 default-profile runs), so
-///      the level properties only ever watched level 0. setUp now plays a real-money scripted opening to
-///      OPENING_LEVEL and the handler exposes driveLevelUp (bounded real-money day walk to the next level), so
-///      level transitions happen inside the campaign and game over latches at a non-zero level.
-///      afterInvariant requires real progress (see there).
-contract GameFSMInvariant is DeployProtocol {
+/// @dev The random walk alone stays at level 0, where the level properties would have nothing to watch. So
+///      setUp plays a real-money scripted opening to OPENING_LEVEL and the handler exposes driveLevelUp
+///      (bounded real-money day walk to the next level): level transitions happen inside the campaign and
+///      game over latches at a non-zero level. afterInvariant requires real progress (see there).
+contract GameFSMInvariant is DeployProtocol, RunTally {
     FSMHandler public fsmHandler;
 
     uint24 internal constant OPENING_LEVEL = 3;
@@ -23,7 +23,7 @@ contract GameFSMInvariant is DeployProtocol {
 
     function setUp() public virtual {
         _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
+        _openGame();
 
         fsmHandler = new FSMHandler(game, mockVRF, 10);
         fsmHandler.scriptedOpening(OPENING_LEVEL);
@@ -42,6 +42,11 @@ contract GameFSMInvariant is DeployProtocol {
         sels[6] = FSMHandler.driveLevelUp.selector;
         targetContract(address(fsmHandler));
         targetSelector(FuzzSelector({addr: address(fsmHandler), selectors: sels}));
+    }
+
+    /// @dev Takes a fresh deployment to the game the scripted opening starts on; a variant suite overrides it.
+    function _openGame() internal virtual {
+        vm.warp(block.timestamp + 1 days);
     }
 
     /// @notice Level monotonicity: level never decreases
@@ -66,14 +71,10 @@ contract GameFSMInvariant is DeployProtocol {
     }
 
     /// @notice Terminal freeze: once gameOver latches, `level` never changes again.
-    /// @dev Genuinely falsifiable and strictly stronger than the two invariants above:
-    ///      levelMonotonic still permits a post-gameover level INCREASE and gameOverTerminal only
-    ///      checks gameOver stays true, so a bug that bumped `level` during the post-gameover
-    ///      multi-tx final-sweep sequence would pass both yet fail here. `level` is only written
-    ///      pre-gameover (at RNG-request time), so the terminal level is fixed. Replaces the former
-    ///      `assertTrue(true)` no-op: "exactly one of PURCHASE/JACKPOT/GAMEOVER active" was a
-    ///      tautology (GAMEOVER := gameOver absorbs the gameOver case, and PURCHASE/JACKPOT are the
-    ///      complementary halves of the jackpotPhase bool), so it could never fail.
+    /// @dev Strictly stronger than the two invariants above: levelMonotonic still permits a post-gameover
+    ///      level INCREASE and gameOverTerminal only checks gameOver stays true, so a bug that bumped
+    ///      `level` during the post-gameover multi-tx final-sweep sequence would pass both yet fail here.
+    ///      `level` is only written pre-gameover (at RNG-request time), so the terminal level is fixed.
     function invariant_levelFrozenAfterGameOver() public view {
         assertEq(
             fsmHandler.ghost_levelChangedAfterGameOver(),
@@ -112,11 +113,6 @@ contract GameFSMInvariant is DeployProtocol {
     ///      (max level 3-8), game over in 97%, post-game-over actions in 97%, a VRF-clock advance in 99% (a run
     ///      that latches game over through the deadman can legitimately process no word).
     uint256 private constant MIN_RUNS = 16;
-
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
 
     function afterInvariant() public {
         ChainCallTally.tally("GameFSM", fsmHandler);

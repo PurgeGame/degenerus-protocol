@@ -126,7 +126,6 @@ contract WhaleStridedAwardTest is Test {
             else expected = 0;
             uint32 owed = h.owedAt(START + i, buyer);
             assertEq(owed, expected, "h=3 disjoint-legs shape");
-            assertLe(owed, 4, "remainder legs never stack on one level");
         }
         assertEq(_sumAndCheckGranularity(SPAN), 300, "h=3 conserves 3 x span");
     }

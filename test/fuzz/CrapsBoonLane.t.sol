@@ -4,8 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
-import {DeityBoonViewer} from "../../contracts/DeityBoonViewer.sol";
 
 contract CrapsBoonModuleHarness is DegenerusGameBoxModule {
     function consumeDegeneretteBoon(uint32 id, uint8 currency) external returns (uint16) {
@@ -14,6 +12,10 @@ contract CrapsBoonModuleHarness is DegenerusGameBoxModule {
     function consumeCoinflipBoon_g2902(uint32 id) external returns (uint16) { return _consumeActionBoon(id); }
     function tree(uint256 roll) external pure returns (uint8) {
         return _boonFromRoll(roll);
+    }
+
+    function deityTree(uint32 deityId, uint24 day, uint8 slot, uint256 rngWord) external pure returns (uint8) {
+        return _deityBoonForSlot(deityId, day, slot, rngWord);
     }
 
     function writeSlot1(uint32 player, uint256 value) external {
@@ -39,12 +41,6 @@ contract CrapsBoonModuleHarness is DegenerusGameBoxModule {
     }
 }
 
-contract CrapsBoonViewerHarness is DeityBoonViewer {
-    function tree(uint256 roll) external pure returns (uint8) {
-        return _boonFromRoll(roll);
-    }
-}
-
 /// @title CrapsBoonLane -- the craps stake boon's table position and its slot1 low lane
 /// @notice Three things this owns, none of which another suite covers:
 ///
@@ -59,7 +55,6 @@ contract CrapsBoonViewerHarness is DeityBoonViewer {
 ///            COINFLIP, COIN and WWXRP each reach only the coinflip, craps and WWXRP lane.
 contract CrapsBoonLane is Test {
     CrapsBoonModuleHarness private module_;
-    CrapsBoonViewerHarness private viewer;
 
     uint16 private constant W_TOTAL = 2856;
     uint16 private constant W_DECIMATOR_ALL = 50;
@@ -81,7 +76,6 @@ contract CrapsBoonLane is Test {
     function setUp() public {
         module_ = new CrapsBoonModuleHarness();
         module_.setDay(1);
-        viewer = new CrapsBoonViewerHarness();
     }
 
     function _lane(uint8 tier, bool isDeity, uint24 stampDay) private pure returns (uint256) {
@@ -92,13 +86,7 @@ contract CrapsBoonLane is Test {
     // 1. Deity band composition
     // ---------------------------------------------------------------------
 
-    function testModuleAndViewerTreesAgreeOnEveryReachableRoll() public view {
-        for (uint256 roll; roll < W_TOTAL; ++roll) {
-            assertEq(module_.tree(roll), viewer.tree(roll), "module/viewer tree drift");
-        }
-    }
-
-    function testCrapsBandOccupiesTheTailInBothTrees() public view {
+    function testCrapsBandOccupiesTheTail() public view {
         assertEq(module_.tree(2607), 40, "tail boundary moved");
         assertEq(module_.tree(2608), 41, "craps band does not open at 2608");
         assertEq(module_.tree(2807), 41, "craps 5% band end");
@@ -124,6 +112,21 @@ contract CrapsBoonLane is Test {
         }
         assertTrue(sawCraps, "craps unreachable as a deity gift");
         assertTrue(sawWwxrp, "WWXRP unreachable as a deity gift");
+    }
+
+    /// @dev The production deity roll over 30,000 words, about ten per weight unit of the reduced table.
+    function testDeityRollNeverIssuesLootboxOnlyBandsAndReachesCraps() public view {
+        bool sawCraps;
+        bool sawWwxrp;
+        for (uint256 word; word < 30_000; ++word) {
+            uint8 t = module_.deityTree(PLAYER, 1, 0, word);
+            assertTrue(t < 13 || t > 15, "deity roll issued a decimator tier");
+            assertTrue(t < 25 || t > 27, "deity roll issued a deity-pass tier");
+            if (t >= 38 && t <= 40) sawWwxrp = true;
+            if (t >= BOON_CRAPS_5 && t <= BOON_CRAPS_15) sawCraps = true;
+        }
+        assertTrue(sawCraps, "craps unreachable through the deity roll");
+        assertTrue(sawWwxrp, "WWXRP unreachable through the deity roll");
     }
 
     // ---------------------------------------------------------------------

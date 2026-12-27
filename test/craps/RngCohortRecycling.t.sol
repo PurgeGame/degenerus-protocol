@@ -12,18 +12,12 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-interface ICohortTableFixture {
-    function rngCohortComplete(uint48 index) external view returns (bool);
-}
-
 contract CustomCohortRecyclingTest is CrapsPins {
     CrapsViews table;
-    ICohortTableFixture cohort;
     address alice;
     function setUp() public {
         _installPins();
         table = new CrapsViews();
-        cohort = ICohortTableFixture(address(table));
         alice = makeAddr("cohort-alice");
         vm.prank(vaultOwner);
         table.setBattleCreator(address(this), true);
@@ -46,7 +40,7 @@ contract CustomCohortRecyclingTest is CrapsPins {
         uint48 index = table.closeBattle(slot);
         _setWord(index, 0xB0B5);
         _readWork(table, index);
-        assertTrue(cohort.rngCohortComplete(index), "read-stage completion releases the admitted field");
+        assertTrue(table.rngCohortComplete(index), "read-stage completion releases the admitted field");
     }
     function test_CustomArmRegistersHashedFieldAndKeeperFinishesIt() public {
         uint64 slot = _create();
@@ -55,20 +49,20 @@ contract CustomCohortRecyclingTest is CrapsPins {
         uint48 index = table.closeBattle(slot);
         (bytes32 key,,) = table.customBattleOf(slot);
         assertTrue(key != bytes32(uint256(slot)), "fixture must use the custom hash key");
-        assertFalse(cohort.rngCohortComplete(index), "custom field is a read consumer");
+        assertFalse(table.rngCohortComplete(index), "custom field is a read consumer");
         _setWord(index, uint256(keccak256("custom read word")) | 1);
         MineFlipGas.Result memory step = _readWork(table, index);
         assertTrue(step.progressed);
         assertTrue(step.rewardBasis != 0);
         assertTrue(table.battleOf(key).finalized, "all payout effects finished");
-        assertTrue(cohort.rngCohortComplete(index));
+        assertTrue(table.rngCohortComplete(index));
         // A drained cohort is a no-op, and the resolver's spent check succeeds without
         // discharging the field twice.
         step = _readWork(table, index);
         assertFalse(step.progressed);
         assertTrue(step.done);
-        table.settleSlot(slot, WHOLE_FIELD);
-        assertTrue(cohort.rngCohortComplete(index));
+        table.settleSlot(slot);
+        assertTrue(table.rngCohortComplete(index));
     }
     /// @dev One read-worker unit: the first-progress permission runs one field, then the
     ///      saturated calibration refuses a second.
@@ -93,11 +87,11 @@ contract CustomCohortRecyclingTest is CrapsPins {
         _readWorkFirstUnit(index);
         assertTrue(table.battleOf(table.keyOfSlot(a)).finalized, "the read stage did not take the older field first");
         assertFalse(table.battleOf(table.keyOfSlot(b)).finalized, "the first unit must stop at the field boundary");
-        assertFalse(cohort.rngCohortComplete(index));
+        assertFalse(table.rngCohortComplete(index));
         assertTrue(_pendingBit(index), "first completed field cannot release the shared Game gate");
         _readWorkFirstUnit(index);
         assertTrue(table.battleOf(table.keyOfSlot(b)).finalized);
-        assertTrue(cohort.rngCohortComplete(index));
+        assertTrue(table.rngCohortComplete(index));
         assertFalse(_pendingBit(index));
     }
     function test_FailedSettlementPreservesFieldCapacityAndGameFlag() public {
@@ -110,13 +104,13 @@ contract CustomCohortRecyclingTest is CrapsPins {
         vm.mockCall(address(0xC6A6), abi.encodeWithSelector(CrapsEngine.settleBattle.selector), abi.encode(win));
         vm.mockCallRevert(ContractAddresses.COINFLIP, abi.encodeWithSelector(MockCoinflip.creditFlipBatch.selector), "payout failure");
         vm.expectRevert(bytes("payout failure")); _readWork(table, index);
-        assertFalse(cohort.rngCohortComplete(index));
+        assertFalse(table.rngCohortComplete(index));
         assertTrue(_pendingBit(index));
         (bytes32 key,,) = table.customBattleOf(slot);
         assertFalse(table.battleOf(key).finalized);
         vm.clearMockedCalls();
         _readWork(table, index);
-        assertTrue(cohort.rngCohortComplete(index));
+        assertTrue(table.rngCohortComplete(index));
         assertFalse(_pendingBit(index));
     }
     function test_TerminalRequestKillsUnfinishedCrapsWithoutUsingTerminalEntropy() public {
@@ -131,10 +125,10 @@ contract CustomCohortRecyclingTest is CrapsPins {
         MineFlipGas.Result memory step = _readWork(table, index);
         assertFalse(step.progressed || step.rewardBasis != 0);
         vm.expectRevert(LootboxCraps.RngNotReady.selector);
-        table.settleSlot(slot, WHOLE_FIELD);
+        table.settleSlot(slot);
         // Neither the retained payload nor a new terminal fulfillment resurrects it.
         _setIndex(index ^ 1);
-        assertFalse(cohort.rngCohortComplete(index));
+        assertFalse(table.rngCohortComplete(index));
         step = _readWork(table, index);
         assertFalse(step.progressed || step.rewardBasis != 0);
         game.set(bytes32(uint256(3)), bytes32(uint256(0xCAFE)));
@@ -156,12 +150,12 @@ contract CustomCohortRecyclingTest is CrapsPins {
             if (cycle == 0) { old = slot; first = buffer; }
             if (cycle == 2) {
                 assertEq(buffer, first, "fixture has reused the old physical buffer");
-                table.settleSlot(old, WHOLE_FIELD);
+                table.settleSlot(old);
                 assertTrue(_pendingBit(buffer), "spent battle cannot clear the new field's pending bit");
-                assertFalse(cohort.rngCohortComplete(buffer));
+                assertFalse(table.rngCohortComplete(buffer));
             }
             _readWork(table, buffer);
-            assertTrue(cohort.rngCohortComplete(buffer));
+            assertTrue(table.rngCohortComplete(buffer));
             assertFalse(_pendingBit(buffer));
         }
     }
@@ -177,7 +171,7 @@ contract CustomCohortRecyclingTest is CrapsPins {
         uint48 index = table.closeBattle(slots[0]);
         _setWord(index, uint256(keccak256("release capacity")) | 1);
         _readWork(table, index);
-        assertTrue(cohort.rngCohortComplete(index));
+        assertTrue(table.rngCohortComplete(index));
         // New admission is a future write field, so use a newly-created open battle.
         uint64 next = _create();
         _enter(next);
@@ -190,8 +184,8 @@ contract CustomCohortRecyclingTest is CrapsPins {
         uint48 index = table.closeBattle(slot);
         _setWord(index, uint256(keccak256("large custom field")) | 1);
         table.resolveSeats(slot, 1);
-        assertFalse(cohort.rngCohortComplete(index), "one settled seat cannot complete the field");
-        for (uint256 i; i < 65 && !cohort.rngCohortComplete(index); ++i) _readWork(table, index);
-        assertTrue(cohort.rngCohortComplete(index));
+        assertFalse(table.rngCohortComplete(index), "one settled seat cannot complete the field");
+        for (uint256 i; i < 65 && !table.rngCohortComplete(index); ++i) _readWork(table, index);
+        assertTrue(table.rngCohortComplete(index));
     }
 }

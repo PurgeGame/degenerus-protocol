@@ -30,10 +30,8 @@ contract LootboxNestedDgnrsOrdering is DeployProtocol {
     bytes32 private constant LOOTBOX_OPENED_SIG =
         keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
 
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
     uint256 private constant QUEUED_ORDER_DOMAIN = 20;
     uint48 private constant QUEUED_ENTRY_TAG = uint48(1) << 46;
-    uint256 private _lastFulfilledReqId;
     /// @dev PLAYER's entry position in PARENT_BUFFER, recorded at purchase.
     uint256 private _parentPos;
 
@@ -44,7 +42,6 @@ contract LootboxNestedDgnrsOrdering is DeployProtocol {
         // Seal and finish the genesis read through the production lifecycle.
         // The golden nested-spin word is bound to physical write buffer 1.
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        _settleGame(0xB00757);
         _settleClean(0xB00757);
         _settleIdle(0xB00757);
         // A trailing cohort (e.g. a shut craps window riding its own mid-day word) can leave the
@@ -70,17 +67,7 @@ contract LootboxNestedDgnrsOrdering is DeployProtocol {
     /// @dev Answer every outstanding request and finish every delivered cohort until the engine
     ///      is idle and the read cohort is complete, so a fresh mid-day request is admissible.
     function _settleIdle(uint256 vrfWord) private {
-        for (uint256 i; i < 20; ++i) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (,, bool done) = mockVRF.pendingRequests(reqId);
-                if (!done) mockVRF.fulfillRandomWords(reqId, vrfWord + i);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        revert("harness: cohorts never settled");
+        _drainCohorts(vrfWord, 20);
     }
 
     /// @dev Maximum calibration stops after the first mandatory checkpoint.
@@ -277,33 +264,7 @@ contract LootboxNestedDgnrsOrdering is DeployProtocol {
         assertEq(RecyclingState.word(address(game), PARENT_BUFFER), vrfWord, "the word reached the entry's tag");
     }
 
-    function _settleGame(uint256 vrfWord) private {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; ++d) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
     function _settleClean(uint256 vrfWord) private {
-        for (uint256 d; d < 240; ++d) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == _lastFulfilledReqId || reqId == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (!fulfilled) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
+        _drainDelivering(vrfWord, 240);
     }
 }

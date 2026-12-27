@@ -4,8 +4,8 @@ import {sDGNRS} from "../../contracts/sDGNRS.sol";
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGameRngUtils} from "../../contracts/modules/DegenerusGameRngUtils.sol";
@@ -13,8 +13,6 @@ import {IJackpotBattle} from "../../contracts/interfaces/IJackpotBattle.sol";
 import {ICoinflip} from "../../contracts/interfaces/ICoinflip.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {IDegenerusJackpots} from "../../contracts/interfaces/IDegenerusJackpots.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
-import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {GlamsterdamFrameProbe} from "../helpers/GlamsterdamFrameProbe.sol";
@@ -23,12 +21,12 @@ import {ProtocolBoonDrawSeeder} from "./helpers/ProtocolBoonDrawSeeder.sol";
 import {VaultHistorySeeder} from "./AdvanceNestedSettlementGas.t.sol";
 import {BafDrawSeed} from "../helpers/BafDrawSeed.sol";
 import {BafViews} from "../helpers/BafViews.sol";
-import {BafBoardSeed} from "../helpers/BafBoardSeed.sol";
 import {CenturyConsolidationSeeder, centuryMove} from "../helpers/CenturyConsolidationSeeder.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {CrapsSlots} from "../helpers/GameSlots.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 
 /// @dev The level-100 BAF award schedule and its award events. With R scatter rounds (48 below a
 ///      500 ETH pool) positions 0..2R-1 are the rounds in (best, second) pairs, a round pair's four
@@ -36,7 +34,6 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 ///      P/10, armed-day depositor draw P/20, word-picked third or fourth place P/20).
 library BafSchedule {
     uint256 internal constant ROUNDS = 48;
-    uint256 internal constant POSITIONS = 2 * ROUNDS + 3;
     uint256 internal constant GROUP = 8;
     uint24 internal constant LVL = 100;
     uint256 private constant HALF_PASS = 2.25 ether;
@@ -74,10 +71,6 @@ library BafSchedule {
     }
 
     /// @dev The ETH an award at position `i` credits to claimable when filled.
-    function ethTerm(uint256 pool, uint256 i) internal pure returns (uint256) {
-        return ethTermR(pool, i, ROUNDS);
-    }
-
     function ethTermR(uint256 pool, uint256 i, uint256 rounds) internal pure returns (uint256) {
         uint256 a = amountR(pool, i, rounds);
         if (a >= pool / 20) {
@@ -98,14 +91,6 @@ library BafSchedule {
     }
 
     /// @dev Appends the award events position `i` emits for `winner` to `out` from index `n`.
-    function expect(Award[] memory out, uint256 n, uint256 pool, uint256 i, uint32 winner)
-        internal
-        pure
-        returns (uint256 next, uint256 rolls, uint256 whales)
-    {
-        return expectR(out, n, pool, i, winner, ROUNDS);
-    }
-
     function expectR(Award[] memory out, uint256 n, uint256 pool, uint256 i, uint32 winner, uint256 rounds)
         internal
         pure
@@ -166,17 +151,6 @@ library BafSchedule {
     /// @dev Walks one group's award events (`got`, positions `from`..`to` - 1) position by position:
     ///      each position must pay `expected` (the bracket views' draw on the state its pair starts
     ///      from, `BafPairDraw`) the schedule's amount and leg; the winners are recorded in `paid`.
-    function checkGroup(
-        Award[] memory got,
-        uint256 pool,
-        uint256 from,
-        uint256 to,
-        uint32[] memory expected,
-        uint32[] memory paid
-    ) internal pure returns (uint256 credited) {
-        return checkGroupR(got, pool, from, to, expected, paid, ROUNDS);
-    }
-
     function checkGroupR(
         Award[] memory got,
         uint256 pool,
@@ -348,38 +322,23 @@ library CenturyBafScores {
 
 /// @dev Complete production facade plus exact native worker seams. The seams do
 /// not seed progress or replace any production work inside the measured phase.
-contract CenturyNativeGasHost is DegenerusGame, WalletSeed, DegenerusGameRngUtils {
+/// @dev Makes every engine account a BAF award stage touches cold.
+function coolBafEngine(Vm vm) {
+    vm.cool(ContractAddresses.GAME);
+    vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
+    vm.cool(ContractAddresses.GAME_JACKPOT_MODULE);
+    vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
+    vm.cool(ContractAddresses.JACKPOTS);
+    vm.cool(ContractAddresses.COINFLIP);
+}
+
+contract CenturyNativeGasHost is NativeStageHost, WalletSeed, DegenerusGameRngUtils {
     function closeRedemptionBatchOnly() external {
         _closeRedemptionBatch();
-    }
-    function publishOnly() external {
-        _native(ContractAddresses.GAME_RNG_MODULE, abi.encodeWithSignature("publishRng_g4514()"));
-    }
-    function prepareTicketsOnly() external returns (bool done) {
-        MineFlipGas.Result memory result = abi.decode(_native(ContractAddresses.GAME_TICKET_MODULE,
-            abi.encodeWithSignature("runTicketWork_g1150(uint24,uint256)", level, uint256(9_000_000))),
-            (MineFlipGas.Result));
-        done = result.done;
-        if (done) {
-            // Identical normalization to Miner after a completed native read.
-            ticketsFullyProcessed = true;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        }
-    }
-    function applyOnly() external {
-        _native(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("applyDailyWord_g1652()"));
     }
     function vaultStamp() external view returns (uint24) { return vaultFlipSettledDay; }
     function dailyOnly() external returns (MineFlipGas.Result memory) {
         return dailyWith(9_000_000);
-    }
-    function dailyWith(uint256 allowance) public returns (MineFlipGas.Result memory) {
-        return abi.decode(_native(ContractAddresses.GAME_ADVANCE_MODULE,
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)), (MineFlipGas.Result));
-    }
-    function bafWork() external view returns (uint8 kind, uint16 cursor, uint32 count, uint128 reserved) {
-        JackpotWork storage work = jackpotWork;
-        return (work.kind, work.winner, work.traits, work.paid);
     }
     function bafPool() external view returns (uint256) {
         return jackpotWork.budget;
@@ -392,11 +351,6 @@ contract CenturyNativeGasHost is DegenerusGame, WalletSeed, DegenerusGameRngUtil
     /// @dev Reference seam: the production queue sink with one logged ticket roll's arguments.
     function replayQueuedId(uint32 id, uint24 targetLevel, uint32 entries) external {
         _queueEntries(id, targetLevel, entries, true);
-    }
-    function _native(address target, bytes memory data) private returns (bytes memory result) {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-        return reason;
     }
 }
 
@@ -476,6 +430,9 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
     function _rngWord() internal pure virtual returns (uint256) {
         return WORD;
     }
+
+    /// @dev The lowest target level of a +5..+50 ticket roll from the level-101 minimum target.
+    uint256 private constant FAR_ROLL_LEVEL = 106;
 
     /// @dev 0 = steady state, 1 = historical claim commits, 2 = funding fails and rolls back.
     function _vaultHistoryMode() internal pure virtual returns (uint8) {
@@ -651,7 +608,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
             uint256 used = vm.lastCallGas().gasTotalUsed;
             if (!vm.envOr("FOUNDRY_ISOLATE", false)) used += 21_192;
             assertTrue(ok, "a realistic miner allowance succeeds");
-            assertGt(_countTopic(vm.getRecordedLogs(), keccak256("Advance(uint8,uint24)")), 0, "and makes progress");
+            assertGt(_countSig(vm.getRecordedLogs(), keccak256("Advance(uint8,uint24)")), 0, "and makes progress");
             emit log_named_uint(string.concat(label, a == 0 ? "_at_10M" : "_at_16_7M"), used);
             uint256 calls = 1;
             while (game.rngLocked() || sdgnrs.redemptionSettlementPending_g153837()) {
@@ -660,7 +617,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
                 (ok,) = address(game).call{gas: allowances[a]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
                 assertTrue(ok, "realistic allowance completes every continuation");
                 assertGt(
-                    _countTopic(vm.getRecordedLogs(), keccak256("MinerWork(address,uint8,uint256,uint256)")),
+                    _countSig(vm.getRecordedLogs(), keccak256("MinerWork(address,uint8,uint256,uint256)")),
                     0,
                     "every continuation performs work"
                 );
@@ -710,11 +667,11 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         assertEq(_dailyLegLogs(logs), 0, "native application cannot pay a daily leg");
         emit log_named_uint("century_word_apply_including_intrinsic", used);
         assertEq(
-            _countTopic(logs, keccak256("DailyRngApplied(uint24,uint256,uint256)")),
+            _countSig(logs, keccak256("DailyRngApplied(uint24,uint256,uint256)")),
             1,
             "fresh RNG must apply in the word-apply call"
         );
-        assertEq(_countTopic(logs, keccak256("RedemptionResolved(uint32,uint16,uint16)")), 0, "redemption resolves only after daily work");
+        assertEq(_countSig(logs, keccak256("RedemptionResolved(uint32,uint16,uint16)")), 0, "redemption resolves only after daily work");
         if (historyMode != 0) {
             bytes32 stateSlot = keccak256(abi.encode(uint32(1), uint256(2)));
             uint24 cursor = uint24(uint256(vm.load(address(coinflip), stateSlot)) >> 128);
@@ -741,7 +698,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         vm.revertToState(snap);
         vm.deleteStateSnapshot(snap);
         (GlamsterdamReprice.Result memory r,,) =
-            _glamsterdamRecorded(address(game), abi.encodeCall(CenturyNativeGasHost.applyOnly, ()), used);
+            _glamsterdamRecorded(address(game), abi.encodeCall(NativeStageHost.applyOnly, ()), used);
         _logGlamsterdam("century_word_apply", r, GasBounds.DAILY_APPLY);
         emit log_named_uint("  cold_accounts", r.coldAccounts);
         assertLt(_glamsterdamTotal(r), CAP, "the daily apply stays under 10M under Glamsterdam");
@@ -760,7 +717,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         used = _coldCallGas();
         logs = vm.getRecordedLogs();
         assertTrue(result.progressed, "native daily phase must make progress");
-        stage = _lastStage(logs);
+        stage = _lastAdvanceStage(logs);
     }
 
     function _driveNativeBattle() private {
@@ -846,7 +803,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         uint256 worstGroup;
         for (uint256 g; g < groupGas.length; ++g) {
             (r,,) = _glamsterdamRecorded(
-                address(game), abi.encodeCall(CenturyNativeGasHost.dailyWith, (ONE_GROUP_ALLOWANCE)), groupGas[g]
+                address(game), abi.encodeCall(NativeStageHost.dailyWith, (ONE_GROUP_ALLOWANCE)), groupGas[g]
             );
             (uint8 kind, uint16 cursor,,) = host.bafWork();
             uint256 end = (g + 1) * BAF_GROUP;
@@ -865,16 +822,6 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         emit log_named_uint("  group", worstGroup);
     }
 
-    /// @dev Engine accounts the award stage touches start every measured call cold.
-    function _coolEngine() private {
-        vm.cool(address(game));
-        vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
-        vm.cool(address(jackpots));
-        vm.cool(address(coinflip));
-    }
-
     /// @dev Drives the award stage at the fixture's composed allowance (several groups per call),
     ///      returning the call count, summed cold gas and award-stream digest.
     function _driveComposedStage() private returns (uint256 calls, uint256 total, bytes32 digest) {
@@ -882,13 +829,13 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         uint8 kind = 7;
         while (kind == 7) {
             assertLt(calls, positions / BAF_GROUP + 2, "the composed BAF award stage stalled");
-            _coolEngine();
+            coolBafEngine(vm);
             vm.recordLogs();
             MineFlipGas.Result memory result = host.dailyWith{gas: 12_000_000}(COMPOSED_ALLOWANCE);
             total += _coldCallGas();
             Vm.Log[] memory logs = vm.getRecordedLogs();
             assertTrue(result.progressed, "a composed award call makes progress");
-            assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
+            assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
             digest = BafSchedule.chain(digest, logs);
             (kind,,,) = host.bafWork();
             ++calls;
@@ -966,13 +913,13 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         uint256 end = cursor + BAF_GROUP < positions ? cursor + BAF_GROUP : positions;
         (uint32[] memory atStart, uint32[] memory expected, bytes32 refDigest) = _referenceDraw(cursor, end);
 
-        _coolEngine();
+        coolBafEngine(vm);
         vm.recordLogs();
         MineFlipGas.Result memory result = host.dailyWith{gas: 12_000_000}(ONE_GROUP_ALLOWANCE);
         uint256 used = _coldCallGas();
         logs = vm.getRecordedLogs();
         assertTrue(result.progressed, "one award group is admitted");
-        assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
+        assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
         assertEq(BafSchedule.chain(bytes32(0), logs), refDigest, "the measured call repeats the reference run");
         uint256 credited = _checkGroupAwards(run, logs, cursor, end, atStart, expected);
         run.digest = BafSchedule.chain(run.digest, logs);
@@ -1024,7 +971,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
     }
 
     /// @dev The group's award events against the schedule and the reference draw (see
-    ///      `BafSchedule.checkGroup`): every position pays the views' draw on the state its pair
+    ///      `BafSchedule.checkGroupR`): every position pays the views' draw on the state its pair
     ///      starts from. A group's second pair can differ from the group-start draw only on a
     ///      far-future band, where the first pair's rolls can append a lane at a level the pair
     ///      samples (`moved`); a far-future round's winner can differ from the pre-consolidation draw
@@ -1069,7 +1016,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
             else if (t0 == WHALE_SIG) ++whales;
             else if (t0 == TICKET_SIG) {
                 ++rolls;
-                if (uint256(logs[i].topics[2]) >= 102) ++far;
+                if (uint256(logs[i].topics[2]) >= FAR_ROLL_LEVEL) ++far;
             }
         }
         return string.concat(
@@ -1098,15 +1045,6 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
         t.recipients = new uint32[](positions + 8);
     }
 
-    function _lastStage(Vm.Log[] memory logs) private pure returns (uint8 stage) {
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == keccak256("Advance(uint8,uint24)")) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
-            }
-        }
-    }
-
     function _tally(Tally memory t, Vm.Log[] memory logs) private {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].topics.length == 0) continue;
@@ -1114,7 +1052,7 @@ abstract contract CenturyConsolidationFixture is FreshWordLeg, GlamsterdamFrameP
             if (topic == ETH_SIG) ++t.ethAwards;
             if (topic == TICKET_SIG) {
                 ++t.ticketAwards;
-                if (uint256(logs[i].topics[2]) >= 106) ++t.farRolls;
+                if (uint256(logs[i].topics[2]) >= FAR_ROLL_LEVEL) ++t.farRolls;
                 bytes32 pair = keccak256(abi.encode(logs[i].topics[1], logs[i].topics[2]));
                 bool repeatedPair;
                 for (uint256 j; j < t.distinctTicketPairs; ++j) {
@@ -1243,7 +1181,7 @@ contract AdvanceCenturyDiverseDestinations is CenturyConsolidationFixture {
 /// @dev The vault's full 90-day walk at century day 792 (first day 703), crossing
 ///      four result words and fourteen tagged seven-day stake pages.
 contract AdvanceCenturyVaultHistorySuccessful is AdvanceCenturyDiverseDestinations {
-    function _vaultHistoryMode() internal pure override returns (uint8) {
+    function _vaultHistoryMode() internal pure virtual override returns (uint8) {
         return 1;
     }
 
@@ -1256,16 +1194,9 @@ contract AdvanceCenturyVaultHistorySuccessful is AdvanceCenturyDiverseDestinatio
     }
 }
 
-contract AdvanceCenturyVaultHistoryFailed is AdvanceCenturyDiverseDestinations {
+/// @dev The same walk when history funding fails and rolls back.
+contract AdvanceCenturyVaultHistoryFailed is AdvanceCenturyVaultHistorySuccessful {
     function _vaultHistoryMode() internal pure override returns (uint8) {
         return 2;
-    }
-
-    function _centuryDay() internal pure override returns (uint24) {
-        return 792;
-    }
-
-    function test_CenturyWordApplyGlamsterdam() public {
-        _glamsterdamWordApply();
     }
 }

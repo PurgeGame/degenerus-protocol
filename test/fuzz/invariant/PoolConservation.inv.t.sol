@@ -5,22 +5,13 @@ import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {PoolFlowHandler} from "../handlers/PoolFlowHandler.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {RunFloors, RunTally} from "../helpers/RunFloors.sol";
 
 /// @title PoolConservation — conservation invariant over the four prize pools.
 ///
-/// @notice Builds the conservation oracle that the existing pool checks DO NOT assert (case (c) BUILD). The
-///         four pool accessors already exist and `MultiLevel.inv.t.sol::invariant_poolSumConsistency` even READS
-///         all four — but it asserts almost nothing (only `gameBalance >= claimablePool`; the other three pools
-///         land in unused locals). `Composition.inv.t.sol::invariant_poolSolvency` sums the four pools but only
-///         catches `sum > balance` after the fact. Neither asserts the property: that the
-///         future->next->current / consolidation / skim / jackpot transfers CONSERVE the total and never mint
-///         unbacked credit. This invariant asserts exactly that.
+/// @notice Two properties, driven by PoolFlowHandler over the [invariant] profile (runs=256 depth=128):
 ///
-///         THE TWO PROPERTIES (driven by PoolFlowHandler over the [invariant] profile, runs=256 depth=128):
-///
-///         (1) invariant_totalPoolsFullyBacked — the backing bound, STRENGTHENED from MultiLevel's
-///             `balance >= claimablePool` to the FULL summed obligation:
+///         (1) invariant_totalPoolsFullyBacked — the backing bound over the full summed obligation:
 ///               currentPrizePool + nextPrizePool + futurePrizePool + claimablePool
 ///                 <= address(game).balance + stETH.
 ///
@@ -33,24 +24,9 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///             the four pools, so it cannot push the sum above that bound. Claim payouts only shrink the
 ///             obligation, so the bound stays safe without subtracting them.
 ///
-///         NON-VACUITY. The conservation property is only meaningful if pool-to-pool transfers actually ran.
-///         afterInvariant gates acceptance on real progress per run (successful mineFlips and buys) and, over
-///         the process, on level transitions (the handler's bounded real-money driveLevelUp; the random walk
-///         alone never left level 0) and paying claims — a campaign where nothing moved FAILS. A focused non-vacuity test
-///         additionally drives the handler's advance action directly and asserts ghost_advances > 0 so a
-///         transfer that silently minted unbacked credit could not hide behind a "nothing moved" green.
-///
-///         FALSIFIABILITY. A focused test seeds the exact bug shape — a pool inflated WITHOUT any
-///         real ETH inflow (a transfer that mints unbacked credit) — by field-isolated vm.store-ing an
-///         increment into futurePrizePool (slot 2 future half, bits 128-255) with NO matching balance/inflow, then asserts BOTH
-///         the backing bound AND the conservation bound now register the break. Restoring the slot returns both
-///         to green. A passing assertion proves the wired conservation property is genuinely falsifiable, not
-///         vacuously true.
-///
-/// @dev Test-only. ZERO contracts/*.sol mutation. All pool movement in the campaign is the contract's own doing
-///      via real entrypoints (the handler NEVER vm.stores a pool); the falsifiability seed is confined to this
-///      focused test and restored immediately.
-contract PoolConservation is DeployProtocol {
+/// @dev All pool movement in the campaign goes through real entrypoints (the handler never vm.stores a pool).
+///      Only the falsifiability test seeds a pool, and it restores the slot.
+contract PoolConservation is DeployProtocol, RunTally {
     PoolFlowHandler public handler;
 
     // The setUp-time backing (ETH + stETH) captured before any handler action; the left term of the
@@ -64,12 +40,6 @@ contract PoolConservation is DeployProtocol {
     function setUp() public virtual {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-        // Back the pool-moving buys with solvent funds so a buy/advance that DOES run does not revert on the
-        // contract's balance — the conservation property is about whether transfers mint unbacked credit, not
-        // about the contract running dry. This generous balance becomes part of startingBacking (a transfer
-        // cannot mint credit against it: the bound is sum <= startingBacking + inflow, and an internal transfer
-        // adds nothing to either side).
-        vm.deal(address(game), 5_000_000 ether);
         mockVRF.fundSubscription(1, 100e18);
 
         // Captured before any action, so ghost_realInflow accounts for every wei that enters via a buy.
@@ -83,19 +53,12 @@ contract PoolConservation is DeployProtocol {
     // INVARIANT 1: sum(4 pools) <= ETH + stETH  (the FULL backing bound)
     // =========================================================================
 
-    /// @notice The summed four-pool obligation is always fully backed by the ETH+stETH the contract holds. This
-    ///         STRENGTHENS MultiLevel's `balance >= claimablePool` (one pool) to all four pools — a
-    ///         consolidation/jackpot transfer that inflated a pool beyond the contract's backing would break it.
+    /// @notice The summed four-pool obligation is always fully backed by the ETH+stETH the contract holds.
     function invariant_totalPoolsFullyBacked() public view {
         handler.judgeCheck("PoolConservation");
-        uint256 sumPools = game.currentPrizePoolView() +
-            game.nextPrizePoolView() +
-            game.futurePrizePoolView() +
-            game.claimablePoolView();
-        uint256 backing = address(game).balance + mockStETH.balanceOf(address(game));
         assertLe(
-            sumPools,
-            backing,
+            _sumFourPools(),
+            address(game).balance + mockStETH.balanceOf(address(game)),
             "POOL-CONSERVATION: summed pool obligation exceeds ETH+stETH backing (unbacked credit)"
         );
     }
@@ -108,24 +71,10 @@ contract PoolConservation is DeployProtocol {
     ///         (startingBacking + the cumulative buy msg.value). A transfer that inflated a pool with no
     ///         matching inflow would break this.
     function invariant_noUnbackedCreditMinted() public view {
-        uint256 sumPools = game.currentPrizePoolView() +
-            game.nextPrizePoolView() +
-            game.futurePrizePoolView() +
-            game.claimablePoolView();
         assertLe(
-            sumPools,
+            _sumFourPools(),
             startingBacking + handler.ghost_realInflow(),
             "POOL-CONSERVATION: summed pool obligation exceeds startingBacking + real ETH inflow (unbacked credit minted by an internal transfer)"
-        );
-    }
-
-    /// @notice Diagnostic: real ETH out never exceeds real ETH in plus what was already backing the contract.
-    ///         A self-evident ledger sanity check (no payout draws more than entered + starting backing).
-    function invariant_outflowNeverExceedsInflowPlusStart() public view {
-        assertLe(
-            handler.ghost_realOutflow(),
-            startingBacking + handler.ghost_realInflow(),
-            "ghost: cumulative payout never exceeds startingBacking + real inflow"
         );
     }
 
@@ -139,13 +88,6 @@ contract PoolConservation is DeployProtocol {
     function afterInvariant() public {
         ChainCallTally.tally("PoolConservation", handler);
         ChainStallProbe.check("PoolConservation", address(game), mockVRF);
-        // Progress floors are judged over the campaign (`RunFloors`). Measured minima over 771 default-profile
-        // runs: 91 successful mineFlips and 32 successful buys per run; a paying claim in 49% of runs.
-        RunFloors.check(
-            "anyAdvance",
-            handler.ghost_advances() > 0,
-            "NON-VACUITY: mineFlip must succeed > 0 times (else no pool-to-pool transfer ran and conservation is vacuous)"
-        );
         RunFloors.check("advances", handler.ghost_advances() >= 4, "NON-VACUITY: mineFlip made (almost) no progress");
         RunFloors.check("buys", handler.success_buy() >= 10, "NON-VACUITY: buys (almost) never succeeded");
         // driveLevelUp makes level transitions (next->current consolidation, level jackpots) part of the
@@ -157,11 +99,6 @@ contract PoolConservation is DeployProtocol {
         assertGt(levelUps, 0, "NON-VACUITY: no level transition ever ran");
         if (runs < 48) return;
         assertGt(claims, 0, "NON-VACUITY: no claim ever paid out");
-    }
-
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 
     // =========================================================================
@@ -186,22 +123,9 @@ contract PoolConservation is DeployProtocol {
             "fixture: mineFlip ran > 0 times (real consolidation/skim/jackpot transfers occurred)"
         );
 
-        // The conservation bounds must hold after the directly-driven transfers — value was RESHAPED across the
-        // four pools, never minted.
-        uint256 sumPools = game.currentPrizePoolView() +
-            game.nextPrizePoolView() +
-            game.futurePrizePoolView() +
-            game.claimablePoolView();
-        assertLe(
-            sumPools,
-            address(game).balance + mockStETH.balanceOf(address(game)),
-            "fixture: pools fully backed after real transfers"
-        );
-        assertLe(
-            sumPools,
-            startingBacking + handler.ghost_realInflow(),
-            "fixture: no unbacked credit after real transfers (sum <= startingBacking + inflow)"
-        );
+        // Value was reshaped across the four pools, never minted.
+        invariant_totalPoolsFullyBacked();
+        invariant_noUnbackedCreditMinted();
     }
 
     // =========================================================================
@@ -213,9 +137,10 @@ contract PoolConservation is DeployProtocol {
     ///         (slot 2 future half, bits 128-255) with no ETH dealt and no inflow recorded; both invariants
     ///         must then fail, and pass again once the slot is restored.
     function test_invariantIsFalsifiable_unbackedCreditMint() public {
-        // Pre: both bounds hold at fresh deploy (pools tiny vs. the generous backing).
-        assertTrue(_backingBoundHolds(), "pre: backing bound holds before the seeded break");
-        assertTrue(_conservationBoundHolds(), "pre: conservation bound holds before the seeded break");
+        // Both pass before the break, including the handler's judgeCheck, so the reverts below come from
+        // the bounds.
+        invariant_totalPoolsFullyBacked();
+        invariant_noUnbackedCreditMinted();
 
         // Capture the real prizePoolsPacked slot.
         uint256 before = uint256(vm.load(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT)));
@@ -228,19 +153,15 @@ contract PoolConservation is DeployProtocol {
         vm.store(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT), bytes32(broken));
 
         assertEq(game.futurePrizePoolView(), futureHigh + injected, "the seeded futurePrizePool inflation is in effect");
-        assertFalse(
-            _backingBoundHolds(),
-            "FALSIFIABILITY: an unbacked pool inflation must break sum(4 pools) <= ETH+stETH"
-        );
-        assertFalse(
-            _conservationBoundHolds(),
-            "FALSIFIABILITY: an unbacked pool inflation must break sum(4 pools) <= startingBacking + inflow"
-        );
+        vm.expectRevert();
+        this.invariant_totalPoolsFullyBacked();
+        vm.expectRevert();
+        this.invariant_noUnbackedCreditMinted();
 
         // Restore: both pass again.
         vm.store(address(game), bytes32(PRIZE_POOLS_PACKED_SLOT), bytes32(before));
-        assertTrue(_backingBoundHolds(), "post: backing bound restored after undoing the seeded break");
-        assertTrue(_conservationBoundHolds(), "post: conservation bound restored after undoing the seeded break");
+        invariant_totalPoolsFullyBacked();
+        invariant_noUnbackedCreditMinted();
     }
 
     // =========================================================================
@@ -253,15 +174,5 @@ contract PoolConservation is DeployProtocol {
             game.nextPrizePoolView() +
             game.futurePrizePoolView() +
             game.claimablePoolView();
-    }
-
-    /// @dev Boolean form of invariant_totalPoolsFullyBacked (for the falsifiability test).
-    function _backingBoundHolds() internal view returns (bool) {
-        return _sumFourPools() <= address(game).balance + mockStETH.balanceOf(address(game));
-    }
-
-    /// @dev Boolean form of invariant_noUnbackedCreditMinted (for the falsifiability test).
-    function _conservationBoundHolds() internal view returns (bool) {
-        return _sumFourPools() <= startingBacking + handler.ghost_realInflow();
     }
 }

@@ -9,12 +9,10 @@ import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {FLIP} from "../../contracts/FLIP.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusQuests} from "../../contracts/DegenerusQuests.sol";
 import {DegenerusJackpots} from "../../contracts/DegenerusJackpots.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title CoinflipWalletIds -- Coinflip keyed by wallet ID on the real protocol
 /// @notice Stakes, claim banks, rebuy state, BAF draw entries and record payees use Game IDs.
@@ -29,20 +27,16 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     address internal constant SDGNRS = ContractAddresses.SDGNRS;
     address internal constant CRAPS = ContractAddresses.CRAPS;
 
-    bytes32 internal constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes32 internal constant STAKE_UPDATED = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
     bytes32 internal constant BAF_DRAW_ENTERED = keccak256("BafDrawEntered(uint24,uint32,uint32,uint96,uint96)");
     bytes32 internal constant BIG_RECORD = keccak256("BigRecordUpdated(uint8,uint32,uint256,uint128,uint256)");
-    bytes32 internal constant BAF_DRAW_TAG = "COINFLIP_BAF_DRAW_WINNER";
 
     /// @dev Coinflip storage roots (scripts/layout/golden/Coinflip.json).
-    uint256 internal constant STAKE_ROOT = 0;
     uint256 internal constant PLAYER_STATE_ROOT = 2;
     uint256 internal constant CLAIMABLE_DAY_SLOT = 4;
     uint256 internal constant BAF_DRAW_ENTRY_ROOT = 8;
     /// @dev DegenerusJackpots storage roots (scripts/layout/golden/DegenerusJackpots.json).
     uint256 internal constant BAF_PLAYER_ROOT = 0;
-    uint256 internal constant BAF_TOP_ROOT = PeripheralSlots.JP_BAF_TOP;
     uint256 internal constant BAF_LEVEL_ROOT = PeripheralSlots.JP_BAF_LEVEL;
 
     uint256 internal constant STAKE_LANE_MAX = type(uint32).max;
@@ -64,11 +58,6 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         return game.currentDayView_g542950();
     }
 
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_621);
-    }
-
     function _resolve(uint24 d, bool win) internal {
         uint256 word = uint256(keccak256(abi.encodePacked("coinflip_wallet_ids", d)));
         word = win ? word | 1 : word & ~uint256(1);
@@ -82,7 +71,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     }
 
     function _slotA(address p) internal view returns (uint256) {
-        return uint256(vm.load(address(coinflip), keccak256(abi.encode(_gameId(p), PLAYER_STATE_ROOT))));
+        return uint256(vm.load(address(coinflip), keccak256(abi.encode(_fixtureId(p), PLAYER_STATE_ROOT))));
     }
 
 
@@ -92,19 +81,6 @@ contract CoinflipWalletIdsTest is DeployProtocol {
 
     function _claimableDay() internal view returns (uint24) {
         return uint24(uint256(vm.load(address(coinflip), bytes32(CLAIMABLE_DAY_SLOT))));
-    }
-
-    /// @dev The Game's wallet ID for `p`, read from its canonical registry slot (no call).
-    function _gameId(address p) internal view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), GameSlotKeys.walletId(p))));
-    }
-
-    function _walletCount() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)));
-    }
-
-    function _stakeSlot(uint24 key, uint32 id) internal pure returns (bytes32) {
-        return CoinflipStorage.ringSlot(id, key);
     }
 
     function _lane(uint24 day, uint32 id) internal view returns (uint256) {
@@ -123,18 +99,6 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         return uint24(word >> 232) == lvl ? uint168(word) : 0;
     }
 
-    /// @dev WalletRegistered events from the Game in `logs`: count, last ID and last owner.
-    function _registrations(Vm.Log[] memory logs)
-        internal view returns (uint256 n, uint32 lastId, address lastOwner)
-    {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game) || logs[i].topics[0] != WALLET_REGISTERED) continue;
-            ++n;
-            lastId = uint32(uint256(logs[i].topics[1]));
-            lastOwner = address(uint160(uint256(logs[i].topics[2])));
-        }
-    }
-
     function _count(Vm.Log[] memory logs, address emitter, bytes32 topic) internal pure returns (uint256 n) {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == emitter && logs[i].topics[0] == topic) ++n;
@@ -144,7 +108,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     /// @dev No write in `writes` hits the stake ledger under wallet key 0 for any day key up to `maxDay`.
     function _assertNoKeyZeroWrite(bytes32[] memory writes, uint24 maxDay) internal pure {
         for (uint24 k; k <= (maxDay / 7) + 1; ++k) {
-            bytes32 zeroSlot = _stakeSlot(k, 0);
+            bytes32 zeroSlot = CoinflipStorage.ringSlot(0, k);
             for (uint256 i; i < writes.length; ++i) {
                 assertTrue(writes[i] != zeroSlot, "stake ring written under wallet key 0");
                 assertTrue(writes[i] != CoinflipStorage.overflowSlot(0, k), "stake overflow written under wallet key 0");
@@ -182,8 +146,8 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     function test_FirstSelfDeposit_RegistersOnce_StakesAndQuestsById() public {
         address p = makeAddr("first_depositor");
         _fund(p, 10_000);
-        uint32 expectedId = uint32(_walletCount());
-        assertEq(_gameId(p), 0);
+        uint32 expectedId = _nextWalletId();
+        assertEq(_fixtureId(p), 0);
 
         vm.expectCall(GAME, abi.encodeCall(GameFacade.registerWallet_g9539, (p, true)), 1);
         _expectQuestCall(expectedId);
@@ -198,7 +162,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         assertEq(n, 1, "exactly one WalletRegistered");
         assertEq(rid, expectedId);
         assertEq(owner, p);
-        assertEq(_gameId(p), expectedId);
+        assertEq(_fixtureId(p), expectedId);
         uint24 target = _today() + 1;
         assertEq(_lane(target, expectedId), 1_000, "stake keyed by the ID");
         bool seen;
@@ -233,7 +197,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
 
         (uint256 n,,) = _registrations(vm.getRecordedLogs());
         assertEq(n, 0, "no registration on an ID-addressed deposit");
-        assertEq(_gameId(o), 0, "operator not registered");
+        assertEq(_fixtureId(o), 0, "operator not registered");
         assertEq(coin.balanceOf(p), 9_000, "the player funds an operator deposit");
         assertEq(_lane(_today() + 1, expectedId), 1_000);
     }
@@ -242,14 +206,12 @@ contract CoinflipWalletIdsTest is DeployProtocol {
     ///         registered by someone else's payment).
     function test_GiftToUnallocatedId_Reverts() public {
         address f = makeAddr("gift_funder");
-        address r = makeAddr("gift_idless_recipient");
         _fund(f, 10_000);
-        uint32 unallocated = uint32(_walletCount());
+        uint32 unallocated = _nextWalletId();
         vm.expectRevert(abi.encodeWithSignature("E()"));
         vm.prank(f);
         coinflip.playCoinflip(unallocated, 1_000);
-        assertEq(_gameId(r), 0);
-        assertEq(_gameId(f), 0);
+        assertEq(_fixtureId(f), 0);
         assertEq(coin.balanceOf(f), 10_000);
     }
 
@@ -261,7 +223,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         address r = makeAddr("gift_recipient");
         uint32 rid = _giveWalletId(r);
         _fund(f, 10_000);
-        uint32 fid = uint32(_walletCount());
+        uint32 fid = _nextWalletId();
 
         vm.expectCall(GAME, abi.encodeCall(GameFacade.resolveAccount_g7029, (rid, f)), 1);
         vm.expectCall(GAME, abi.encodeWithSelector(GameFacade.registerWallet_g9539.selector, r), 0);
@@ -294,7 +256,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         _fund(fresh, 10_000);
         vm.prank(repeat);
         coinflip.playCoinflip(0, 1_000);
-        uint32 cid = _gameId(repeat);
+        uint32 cid = _fixtureId(repeat);
         uint32 uid = _giveWalletId(registered);
 
         vm.store(address(game), bytes32(GameSlots.WALLETS), bytes32(PAST_PAID_ADMISSION));
@@ -314,7 +276,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         uint24 target = _today() + 1;
         assertEq(_lane(target, cid), 2_000);
         assertEq(_lane(target, uid), 1_000);
-        assertEq(_gameId(fresh), 0);
+        assertEq(_fixtureId(fresh), 0);
         assertEq(coin.balanceOf(fresh), 10_000);
     }
 
@@ -328,7 +290,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         uint24 day = _today() + 1;
         vm.prank(GAME);
         coinflip.creditFlip_g317(id, 5000);
-        _warpToDay(day);
+        _warpToRequestedDay(day);
         _resolve(day, true);
         uint256 owed = coinflip.previewClaimCoinflips(p);
         assertGt(owed, 5000);
@@ -354,7 +316,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         coinflip.creditFlip_g317(id, 5_000);
         assertEq(coinflip.coinflipAmount(p), 5_000, "view resolves the ID through the Game");
 
-        _warpToDay(d + 1);
+        _warpToRequestedDay(d + 1);
         _resolve(d + 1, true);
         (uint16 pct, bool win) = coinflip.getCoinflipDayResult(d + 1);
         assertTrue(win);
@@ -380,7 +342,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         address q = makeAddr("idless_wallet");
         uint24 d = _today();
         for (uint24 i = 1; i <= 3; ++i) {
-            _warpToDay(d + i);
+            _warpToRequestedDay(d + i);
             _resolve(d + i, true);
         }
         uint24 latest = d + 3;
@@ -398,7 +360,6 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         vm.stopPrank();
         (, bytes32[] memory writes) = vm.accesses(address(coinflip));
         assertEq(writes.length, 0, "unregistered claims write no account state");
-        _assertNoKeyZeroWrite(writes, latest + 1);
 
         (bool enabled,,, uint24 startDay) = coinflip.coinflipAutoRebuyInfo(q);
         assertFalse(enabled);
@@ -408,7 +369,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         assertEq(coinflip.coinflipAmount(q), 0);
         (uint256 n,,) = _registrations(vm.getRecordedLogs());
         assertEq(n, 0, "no registration");
-        assertEq(_gameId(q), 0);
+        assertEq(_fixtureId(q), 0);
         assertEq(_lane(latest + 1, 0), 0);
     }
 
@@ -418,9 +379,9 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         address q = makeAddr("idless_zero");
         address r = makeAddr("idless_rebuy");
         uint24 d = _today();
-        _warpToDay(d + 1);
+        _warpToRequestedDay(d + 1);
         _resolve(d + 1, false);
-        _warpToDay(d + 2);
+        _warpToRequestedDay(d + 2);
         _resolve(d + 2, true);
 
         vm.prank(q);
@@ -431,16 +392,16 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         coinflip.setCoinflipAutoRebuy(0, true, 0);
         (,,, uint24 start) = coinflip.coinflipAutoRebuyInfo(r);
         assertEq(start, d + 2);
-        _warpToDay(d + 3);
+        _warpToRequestedDay(d + 3);
         _resolve(d + 3, true);
-        _warpToDay(d + 4);
+        _warpToRequestedDay(d + 4);
         _resolve(d + 4, false);
         vm.prank(r);
         coinflip.playCoinflip(0, 0);
         assertEq(_lastClaim(r), d + 4, "registered rebuy cursor lands on the latest resolved day");
 
-        assertEq(_gameId(q), 0);
-        assertGt(_gameId(r), 0);
+        assertEq(_fixtureId(q), 0);
+        assertGt(_fixtureId(r), 0);
     }
 
     /// @notice A plain FLIP holder with no ID transfers as before: in-balance transfers succeed and
@@ -455,7 +416,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         vm.expectRevert(FLIP.InsufficientBalance.selector);
         vm.prank(q);
         coin.transfer(to, 600);
-        assertEq(_gameId(q), 0);
+        assertEq(_fixtureId(q), 0);
     }
 
     /// @notice creditFlip_g317 / creditFlipBatch / creditFlipPair_g578 skip ID 0 and amount 0 with no
@@ -559,7 +520,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         _fund(p, 10_000);
         vm.prank(p);
         coinflip.playCoinflip(0, 100);
-        uint32 id = _gameId(p);
+        uint32 id = _fixtureId(p);
         uint24 target = _today() + 1;
 
         vm.prank(GAME);
@@ -601,7 +562,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         vm.expectCall(GAME, abi.encodeWithSelector(GameFacade.walletIdOf_g3120.selector), 0);
         vm.recordLogs();
         uint24 d = _today();
-        _warpToDay(d + 1);
+        _warpToRequestedDay(d + 1);
         _resolve(d + 1, true); // sDGNRS settles its seeded day through the walk
         vm.prank(GAME);
         coinflip.playCoinflip(1, 0);
@@ -641,8 +602,8 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         vm.prank(p2);
         coinflip.playCoinflip(0, 3_000);
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint32 id1 = _gameId(p1);
-        uint32 id2 = _gameId(p2);
+        uint32 id1 = _fixtureId(p1);
+        uint32 id2 = _fixtureId(p2);
 
         assertEq(_drawEntryRaw(armed, 0), 1_000 | (uint256(id1) << 96));
         assertEq(_drawEntryRaw(armed, 1), 4_000 | (uint256(id2) << 96));
@@ -695,7 +656,7 @@ contract CoinflipWalletIdsTest is DeployProtocol {
             vm.prank(p);
             coinflip.playCoinflip(0, amount);
             (uint32 eid,) = coinflip.bafDrawEntryAt(armed, uint32(i));
-            assertEq(eid, _gameId(p));
+            assertEq(eid, _fixtureId(p));
         }
         assertEq(coinflip.bafDrawWinner(rngWord), _refDrawWinner(armed, rngWord));
     }
@@ -823,13 +784,13 @@ contract CoinflipWalletIdsTest is DeployProtocol {
         uint24 d = _today();
         vm.prank(p);
         coinflip.playCoinflip(0, 1_000);
-        uint32 id = _gameId(p);
+        uint32 id = _fixtureId(p);
 
         vm.expectCall(address(jackpots), abi.encodeWithSelector(DegenerusJackpots.recordBafFlip.selector, uint32(2)), 0);
         vm.expectCall(address(jackpots), abi.encodeWithSelector(DegenerusJackpots.recordBafFlip.selector, id), 1);
         vm.expectCall(address(jackpots), abi.encodeWithSelector(DegenerusJackpots.recordBafFlip.selector, uint32(1)), 1);
 
-        _warpToDay(d + 1);
+        _warpToRequestedDay(d + 1);
         _resolve(d + 1, true); // the sDGNRS walk wins its seed day: no BAF call for ID 2
         vm.prank(p);
         coinflip.claimCoinflips(0, type(uint256).max);

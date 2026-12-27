@@ -39,7 +39,7 @@
 //   Surface BPS sources (hand-copied; verify these literals against contract source):
 //     final-day → `DegenerusGameJackpotModule.FINAL_DAY_SHARES_PACKED`
 //                 = [6000, 1333, 1333, 1334]
-//     daily / purchase → `DegenerusGameJackpotModule.DAILY_JACKPOT_SHARES_PACKED`
+//     daily     → `DegenerusGameJackpotModule.DAILY_JACKPOT_SHARES_PACKED`
 //                 = [2000, 2000, 2000, 2000]
 //
 //   This file does not read the contract's share constants.
@@ -49,45 +49,9 @@
 
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { expect } from "chai";
-import hre from "hardhat";
-import { jackpotSoloFixture as deployTester } from "../helpers/jackpotSoloFixture.js";
-
-// Trait byte helpers — [QQ][CCC][SSS] format.
-function trait(quadrant, color, symbol) {
-  return (BigInt(quadrant & 3) << 6n) | (BigInt(color & 7) << 3n) | BigInt(symbol & 7);
-}
-
-function traitsByColors(colors) {
-  return [trait(0, colors[0], 0), trait(1, colors[1], 0), trait(2, colors[2], 0), trait(3, colors[3], 0)];
-}
-
-// Deterministic 256-bit PRNG: keccak256(seed || counter).
-function makeRng(seed) {
-  const seedHex = "0x" + BigInt.asUintN(256, BigInt(seed)).toString(16).padStart(64, "0");
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    return BigInt(hre.ethers.keccak256(seedHex + counterHex));
-  };
-}
-
-// JS replica of DegenerusTraitUtils.weightedColorBucket(uint32 rnd).
-// Drift-guarded by the boundary harness.
-function jsWeightedColorBucket(rnd) {
-  const scaled = (rnd * 256n) >> 32n;
-  if (scaled < 64n) return 0;
-  if (scaled < 128n) return 1;
-  if (scaled < 192n) return 2;
-  if (scaled < 224n) return 3;
-  if (scaled < 240n) return 4;
-  if (scaled < 248n) return 5;
-  if (scaled < 254n) return 6;
-  return 7;
-}
-
-// Trait byte color extraction matches contracts/DegenerusTraitUtils.sol.
-const COLOR_PROB = [0.25000, 0.25000, 0.25000, 0.12500, 0.06250, 0.03125, 0.02344, 0.00781];
+import { jackpotSoloFixture as deployTester, traitsByColors } from "../helpers/jackpotSoloFixture.js";
+import { makeRng } from "../helpers/statUtils.js";
+import { weightedColorBucket as jsWeightedColorBucket } from "../helpers/ticketTraitsRef.mjs";
 
 // Surface BPS share vectors at base bucket counts [24, 16, 8, 1].
 // final-day source: FINAL_DAY_SHARES_PACKED (DegenerusGameJackpotModule).
@@ -95,7 +59,6 @@ const COLOR_PROB = [0.25000, 0.25000, 0.25000, 0.12500, 0.06250, 0.03125, 0.0234
 const SURFACES = {
   finalDay: { name: "final-day", shareBps: [6000, 1333, 1333, 1334], analyticalUplift: 3.78, seed: 0xC010_0061 },
   daily:    { name: "daily",     shareBps: [2000, 2000, 2000, 2000], analyticalUplift: 3.21, seed: 0xC010_0062 },
-  purchase: { name: "purchase",  shareBps: [2000, 2000, 2000, 2000], analyticalUplift: 3.21, seed: 0xC010_0063 },
 };
 const BASE_COUNTS = [24, 16, 8, 1];
 const SAMPLES = 100_000;

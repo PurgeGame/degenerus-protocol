@@ -2,44 +2,25 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {QuestProbe} from "../helpers/QuestProbe.sol";
 import {PlayerQuestView} from "../../contracts/interfaces/IDegenerusQuests.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {GameSlotKeys} from "../helpers/GameSlots.sol";
-import {QaSlots} from "../helpers/QaSlots.sol";
 
 /// @notice Quest-streak sync rules on the deployed DegenerusQuests, driven through its gated
 ///         entry points as each caller reaches them:
 ///         - a foil purchase scores a streak above the floor as it stands;
 ///         - an afking handback is what the streak readers show on a day already synced;
 ///         - a zero streak spends no shield on missed days.
-///         The fixture publishes quest days and Game days the way test/fuzz/QuestsWalletIds.t.sol
-///         does.
-contract QuestStreakSyncRulesTest is DeployProtocol {
-    // DegenerusQuests roots (scripts/layout/golden/DegenerusQuests.json).
-    uint256 private constant ACTIVE_ROOT = QaSlots.ACTIVE;
-    uint256 private constant STATE_ROOT = QaSlots.STATE;
-    uint256 private constant LEVEL_ROOT = QaSlots.LEVEL;
+///         Quest days and Game days are published through QuestProbe.
+contract QuestStreakSyncRulesTest is QuestProbe {
     // PlayerQuestState byte offsets.
-    uint256 private constant OFF_LAST_ACTIVE = 3;
     uint256 private constant OFF_LAST_SYNC = 6;
     uint256 private constant OFF_STREAK = 9;
     uint256 private constant OFF_BASE_STREAK = 11;
-    uint256 private constant OFF_MASK = 24;
     uint256 private constant OFF_SHIELD = 25;
-    uint256 private constant OFF_AFKING_SINCE = 26;
 
-    uint8 private constant QT_MINT_ETH = 1;
     uint8 private constant QT_DEG_ETH = 7;
-    uint8 private constant QT_CRAPS_JOIN = 10;
-    uint8 private constant QT_CRAPS_DAY_PASS = 11;
-
-    uint8 private constant CRAPS_FLAG_JOIN = 0x1;
-    uint8 private constant CRAPS_FLAG_PASS = 0x2;
 
     bytes32 private constant E_SHIELD_USED = keccak256("QuestStreakShieldUsed(uint32,uint16,uint16,uint24)");
-    bytes32 private constant E_SHIELD_GRANTED = keccak256("QuestStreakShieldGranted(uint32,uint16,uint8)");
-    bytes32 private constant E_BONUS = keccak256("QuestStreakBonusAwarded(uint32,uint16,uint24,uint24)");
     bytes32 private constant E_RESET = keccak256("QuestStreakReset(uint32,uint24,uint24)");
 
     uint256 private price;
@@ -52,79 +33,6 @@ contract QuestStreakSyncRulesTest is DeployProtocol {
     // =====================================================================
     // Helpers
     // =====================================================================
-
-    function _stateSlot(uint32 id) private pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(id), STATE_ROOT));
-    }
-
-    function _qs(uint32 id) private view returns (uint256) {
-        return uint256(vm.load(address(quests), _stateSlot(id)));
-    }
-
-    function _lq(uint32 id) private view returns (uint256) {
-        return uint256(vm.load(address(quests), keccak256(abi.encode(uint256(id), LEVEL_ROOT))));
-    }
-
-    function _field(uint32 id, uint256 offset, uint256 width) private view returns (uint256) {
-        return (_qs(id) >> (offset * 8)) & ((uint256(1) << width) - 1);
-    }
-
-    function _active() private view returns (uint256) {
-        return uint256(vm.load(address(quests), bytes32(ACTIVE_ROOT)));
-    }
-
-    function _questDay() private view returns (uint24) {
-        return uint24(_active());
-    }
-
-    /// @dev Switch the level quest type and bump its version, as a roll does.
-    function _setLevelQuest(uint8 qt) private {
-        uint256 w = _active();
-        uint256 version = uint24(w >> 136) + 1;
-        w = (w & ~(uint256(0xffffffff) << 128)) | (uint256(qt) << 128) | ((version & 0xffffff) << 136);
-        vm.store(address(quests), bytes32(ACTIVE_ROOT), bytes32(w));
-    }
-
-    /// @dev Publish `day` with slot 0 MINT_ETH and slot 1 `slot1Type`, and advance the logical day
-    ///      (Game header and Coinflip mirror).
-    function _setDaily(uint24 day, uint8 slot1Type) private {
-        uint256 w = _active();
-        uint256 rec0 = uint256(day) | (uint256(QT_MINT_ETH) << 24);
-        uint256 rec1 = uint256(day) | (uint256(slot1Type) << 24);
-        w = (w & ~uint256(type(uint128).max)) | rec0 | (rec1 << 64);
-        vm.store(address(quests), bytes32(ACTIVE_ROOT), bytes32(w));
-        _setRequestedFixtureDay(day);
-    }
-
-    /// @dev The daily request for `day`: the Game day advances, the quest record stays on the
-    ///      previous day until the roll.
-    function _requestOnly(uint24 day) private {
-        _setRequestedFixtureDay(day);
-        assertEq(_questDay(), day - 1, "fixture: quests still on the previous day");
-        assertEq(game.currentDayView_g542950(), day, "fixture: the Game day advanced");
-    }
-
-    /// @dev A mint word passing the level-quest gates at the current level (400 units at
-    ///      level + 1) with a level streak of 5.
-    function _eligible(address key) private {
-        uint256 w = (uint256(game.currentLvl() + 1) << BitPackingLib.LEVEL_UNITS_LEVEL_SHIFT)
-            | (uint256(400) << BitPackingLib.LEVEL_UNITS_SHIFT)
-            | (uint256(5) << BitPackingLib.LEVEL_STREAK_SHIFT)
-            | (uint256(game.currentLvl() + 1) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT);
-        vm.store(address(game), GameSlotKeys.mintPacked(key), bytes32(w));
-    }
-
-    /// @dev Call Quests as `caller`, bubbling any revert.
-    function _as(address caller, bytes memory data) private returns (bytes memory ret) {
-        vm.prank(caller);
-        bool ok;
-        (ok, ret) = address(quests).call(data);
-        if (!ok) {
-            assembly ("memory-safe") {
-                revert(add(ret, 32), mload(ret))
-            }
-        }
-    }
 
     /// @dev A funded mint of one ticket price on the live quest day: completes the primary.
     function _primary(uint32 id) private {
@@ -149,19 +57,6 @@ contract QuestStreakSyncRulesTest is DeployProtocol {
         bytes memory ret =
             _as(address(game), abi.encodeCall(quests.handleFoilPurchase, (id, price * 10, 0, 0, price, price)));
         (,,, snapshot,) = abi.decode(ret, (uint256, uint8, bool, uint32, bool));
-    }
-
-    function _craps(uint32 id, uint8 flags) private {
-        _as(address(coin), abi.encodeCall(quests.recordCrapsAction_g14623, (id, flags)));
-    }
-
-    function _countTopic(Vm.Log[] memory logs, bytes32 t0, uint32 id) private view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            Vm.Log memory l = logs[i];
-            if (l.emitter != address(quests) || l.topics.length < 2 || l.topics[0] != t0) continue;
-            assertEq(uint256(l.topics[1]), uint256(id), "event subject is the wallet ID");
-            ++n;
-        }
     }
 
     // =====================================================================

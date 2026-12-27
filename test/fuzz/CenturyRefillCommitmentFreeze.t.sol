@@ -81,22 +81,10 @@ abstract contract CenturyRequestFixture is BoundaryGasFixture {
         return uint256(keccak256(abi.encode(request, "century"))) | 1;
     }
 
-    /// @dev One mining call at the smallest allowance of a fixed ladder that makes progress, so a
-    ///      day takes several calls and the busy run can act between them.
-    function _step() internal {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            try game.mineRun{gas: ladder[r]}(0) {
-                return;
-            } catch {}
-        }
-        game.mineRun(0);
-    }
-
     /// @dev One turn of the drive: mine when work is due, finish the read consumers when only
     ///      they remain, else move to the next day.
     function _turn() internal {
-        if (game.advanceDue() || game.rngLocked()) _step();
+        if (game.advanceDue() || game.rngLocked()) _mineLadderOrRevert();
         else if (game.boxesPending()) _finishReadConsumers();
         else vm.warp(vm.getBlockTimestamp() + 1 days + 1);
     }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
-import {TicketQueueStorage as RingStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {Vm} from "forge-std/Vm.sol";
@@ -14,45 +13,14 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 
 /// @dev Seed only the starting state; requests, callbacks, advances and claims use production code.
-contract PreJackpotMintSeeder is WalletSeed {
+contract PreJackpotMintSeeder is WalletSeed, GameStateSeeds {
     function seed(address currentBuyer, address nextBuyer, uint32 nextEntries, bool parity, bool turbo) external {
-        uint24 day = _wallDay();
         TicketQueueStorage.retireCompleted(address(this), 129);
-        level = 129; // Outside constructor allocations; next level is an x0 turbo latch.
-        purchaseStartDay = day - (turbo ? 1 : 5);
-        dailyIdx = day;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp);
-        lastDailyRequestWallDay = _wallDay();
-        lastVrfProcessedTimestamp = uint48(block.timestamp);
-        _recordDailyRng(day, 0xDA11);
-        rngWordCurrent = RNG_WORD_WAITING;
-        rngRequestTime = 0;
-        vrfRequestId = 0;
-        rngLockedFlag = false;
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        jackpotFlags = 0;
-        phaseTransitionActive = false;
-        dailyJackpotCoinTicketsPending = false;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        prizePoolFrozen = false;
-        ticketWriteSlot = parity;
-        _afkingResetDay = day;
-        _setLevelPrizePool(129, 50 ether);
-        _setPrizePools(51 ether, 20 ether);
-        currentPrizePool = 0;
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((42) & 1) << 12);
-        _lrWrite(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK, 0);
-        _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 0);
-        _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(41) + 1) & 1) << 12);
-        rngWordCurrent = 0x01D; _setRngSessionPublished(true); _setRngComplete(true);
-        // Synthetic empty prior cohort: delivered word, no boxes/bets/fields.
-        humanReadComplete = true;
+        // Level 129 is outside constructor allocations; the next level is an x0 turbo latch.
+        _seedSealedPurchaseDay(129, turbo ? 1 : 5, 51 ether, parity);
         if (currentBuyer != address(0)) _queueEntries(_seedWallet(currentBuyer), 130, 4, false);
         if (nextEntries != 0) _queueEntries(_seedWallet(nextBuyer), 131, nextEntries, false);
         // The turbo latch freezes the same FF cohort; set it after queueing that cohort.
@@ -127,10 +95,9 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
         // The early cohort piggybacks on an otherwise eligible, funded mid-day request.
         _requestPaidMidday();
         uint256 reqId = mockVRF.lastRequestId();
-        assertGt(reqId, 0, "a fresh request was sent");
-        assertEq(_parity(), parity, "isolated mint must not commit current-level writes");
+        assertEq(_ticketWriteSlot(), parity, "isolated mint must not commit current-level writes");
         assertEq(_midday(), 2, "the FF-only drain is distinguished from a normal swap");
-        assertFalse(_fullyProcessed(), "the isolated cohort is pending");
+        assertFalse(_ticketsFullyProcessed(), "the isolated cohort is pending");
         assertEq(_ceiling(), NEXT, "later next-level awards route away from the frozen FF pool");
         assertFalse(game.rngLocked(), "mid-day request does not take the daily lock");
         assertEq(_boxWord(INDEX), 0, "previous mid-day and daily words cannot resolve this cohort");
@@ -154,7 +121,7 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
         assertEq(_owed(currentKey, alice), currentOwed, "original current tickets were untouched");
         assertEq(_owed(currentKey, carol), afterRequestCurrent, "current tickets bought during the request survive");
         assertEq(_minted(CURRENT, alice) + _minted(CURRENT, carol), 0, "no current-level ticket used the early word");
-        assertEq(_parity(), parity, "drain completion does not flip current parity");
+        assertEq(_ticketWriteSlot(), parity, "drain completion does not flip current parity");
         assertEq(_queueLen(NEXT | FF_BIT), 0, "committed FF queue emptied");
         assertEq(game.rngWordForDay(game.currentDayView_g542950()), oldDayWord, "mid-day callback leaves daily entropy alone");
         assertEq(_ceiling(), NEXT, "the generation ceiling remains raised after the latch clears");
@@ -244,17 +211,10 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
 
     function _assertDailyRetry(bool turbo) internal {
         _seed(8, false, turbo, true);
-        // The synthetic 200-day jump leaves scheduled empty Craps days to retire.
-        // Finish that real maintenance before buying boxes so it cannot send the
-        // intended explicit midday request on our behalf.
-        for (uint256 i; i < 256 && crapsBattle.minerMaintenancePending_g11976(); ++i) {
-            game.mineRun{gas: 16_777_216}(0);
-        }
-        assertFalse(crapsBattle.minerMaintenancePending_g11976(), "fixture scheduled maintenance completed");
         _requestPaidMidday();
         uint256 oldId = mockVRF.lastRequestId();
         uint256 sent = vm.getBlockTimestamp();
-        bool committedParity = _parity();
+        bool committedParity = _ticketWriteSlot();
         uint24 oldKey = _writeKey(CURRENT);
         _buyCurrent(carol);
 
@@ -270,12 +230,11 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
         vm.prank(keeper);
         (bool outsider,) = address(admin).call(abi.encodeWithSignature("retryGameRng()"));
         assertFalse(outsider, "only the vault owner may spend the retry");
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         uint256 retryId = mockVRF.lastRequestId();
         assertGt(retryId, oldId, "owner sent a replacement request");
         assertFalse(game.rngLocked(), "transport retry retains the midday mode");
-        assertEq(_parity(), committedParity, "retry does not commit a new ticket cohort");
+        assertEq(_ticketWriteSlot(), committedParity, "retry does not commit a new ticket cohort");
         assertEq(_writeKey(CURRENT), oldKey, "current buys remain in their original write queue");
         assertEq(_owed(oldKey, alice), 4);
         assertEq(_owed(oldKey, carol), 4);
@@ -419,18 +378,7 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
     function _requestPaidMidday() internal {
         _finishReadConsumers();
         _buyBox(2 ether);
-        _mineRequest(keeper);
-    }
-
-    /// @dev `caller`'s mineFlip, the only door to the mid-day request, issues it as the engine's
-    ///      next action.
-    function _mineRequest(address caller) internal returns (uint256 id) {
-        uint256 prior = mockVRF.lastRequestId();
-        vm.prank(caller);
-        game.mineRun(0);
-        id = mockVRF.lastRequestId();
-        assertGt(id, prior, "mineFlip issued the mid-day request");
-        assertFalse(game.rngLocked(), "a mid-day request, not the daily one");
+        _mineMiddayRequestAs(keeper);
     }
 
     /// @dev The mid-day request is refused before it is ever selected, so a mineFlip with nothing
@@ -460,15 +408,7 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
         }
         if (mockVRF.lastRequestId() != startId) return; // a new request needs the cohort complete
         assertEq(_midday(), 0, "isolated drain completes in bounded calls");
-        assertTrue(_fullyProcessed(), "completion releases the ticket work latch");
-    }
-
-    function _parity() internal view returns (bool) {
-        return (uint256(vm.load(address(game), bytes32(uint256(0)))) >> 200) & 1 != 0;
-    }
-
-    function _fullyProcessed() internal view returns (bool) {
-        return (uint256(vm.load(address(game), bytes32(uint256(0)))) >> 192) & 1 != 0;
+        assertTrue(_ticketsFullyProcessed(), "completion releases the ticket work latch");
     }
 
     function _midday() internal view returns (uint256) {
@@ -476,11 +416,11 @@ abstract contract PreJackpotNextLevelMintFixture is DeployProtocol {
     }
 
     function _writeKey(uint24 lvl) internal view returns (uint24) {
-        return _parity() ? lvl | SLOT_BIT : lvl;
+        return _ticketWriteSlot() ? lvl | SLOT_BIT : lvl;
     }
 
     function _readKey(uint24 lvl) internal view returns (uint24) {
-        return _parity() ? lvl : lvl | SLOT_BIT;
+        return _ticketWriteSlot() ? lvl : lvl | SLOT_BIT;
     }
 
     function _queueLen(uint24 key) internal view returns (uint256) {
@@ -562,7 +502,6 @@ contract PreJackpotNextLevelMintCommitmentTest is PreJackpotNextLevelMintFixture
     function test_ffWorkDoesNotWaiveBasefeeGate() public {
         _seed(8, false, false, true);
         _buyBox(2 ether);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(game), abi.encodeCall(game.setMiddayMaxBasefee, (5)), 0);
         this.assertRefusedAtFee(6 gwei);
         assertEq(_midday(), 0, "rejected request commits no early cohort");
@@ -591,7 +530,7 @@ contract PreJackpotNextLevelMintDailyTest is PreJackpotNextLevelMintFixture {
         _buyBox(2 ether);
         _overlay().setTargetMet(false);
         _restore();
-        _mineRequest(address(this));
+        _mineMiddayRequestAs(address(this));
         assertEq(_ceiling(), CURRENT, "the target has not been met at commitment");
         assertEq(_generationBound(), 0);
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 0xF12345);
@@ -606,7 +545,7 @@ contract PreJackpotNextLevelMintDailyTest is PreJackpotNextLevelMintFixture {
         _buyBox(2 ether);
         _overlay().setTargetMet(false);
         _restore();
-        uint256 existingId = _mineRequest(address(this));
+        uint256 existingId = _mineMiddayRequestAs(address(this));
 
         _overlay().setTargetMet(true);
         _restore();
@@ -618,7 +557,6 @@ contract PreJackpotNextLevelMintDailyTest is PreJackpotNextLevelMintFixture {
         assertEq(_minted(NEXT, bob), 0, "old in-flight request created no next-level traits");
 
         _requestPaidMidday();
-        assertGt(mockVRF.lastRequestId(), existingId, "the early cohort requires another request");
         assertEq(_midday(), 2);
     }
 
@@ -627,7 +565,6 @@ contract PreJackpotNextLevelMintDailyTest is PreJackpotNextLevelMintFixture {
         uint24 currentKey = _writeKey(CURRENT);
         vm.roll(100);
         uint256 reqId = _requestNextDaily();
-        assertGt(reqId, 0, "daily advance requests its ordinary fresh word");
         assertEq(game.currentLvl(), CURRENT - 1, "the request does not advance the purchase level");
         (, bool jackpot, bool lastPurchase, bool locked,) = game.purchaseInfo_g1027();
         assertFalse(jackpot);
@@ -685,17 +622,17 @@ contract PreJackpotNextLevelMintRetryTest is PreJackpotNextLevelMintFixture {
         // call admits ticket chunks only while their bounds fit, leaving a partial batch.
         game.mineRun{gas: 16_777_216}(0);
         assertEq(_midday(), 2, "a partial first batch retains its word binding");
-        assertFalse(_fullyProcessed(), "partial first batch cannot report completion");
+        assertFalse(_ticketsFullyProcessed(), "partial first batch cannot report completion");
         game.mineRun{gas: 16_777_216}(0);
         assertEq(_midday(), 2, "a partial batch retains its word binding");
-        assertFalse(_fullyProcessed(), "partial FF batch cannot report completion");
+        assertFalse(_ticketsFullyProcessed(), "partial FF batch cannot report completion");
         assertGt(_minted(NEXT, bob), 0, "the first batch made progress");
         assertLt(_minted(NEXT, bob), 8000, "fixture: more than one batch was required");
         assertEq(_owed(currentKey, alice), 4, "partial drain did not touch current tickets");
         _drainIsolated();
         assertEq(_minted(NEXT, bob), 8000, "all entries eventually materialize exactly once");
         assertEq(_owed(currentKey, alice), 4);
-        assertTrue(_parity(), "all isolated batches retain global parity");
+        assertTrue(_ticketWriteSlot(), "all isolated batches retain global parity");
     }
 
     function test_twentyHourRetryPreservesMiddayThenDailyCommitsCurrentWrites() public {

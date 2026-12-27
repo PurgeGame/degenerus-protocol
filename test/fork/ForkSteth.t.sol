@@ -7,16 +7,7 @@ import {ForkPins} from "./ForkPins.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-
-/// @dev Etched over the Game for one call to seed a backed claimable credit (the caller deals the
-///      backing ETH); the real runtime is restored straight after.
-contract ForkClaimableSeeder is DegenerusGameStorage {
-    function credit(uint32 id, uint256 amount) external {
-        _creditClaimable(id, amount);
-        claimablePool += uint128(amount);
-    }
-}
+import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
 
 /// @title ForkSteth -- every protocol stETH leg against the REAL Lido stETH (v3, contract version 4).
 /// @notice Lido moves SHARES: transfer(x) moves floor(x * shares / pooled) shares and submit(x) mints
@@ -47,7 +38,6 @@ contract ForkStethTest is ForkDeployProtocol {
     uint256 private autoStakes;
     /// @dev Every Lido.submit the game made (automatic and manual): the solvency rounding budget.
     uint256 private lidoSubmits;
-    uint256 private worstDeficit;
 
     /// @dev The vault burns DGVE through this contract (CREATOR holds the initial DGVE supply).
     receive() external payable {}
@@ -93,7 +83,6 @@ contract ForkStethTest is ForkDeployProtocol {
         uint256 b = _backing();
         uint256 o = _obligations();
         uint256 deficit = o > b ? o - b : 0;
-        if (deficit > worstDeficit) worstDeficit = deficit;
         emit log_named_string("solvency check", where);
         emit log_named_uint("  backing (ETH + real stETH)", b);
         emit log_named_uint("  obligations", o);
@@ -103,8 +92,8 @@ contract ForkStethTest is ForkDeployProtocol {
 
     function _seedClaimable(uint32 id, uint256 amount) private {
         bytes memory real = address(game).code;
-        vm.etch(address(game), type(ForkClaimableSeeder).runtimeCode);
-        ForkClaimableSeeder(address(game)).credit(id, amount);
+        vm.etch(address(game), type(ClaimableCreditSeeder).runtimeCode);
+        ClaimableCreditSeeder(address(game)).credit(id, amount);
         vm.etch(address(game), real);
         vm.deal(address(game), address(game).balance + amount);
     }
@@ -272,11 +261,10 @@ contract ForkStethTest is ForkDeployProtocol {
         emit log_named_uint("game stETH at game over", lido.balanceOf(address(game)));
 
         // Claims: drain the game's ETH with the first claims so later ones need the stETH leg.
-        address[5] memory who = [driver, address(this), ContractAddresses.CREATOR, alice, ContractAddresses.VAULT];
+        address[4] memory who = [driver, address(this), alice, ContractAddresses.VAULT];
         uint256 stethLegs;
         uint256 worst;
         for (uint256 i; i < who.length; ++i) {
-            if (i > 0 && who[i] == who[i - 1]) continue;
             if (game.claimableWinningsOf(who[i]) <= 1 && game.afkingFundingOf(who[i]) == 0) continue;
             uint256 before = _received(who[i]);
             uint256 stBefore = lido.balanceOf(who[i]);

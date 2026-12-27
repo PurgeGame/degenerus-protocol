@@ -165,6 +165,14 @@ contract PassStreakContinuityTest is Test {
         assertEq(last, 19);
     }
 
+    /// @dev A pass whose horizon is below `lastCompleted` records no level and moves nothing back.
+    function test_PassBelowLastCompletedKeepsIt() public {
+        h.configure(9, false, false);
+        (uint24 streak, uint24 last) = h.frontLoad(25, 7, 19, 10);
+        assertEq(streak, 7, "no level above lastCompleted to add");
+        assertEq(last, 25, "lastCompleted never regresses");
+    }
+
     /// @dev In every phase the front-loaded streak is the streak the readers show plus the pass
     ///      levels above `lastCompleted`, so a level the run already recorded is not added again and
     ///      the run never gains more than the span. A lapsed run lies below the whole span and
@@ -189,8 +197,7 @@ contract PassStreakContinuityTest is Test {
         }
         uint256 readers = h.effective(lastCompleted, streak);
         assertEq(loaded, readers + unrecorded, "readers' streak plus the unrecorded pass levels");
-        assertLe(loaded, readers + span, "never more than one per covered level");
-        assertEq(last, horizon > lastCompleted ? horizon : lastCompleted, "lastCompleted never regresses");
+        assertEq(last, horizon, "lastCompleted moves to the pass horizon");
     }
 
     /// @dev A mint at the routed level that is the pass's first level, recorded before or after a

@@ -2,15 +2,14 @@
 pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {TicketLevelPrep} from "../helpers/TicketLevelPrep.sol";
 
-contract RecyclingGasHarness is TicketLevelPrep {
+contract RecyclingGasHarness is DegenerusGameStorage {
     function seed(bool payload) external {
         _setTicketBufferLevel(1);
         level = 2;
         if (payload) _bucketAppendRun(_traitBufferBase(1), 7, 1, 1024, 1);
     }
-    function prepare() external returns (bool) { return _prepareTicketLevel(3); }
+    function prepare() external returns (bool) { return _prepareTicketLevelAfterFoil(3); }
     function append() external { _bucketAppendRun(_traitBufferBase(3), 7, 2, 1024, 3); }
     /// @dev The read cohort holds `count` consumed entries and bets, and the write cohort `count`
     ///      appended ones (its counts in lootboxRngPacked), each queue with backing at position 0.

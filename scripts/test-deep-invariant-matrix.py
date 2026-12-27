@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI covers every test; Advance's ten seeds retain its full aggregate run budget."""
+"""CI covers every test; Advance's twenty seeds retain its full aggregate run budget."""
 
 import importlib.util
 from pathlib import Path

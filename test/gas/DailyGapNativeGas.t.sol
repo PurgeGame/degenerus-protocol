@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {MineFlipGasBounds as Bounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 contract DailyGapNativeGasTest is LogicalDaysFixture {
     function _delayed(uint256 elapsed, uint256 word) private {
         vm.warp(vm.getBlockTimestamp() + 1 days);

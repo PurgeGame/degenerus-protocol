@@ -1,31 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {CrapsProgressiveTest} from "../craps/CrapsProgressive.t.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {BoonBatchParityHarness, BoonBatchQuestRecorder} from "../fuzz/BoonBatchParity.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
-/// @notice Audit witnesses. Each test pins a disclosed resolution-order or level-keyed behavior as it
-///         stands (see KNOWN-ISSUES.md); a passing run confirms the behavior, not a fix.
-///         Progressive fixtures inject finalized results through existing production-helper taps.
-contract PostRequestProgressiveControls is CrapsProgressiveTest {
-    function testAuditCrossBattleOrderChangesSameWinningAward() public {
-        uint256 standing = craps.SYBIL_SCORE_FLOOR();
-        craps.seedProgressive(1_000_000 ether);
-        uint256 snapshot = vm.snapshotState();
-        uint256 aliceFirst = craps.awardAt(TAP_EVENT_SLOT, 3000, true, 360_000, standing, alice);
-        craps.awardAt(TAP_SLOT_DAY2, 3000, true, 360_000, standing, bob);
-        assertTrue(vm.revertToState(snapshot));
-        craps.awardAt(TAP_SLOT_DAY2, 3000, true, 360_000, standing, bob);
-        uint256 aliceLast = craps.awardAt(TAP_EVENT_SLOT, 3000, true, 360_000, standing, alice);
-        // Order still matters through the pool: the first 10% award leaves 90% for the second.
-        assertEq(aliceFirst, 100_000 ether);
-        assertEq(aliceLast, 90_000 ether);
-    }
-}
-
+/// @notice Audit witnesses. Each test pins a level-keyed behavior as it stands; a passing run
+///         confirms the behavior, not a fix.
 contract PostRequestBoonControls is Test {
     BoonBatchParityHarness private boon;
     uint32 private boonId;

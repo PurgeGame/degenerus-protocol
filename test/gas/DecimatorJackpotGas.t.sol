@@ -3,17 +3,13 @@ pragma solidity 0.8.38;
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 
 import {DecimatorSampleReference as Sample} from "../helpers/DecimatorSamplingReference.sol";
-import {Test} from "forge-std/Test.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {touchedState} from "../helpers/BoundedGasProbe.sol";
 import {DecimatorJackpotHarness} from "../fuzz/DecimatorJackpotIntegration.t.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {GameMiner} from "../../contracts/modules/GameMiner.sol";
-import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {DegenerusGameEndgameModule} from "../../contracts/modules/DegenerusGameEndgameModule.sol";
-import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
-import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DecimatorJackpotTerms} from "../../contracts/interfaces/IDegenerusGameModules.sol";
@@ -119,7 +115,7 @@ contract DecimatorGasHost is DecimatorJackpotHarness, BucketSeed, GameMiner {
         uint256 n = decBattleRounds[5].count;
         uint256 total = n + generated;
         for (uint256 i; i < Sample.count(total); ++i) {
-            uint64 id = Sample.at(word, 5, total, i);
+            uint64 id = Sample.at(word, total, i);
             if (id <= n) {
                 _storeDecEntry(5, uint64(id),
             (uint256(2000) << 62) | _seedWallet(address(uint160(0x1000 + id))));
@@ -201,7 +197,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
 
     function test_ColdPlanInitializationFitsAdmission() public {
         uint256 word = 2;
-        while (Sample.at(word, 5, 16000, 0) <= 8000) ++word;
+        while (Sample.at(word, 16000, 0) <= 8000) ++word;
         h.prepare(5, 8000, 140 ether, 1000 ether, word, false);
         h.seedRecipients(250);
         for (uint8 q; q < 4; ++q) h.setDeity(q, address(uint160(0xa100 + q)));
@@ -361,9 +357,9 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         vm.stopMappingRecording();
         emit log_named_uint("recorded replay gas", replay);
         assertTrue(result.done, "the recorded replay completes the solo");
-        bytes32 replayState = _touchedState(acc);
+        bytes32 replayState = touchedState(vm, acc);
         assertTrue(vm.revertToState(post));
-        assertEq(_touchedState(acc), replayState, "replay and cold call leave the same touched storage");
+        assertEq(touchedState(vm, acc), replayState, "replay and cold call leave the same touched storage");
         uint256 n;
         for (uint256 i; i < acc.length; ++i) {
             if (acc[i].account == address(vm) || acc[i].account == address(this)) continue;
@@ -378,15 +374,6 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         assembly ("memory-safe") { mstore(acc, n) }
         return (GlamsterdamReprice.reprice(osaka, acc, address(workMeter)),
             PessimalRaise.raise(osaka, acc, address(workMeter)));
-    }
-
-    function _touchedState(VmSafe.AccountAccess[] memory acc) private view returns (bytes32 digest) {
-        for (uint256 i; i < acc.length; ++i) {
-            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
-            for (uint256 j; j < sa.length; ++j) {
-                digest = keccak256(abi.encode(digest, sa[j].account, sa[j].slot, vm.load(sa[j].account, sa[j].slot)));
-            }
-        }
     }
 
     /// @dev B: plan.mode is set to 1 only for a sealed round with entries (count != 0; the seal in
@@ -420,7 +407,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
 
     function test_SkippedNaturalStratumFitsSmallAllowanceAndGeneratedWaits() public {
         uint256 word = 2;
-        while (Sample.at(word, 5, 16000, 0) > 8000 || Sample.at(word, 5, 16000, 1) <= 8000) ++word;
+        while (Sample.at(word, 16000, 0) > 8000 || Sample.at(word, 16000, 1) <= 8000) ++word;
         h.prepare(5, 8000, 140 ether, 1000 ether, word, false);
         h.seedRecipients(250);
         h.daily(5, word, 1_000_000);
@@ -475,7 +462,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
     ///      while no round is queued behind), the fresh-slot maximum behind this skip admission.
     function test_FirstSkippedStratumCreatesCursorSlot() public {
         uint256 word = 2;
-        while (Sample.at(word, 5, 16000, 0) <= 8000 || Sample.at(word, 5, 16000, 1) > 8000) ++word;
+        while (Sample.at(word, 16000, 0) <= 8000 || Sample.at(word, 16000, 1) > 8000) ++word;
         h.prepare(5, 8000, 140 ether, 1000 ether, word, false);
         h.seedRecipients(250);
         for (uint8 q; q < 4; ++q) h.setDeity(q, address(uint160(0xa100 + q)));
@@ -547,7 +534,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
             clean = vm.snapshotState();
             uint256 word = words[k];
             uint40 n = ns[k];
-            uint64 id = Sample.at(word, 5, uint256(n) * 2, 999);
+            uint64 id = Sample.at(word, uint256(n) * 2, 999);
             assertGt(id, n);
             assertGt(id - n, uint256(n) * 384 / 416, "last non-solo bucket exercises cumulative allocation");
             // The flat engine below replaces the table where they share an address.
@@ -716,7 +703,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
                     uint64 id = uint64(uint256(logs[j].topics[2]));
                     assertFalse(seen[id], "no survivor runs twice");
                     seen[id] = true;
-                    assertTrue(Sample.contains(777, 5, uint256(originals) * 2, id));
+                    assertTrue(Sample.contains(777, uint256(originals) * 2, id));
                     if (id <= originals) ++naturalRuns;
                 }
                 if (logs[j].topics[0] == keccak256("DecimatorGenerated(uint24,uint64,uint32,uint8,uint32,uint256,uint256)")) {
@@ -749,7 +736,7 @@ contract DecimatorJackpotGasTest is GlamsterdamMeterReplay {
         assertEq(h.plan(5).generatedEntries, originals);
         uint256 expectedEntries;
         for (uint256 i; i < 1000; ++i) {
-            uint64 id = Sample.at(777, 5, uint256(originals) * 2, i);
+            uint64 id = Sample.at(777, uint256(originals) * 2, i);
             assertTrue(seen[id]);
             if (id > originals) ++expectedEntries;
         }

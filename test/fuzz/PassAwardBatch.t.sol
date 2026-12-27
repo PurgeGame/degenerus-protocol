@@ -20,7 +20,7 @@ contract PassAwardBatchHarness is DegenerusGameStorage, WalletSeed {
         rngLockedFlag = locked;
         ticketWriteSlot = writeSlot;
     }
-    function capacity() external {
+    function highWalletIds() external {
         assembly ("memory-safe") { sstore(wallets.slot, add(3000000000, 1)) }
     }
     function seed(address buyer, uint24 lvl, uint32 amount, bool snapped) external {
@@ -36,25 +36,25 @@ contract PassAwardBatchHarness is DegenerusGameStorage, WalletSeed {
         _queueEntries(_seedWallet(buyer), lvl, amount, true);
         _releaseTicketQueue(_tqFarFutureKey(lvl));
     }
-    function oracleRange(address buyer, uint24 start, uint24 count, uint24 stride, uint32 amount, bool bypass) external {
-        _oracleRange(buyer, start, count, stride, amount, bypass, _mintCeiling(), rngLockedFlag,
+    function oracleRange(address buyer, uint24 start, uint24 count, uint24 stride, uint32 amount) external {
+        _oracleRange(buyer, start, count, stride, amount, _mintCeiling(), rngLockedFlag,
             ticketWriteSlot ? TICKET_SLOT_BIT : uint24(0));
     }
     // Frozen pre-optimization traversal: each original leg uses the original per-level sink.
-    function oracleAward(address buyer, uint24 start, uint24 span, uint256 amount, bool bypass) external {
+    function oracleAward(address buyer, uint24 start, uint24 span, uint256 amount) external {
         uint24 ceiling = _mintCeiling();
         bool locked = rngLockedFlag;
         uint24 writeSlot = ticketWriteSlot ? TICKET_SLOT_BIT : uint24(0);
         uint32 base = uint32((amount / 4) * 4);
-        if (base != 0) _oracleRange(buyer, start, span, 1, base, bypass, ceiling, locked, writeSlot);
+        if (base != 0) _oracleRange(buyer, start, span, 1, base, ceiling, locked, writeSlot);
         uint256 rem = amount % 4;
         if (rem == 0) return;
-        if (rem >= 2) _oracleRange(buyer, start, (span + 1) / 2, 2, 4, bypass, ceiling, locked, writeSlot);
-        if (rem == 1) _oracleRange(buyer, start, (span + 3) / 4, 4, 4, bypass, ceiling, locked, writeSlot);
-        else if (rem == 3) _oracleRange(buyer, start + 1, (span + 2) / 4, 4, 4, bypass, ceiling, locked, writeSlot);
+        if (rem >= 2) _oracleRange(buyer, start, (span + 1) / 2, 2, 4, ceiling, locked, writeSlot);
+        if (rem == 1) _oracleRange(buyer, start, (span + 3) / 4, 4, 4, ceiling, locked, writeSlot);
+        else if (rem == 3) _oracleRange(buyer, start + 1, (span + 2) / 4, 4, 4, ceiling, locked, writeSlot);
     }
     function _oracleRange(address buyer, uint24 start, uint24 count, uint24 stride, uint32 amount,
-        bool bypass, uint24 ceiling, bool locked, uint24 writeSlot) private {
+        uint24 ceiling, bool locked, uint24 writeSlot) private {
         emit EntriesQueuedRange(_seedWallet(buyer), start, count, stride, amount);
         uint24 lvl = start;
         for (uint24 i; i < count;) {
@@ -63,19 +63,14 @@ contract PassAwardBatchHarness is DegenerusGameStorage, WalletSeed {
             uint80 packed = _owedOf(key, buyer);
             uint32 owed = uint32(packed >> 8);
             uint8 rem = uint8(packed);
-            bool room = true;
             if (packed == 0) {
-                if (far && locked && !bypass) revert RngLocked();
+                if (far && locked) revert RngLocked();
                 packed = (uint80(_seedWallet(buyer)) << OWNER_IDX_SHIFT);
-                room = packed != 0;
-                if (!room && !bypass) revert E();
-                if (room) _tqAppend(key, uint32(packed >> OWNER_IDX_SHIFT));
+                _tqAppend(key, uint32(packed >> OWNER_IDX_SHIFT));
             }
-            if (room) {
-                owed = _addOwed(owed, amount, far);
-                _setEntryOwed(key, uint32(packed >> OWNER_IDX_SHIFT),
-                    (packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem));
-            }
+            owed = _addOwed(owed, amount, far);
+            _setEntryOwed(key, uint32(packed >> OWNER_IDX_SHIFT),
+                (packed & OWNER_IDX_MASK) | (uint80(owed) << 8) | uint80(rem));
             unchecked { lvl += stride; ++i; }
         }
     }
@@ -112,7 +107,7 @@ contract PassAwardBatchTest is Test {
         }
     }
     function _award(address buyer, uint24 start, uint24 span, uint256 amount) internal {
-        _equivalent(abi.encodeCall(h.oracleAward, (buyer, start, span, amount, false)),
+        _equivalent(abi.encodeCall(h.oracleAward, (buyer, start, span, amount)),
             abi.encodeCall(h.award, (buyer, start, span, amount)));
     }
     function testFuzzAward(uint24 seed, uint8 spanSeed, uint32 amount, uint32 existing, bool locked,
@@ -135,7 +130,7 @@ contract PassAwardBatchTest is Test {
         h.configure(lvl, 0, false, writeSlot);
         h.seed(BUYER, lvl + 1, 17, true);
         h.configure(lvl, 0, locked, writeSlot);
-        _equivalent(abi.encodeCall(h.oracleRange, (BUYER, lvl + 1, count, stride, amount, false)),
+        _equivalent(abi.encodeCall(h.oracleRange, (BUYER, lvl + 1, count, stride, amount)),
             abi.encodeCall(h.range, (BUYER, lvl + 1, count, stride, amount)));
     }
     function testRecycledFarWordTags() public {
@@ -170,12 +165,15 @@ contract PassAwardBatchTest is Test {
     function testTruncatedBaseWithRemainder() public {
         _award(BUYER, 1, 100, (uint256(1) << 32) + 7);
     }
-    function testCapacityPurchaseReverts() public { h.capacity(); _award(BUYER, 1, 100, 7); }
+    function testHighWalletIdPurchase() public { h.highWalletIds(); _award(BUYER, 1, 100, 7); }
     function testZeroBuyerPurchase() public { _award(address(0), 1, 100, 7); }
     function testFarQueueCollisionReverts() public {
         h.configure(100, 0, false, false);
         h.seed(BUYER, 150, 99, false);
         h.configure(200, 0, false, false);
+        // Level 250 shares a queue position with the still-occupied level 150.
+        vm.expectRevert(DegenerusGameStorage.E.selector);
+        h.award(BUYER, 201, 100, 7);
         _award(BUYER, 201, 100, 7);
     }
 }

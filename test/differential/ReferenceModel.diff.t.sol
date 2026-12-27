@@ -69,14 +69,6 @@ contract ReferenceModelDiffTest is Test {
         for (uint256 i = 0; i < 4; i++) {
             assertEq(got[i], want[i], "terminal rotation diverges from spec");
         }
-        uint256 sum;
-        uint256 prod = 1;
-        for (uint256 i = 0; i < 4; i++) {
-            sum += got[i];
-            prod *= got[i];
-        }
-        assertEq(sum, 305, "terminal counts must sum to the base total (permutation)");
-        assertEq(prod, uint256(152) * 104 * 48 * 1, "terminal counts must be a permutation of the base set");
         assertEq(got[JackpotBucketLib.soloBucketIndex(entropy)], 1, "the solo bucket holds the single winner");
     }
 

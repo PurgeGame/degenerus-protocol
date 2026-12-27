@@ -110,7 +110,7 @@ Sources: [RNG module](../contracts/modules/DegenerusGameRngModule.sol),
 [rotation](../contracts/modules/DegenerusGameGameOverModule.sol),
 [RNG domains](audit/RNG-DOMAINS.md), [coordinator assumptions](../SECURITY.md#vrf-callback-trust-and-request-ids).
 Coverage: [RNG properties](PROPERTIES.md#rng),
-[rotation after fulfillment](../test/repro/VrfRotationMidDayReRoll.t.sol).
+[rotation after fulfillment](../test/fuzz/VrfRotationLiveness.t.sol).
 
 ## 3. Accounts, operators, claimable ETH and withdrawals
 
@@ -160,15 +160,8 @@ future pool, before the word is requested, so that transition's draws include it
 and the Decimator seal precede the tagged future-pool keep roll. Pending contributions rejoin the
 live pools through the designated completion path.
 
-While live, the principal accounting identity is:
-
-```text
-counted obligations = current + next + future
-                    + pendingNext + pendingFuture
-                    + claimablePool + yieldAccumulator
-
-untracked yield = max(ETH custody + supported stETH balance - counted obligations, 0)
-```
+While live, the principal accounting identity is the
+[obligation equation](ACCOUNTING.md#obligation-equation).
 
 `claimablePool` includes reserved liabilities as well as player balances. Counting only balances
 would incorrectly label some reserved prize or redemption money as yield.
@@ -243,7 +236,7 @@ Sources: [ticket worker](../contracts/modules/DegenerusGameTicketModule.sol),
 [queue codec, ceiling and retirement](../contracts/storage/DegenerusGameStorage.sol),
 [ticket entropy](../contracts/libraries/TicketEntropy.sol).
 Coverage: [routing](../test/fuzz/TicketRouting.t.sol),
-[known-word admission](../test/repro/UnpushedTicketRngSafety.t.sol),
+[known-word admission](../test/repro/TicketRngSafety.t.sol),
 [retirement and reuse](../test/fuzz/TicketStorageRecycling.t.sol),
 [direct awards](../test/repro/DirectJackpotTickets.t.sol),
 [queue invariants](../test/fuzz/invariant/TicketQueue.inv.t.sol).
@@ -387,7 +380,7 @@ Sources: [Decimator worker](../contracts/modules/DegenerusGameDecimatorModule.so
 Coverage: [round lifecycle](../test/fuzz/DecimatorBattle.t.sol),
 [sampling vectors and bounds](../test/fuzz/DecimatorSampling.t.sol),
 [jackpot integration](../test/fuzz/DecimatorJackpotIntegration.t.sol),
-[terminal word isolation](../test/repro/UnpushedDecimatorRngSafety.t.sol),
+[terminal word isolation](../test/repro/DecimatorRngSafety.t.sol),
 [run gas](../test/gas/DecimatorBattleGas.t.sol).
 
 ## 9. FLIP, Coinflip, auto-rebuy and carry
@@ -669,7 +662,7 @@ Sources: [placement](../contracts/modules/GameDegeneretteBet.sol),
 [resolution](../contracts/modules/DegenerusGameDegeneretteModule.sol),
 [queue specification](DEGENERETTE-BET-QUEUE.md).
 Coverage: [stray ETH](../test/repro/DegeneretteStrayEthToAfking.t.sol),
-[read-side RNG safety](../test/repro/UnpushedSidegameRngSafety.t.sol),
+[read-side RNG safety](../test/repro/SidegameRngSafety.t.sol),
 [bounded sweep](../test/gas/DegeneretteSweepGas.t.sol).
 
 ## 19. Craps: seats, reservations, jackpot battle and auxiliary pools
@@ -1042,26 +1035,7 @@ Coverage: [retired ticket readers](../test/repro/RetiredTicketReaders.t.sol),
 [reuse regressions](../test/repro/StorageReuseRegression.t.sol),
 [build/layout validation](TESTING.md#production-build-and-artifact-gates).
 
-## What this review establishes
-
-The code paths examined provide specific reasons for the lifecycle design: committed read/write
-separation, funded reservations, bounded deterministic work, recipient-bound credits, consume-once
-markers and guarded storage reuse. Existing tests target many of those exact failure modes. The
-links above identify coverage to inspect or rerun; they are not fresh pass claims.
-
-The following source checks were run successfully during this documentation review:
-
-| Check | Result and meaning |
-| --- | --- |
-| `make check-delegatecall` | Passed: 74 directly aligned sites and 5 justified indirections among 79 discovered sites |
-| `make check-raw-selectors` | Passed with 18 documented exceptions; no unjustified raw selector/encoder sites |
-| `make check-array-delete` | Passed: ticket queue codec checks and no forbidden unbounded dynamic-array deletion |
-| `make check-rng-window` | Passed: 142 live word-access sites registered and the freeze-set enumeration present |
-| `make check-pool-writes` | Passed: 105 scoped obligation-mutation sites registered and classified |
-
-These checks establish structural consistency, not correctness of every classification. No fresh
-Foundry, Hardhat, fork or symbolic campaign was run for this documentation change. Prior evidence
-has its own captured inputs and limits, described in [ETH exit assurance](audit/ETH-EXIT-ASSURANCE.md).
+## Limits of this map
 
 The remaining universal obligation is stronger than aggregate solvency: every reachable caller must
 credit the right account, for the right amount, from the right source, at most once, while every

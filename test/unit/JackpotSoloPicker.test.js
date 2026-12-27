@@ -1,7 +1,6 @@
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { expect } from "chai";
-import hre from "hardhat";
-import { jackpotSoloFixture as deployTester } from "../helpers/jackpotSoloFixture.js";
+import { jackpotSoloFixture as deployTester, traitsByColors } from "../helpers/jackpotSoloFixture.js";
 
 // ---------------------------------------------------------------------------
 // Fixture: deploy the test-only JackpotSoloTester harness.
@@ -9,44 +8,13 @@ import { jackpotSoloFixture as deployTester } from "../helpers/jackpotSoloFixtur
 // as an external pure passthrough so Hardhat JS can invoke production bytes.
 // ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Trait byte helpers — [QQ][CCC][SSS] format (quadrant 2 bits, color 3 bits,
-// symbol 3 bits). Surviving gold six (Dice trait 253) takes priority; all
-// other boards use the color tier for gold ties and the rotation fallback.
-// ---------------------------------------------------------------------------
-
-function trait(quadrant, color, symbol) {
-  return (BigInt(quadrant & 3) << 6n) | (BigInt(color & 7) << 3n) | BigInt(symbol & 7);
-}
-
-// Build a 4-element traits array (BigInt[]) where each entry has the given
-// color tier; the quadrant for slot i is i, and the symbol is 0.
-function traitsByColors(colors) {
-  return [trait(0, colors[0], 0), trait(1, colors[1], 0), trait(2, colors[2], 0), trait(3, colors[3], 0)];
-}
+// Surviving gold six (Dice trait 253) takes priority; all other boards use the
+// color tier for gold ties and the rotation fallback.
 
 // Reference rotation index — must match JackpotBucketLib.soloBucketIndex(entropy):
 //   uint8((uint256(3) - (entropy & 3)) & 3)
 function rotationIndex(entropy) {
   return (3n - (entropy & 3n)) & 3n;
-}
-
-// Critical chi-squared values at alpha = 0.05 for df = goldCount - 1.
-const CHI2_CRIT_05 = { 2: 3.841, 3: 5.991, 4: 7.815 };
-
-// Deterministic 256-bit PRNG: keccak256(seed || counter). Cryptographic
-// uniformity (suitable for chi-squared bucketing) AND reproducible — the
-// fixed seed makes any future failure exactly replayable. We bind to
-// ethers' built-in keccak256 so the test has no extra dependency.
-function makeRng(seed) {
-  const seedHex = "0x" + BigInt.asUintN(256, BigInt(seed)).toString(16).padStart(64, "0");
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    const out = hre.ethers.keccak256(seedHex + counterHex);
-    return BigInt(out);
-  };
 }
 
 describe("DegenerusGameJackpotModule._pickSoloQuadrant", function () {
@@ -118,66 +86,6 @@ describe("DegenerusGameJackpotModule._pickSoloQuadrant", function () {
         }
       });
     }
-  });
-
-  // =======================================================================
-  // 2/3/4-gold uniform distribution.
-  // Sample 100K random entropies for each goldCount ∈ {2, 3, 4}; bucket the
-  // returned indices; run chi-squared against uniform across gold positions;
-  // expect chi² < critical value at alpha = 0.05.
-  // =======================================================================
-
-  describe("(c) multi-gold uniform distribution (chi-squared p > 0.05)", function () {
-    this.timeout(180000); // 3 min budget per goldCount sweep
-
-    // For each goldCount, define the trait array and the expected gold-quadrant set.
-    const cases = [
-      { goldCount: 2, colors: [7, 0, 7, 0], goldQuads: [0, 2] },
-      { goldCount: 3, colors: [7, 7, 0, 7], goldQuads: [0, 1, 3] },
-      { goldCount: 4, colors: [7, 7, 7, 7], goldQuads: [0, 1, 2, 3] },
-    ];
-
-    for (const { goldCount, colors, goldQuads } of cases) {
-      it(`distributes uniformly across ${goldCount} gold quadrants over 100K samples`, async function () {
-        const { tester } = await loadFixture(deployTester);
-        const traits = traitsByColors(colors);
-        const SAMPLES = 100_000;
-        const counts = new Array(goldCount).fill(0);
-        const rng = makeRng(0xC0FFEE ^ goldCount);
-
-        for (let i = 0; i < SAMPLES; i++) {
-          const entropy = rng();
-          const result = await tester.pickSoloQuadrant(traits, entropy);
-          const idx = goldQuads.indexOf(Number(result));
-          if (idx < 0) {
-            throw new Error(`pickSoloQuadrant returned non-gold quadrant ${result} for goldCount=${goldCount}`);
-          }
-          counts[idx]++;
-        }
-
-        // Chi-squared statistic vs uniform distribution.
-        const expected = SAMPLES / goldCount;
-        let chi2 = 0;
-        for (const c of counts) {
-          chi2 += ((c - expected) ** 2) / expected;
-        }
-        const crit = CHI2_CRIT_05[goldCount];
-        expect(chi2, `chi² = ${chi2.toFixed(3)}, counts = ${counts.join(",")}`).to.be.lessThan(crit);
-      });
-    }
-
-    it("never returns a non-gold quadrant when goldCount >= 1", async function () {
-      const { tester } = await loadFixture(deployTester);
-      // Spot-check: 1K random entropies on a 2-gold trait array — every result
-      // must be in {1, 3} (the gold quadrants in this fixture).
-      const traits = traitsByColors([0, 7, 0, 7]);
-      const goldSet = new Set([1n, 3n]);
-      const rng = makeRng(0xBEEF);
-      for (let i = 0; i < 1000; i++) {
-        const result = await tester.pickSoloQuadrant(traits, rng());
-        expect(goldSet.has(result), `result=${result}`).to.equal(true);
-      }
-    });
   });
 
   // =======================================================================

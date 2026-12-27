@@ -13,33 +13,12 @@ import re
 import signal
 import subprocess
 import sys
-import time
 import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def wait_for_process_group_exit(group):
-    """On Linux, wait for killed compiler descendants before restoring their inputs."""
-    proc = Path('/proc')
-    if not proc.is_dir():
-        return  # Other Unix platforms still receive the process-group SIGKILL.
-    while True:
-        live = False
-        for entry in proc.iterdir():
-            if not entry.name.isdigit():
-                continue
-            try:
-                fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                continue
-            if int(fields[2]) == group and fields[0] not in ('Z', 'X'):
-                live = True
-                break
-        if not live:
-            return
-        time.sleep(0.02)
+sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+from batch_runner import captured_files, run_child, write_json  # noqa: E402
 
 
 PIN = Path("contracts/ContractAddresses.sol")
@@ -109,12 +88,6 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def write_json(path, data):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2) + "\n")
-    temporary.replace(path)
-
-
 def discover(config):
     """Read the same literal order used by Hardhat; never maintain a second list."""
     source = config.read_text()
@@ -168,20 +141,6 @@ def split_forwarded(arguments):
     return files, flags
 
 
-def captured_files(folder):
-    """Follow dependency-directory links, retaining aliases and stopping cycles."""
-    pending = [(Path(folder), frozenset())]
-    while pending:
-        path, ancestors = pending.pop()
-        if path.is_dir():
-            target = path.resolve()
-            if target not in ancestors:
-                parents = ancestors | {target}
-                pending.extend((child, parents) for child in path.iterdir())
-        elif path.is_file():
-            yield path
-
-
 def source_identity(config):
     paths = {config, Path(__file__).relative_to(ROOT)}
     for folder, suffixes in (("contracts", {".sol"}), ("test", {".sol", ".js", ".cjs", ".mjs", ".ts", ".json", ".hex", ".csv", ".tsv"}),
@@ -230,41 +189,6 @@ def capture_cached_inputs(destination, phase):
 
 class Interrupted(Exception):
     pass
-
-
-def run_child(command, **kwargs):
-    child = subprocess.Popen(command, start_new_session=True, **kwargs)
-    try:
-        code = child.wait()
-        # A crashed wrapper must not leave solc running against pins we restore.
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        wait_for_process_group_exit(child.pid)
-        return code
-    except BaseException:
-        handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGTERM, signal.SIGINT)}
-        try:
-            try:
-                os.killpg(child.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                child.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.wait()
-            # A wrapper can exit before its compiler/grandchild; clean the whole group.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            wait_for_process_group_exit(child.pid)
-        finally:
-            for sig, handler in handlers.items():
-                signal.signal(sig, handler)
-        raise
 
 
 def main():

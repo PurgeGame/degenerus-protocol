@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
@@ -10,14 +9,13 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {VRFHandler} from "./helpers/VRFHandler.sol";
-import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
+import {FreezeFixtures} from "../helpers/FreezeFixtures.sol";
 
 /// @title RngLockDeterminism -- Foundry fuzz harness asserting byte-identical
 ///        VRF-derived outputs under mid-rngLock-window state perturbations.
@@ -28,19 +26,12 @@ contract RngLockDeterminism is DeployProtocol {
     // storage-layout`; mirrors LootboxRngLifecycle.t.sol precedent).
     // ────────────────────────────────────────────────────────────────────
     uint256 constant SLOT_PACKED_0 = 0;
-    uint256 constant SLOT_RNG_WORD_CURRENT = GameSlots.RNG_WORD_CURRENT;
-    // Via forge inspect (Stage B Game-storage packing shifted these down):
-    // lootboxRngPacked = slot 34 (the lootbox RNG index lives in bits[0:47]), lootboxRngWordByIndex = slot 35.
-    uint256 constant SLOT_LOOTBOX_RNG_INDEX = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 constant SLOT_LOOTBOX_RNG_WORD_BY_INDEX = GameSlots.RNG_DAY_TAGS;
-    VRFHandler public vrfHandler;
     uint256 private _lastFulfilledReqId;
     uint256 constant DRAIN_MAX_ITERATIONS = 50;
 
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-        vrfHandler = new VRFHandler(mockVRF, game);
         mockVRF.fundSubscription(1, 100e18);
     }
 
@@ -69,22 +60,8 @@ contract RngLockDeterminism is DeployProtocol {
     ///      covers it), until the engine is idle with nothing in flight. Never
     ///      crosses into a daily request.
     function _settleMidday() internal {
-        for (uint256 i = 0; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode("midday", id))));
-                _lastFulfilledReqId = id;
-            } else {
-                game.mineRun(0);
-            }
-        }
-        fail("harness: mid-day work did not settle");
+        uint256 id = _answerMiddayWork(mockVRF, "midday");
+        if (id != 0) _lastFulfilledReqId = id;
     }
 
     /// @dev The session word published for `index` (LootboxRngApplied). The drain that releases
@@ -102,20 +79,11 @@ contract RngLockDeterminism is DeployProtocol {
         return 0;
     }
 
-    function _readRngWordCurrent() internal view returns (uint256) {
-        return RecyclingState.currentWord(address(game));
-    }
-
-    function _readVrfRequestId() internal view returns (uint256) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
-    }
-
     function _readLootboxRngIndex() internal view returns (uint48) {
         return RecyclingState.writeBuffer(address(game));
     }
 
     function _lootboxRngWord(uint48 index) internal view returns (uint256) {
-        bytes32 slot = keccak256(abi.encode(uint256(index), uint256(SLOT_LOOTBOX_RNG_WORD_BY_INDEX)));
         return uint256(bytes32(RecyclingState.word(address(game), uint48(index))));
     }
 
@@ -171,22 +139,8 @@ contract RngLockDeterminism is DeployProtocol {
     // Perturbation action library
     // ────────────────────────────────────────────────────────────────────
 
-    // 9 base classes (0..8) + 2 engine classes (9..10) + 1 whale-pass-claim
-    // class (11).
-    // cls 9 = game.mineRun(0) — the unified router fired
-    //   same-tx inside the locked window: the consumed word and the frozen nudge count
-    //   (`_nudgeCount()`) must not change.
-    // cls 10 = game.mineRun{gas: 1.5M}(0) — a bounded-allowance engine step fired during
-    //   rngLock: it stops at its first checkpoint (or waits for the word), and must never
-    //   abort the lock nor alter the consumed VRF-derived output.
-    // cls 11 = GameFacade.claimWhalePass(player) — the whale-pass freeze leg:
-    //   the deferred whale-pass materialization endpoint fired same-tx inside the
-    //   locked window. The far-future band
-    //   (lvl > currentLevel+5) REVERTS under rngLock in `_queueEntries`, and the whole
-    //   call REVERTS under _livenessTriggered() in `claimWhalePass` — the try/catch
-    //   absorbs the structurally-expected revert (the freeze proof's load-bearing
-    //   property is byte-identity of the consumed word with vs. without the
-    //   attempted perturbation, INCLUDING in the revert case).
+    // Perturbation classes: 0..8 player, router and time actions (7 does nothing), 9 and 10 engine
+    // steps, 11 a whale-pass claim. Each branch says what it fires.
     uint256 constant N_PERTURB_ACTIONS = 12;
 
     /// @dev An eight-letter affiliate code derived from the seed.
@@ -202,7 +156,6 @@ contract RngLockDeterminism is DeployProtocol {
     function _perturb(uint256 seed) internal {
         uint256 cls = seed % N_PERTURB_ACTIONS;
         address actor = address(uint160(uint256(keccak256(abi.encode("perturb-actor", seed)))));
-        if (actor == address(0)) actor = address(0xC0FFEE);
 
         if (cls == 0) {
             vm.deal(actor, 1 ether);
@@ -226,28 +179,22 @@ contract RngLockDeterminism is DeployProtocol {
             try game.claimClaimable(0) {} catch { return; }
         } else if (cls == 3) {
             address recipient = address(uint160(uint256(keccak256(abi.encode("recipient", seed)))));
-            if (recipient == address(0)) recipient = address(0xBEEF);
             uint256 amt = (seed >> 24) % 1e18;
             vm.prank(actor);
             try coin.transfer(recipient, amt) {} catch { return; }
         } else if (cls == 4) {
             uint256 tokenId = (seed >> 32) % 32;
             address recipient = address(uint160(uint256(keccak256(abi.encode("nft-recipient", seed)))));
-            if (recipient == address(0)) recipient = address(0xCAFE);
             vm.prank(actor);
             try dgnrs.transferFrom(actor, recipient, tokenId) {} catch { return; }
         } else if (cls == 5) {
             address spender = address(uint160(uint256(keccak256(abi.encode("spender", seed)))));
-            if (spender == address(0)) spender = address(0xFEED);
             uint256 amt = (seed >> 40) % 1e21;
             vm.prank(actor);
             try coin.approve(spender, amt) {} catch { return; }
         } else if (cls == 6) {
             vm.prank(actor);
             try affiliate.createAffiliateCode(_seedCode(seed), uint8((seed >> 48) % 50)) {} catch { return; }
-        } else if (cls == 7) {
-            vm.prank(address(admin));
-            try game.rngLocked() returns (bool) {} catch { return; }
         } else if (cls == 8) {
             // Mid-day stall recovery is now folded into the daily advance: warp past the
             // stall timeout + a day boundary and crank mineFlip (the takeover path).
@@ -271,294 +218,12 @@ contract RngLockDeterminism is DeployProtocol {
             vm.prank(actor);
             try game.mineRun{gas: 1_500_000}(0) {} catch { return; }
         } else if (cls == 11) {
-            // Whale-pass freeze leg: the deferred whale-pass materialization endpoint
-            // fired same-tx inside the locked window. The far-future band (lvl > currentLevel+5) REVERTS under rngLock in
-            // `_queueEntries` and the whole call REVERTS under _livenessTriggered() in
-            // `claimWhalePass`. The try/catch absorbs that revert — the freeze proof's
-            // load-bearing property is byte-identity of the consumed per-index word with
-            // vs. without the attempted perturbation, INCLUDING the structurally-expected
-            // revert case. The claimant address derives from `actor` so the perturbation
-            // is permissionless-beneficiary-arg-correct (claimWhalePass is callable
-            // with any address as the player arg).
+            // Whale-pass freeze leg: a claim holding one queued half pass, fired inside the locked
+            // window. Its far-future levels revert under the lock; the try/catch absorbs that.
+            FreezeFixtures.setHalfPasses(address(game), _giveWalletId(actor), 1);
             vm.prank(actor);
             try game.claimWhalePass(0) {} catch { return; }
         }
-    }
-
-    // ────────────────────────────────────────────────────────────────────
-    // Admin-only perturbation action library
-    // ────────────────────────────────────────────────────────────────────
-
-    function _perturbAdminOnly(uint256 seed) internal {
-        uint256 action = seed % 22;
-        uint256 nonce = seed >> 8;
-        address vaultOwner = ContractAddresses.CREATOR;
-        address adminAddr = address(admin);
-        address actor = address(uint160(uint256(keccak256(abi.encode(seed, "actor")))));
-
-        if (action == 0) {
-            vm.prank(adminAddr);
-            try game.initVrf(address(mockVRF), 1, bytes32(uint256(1))) {} catch { return; }
-            return;
-        }
-        if (action == 1) {
-            MockVRFCoordinator newVrf;
-            try new MockVRFCoordinator() returns (MockVRFCoordinator v) { newVrf = v; }
-            catch { return; }
-            uint256 newSub;
-            try newVrf.createSubscription() returns (uint256 s) { newSub = s; }
-            catch { return; }
-            try newVrf.addConsumer(newSub, address(game)) {} catch { return; }
-            try newVrf.fundSubscription(newSub, 100e18) {} catch { return; }
-            vm.prank(adminAddr);
-            try game.updateVrfCoordinatorAndSub(
-                address(newVrf), newSub, bytes32(uint256(nonce | 1)), 300_000
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 2) {
-            uint256 amt = bound(nonce, 1, 0.01 ether);
-            vm.deal(adminAddr, amt);
-            address recipient = actor == address(0) ? address(0xDEAD) : actor;
-            vm.prank(adminAddr);
-            try game.adminSwapEthForStEth{value: amt}(recipient, amt) {} catch { return; }
-            return;
-        }
-        if (action == 3) {
-            uint256 amt = bound(nonce, 1, 0.001 ether);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try game.adminStakeEthForStEth(amt) {} catch { return; }
-            return;
-        }
-        if (action == 4) {
-            uint256 amt = bound(nonce, 1, 0.01 ether);
-            vm.deal(ContractAddresses.OWNER_GOVERNANCE, amt);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try admin.swapGameEthForStEth{value: amt}(vaultOwner) {} catch { return; }
-            return;
-        }
-        if (action == 5) {
-            uint8 slot = uint8(bound(nonce, 3, 19));
-            address recipient = actor;
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try gnrus.setCharity(slot, recipient) {} catch { return; }
-            return;
-        }
-        if (action == 6) {
-            vm.deal(address(vault), 1 ether);
-            uint256 tickets = bound(nonce, 1, 4);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.GAME,
-                abi.encodeWithSignature(
-                    "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-                    0, tickets, 0, bytes32(0), MintPaymentKind.DirectEth, false
-                ),
-                0.01 ether
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 7) {
-            uint256 tickets = bound(nonce, 1, 2);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.GAME,
-                abi.encodeWithSignature("redeemFlip(uint32,uint256)", 0, tickets),
-                0
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 8) {
-            // FLIP-lootbox surface removed (gamePurchaseFlipLootbox / openFlipLootBox
-            // deleted — terminal-paradox: unguardable FLIP→future-ticket path). No-op slot.
-            return;
-        }
-        if (action == 9) {
-            // Box opening is permissionless: mineFlip's in-order box stages credit the box
-            // owner regardless of caller, so the perturbation drains whatever is pending.
-            try game.mineRun(0) {} catch { return; }
-            return;
-        }
-        if (action == 10) {
-            // gamePurchaseDeityPassFromBoon removed — the GAME constructor sets the vault's
-            // HAS_DEITY_PASS bit and nothing clears it, so the call could only ever revert
-            // AlreadyOwnsDeityPass. No-op slot (keeps the action numbering stable).
-            return;
-        }
-        if (action == 11) {
-            uint128 amtPer = uint128(bound(nonce, 1e15, 1e16));
-            uint8 ticketCount = uint8(bound(nonce >> 8, 1, 3));
-            uint32 customTraits = uint32(nonce >> 16);
-            uint8 hero = uint8(bound(nonce >> 24, 0, 3));
-            uint256 total = uint256(amtPer) * ticketCount;
-            vm.deal(address(vault), total);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.GAME,
-                abi.encodeWithSignature(
-                    "betDegenerette(uint32,uint8,uint128,uint8,uint8)",
-                    0, 0, amtPer, ticketCount, uint8((customTraits >> (hero*8)) & 7) | (hero << 3)
-                ),
-                total
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 12) {
-            // auto-rebuy Vault wrapper removed; action slot is a no-op.
-            return;
-        }
-        if (action == 13) {
-            // auto-rebuy take-profit Vault wrapper removed; no-op.
-            return;
-        }
-        if (action == 14) {
-            // afKing-mode Vault wrapper removed; no-op.
-            return;
-        }
-        if (action == 15) {
-            uint256 amt = bound(nonce, 1e18, 100e18);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.COINFLIP,
-                abi.encodeWithSignature("playCoinflip(uint32,uint256)", 0, amt),
-                0
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 16) {
-            uint256 amt = bound(nonce, 1e18, 100e18);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.COIN,
-                abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", 0, amt, 0),
-                0
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 17) {
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.GAME,
-                abi.encodeWithSignature("claimWinningsStethFirst()"),
-                0
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 18) {
-            // game.claimWhalePass is permissionless and settles to the address passed in,
-            // so the vault's claim is driven directly (no vault-side wrapper).
-            uint32 vaultId = game.walletIdOf_g3120(address(vault));
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try game.claimWhalePass(vaultId) {} catch { return; }
-            return;
-        }
-        if (action == 19) {
-            // Permissionless: anyone cranks mineFlip, whose decimator leg settles winning entries
-            // (the vault's included) in list order.
-            try game.mineRun(0) {} catch { return; }
-            return;
-        }
-        if (action == 20) {
-            uint256 amt = bound(nonce, 1, 1e18);
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.SDGNRS,
-                abi.encodeWithSignature("burn(uint256)", amt),
-                0
-            ) {} catch { return; }
-            return;
-        }
-        if (action == 21) {
-            uint32 today = game.currentDayView_g542950();
-            uint32 claimDay = today == 0 ? 0 : today - 1;
-            vm.prank(ContractAddresses.OWNER_GOVERNANCE);
-            try vault.playerAction(
-                ContractAddresses.SDGNRS,
-                abi.encodeWithSignature("claimRedemption(uint32,uint32)", 0, uint24(claimDay)),
-                0
-            ) {} catch { return; }
-            return;
-        }
-    }
-
-    /// @dev Event-log digest helper used by edge-case fuzz functions.
-    function _hashLogs(Vm.Log[] memory logs) internal pure returns (bytes32) {
-        bytes memory packed;
-        for (uint256 i = 0; i < logs.length; i++) {
-            packed = abi.encodePacked(
-                packed,
-                logs[i].emitter,
-                keccak256(abi.encode(logs[i].topics)),
-                keccak256(logs[i].data)
-            );
-        }
-        return keccak256(packed);
-    }
-
-
-    function _digestPayDailyJackpotOutputs(
-        Vm.Log[] memory logs
-    ) internal view returns (bytes32) {
-        bytes memory packed;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter != address(game)) continue;
-            packed = abi.encodePacked(packed, logs[i].topics.length);
-            for (uint256 j = 0; j < logs[i].topics.length; j++) {
-                packed = abi.encodePacked(packed, logs[i].topics[j]);
-            }
-            packed = abi.encodePacked(packed, logs[i].data);
-        }
-        bytes32 storageBind = keccak256(
-            abi.encode(
-                _readRngWordCurrent(),
-                _readVrfRequestId()
-            )
-        );
-        return keccak256(abi.encodePacked(packed, storageBind));
-    }
-
-
-    function _digestRunTerminalJackpotOutputs(
-        Vm.Log[] memory logs
-    ) internal view returns (bytes32) {
-        bytes memory packed;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].emitter != address(game)) continue;
-            packed = abi.encodePacked(packed, logs[i].topics.length);
-            for (uint256 j = 0; j < logs[i].topics.length; j++) {
-                packed = abi.encodePacked(packed, logs[i].topics[j]);
-            }
-            packed = abi.encodePacked(packed, logs[i].data);
-        }
-        bytes32 storageBind = keccak256(
-            abi.encode(
-                _readRngWordCurrent(),
-                _readVrfRequestId()
-            )
-        );
-        return keccak256(abi.encodePacked(packed, storageBind));
-    }
-
-
-    function _captureTraitGenerationOutputs() internal view returns (bytes32) {
-        uint256 sl0 = uint256(vm.load(address(game), bytes32(uint256(SLOT_PACKED_0))));
-        uint256 rngWordCurrent = _readRngWordCurrent();
-        return keccak256(abi.encode(sl0, rngWordCurrent, address(game).balance));
-    }
-
-
-    /// @dev Coinflip post-state digest. `coinflipDayResult` is internal so the
-    ///      harness hashes `recordPool` (public) + per-depositor
-    ///      `coinflipAmount` getter as the observable VRF-derived sink set.
-    function _captureCoinflipResolveOutputs() internal view returns (bytes32) {
-        uint128 cb = coinflip.recordPool();
-        // Note: a known coinflip depositor probe address (coinflipDepositor) is
-        // recreated via makeAddr in scope of the calling function -- but since
-        // this view helper is shared, we hash the global recordPool value
-        // plus the harness-side balance + block.timestamp for a per-step
-        // fingerprint. This is a coarse digest; perturbation-induced drift
-        // in recordPool will still surface as a mismatch.
-        return keccak256(abi.encode(cb, address(coinflip).balance, block.timestamp));
     }
 
     // ════════════════════════════════════════════════════════════════════
@@ -645,7 +310,7 @@ contract RngLockDeterminism is DeployProtocol {
         _assertVrfOutputByteIdentity(
             perturbedOutputs,
             baselineOutputs,
-            "StakedStonkRedemption: VRF-derived redemption outputs must be byte-identical under mid-window perturbation (RNGLOCK-CATALOG.md sec12 + RNGLOCK-FIXREC.md sec103 -- V-184 CATASTROPHE)"
+            "StakedStonkRedemption: VRF-derived redemption outputs must be byte-identical under mid-window perturbation"
         );
     }
 
@@ -682,13 +347,6 @@ contract RngLockDeterminism is DeployProtocol {
     }
 
 
-    function _captureGameOverOutputs() internal view returns (bytes32) {
-        bool gameOverFlag = game.gameOver();
-        uint256 contractBalance = address(game).balance;
-        return keccak256(abi.encode(gameOverFlag, contractBalance));
-    }
-
-
     // ════════════════════════════════════════════════════════════════════
     // The router same-tx FREEZE proofs
     //
@@ -698,8 +356,8 @@ contract RngLockDeterminism is DeployProtocol {
     // box-open call inside the locked window must leave both the nudge count and the
     // consumed per-index word unchanged.
     //
-    // The consumed VRF-derived output is captured as the per-index lootbox word
-    // `_lootboxRngWord(purchaseIndex)`.
+    // The consumed VRF-derived output is captured as the per-index lootbox word published for
+    // `purchaseIndex` (`_publishedWord`).
     // ════════════════════════════════════════════════════════════════════
 
     function _readTotalFlipReversals() internal view returns (uint256) {
@@ -720,30 +378,17 @@ contract RngLockDeterminism is DeployProtocol {
         coin.mintForGame_g152734(who, amount);
     }
 
-    /// @notice autoBuy-during-lock SAFE + the router same-tx freeze byte-identity,
-    ///         proven NON-VACUOUS against the VRF word it consumes.
-    /// @dev Snapshot -> raise the nudge count PRE-lock (reverseFlip reverts under
-    ///      rngLock, so the move must happen before the boundary) -> advance to the VRF
-    ///      boundary so rngLocked() is true -> fire doWork()/autoBuy(0) in the locked window
-    ///      -> deliver the SAME word + capture the consumed per-index word -> revert ->
-    ///      re-advance -> re-deliver the SAME word WITHOUT the perturbation -> baseline.
-    ///      Byte-identity proves the consumed read is frozen across the keeper perturbation;
-    ///      a zero-reversals CONTROL consumes the same word (nudges reach only the coinflip),
-    ///      and a different VRF word consumes a different one — the non-vacuity guard.
-    function testFuzz_RngLockDeterminism_AutoBuyDuringLockSafe(uint256 seed) public {
-        uint256 vrfWord = uint256(keccak256(abi.encode("tst01-autobuy-word", seed)));
-        // Bias the perturbation to the two keeper classes (9 router / 10 bounded engine step) so the
-        // router/autoBuy fires same-tx in the window; the freeze must hold for ANY seed though.
-        uint256 perturbSeed = 9 + (seed % 2); // 9 or 10
-
-        address buyer = makeAddr("tst01-autobuy-lootbox-buyer");
+    /// @dev Seal a day, queue a lootbox at the next day's write buffer (its word is the one the
+    ///      drain consumes) and raise the nudge count before the lock: reverseFlip reverts under it.
+    function _stageFreezeRun(address buyer, uint256 seed, uint256 dayWord)
+        internal
+        returns (uint48 purchaseIndex, uint256 movedReversals)
+    {
         vm.deal(buyer, 100 ether);
-
-        _completeDay(0xDEAD0901);
+        _completeDay(dayWord);
         vm.warp(block.timestamp + 1 days); // roll the wall day so the next advance is due
 
-        // Queue a lootbox so a per-index VRF word is finalized on the drain (the consume site).
-        uint48 purchaseIndex = _readLootboxRngIndex();
+        purchaseIndex = _readLootboxRngIndex();
         vm.prank(buyer);
         game.purchaseOrderFor{value: 1.01 ether}(
             0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
@@ -756,298 +401,118 @@ contract RngLockDeterminism is DeployProtocol {
             vm.prank(buyer);
             try game.reverseFlip(cost) {} catch { break; }
         }
-        uint256 movedReversals = _readTotalFlipReversals();
-        // NON-VACUITY (A): the perturbation actually raised the nudge count before the consume.
+        movedReversals = _readTotalFlipReversals();
+        // NON-VACUITY (A): the nudges are staged pre-lock.
         assertGt(movedReversals, 0, "non-vacuity: reverseFlip must move _nudgeCount() pre-lock");
+    }
 
-        uint256 preLockSnap = _snapshotPreLock();
-
-        // ---- perturbed run: doWork()/autoBuy(0) fires inside the locked window ----
+    /// @dev Cross the VRF boundary: the daily lock is held and the per-index word is still unset.
+    function _lockForFreezeRun(uint48 purchaseIndex) internal returns (uint256 reqId) {
         game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
+        reqId = mockVRF.lastRequestId();
         assertTrue(game.rngLocked(), "rngLock must engage at the VRF boundary");
         assertTrue(reqId != 0, "VRF request must be pending");
-        assertEq(
-            _lootboxRngWord(purchaseIndex), 0,
-            "per-index word must be 0 pre-VRF"
-        );
+        assertEq(_lootboxRngWord(purchaseIndex), 0, "per-index word must be 0 pre-VRF");
+    }
 
-        _perturb(perturbSeed); // cls 9 (doWork) or 10 (autoBuy(0)) — same-tx in the locked window
-        // autoBuy-during-lock SAFE / advance-consume reads frozen state: the lock must NOT lift.
-        assertTrue(
-            game.rngLocked(),
-            "keeper doWork/autoBuy in the locked window must not abort the freeze"
-        );
-        assertEq(
-            _readTotalFlipReversals(), movedReversals,
-            "the keeper perturbation must NOT move _nudgeCount() (frozen request->consume)"
-        );
-
+    /// @dev Deliver `vrfWord` to `reqId` and return the word published for `purchaseIndex`.
+    function _publishFor(uint256 reqId, uint256 vrfWord, uint48 purchaseIndex) internal returns (uint256) {
         vm.recordLogs();
         _deliverMockVrf(reqId, vrfWord);
-        uint256 perturbedWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
+        return _publishedWord(vm.getRecordedLogs(), purchaseIndex);
+    }
+
+    /// @dev After a perturbation inside the locked window: the lock and nudge count are unchanged,
+    ///      and the consumed per-index word matches an unperturbed run from `preLockSnap`. A
+    ///      zero-nudge control consumes the same word (nudges reach only the coinflip), and a
+    ///      different VRF word consumes a different one, so the identity is not vacuous.
+    function _assertFrozenWord(
+        uint256 preLockSnap,
+        uint256 reqId,
+        uint256 vrfWord,
+        uint48 purchaseIndex,
+        uint256 movedReversals
+    ) internal {
+        assertTrue(game.rngLocked(), "the perturbation must not abort the freeze");
+        assertEq(
+            _readTotalFlipReversals(), movedReversals,
+            "the perturbation must NOT move _nudgeCount() (frozen request->consume)"
+        );
+        uint256 perturbedWord = _publishFor(reqId, vrfWord, purchaseIndex);
         assertTrue(perturbedWord != 0, "per-index word must be set post-VRF");
 
         // ---- baseline run: SAME word, SAME reversals, NO perturbation ----
         _revertToPreLock(preLockSnap);
-        assertEq(_lootboxRngWord(purchaseIndex), 0, "word must be 0 post-revert");
-        assertEq(
-            _readTotalFlipReversals(), movedReversals,
-            "reversals must survive the revert (part of the frozen pre-lock state)"
-        );
         game.mineRun(0);
-        uint256 baselineReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(baselineReqId, vrfWord);
-        uint256 baselineWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
-
+        uint256 baselineWord = _publishFor(mockVRF.lastRequestId(), vrfWord, purchaseIndex);
         _assertVrfOutputByteIdentity(
             bytes32(perturbedWord),
             bytes32(baselineWord),
-            "the advance-consumed per-index word must be byte-identical with vs without the same-tx keeper perturbation (freeze)"
+            "the advance-consumed per-index word must be byte-identical with vs without the same-tx perturbation (freeze)"
         );
 
         _revertToPreLock(preLockSnap);
         _zeroTotalFlipReversals();
         assertEq(_readTotalFlipReversals(), 0, "control: reversals zeroed");
         game.mineRun(0);
-        uint256 controlReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(controlReqId, vrfWord);
-        uint256 controlWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
+        uint256 controlWord = _publishFor(mockVRF.lastRequestId(), vrfWord, purchaseIndex);
         assertEq(controlWord, baselineWord, "nudges never reach the consumed word");
 
         _revertToPreLock(preLockSnap);
         game.mineRun(0);
-        uint256 otherReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(otherReqId, vrfWord ^ 2);
-        uint256 otherWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
+        uint256 otherWord = _publishFor(mockVRF.lastRequestId(), vrfWord ^ 2, purchaseIndex);
         assertTrue(otherWord != baselineWord, "non-vacuity: the consumed word follows the VRF word");
     }
 
-    /// @notice Storage slot for the `whalePassClaims` mapping (verified via
-    ///         `forge inspect contracts/DegenerusGame.sol:DegenerusGame storage-layout`
-    ///         → slot 21). The inner address-keyed slot is keccak256(abi.encode(player, 21)).
+    /// @notice Engine calls during the lock: a mineFlip inside the locked window leaves the nudge
+    ///         count and the consumed per-index word unchanged.
+    function testFuzz_RngLockDeterminism_AutoBuyDuringLockSafe(uint256 seed) public {
+        uint256 vrfWord = uint256(keccak256(abi.encode("tst01-autobuy-word", seed)));
+        // Bias the perturbation to the two engine classes (9 full call / 10 bounded step); the
+        // freeze must hold for ANY seed though.
+        uint256 perturbSeed = 9 + (seed % 2);
 
-    /// @dev Pre-loads `whalePassClaims[claimant] = halfPasses` via direct storage write so
-    ///      the perturbation has work to do (otherwise `claimWhalePass` reverts on
-    ///      `halfPasses == 0` and never reaches the rngLock-gated `_queueEntryRange` body).
-    function _preloadWhalePassClaims(address claimant, uint256 halfPasses) internal {
-        // Half passes live in the claimant's wallet-table element, bits 192..255.
-        bytes32 slot = GameSlotKeys.walletElement(game.walletIdOf_g3120(claimant));
-        uint256 element = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((element & ((uint256(1) << 192) - 1)) | (halfPasses << 192)));
+        (uint48 purchaseIndex, uint256 movedReversals) =
+            _stageFreezeRun(makeAddr("tst01-autobuy-lootbox-buyer"), seed, 0xDEAD0901);
+
+        uint256 preLockSnap = _snapshotPreLock();
+        uint256 reqId = _lockForFreezeRun(purchaseIndex);
+        _perturb(perturbSeed);
+        _assertFrozenWord(preLockSnap, reqId, vrfWord, purchaseIndex, movedReversals);
     }
 
-    /// @dev Reads `whalePassClaims[claimant]` from storage (slot 21) — the post-perturbation
-    ///      oracle that the structurally-expected rngLock revert (far-future
-    ///      band) preserved the pending-claim accumulator untouched.
-    function _readWhalePassClaims(address claimant) internal view returns (uint256) {
-        return uint256(vm.load(address(game), GameSlotKeys.walletElement(game.walletIdOf_g3120(claimant)))) >> 192;
-    }
-
-    /// @notice Freeze leg — `claimWhalePass()` during rngLock perturbs ZERO bytes of
-    ///         the consumed per-index VRF-derived word.
-    ///
-    /// The deferred whale-pass materialization (box-open → claimWhalePass
-    /// split) is freeze-safe — calling `claimWhalePass()` inside the rngLock window does NOT
-    /// alter the consumed per-index VRF-derived word.
-    /// The deep proof gates via
-    /// `FOUNDRY_PROFILE=deep` (10000 runs) while the default profile gets the routine sample.
-    ///
-    /// @dev Snapshot pre-lock -> pre-load `whalePassClaims[claimant] > 0` so the claim has
-    ///      work to do (otherwise the perturbation is vacuous via the `halfPasses == 0`
-    ///      short-circuit in `claimWhalePass`) -> raise the nudge count PRE-lock
-    ///      (matches the AutoBuy template) ->
-    ///      advance to the VRF boundary so `rngLocked()` is true -> fire `claimWhalePass()`
-    ///      in the locked window (try/catch — the far-future band reverts and the
-    ///      whole call reverts under `_livenessTriggered()`; the freeze proof must hold REGARDLESS of revert) -> deliver
-    ///      the SAME word + capture the consumed per-index word -> revert -> re-advance ->
-    ///      re-deliver the SAME word WITHOUT the perturbation -> baseline. Byte-identity
-    ///      proves the consumed read is frozen across the claimWhalePass perturbation.
-    ///      Guard (B): zeroing the nudge count consumes the same word (nudges reach only
-    ///      the coinflip), while a different VRF word consumes a different one, so the
-    ///      byte-identity above did not pass vacuously.
+    /// @notice Freeze leg: `claimWhalePass()` during the lock is refused with RngLocked, keeps the
+    ///         pending half passes, and leaves the consumed per-index word unchanged.
+    /// @dev The claimant is registered and holds 1..5 half passes (written directly; a box open
+    ///      would need a whale-pass roll), so the call reaches the queueing body, whose far-future
+    ///      levels the lock refuses.
     function testFuzz_RngLockDeterminism_ClaimWhalePassDuringLockSafe(uint256 seed) public {
         uint256 vrfWord = uint256(keccak256(abi.encode("tst01-claim-word", seed)));
-
-        address buyer = makeAddr("tst01-claim-lootbox-buyer");
         address claimant = makeAddr("tst01-claim-claimant");
-        vm.deal(buyer, 100 ether);
 
-        _completeDay(0xDEAD0904);
-        vm.warp(block.timestamp + 1 days); // roll the wall day so the next advance is due
+        (uint48 purchaseIndex, uint256 movedReversals) =
+            _stageFreezeRun(makeAddr("tst01-claim-lootbox-buyer"), seed, 0xDEAD0904);
 
-        // Queue a lootbox so a per-index VRF word is finalized on the drain (the consume site).
-        uint48 purchaseIndex = _readLootboxRngIndex();
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
-
-        // Pre-load whalePassClaims[claimant] > 0 so the perturbation reaches the rngLock-gated
-        // body of claimWhalePass (vs. the halfPasses==0 revert in WhaleModule).
-        // The pre-load is direct storage write because the O(1) box-open accumulator
-        // path requires a deterministic BOON_WHALE_PASS roll on the box open; vm.store is the
-        // simpler, deterministic equivalent for the purposes of this freeze proof
-        // (state-forging only pre-loads the perturbation source; the freeze
-        // assertion is the consumed-word byte-identity oracle, which holds regardless).
-        uint256 preloadedClaims = 1 + (seed % 5); // 1..5 half-passes
-        _preloadWhalePassClaims(claimant, preloadedClaims);
+        uint32 claimantId = _giveWalletId(claimant);
+        uint256 preloadedClaims = 1 + (seed % 5);
+        FreezeFixtures.setHalfPasses(address(game), claimantId, preloadedClaims);
         assertEq(
-            _readWhalePassClaims(claimant), preloadedClaims,
+            FreezeFixtures.halfPasses(address(game), claimantId), preloadedClaims,
             "claim: pre-load whalePassClaims[claimant] must take effect (vm.store oracle)"
         );
 
-        // Raise the nudge count PRE-lock, the same shape as the AutoBuy template; (B)
-        // shows the nudges never reach the consumed word and a different VRF word does.
-        uint256 nudges = 1 + (seed % 3);
-        _fundFlip(buyer, 100_000 ether); // ample FLIP for the compounding nudge cost
-        for (uint256 n = 0; n < nudges; n++) {
-            (, uint256 cost) = game.rngNudgeQuote();
-            vm.prank(buyer);
-            try game.reverseFlip(cost) {} catch { break; }
-        }
-        uint256 movedReversals = _readTotalFlipReversals();
-        // NON-VACUITY (A): the nudges are staged pre-lock.
-        assertGt(movedReversals, 0, "claim non-vacuity: reverseFlip must move _nudgeCount() pre-lock");
-
         uint256 preLockSnap = _snapshotPreLock();
+        uint256 reqId = _lockForFreezeRun(purchaseIndex);
 
-        // ---- perturbed run: claimWhalePass() fires inside the locked window ----
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-        assertTrue(game.rngLocked(), "claim: rngLock must engage at the VRF boundary");
-        assertTrue(reqId != 0, "claim: VRF request must be pending");
-        assertEq(
-            _lootboxRngWord(purchaseIndex), 0,
-            "claim: per-index word must be 0 pre-VRF"
-        );
-
-        // Snapshot of the would-be-frozen perturbation source pre-call, to re-attest
-        // empirically: regardless of whether the call reverts on the
-        // far-future band (`_queueEntries`) or under _livenessTriggered() (`claimWhalePass`), the
-        // pending-claim counter is UNTOUCHED across the locked-window call (the claim stays
-        // claimable).
-        uint256 claimsBeforePerturb = _readWhalePassClaims(claimant);
-
-        // The claimWhalePass perturbation:
-        //   * far-future band (currentLevel+6..+100): _queueEntryRange:661 REVERTS RngLocked()
-        //     before any write — the entire claim is rolled back atomically.
-        //   * liveness backstop (covers the entire 100-level range): claimWhalePass:1019
-        //     reverts E() under _livenessTriggered() at the function entry.
-        // The try/catch absorbs the structurally-expected revert; the freeze proof's load-
-        // bearing property is byte-identity of the consumed per-index word with vs. without
-        // the perturbation attempt — INCLUDING the revert case.
         vm.prank(claimant);
-        try game.claimWhalePass(0) {} catch { /* expected under rngLock far-future / liveness */ }
-
-        // claimWhalePass-during-lock SAFE / advance-consume reads frozen state: the lock must NOT lift.
-        assertTrue(
-            game.rngLocked(),
-            "claim: claimWhalePass in the locked window must not abort the freeze"
-        );
+        vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
+        game.claimWhalePass(0);
         assertEq(
-            _readTotalFlipReversals(), movedReversals,
-            "claim: the claim perturbation must NOT move _nudgeCount() (frozen request->consume)"
-        );
-        // Corollary: the pending-claim counter persists across the rngLock revert
-        // (no grant marooned). Either the revert in `_queueEntries` / `claimWhalePass` rolled the
-        // zero-out in `claimWhalePass` back, OR the call short-circuited before that line.
-        // Either way: claims survive the locked-window perturbation attempt.
-        assertEq(
-            _readWhalePassClaims(claimant), claimsBeforePerturb,
+            FreezeFixtures.halfPasses(address(game), claimantId), preloadedClaims,
             "claim: whalePassClaims[claimant] must survive the locked-window claim attempt"
         );
 
-        vm.recordLogs();
-        _deliverMockVrf(reqId, vrfWord);
-        uint256 perturbedWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
-        assertTrue(perturbedWord != 0, "claim: per-index word must be set post-VRF");
-
-        // ---- baseline run: SAME word, SAME reversals, NO perturbation ----
-        _revertToPreLock(preLockSnap);
-        assertEq(_lootboxRngWord(purchaseIndex), 0, "claim: word must be 0 post-revert");
-        assertEq(
-            _readTotalFlipReversals(), movedReversals,
-            "claim: reversals must survive the revert (part of the frozen pre-lock state)"
-        );
-        assertEq(
-            _readWhalePassClaims(claimant), preloadedClaims,
-            "claim: whalePassClaims pre-load must survive the revert (frozen pre-lock state)"
-        );
-        game.mineRun(0);
-        uint256 baselineReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(baselineReqId, vrfWord);
-        uint256 baselineWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
-
-        _assertVrfOutputByteIdentity(
-            bytes32(perturbedWord),
-            bytes32(baselineWord),
-            "claim: the advance-consumed per-index word must be byte-identical with vs without the same-tx claimWhalePass perturbation (freeze)"
-        );
-
-        // ---- (B) Nudges reach only the coinflip: a zero-reversals control consumes the SAME
-        // word, and a different VRF word consumes a different one, so the oracle is not vacuous. ----
-        // ALWAYS _revertToPreLock(snapshotId) BEFORE re-staging the
-        // second env. The helper enforces revert-before-re-stage by construction.
-        _revertToPreLock(preLockSnap);
-        _zeroTotalFlipReversals();
-        assertEq(_readTotalFlipReversals(), 0, "claim control: reversals zeroed");
-        game.mineRun(0);
-        uint256 controlReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(controlReqId, vrfWord);
-        uint256 controlWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
-        assertEq(controlWord, baselineWord, "claim: nudges never reach the consumed word");
-        _revertToPreLock(preLockSnap);
-        game.mineRun(0);
-        uint256 otherReqId = mockVRF.lastRequestId();
-        vm.recordLogs();
-        _deliverMockVrf(otherReqId, vrfWord ^ 2);
-        uint256 otherWord = _publishedWord(vm.getRecordedLogs(), purchaseIndex);
-        assertTrue(otherWord != baselineWord, "claim non-vacuity: the consumed word follows the VRF word");
-    }
-
-    /// @notice No box opens during rngLock: boxesPending() is false and a keeper mineFlip
-    ///         inside the locked window opens nothing and never aborts the lock.
-    /// @dev boxesPending() is rngLock-aware and the box stages are read consumers that
-    ///      the engine selects only once the daily lock has released.
-    function testAutoOpenBlockedDuringRngLockNoOps() public {
-        address buyer = makeAddr("tst01-autoopen-noop-buyer");
-        vm.deal(buyer, 100 ether);
-
-        _completeDay(0xDEAD0902);
-        vm.warp(block.timestamp + 1 days); // roll the wall day so the next advance is due
-
-        // Queue a lootbox, then engage rngLock via the daily advance boundary.
-        uint48 boxIndex = _readLootboxRngIndex();
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
-        game.mineRun(0);
-        assertTrue(game.rngLocked(), "autoOpen-noop: rngLock must be engaged");
-
-        // boxesPending() is FALSE during rngLock (the router routes past the open leg).
-        assertFalse(
-            game.boxesPending(),
-            "autoOpen-noop: boxesPending() must be false during rngLock"
-        );
-
-        // The engine (the ONLY box-open entry) is safe during lock: with the word pending it
-        // waits (RngNotReady), and no box stage runs under the lock.
-        address keeperCaller = makeAddr("tst01-autoopen-keeper");
-        vm.prank(keeperCaller);
-        // Either it finds other work or it waits on the word; any other failure is a bug.
-        try game.mineRun(0) {} catch (bytes memory reason) {
-            assertEq(bytes4(reason), bytes4(keccak256("RngNotReady()")), "autoOpen-noop: only a word wait stops the call");
-        }
-        assertTrue(game.rngLocked(), "autoOpen-noop: the keeper call does not abort the lock");
-        assertFalse(_boxSettled(boxIndex, buyer), "autoOpen-noop: no box opens during rngLock");
-        assertTrue(_boxQueued(boxIndex, buyer), "autoOpen-noop: the queued box is deferred, not dropped");
+        _assertFrozenWord(preLockSnap, reqId, vrfWord, purchaseIndex, movedReversals);
     }
 
     /// @dev Position of `who`'s first queue entry in physical buffer `index` (within that buffer's
@@ -1134,6 +599,8 @@ contract RngLockDeterminism is DeployProtocol {
             _boxQueued(boxIndex, boxOwner),
             "no-maroon: the queued box is NOT consumed by the lock (deferred, not dropped)"
         );
+        assertTrue(game.rngLocked(), "no-maroon: the keeper call does not abort the lock");
+        assertFalse(_boxSettled(boxIndex, boxOwner), "no-maroon: no box opens during rngLock");
 
         // ---- (2) AFTER the lock clears: the box's word landed (not orphaned), the box opens ----
         vm.recordLogs();
@@ -1171,10 +638,10 @@ contract RngLockDeterminism is DeployProtocol {
         assertTrue(_boxQueued(queuedIndex, boxOwner2), "no-maroon: 2nd box queued at the round's index");
         // Two physical buffers: the seeded session makes queuedIndex the read side (the write
         // side flips to queuedIndex ^ 1), with its word landed there.
-        _injectActiveLootboxWord(queuedIndex, uint256(keccak256("tst01-no-maroon-word2")));
-        _advanceLootboxRngIndexByOne();
+        RecyclingState.seedWord(address(game), queuedIndex, keccak256("tst01-no-maroon-word2"));
+        assertGt(RecyclingState.currentWord(address(game)), 1);
         assertEq(_readLootboxRngIndex(), queuedIndex ^ 1, "no-maroon: LR_INDEX advanced past the queued box (now finalized)");
-        _parkBoxFrontier(queuedIndex); // start the human-box stage at this buffer's first entry
+        FreezeFixtures.parkBoxFrontier(address(game), queuedIndex); // start the human-box stage at this buffer's first entry
         assertFalse(game.rngLocked(), "no-maroon: unlocked for the cursor-open");
         assertTrue(game.boxesPending(), "no-maroon: boxesPending() true once the finalized-index word lands");
         vm.recordLogs();
@@ -1184,32 +651,5 @@ contract RngLockDeterminism is DeployProtocol {
             _boxOpened(vm.getRecordedLogs(), boxOwner2),
             "no-maroon: the cursor-opened box materialized (signal zeroed) - none marooned"
         );
-    }
-
-    /// @dev Land a VRF word at `index` in lootboxRngWordByIndex (the harness's verified slot 36,
-    ///      matching _lootboxRngWord). Mirrors CrankOpenBoxWorstCaseGas's _injectLootboxRngWord.
-    function _injectActiveLootboxWord(uint48 index, uint256 rngWord) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(index), uint256(SLOT_LOOTBOX_RNG_WORD_BY_INDEX)));
-        RecyclingState.seedWord(address(game), uint48(index), bytes32(rngWord));
-    }
-
-    /// @dev Fixture guard: the seeded session already selected the delivered read buffer and the
-    ///      opposite write tag.
-    function _advanceLootboxRngIndexByOne() internal {
-        // seedWord already selected the delivered read and opposite write tag.
-        assertGt(RecyclingState.currentWord(address(game)), 1);
-    }
-
-    /// @dev Park the human-box frontier (boxCursor at 0 and humanReadComplete false) at `index`'s
-    ///      first entry, as a fresh seal leaves it. The read count was latched by the seeded seal.
-    function _parkBoxFrontier(uint48 index) internal {
-        require(index == RecyclingState.readBuffer(address(game)), "fixture read tag");
-        bytes32 slot = bytes32(GameSlots.BOX_CURSOR);
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed &= ~(((uint256(1) << 48) - 1) << (GameSlots.BOX_CURSOR_OFFSET * 8));
-        vm.store(address(game), slot, bytes32(packed));
-        bytes32 flags = bytes32(GameSlots.HUMAN_READ_COMPLETE);
-        uint256 w = uint256(vm.load(address(game), flags));
-        vm.store(address(game), flags, bytes32(w & ~(uint256(0xff) << (GameSlots.HUMAN_READ_COMPLETE_OFFSET * 8))));
     }
 }

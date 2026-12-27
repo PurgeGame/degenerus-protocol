@@ -80,9 +80,10 @@ class FoundryGroupsDriverTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for name in ("scripts", "contracts", "bin", "test"):
-            (self.root / name).mkdir()
+        for name in ("scripts/lib", "contracts", "bin", "test"):
+            (self.root / name).mkdir(parents=True)
         shutil.copyfile(RUNNER, self.root / "scripts/test-foundry-groups.py")
+        shutil.copyfile(RUNNER.parent / "lib/batch_runner.py", self.root / "scripts/lib/batch_runner.py")
         self.pins = self.root / "contracts/ContractAddresses.sol"
         self.pins.write_text("original pins\n")
         (self.root / "contracts/Game.sol").write_text("original game\n")
@@ -126,7 +127,7 @@ class FoundryGroupsDriverTest(unittest.TestCase):
                 self.assertIn(stat.read_text().rsplit(')', 1)[1].split()[0], ("Z", "X"),
                               "compiler still running after wrapper exited and pins restored")
         finally:
-            # The pre-fix regression must not leave its deliberately leaked compiler alive.
+            # A failed assertion must not leave the deliberately leaked compiler running.
             ready = self.root / "ready"
             if ready.exists():
                 try:
@@ -470,7 +471,6 @@ class FoundryGroupsDriverTest(unittest.TestCase):
         gas = self.sources("gas", 2)
         fork = self.sources("fork", 2)
         fork_helper = self.sources("fork", 1, ".sol")[0]
-        self.assertTrue(fork_helper.endswith("Case000.sol"))
         result = self.run_driver()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         rows = self.rows()

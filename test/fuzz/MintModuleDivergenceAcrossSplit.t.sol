@@ -24,7 +24,7 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 // Host: the ticket worker `runTicketWork_g1150` (the one mineFlip's Tickets stage
 // delegatecalls) is called directly on the deployed TicketModule, so its own
 // storage (identical DegenerusGameStorage layout) hosts the queue, owed lanes and
-// trait buffers; the Game's storage is not perturbed. No contracts/*.sol is mutated.
+// trait buffers; the Game's storage is not perturbed.
 // =============================================================================
 
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
@@ -93,7 +93,6 @@ contract MintModuleDivergenceAcrossSplitTest is DeployProtocol {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-        mockVRF.fundSubscription(1, 100e18);
     }
 
     // =========================================================================

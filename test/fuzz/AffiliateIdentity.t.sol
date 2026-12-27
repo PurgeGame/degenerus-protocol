@@ -65,11 +65,11 @@ contract AffiliateIdentityTest is DeployProtocol {
         vm.prank(address(game));
         (winnerId,,) = affiliate.payAffiliateCombined_g3742656(code, buyerId, (uint256(_fixtureGameDay()) << 24) | 5, 10000, 0, 0, 0, 0);
     }
-    function _earningsSlot(uint24 lvl, address owner) private view returns (bytes32) {
+    function _earningsSlot(address owner) private view returns (bytes32) {
         return keccak256(abi.encode(uint256(_id(owner)), uint256(QaSlots.EARNED)));
     }
-    function _earningsWord(uint24 lvl, address owner) private view returns (uint256) {
-        return uint256(vm.load(address(affiliate), _earningsSlot(lvl, owner)));
+    function _earningsWord(address owner) private view returns (uint256) {
+        return uint256(vm.load(address(affiliate), _earningsSlot(owner)));
     }
     function _codeWord(bytes32 code) private view returns (uint256) {
         return uint256(vm.load(address(affiliate), keccak256(abi.encode(code, uint256(QaSlots.CODE)))));
@@ -167,14 +167,14 @@ contract AffiliateIdentityTest is DeployProtocol {
 
     function test_LateReferralAndSecondHopAreNotFrozenByEarlierPayouts() public {
         assertEq(_pay(A, 1, 0), VAULT_ID);
-        assertEq((_earningsWord(5, a) >> 253) & 3, 0);
+        assertEq((_earningsWord(a) >> 253) & 3, 0);
         vm.prank(a); affiliate.referPlayer(B);
         assertEq(_pay(A, 1, 100), _id(b));
         assertEq(_pay(A, 2, 200), VAULT_ID);
-        assertEq((_earningsWord(5, a) >> 253) & 3, 1, "unset second hop cached a fallback");
+        assertEq((_earningsWord(a) >> 253) & 3, 1, "unset second hop cached a fallback");
         vm.prank(b); affiliate.referPlayer(C);
         assertEq(_pay(A, 2, 300), _id(c));
-        assertEq((_earningsWord(5, a) >> 253) & 3, 3);
+        assertEq((_earningsWord(a) >> 253) & 3, 3);
         assertEq(_pay(A, 1, 400), _id(b));
         assertEq(_pay(A, 2, 500), _id(c));
         (address owner, uint32 ownerId, uint8 kickback) = affiliate.affiliateCode(A);
@@ -184,7 +184,7 @@ contract AffiliateIdentityTest is DeployProtocol {
     function test_VaultReferralIsPermanentAndCacheable() public {
         vm.prank(a); affiliate.referPlayer(bytes32("VAULT"));
         assertEq(_pay(A, 1, 0), VAULT_ID);
-        assertEq((_earningsWord(5, a) >> 253) & 1, 1);
+        assertEq((_earningsWord(a) >> 253) & 1, 1);
         vm.expectRevert(bytes4(keccak256("AlreadyReferred()")));
         vm.prank(a); affiliate.referPlayer(B);
         uint32 aId = _id(a);
@@ -211,26 +211,26 @@ contract AffiliateIdentityTest is DeployProtocol {
         vm.prank(b); affiliate.referPlayer(C);
         bytes32 code = bytes32(uint256(uint160(a)));
         assertEq(_pay(code, 2, 0), _id(c));
-        uint256 first = _earningsWord(5, a);
+        uint256 first = _earningsWord(a);
         assertEq((first & ((uint256(1) << 35) - 1)), 2000);
         assertEq(uint32(first >> 189), _id(b));
         assertEq(uint32(first >> 221), _id(c));
         assertEq(first >> 253, 3);
         assertEq(_codeWord(code), 0, "default route wrote a code word");
         assertEq(_pay(code, 0, 100), _id(a));
-        assertEq(_earningsWord(5, a) >> 189, first >> 189, "direct hit erased cache");
+        assertEq(_earningsWord(a) >> 189, first >> 189, "direct hit erased cache");
         assertEq(affiliate.affiliateScore(5, _id(a)), 4000);
         assertEq(affiliate.totalAffiliateScore(5), 4000);
         // Bonus points must ignore the high cache bits.
         uint256 bonus = affiliate.affiliateBonusPointsBest_g3878(6, _id(a));
-        vm.store(address(affiliate), _earningsSlot(5, a), bytes32(uint256(4000) | (uint256(5) << 165)));
+        vm.store(address(affiliate), _earningsSlot(a), bytes32(uint256(4000) | (uint256(5) << 165)));
         assertEq(affiliate.affiliateBonusPointsBest_g3878(6, _id(a)), bonus);
-        vm.store(address(affiliate), _earningsSlot(5, a), bytes32(_earningsWord(5, a) | (first & ~((uint256(1) << 189) - 1))));
+        vm.store(address(affiliate), _earningsSlot(a), bytes32(_earningsWord(a) | (first & ~((uint256(1) << 189) - 1))));
         (address buyer, uint32 buyerId) = _buyer(code, 2, 200);
         vm.prank(address(game));
         (uint32 winner,,) = affiliate.payAffiliateCombined_g3742656(code, buyerId, (uint256(_fixtureGameDay()) << 24) | 6, 10000, 0, 0, 0, 0);
         assertEq(winner, _id(c));
-        assertEq(_earningsWord(6, a) >> 189, first >> 189);
+        assertEq(_earningsWord(a) >> 189, first >> 189);
         assertEq(affiliate.affiliateScore(6, _id(a)), 2000);
         assertEq(_codeWord(code), 0);
     }
@@ -256,13 +256,13 @@ contract AffiliateIdentityTest is DeployProtocol {
         vm.prank(a); affiliate.referPlayer(B);
         assertEq(_pay(A, 1, 0), _id(b));
         uint256 cap = (uint256(1) << 35) - 1;
-        uint256 metadata = _earningsWord(5, a) & ~cap;
-        vm.store(address(affiliate), _earningsSlot(5, a), bytes32(metadata | (cap - 700)));
+        uint256 metadata = _earningsWord(a) & ~cap;
+        vm.store(address(affiliate), _earningsSlot(a), bytes32(metadata | (cap - 700)));
         uint256 totalBefore = affiliate.totalAffiliateScore(5);
         assertEq(_pay(A, 0, 100), _id(a));
         assertEq(affiliate.affiliateScore(5, _id(a)), cap);
         assertEq(affiliate.totalAffiliateScore(5) - totalBefore, 700, "only accepted score enters denominator");
-        uint256 beforeWord = _earningsWord(5, a);
+        uint256 beforeWord = _earningsWord(a);
         uint256 denominator = affiliate.totalAffiliateScore(5);
         (, uint32 buyerId) = _buyer(A, 1, 200);
         vm.prank(address(game));
@@ -270,7 +270,7 @@ contract AffiliateIdentityTest is DeployProtocol {
         assertEq(winner, _id(b));
         assertEq(credit, 1760, "full commission after the existing 12% kickback");
         assertEq(kickback, 240, "score cap must not reduce kickback");
-        assertEq(_earningsWord(5, a), beforeWord);
+        assertEq(_earningsWord(a), beforeWord);
         assertEq(affiliate.totalAffiliateScore(5), denominator, "accepted zero cannot dilute DGNRS");
     }
 

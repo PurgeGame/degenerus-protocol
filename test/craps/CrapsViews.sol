@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {CrapsBattleCore} from "../../contracts/modules/CrapsBattleCore.sol";
 
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {CrapsBattle, IReadCohortLifecycle} from "../../contracts/CrapsBattle.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {ICrapsEngine} from "../../contracts/CrapsInterfaces.sol";
-import {IJackpotBattleViews, JackpotBattleViews} from "./JackpotBattleViews.sol";
+import {JackpotBattleViews} from "./JackpotBattleViews.sol";
 import {CrapsSeedViews} from "./CrapsSeedViews.sol";
-import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 import {WalletTableLib} from "../../contracts/libraries/WalletTableLib.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
@@ -19,13 +17,9 @@ interface ICrapsWalletIdView {
     function walletIdOf_g3120(address player) external view returns (uint32);
 }
 
-/// @title The reader surface production no longer ships
-/// @notice `CrapsBattle` keeps its whole reader surface internal: nothing on chain calls a craps
-///         view, and the indexer rebuilds every one of them from the events, so shipping them
-///         cost EIP-170 headroom for nobody. The suite still wants them, and it wants them under
-///         the names it has always used — so they are restated here, once, over the same internals
-///         production kept. Every signature below is byte-for-byte the one that used to be on the
-///         contract, which is what lets the assertions that grade them stay untouched.
+/// @title Craps reader surface for tests
+/// @notice `CrapsBattle` keeps its reader surface internal and the indexer rebuilds it from the
+///         events. The suite reads it through these externals over the same internals.
 /// @dev Test-only. It is never deployed to a live chain, so its size is nobody's constraint.
 contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     function _appendBet(uint256 id, uint256 word) internal {
@@ -46,10 +40,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
 
     /// @dev A bit position no bet field reads, for tests that inject ignored bits.
     uint256 internal constant _BET_SCORE_SHIFT = 190;
-    uint256 internal constant _BET_SCORE_MASK = 0xFFFF;
-    uint256 internal constant _AWARD_STANDING = 100;
-    uint256 internal constant _SYBIL_SCORE_FLOOR = 12;
-    uint256 internal constant _MAX_MIN_SCORE = 0xFFF;
     function entryPrice(address player, uint256 base) external view returns (uint256) { return _newcomer(_idOf(player)) ? base + base / 20 : base; }
 
     /// @dev Canonical Game wallet ID, or zero before registration.
@@ -86,10 +76,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return address(uint160(_seatKeyOf(betId)));
     }
 
-    function walletIdOfPlayer(address player) external view returns (uint32) {
-        return _idOf(player);
-    }
-
     // ── Constants ───────────────────────────────────────────────────────────
     uint256 public constant MIN_BANKROLL_FLIP = _MIN_BANKROLL_FLIP;
     uint256 public constant MAX_BANKROLL_MULT = _MAX_BANKROLL_MULT;
@@ -115,10 +101,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     uint256 public constant HIGH_MAIN_NUM = _HIGH_MAIN_NUM;
     uint256 public constant HIGH_MAIN_DEN = _HIGH_MAIN_DEN;
     uint256 public constant BOOST_MAX_MULT = _BOOST_MAX_MULT;
-    uint256 public constant MAX_MIN_SCORE = _MAX_MIN_SCORE;
     uint256 public constant MAX_SLIP_HANDS = _MAX_SLIP_HANDS;
     uint256 public constant BATTLE_STAKE_UNIT = _BATTLE_STAKE_UNIT;
-    uint256 public constant SYBIL_SCORE_FLOOR = _SYBIL_SCORE_FLOOR;
     uint256 public constant MAX_ROLLS = _MAX_ROLLS;
     uint256 public constant SLIP_ROLL_BUDGET = _SLIP_ROLL_BUDGET;
     uint256 public constant SLIP_ROLL_CEILING = _SLIP_ROLL_BUDGET - 1 + _MAX_ROLLS;
@@ -128,43 +112,64 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     function schedRound(uint256 bank) external pure returns (uint256) { return _schedRound(bank); }
     uint256 public constant SCHED_GOAL = _SCHED_GOAL;
     uint256 public constant DICE_RUN_RECORD_FLOOR = _DICE_RUN_RECORD_FLOOR;
-    bytes32 public constant CRAPS_SEED_DOMAIN = keccak256("degenerus.lootbox.craps.v1");
-    uint256 public constant HIGH_MULT = CrapsPriceLib.HIGH_BASE;
-    uint256 public constant HIGH_MULT_TAIL = CrapsPriceLib.HIGH_TAIL;
     uint256 public constant MAX_HIGH_MULT = _MAX_HIGH_MULT;
 
-    /// @dev Three the production table stopped exposing. `stakeFor` alone cost 276 bytes of
-    ///      EIP-170 as an external — its wrapper ABI-decodes a ten-field struct — and nothing on
-    ///      chain called any of them: the indexer rebuilds `battleCreator` from
-    ///      `BattleCreatorSet`, and `GAME` is a compile-time constant anyone can read off the
-    ///      source. The suite still wants them under the names it has always used.
+    /// @dev The game address and a board's stake, which production keeps internal.
     function GAME() external pure returns (address) {
         return _GAME;
-    }
-
-    function battleCreator(address account) external view returns (bool) {
-        return _battleCreator[account];
     }
 
     function stakeFor(Craps.Bets memory b) external pure returns (uint256) {
         return _stakeFor(b);
     }
 
-    /// @dev THE STRUCT-SHAPED DOORS the shipped table stopped taking. Chips now go in packed —
-    ///      three bits a leg, board order, don't pass at bit 27 — the same word `setPreferredBoard`
-    ///      has always taken, the same word a bet is STORED as, and the same word
-    ///      `CrapsSlipPlaced` has always emitted. Decoding a ten-field struct at four separate
-    ///      doors cost 1,931 bytes of EIP-170 to arrive at that word anyway.
-    ///
-    ///      These are OVERLOADS, not replacements: different parameter types, so the packed doors
-    ///      are still right there on the same contract and every assertion below still reads the
-    ///      board the way it always has.
+    /// @dev The board a slip actually PLAYS: its chips grown by the ones the dice place. No slip
+    ///      settles on what it posted, so every oracle comparison has to be made against this.
+    ///      Production draws it inside settlement and does not expose it — a client rebuilds it
+    ///      from the slot, the word and the seat's key (`_seatKeyOf`).
+    function drawnBoardOf(uint256 betId) external view returns (Craps.Bets memory board) {
+        return drawnBoardAt(betId, uint64(betId >> 64));
+    }
+
+    /// @dev The same board, for a slip whose id does NOT name the window it plays. A day ticket
+    ///      sits in all six, so the chip and the word are the WINDOW's, not the id's.
+    function drawnBoardAt(uint256 betId, uint64 slot) public view returns (Craps.Bets memory board) {
+        uint256 header = _loadBet(betId);
+        Window memory w = _slotWindow(slot);
+        uint256 chipFlip = w.played / BONUS_CHIPS;
+        uint256 packed = (header >> _BET_CHIPS_SHIFT) & _BET_CHIPS_MASK;
+        uint256 placed;
+        (, placed) = _packChips(uint32(packed));
+        board = _boardFrom(packed, chipFlip);
+        _scatterInto(
+            board,
+            uint256(keccak256(abi.encode(uint256(28), _wordAt(_indexOf(slot)), _seatKeyOf(betId)))),
+            chipFlip,
+            BONUS_CHIPS - placed
+        );
+    }
+
+    /// @dev The composite the fold compares: the goal flag, then the primary its product ranks
+    ///      on, then the money it came home with. Restated here so a suite can assert the ladder
+    ///      and place one field at a time.
+    function compositeOf(bool goal, uint256 primary, uint256 wonFlip) external pure returns (uint256) {
+        return (goal ? _SC_GOAL_BIT : 0) | ((primary & _SC_PRIMARY_MASK) << _SC_PRIMARY_SHIFT)
+            | ((wonFlip & _SC_WON_MASK) << _SC_WON_SHIFT);
+    }
+
+    /// @dev Struct-shaped overloads of the packed doors. A packed board is three bits a leg in
+    ///      board order, don't pass at bit 27: the word `setPreferredBoard` takes, a bet stores
+    ///      and `CrapsSlipPlaced` emits.
     function _pack(Craps.Bets calldata c) private pure returns (uint32) {
         return uint32(
             uint256(c.passLine) | (uint256(c.place4) << 3) | (uint256(c.place5) << 6) | (uint256(c.place6) << 9)
                 | (uint256(c.place8) << 12) | (uint256(c.place9) << 15) | (uint256(c.place10) << 18)
                 | (uint256(c.hard4) << 21) | (uint256(c.hard8) << 24) | (uint256(c.dontPass) << 27)
         );
+    }
+
+    function packBoard(Craps.Bets calldata c) external pure returns (uint32) {
+        return _pack(c);
     }
 
     function enterBattle(uint64 slot, Craps.Bets calldata chips, uint16 multiple) external returns (uint256) {
@@ -246,10 +251,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     }
 
     // ── Bets and battles ────────────────────────────────────────────────────
-    function betOf(uint256 betId) external view returns (Bet memory) {
-        return _betOf(betId);
-    }
-
     /// @dev Compact 72-bit slip plus the derived awarded bit at 72, for codec assertions.
     function betWordOf(uint256 betId) external view returns (uint256) {
         return _loadBet(betId);
@@ -293,24 +294,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _boonBonus(mask, basePaid);
     }
 
-    function battleKeyOf(uint256 betId) external view returns (bytes32) {
-        return _battleKeyOf(betId);
-    }
-
-    function battleOf(bytes32 key) external view returns (Battle memory) {
-        return _battleOf(key);
-    }
-
     function customBattleCount() external view returns (uint64) {
         return _customBattleCount;
-    }
-
-    function customBattleOf(uint64 slot)
-        external
-        view
-        returns (bytes32 battleKey, uint48 index, uint256 terms)
-    {
-        return _customBattleOf(slot);
     }
 
     // ── Bonus schedule ──────────────────────────────────────────────────────
@@ -318,46 +303,10 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _currentBonusSlot();
     }
 
-    function bonusDayOf() external view returns (uint24 openedDay, bool openableNow) {
-        return _bonusDayOf();
-    }
-
     /// @dev The table a slot shut onto, plus one — zero for a window still taking bets. The raw
     ///      field, so a fixture can tell "armed" from "not armed" without inferring it.
     function slotIndexOf(uint64 slot) external view returns (uint48) {
         return _slotIndexOf(slot);
-    }
-
-    function bonusWindowOf(uint256 period)
-        external
-        view
-        returns (bytes32 battleKey, uint48 index, uint256 seed, bool joinable)
-    {
-        return _bonusWindowOf(period);
-    }
-
-    function bonusTermsFor(uint24 day, uint256 period)
-        external
-        view
-        returns (
-            uint128 bankroll,
-            uint128 goal,
-            uint256 boardStake,
-            uint256 battleStake,
-            uint256 boostQuote,
-            uint256 reserved
-        )
-    {
-        (bankroll, goal, boardStake, battleStake, boostQuote) = _bonusTermsFor(day, period);
-        reserved = 0; // Preserve the test fixtures' tuple shape; no score gate exists.
-    }
-
-    function bonusBoostBand(uint24 day, uint256 period)
-        external
-        view
-        returns (uint256 low, uint256 mid, uint256 high)
-    {
-        return _bonusBoostBand(day, period);
     }
 
     // ── The high-roller lane ────────────────────────────────────────────────
@@ -374,15 +323,15 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return (w & _PASS_MAX, (w >> _PASS_HIGH_SHIFT) & _PASS_MAX);
     }
 
-    /// @dev Overwrite a body's pass bank. Test-only. The constructor banks `_SEED_PASSES` normal
-    ///      passes to sDGNRS and the Vault, which is production state every suite inherits — so a
-    ///      test whose claim is about the FLIP leg of the funding ladder says here that the bank
-    ///      is empty, rather than leaving the reader to wonder which leg actually paid.
     /// @dev Root of the ID-keyed pass word (passes, board, initialized bit).
     function passCreditsByIdSlot() external pure returns (uint256 slot) {
         assembly ("memory-safe") { slot := _passCreditsById.slot }
     }
 
+    /// @dev Overwrite a body's pass bank. Test-only. The constructor banks `_SEED_PASSES` normal
+    ///      passes to sDGNRS and the Vault, which is production state every suite inherits — so a
+    ///      test whose claim is about the FLIP leg of the funding ladder says here that the bank
+    ///      is empty, rather than leaving the reader to wonder which leg actually paid.
     function setPassCredits(address player, uint32 normal, uint32 high) external {
         uint32 id = _idOf(player);
         require(id != 0, "setPassCredits: no wallet ID");
@@ -437,8 +386,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
             & _MASK32;
     }
 
-    /// @dev The day state as the suite has always graded it: `DAY_SEATED()` for any claim, zero
-    ///      for none. The stored value is the SEAT NUMBER now; `daySeatNumberOf` reads it raw.
+    /// @dev The day state: `DAY_SEATED()` for any claim, zero for none. The stored value is the
+    ///      seat number; `daySeatNumberOf` reads it raw.
     function dayStateOf(uint24 day, address player) external view returns (uint256) {
         // `_daySlotOf` is private on the contract; the derivation is one multiply, so the view
         // restates it rather than asking for a visibility change on production code.
@@ -488,7 +437,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return false;
     }
 
-    /// @dev The seven per-period high flags of `player`'s day ticket, bit `p` for period `p`.
+    /// @dev The six per-period high flags of `player`'s day ticket, bit `p` for period `p`.
     function daySeatHighMaskOf(uint24 day, address player) external view returns (uint256) {
         uint256 daySlot = uint256(day) * BONUS_SLOTS_PER_DAY;
         uint256 seat = _loadDaySeat(daySlot, _idOf(player));
@@ -538,10 +487,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _loadDayStaked(day) >> _DAY_HIGH_SHIFT;
     }
 
-    function highActionRateOf(uint24 day) external view returns (uint256) {
-        return ((_loadDayStaked(day) >> _DAY_HIGH_SHIFT) * _BOOST_ACTION_BPS) / _BPS_DENOMINATOR;
-    }
-
     function highBudgetOf(uint24 day) external view returns (uint256) {
         return (_loadBudget(day) >> 112) & _BUDGET_MASK;
     }
@@ -563,6 +508,14 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         (ladder,) = _splitMainBudget(m);
     }
 
+    /// @dev Store the budget word `day` would open on without opening it, so a sweep over many
+    ///      days or words can read each window's share.
+    function storeDrawnBudget(uint24 day) external {
+        (uint256 m, uint256 h) = _drawBudgets(day);
+        (uint256 ladder,) = _splitMainBudget(m);
+        _storeBudget(day, ladder | (h << 112) | (_routineWeight(_dailyWordAt(day)) << _BUDGET_W_SHIFT));
+    }
+
     /// @dev What a day would bank in the progressive when it opens.
     function progressiveContributionFor(uint24 day) external view returns (uint256 contribution) {
         (uint256 m,) = _drawBudgets(day);
@@ -575,18 +528,14 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return (_PROG_COMMON, _PROG_RARE);
     }
 
-    /// @dev The comparator, restated: everything but the entrant's standing.
-    function compositeOf(Settlement memory s) external pure returns (uint256) {
+    /// @dev The composite a scheduled goal folds, built through the shipped comparator: the goal
+    ///      flag, the high point in whole FLIP and the ending bankroll.
+    function goalScore(uint256 peakFlip, uint256 endFlip) public pure returns (uint256) {
+        Settlement memory s;
+        s.stop = Craps.SlipStop.Goal;
+        s.peak = peakFlip;
+        s.won = endFlip;
         return _compositeOf(s);
-    }
-
-    /// @dev A composite back into what it says, as `_payout` reads it.
-    function decodeBest(uint256 best)
-        external
-        pure
-        returns (Craps.SlipStop stop, uint256 hands, uint256 peakFlip, uint256 endFlip)
-    {
-        return _decodeBest(best);
     }
 
     /// @dev The escalator itself, so its boundaries and its ceiling are pinned on the shipped
@@ -661,22 +610,17 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _PROG_ROUTINE_COMMON_BPS << _PROG_RARE_DOUBLINGS;
     }
 
-    function PROG_RARE_DOUBLINGS() external pure returns (uint256) {
-        return _PROG_RARE_DOUBLINGS;
-    }
-
     /// @dev The exact share the contract takes of a pool at a rung, so a suite states the rung it
     ///      expects rather than restating the floor arithmetic beside it.
     function poolShareOf(uint256 pool, uint256 bps) external pure returns (uint256) {
-        return _poolShare(pool, bps);
+        return _jackpotPoolShare(pool, bps);
     }
 
-    /// @dev The progressive award `_payout` makes to a finalized scheduled winner, driven
-    ///      directly for a winner at the Game-funded award standing (a jackpot-slot seat).
+    /// @dev The progressive award for a finalized scheduled winner, driven directly.
     function payProgressiveAt(bytes32 key, address winner, uint256 peakFlip, uint256 score) external {
         Window memory w;
         w.key = key;
-        _payProgressive(w, peakFlip, score, 0, uint256(_idOf(winner)) | (_AWARD_STANDING << _BET_SCORE_SHIFT));
+        _payProgressive(w, peakFlip, score, 0, _idOf(winner));
     }
 
     /// @dev The composite's money component, clamp included.
@@ -701,11 +645,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         _progressive = amount;
     }
 
-    /// @dev EXACTLY `n` SEATS, whatever they cost. Settlement takes a GAS ALLOWANCE, so a fixture
-    ///      that wants a chunk of a known size cannot name one — but the meter is read after a seat
-    ///      rather than before, so the smallest nonzero budget always completes one and stops. One
-    ///      call per seat is therefore an exact count, and a statement about the budget rule rather
-    ///      than a way around it.
+    /// @dev EXACTLY `n` SEATS, whatever they cost. Each call passes all remaining gas and a
+    ///      one-seat limit, so the limit alone ends it and the count is exact while seats remain.
     function resolveSeats(uint64 slot, uint64 n) external {
         for (uint64 i = 0; i < n; ++i) {
             _resolveSlotRange(slot, gasleft(), 1);
@@ -720,7 +661,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _settleField(slot, allowance);
     }
 
-    function settleSlot(uint64 slot, uint64) external {
+    function settleSlot(uint64 slot) external {
         _settleField(slot, gasleft());
     }
 
@@ -818,8 +759,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _slotWindow(slot).highMult;
     }
 
-    /// @dev A slot's match key without owning a seat in it. `battleKeyOf` needs a bet, and a
-    ///      fixture that only wants the scoreboard has no reason to place one.
     /// @dev The table index a slot shut onto — what a fixture needs to move the word under a
     ///      field it has already armed.
     function indexOfSlot(uint64 slot) external view returns (uint48) {
@@ -873,6 +812,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         }
     }
 
+    /// @dev A slot's match key without owning a seat in it. `battleKeyOf` needs a bet, and a
+    ///      fixture that only wants the scoreboard has no reason to place one.
     function keyOfSlot(uint64 slot) external view returns (bytes32) {
         return _slotWindow(slot).key;
     }
@@ -889,15 +830,6 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return (_loadDayStaked(day) & _BUDGET_MASK);
     }
 
-    /// @dev The live progressive pool, for the conservation invariants.
-    function progressiveOf() external view returns (uint256) {
-        return _progressive;
-    }
-
-    function dayActionRate(uint24 day) external view returns (uint256) {
-        return _dayActionRate(day);
-    }
-
     /// @dev The engine's own shooter-boost primitives, restated so the suite can grade the
     ///      schedule without duplicating the production table.
     function shooterBoostTerms(uint256 placed) external pure returns (uint256) {
@@ -912,14 +844,14 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         return _loadBudget(day) & _BUDGET_MASK;
     }
 
-    // ── Readers production no longer carries ────────────────────────────────
-    /// @notice A placed bet slip, decoded — what `_betOf` returns. Its logical ID is
+    // ── Decoded readers ─────────────────────────────────────────────────────
+    /// @notice A placed bet slip, decoded — what `betOf` returns. Its logical ID is
     ///         `(slot << 64) | seat`; scheduled records become unavailable after bank reuse.
     /// @param player        Who staked it: the account key of the stored owner wallet ID.
     /// @param playerId      The owner's wallet ID as the bet word stores it (bits 0-31).
-    /// @param slot          The battle this slip sits in. Its terms — bankroll, target, bounty,
-    ///                      bar — are the SLOT's; read them with `_customBattleOf` or
-    ///                      `_bonusTermsFor`.
+    /// @param slot          The battle this slip sits in. Its terms — bankroll, target,
+    ///                      bounty — are the SLOT's; read them with `customBattleOf` or
+    ///                      `bonusTermsFor`.
     /// @param seat          This entrant's place in its field, 1-based — the low half of its id.
     /// @param settled       Whether it has been resolved, read off the slot's resolve cursor.
     /// @param battleClaimed Whether this slip's battle has paid. A battle pays the instant its
@@ -940,7 +872,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         uint256 chips;
     }
 
-    /// @notice One battle's scoreboard, decoded — what `_battleOf` returns.
+    /// @notice One battle's scoreboard, decoded — what `battleOf` returns.
     /// @param entrants     Slips entered (and still in) the battle.
     /// @param resolved     Entrants whose runs have settled.
     /// @param winnerId     The winning seat within this slot; combine it with the slot for the bet id.
@@ -959,7 +891,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     /// @param battleStake  One entrant's stake (wei).
     /// @param seed         FLIP donated onto this battle by third parties (wei), via `donate`;
     ///                     zero if nobody has. Never the protocol's own boost — a window's boost
-    ///                     is drawn from the word that settles it and read through `boostOf`.
+    ///                     is drawn from the word that settles it (`_boostUnits`).
     ///                     Every field that forms pays it out — there is no head count below
     ///                     which it falls back out of the pot.
     /// @param pot          `battleStake x entrants`, plus banked seed (wei). A tier boost is drawn
@@ -995,7 +927,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     ///         into eight returns — the layout is fixed by `CrapsBattleCreated` and a client
     ///         decodes it for nothing, where eight returns cost real code on a table with none
     ///         to spare.
-    function _customBattleOf(uint64 slot) internal view returns (bytes32 battleKey, uint48 index, uint256 terms) {
+    function customBattleOf(uint64 slot) external view returns (bytes32 battleKey, uint48 index, uint256 terms) {
         (Window memory w, uint256 c) = _customTerms(slot);
         uint48 stored = _slotIndexOf(slot);
         unchecked {
@@ -1006,8 +938,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
 
     /// @notice One of today's windows as it stands: its battle, the table it settled on (zero
     ///         until it shuts), its seed, and whether it is still taking entries.
-    function _bonusWindowOf(uint256 period)
-        internal
+    function bonusWindowOf(uint256 period)
+        external
         view
         returns (bytes32 battleKey, uint48 index, uint256 seed, bool joinable)
     {
@@ -1020,8 +952,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         if (stored != 0) index = stored - 1;
         uint256 g = _loadBattle(w.key);
         // The MOST this window can pay on top of the stakes, plus whatever has been donated onto
-        // it. The rung itself is the settling table's, so `boostOf` is where the drawn figure
-        // shows up and `_bonusBoostBand` is the spread it was drawn from.
+        // it. The rung itself is the settling table's, so the drawn figure exists only once its
+        // word lands; `bonusBoostBand` is the spread it is drawn from.
         seed = _boostBase(w) * _BOOST_MAX_MULT + ((g >> _BG_SEED_SHIFT) & _BG_SEED_MASK) * _BATTLE_STAKE_UNIT;
         joinable = g != 0 && stored == 0 && target >= slot;
     }
@@ -1029,14 +961,13 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     /// @notice What a bonus window's boost can be, in wei: its worst rung, its MEAN, and its
     ///         ceiling. Every window is a lottery — the rung comes off the word that SETTLES the
     ///         table, which does not exist while the field is forming — so this is the whole of
-    ///         what is knowable at entry, and `boostOf` is where the drawn figure appears once
-    ///         that word lands.
+    ///         what is knowable at entry.
     /// @dev `mid` is the ladder's mean and therefore this window's share of the day's budget
-    ///      exactly — half for the event, the other half split across the six routine windows
-    ///      by tier (`_windowShare`) — which is what makes a day's budget an EXPECTATION rather
+    ///      exactly — the day's ladder budget split across the five routine windows by tier
+    ///      (`_windowShare`), the jackpot window taking none — which is what makes a day's budget an EXPECTATION rather
     ///      than a cap: the realised total can land far above it or far below.
-    function _bonusBoostBand(uint24 day, uint256 period)
-        internal
+    function bonusBoostBand(uint24 day, uint256 period)
+        external
         view
         returns (uint256 low, uint256 mid, uint256 high)
     {
@@ -1053,7 +984,7 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     }
 
     /// @notice Whether today's windows have been opened yet, and when the next day's can be.
-    function _bonusDayOf() internal view returns (uint24 openedDay, bool openableNow) {
+    function bonusDayOf() external view returns (uint24 openedDay, bool openableNow) {
         uint256 latch = _bonus;
         uint24 today = _currentDayIndex();
         unchecked {
@@ -1091,57 +1022,13 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         }
     }
 
-    /// @notice What a day's action contributes to a later budget: `dayStaked * _BOOST_ACTION_BPS / _BPS_DENOMINATOR`.
-    ///         Drawn from the HANDLE rather than from the realised result, so it does not move
-    ///         with the dice and a lucky week cannot starve the next one. It measures no burn and
-    ///         never has — it is a linear rate on what the seats put up.
-    function _dayActionRate(uint24 day) internal view returns (uint256) {
-        unchecked {
-            return (uint256((_loadDayStaked(day) & _BUDGET_MASK)) * _BOOST_ACTION_BPS) / _BPS_DENOMINATOR;
-        }
-    }
-
-    /// @dev `floor(pool * bps / 10_000)` that CANNOT overflow, whatever the pool comes to hold.
-    ///      Dividing at the denominator FIRST bounds the multiplication by the result — which is
-    ///      at most the pool itself — where a bare `pool * bps` would wrap silently inside an
-    ///      unchecked block at the 80% rung.
-    ///
-    ///      EXACT, not an approximation: write `pool = 10_000q + r`. Then
-    ///      `floor(pool * bps / 10_000)` is `q * bps + floor(r * bps / 10_000)`, which is
-    ///      term-for-term what this returns. Floor semantics are preserved at every rung.
-    function _poolShare(uint256 pool, uint256 bps) internal pure returns (uint256) {
-        unchecked {
-            return (pool / _BPS_DENOMINATOR) * bps + ((pool % _BPS_DENOMINATOR) * bps) / _BPS_DENOMINATOR;
-        }
-    }
-
-    /// @dev THE PROGRESSIVE AWARD, and the whole of it. Reached once per finalized SCHEDULED
-    ///      field, from `_payout`'s single scheduled branch, so it cannot pay twice however the
-    ///      settlement batches were cut and a custom field can never reach the pool.
-    ///
-    ///      IT ADDS NO RANDOMNESS. The recipient is the winner the ordinary comparator already
-    ///      named; the qualification is that winner's HIGH POINT against its window's target; and
-    ///      the amount is a fixed share of the live pool, chosen by the rung. Every scheduled
-    ///      window, the jackpot slot included, pays on the same two rungs: 5% of the pool at a
-    ///      25x high point, 10% at 120x. Nothing is re-run and no runner-up is ever considered.
-    ///
-    ///      A BUST NEVER QUALIFIES, however high it got: its `peakFlip` decodes as zero, which is
-    ///      below every cutoff. A custom battle neither draws on the pool nor funds it and is excluded
-    ///      by the caller before this helper is reached.
-    /// @param w The window the finalized winner played.
-    /// @param peakFlip The finalized winner's HIGH POINT in whole FLIP, straight off the
-    ///        scoreboard the field just closed. Nothing is re-run to obtain it.
-    /// @param score That high point over the run's own starting bankroll, in basis points — the
-    ///        same figure the finalization log carries, computed once by the caller.
-    /// @param winnerId The winner's bet id, logged with the payout.
-    /// @param winnerWord The winner's settled bet header, carrying its owner wallet ID (bits 0-31),
-    ///        which the payout is credited to.
-    ///      Reached through the test-only self-call entry inherited from JackpotBattleViews.
+    /// @dev The progressive award for a finalized scheduled winner, through the test-only
+    ///      self-call inherited from JackpotBattleViews.
     function _payProgressive(Window memory w, uint256 peakFlip, uint256 score, uint256 winnerId, uint256 winnerWord) internal {
-        IJackpotBattleViews(address(this)).payProgressive(w, peakFlip, score, winnerId, winnerWord);
+        this.payProgressive(w, peakFlip, score, winnerId, winnerWord);
     }
 
-    function _betOf(uint256 betId) internal view returns (Bet memory bet) {
+    function betOf(uint256 betId) external view returns (Bet memory bet) {
         uint256 header = _loadBet(betId);
         bet.playerId = uint32(header);
         bet.player = _ownerOfId(bet.playerId);
@@ -1162,14 +1049,14 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
 
     /// @notice The battle a bet is entered in — its slot's, since that is the only battle a slip
     ///         at that slot can be in.
-    function _battleKeyOf(uint256 betId) internal view returns (bytes32) {
+    function battleKeyOf(uint256 betId) external view returns (bytes32) {
         if (uint32(_loadBet(betId)) == 0) revert NoSuchBet();
         return _slotWindow(betId >> 64).key;
     }
 
     /// @notice One battle's scoreboard, decoded. The winning stop and hand count mean something
     ///         once `finalized`.
-    function _battleOf(bytes32 key) internal view returns (Battle memory info) {
+    function battleOf(bytes32 key) external view returns (Battle memory info) {
         uint256 g = _loadBattle(key);
         info.entrants = uint32(g);
         info.resolved = uint32(g >> _BG_RESOLVED_SHIFT);
@@ -1177,8 +1064,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         info.finalized = info.entrants != 0 && info.resolved == info.entrants;
         info.battleStake = ((g >> _BG_STAKE_SHIFT) & _BSTAKE_MAX) * _BATTLE_STAKE_UNIT;
         // DONATIONS ONLY. A window's own seed is a function of the day's word, and a key is a
-        // hash — there is no day to recover here — so read the full figure from `bonusOpenState`
-        // or `_bonusTermsFor`, both of which take the day and period.
+        // hash — there is no day to recover here — so read the full figure from `bonusWindowOf`,
+        // which takes the period.
         info.seed = ((g >> _BG_SEED_SHIFT) & _BG_SEED_MASK) * _BATTLE_STAKE_UNIT;
         info.pot = info.battleStake * info.entrants + info.seed;
         if (info.finalized) {
@@ -1195,8 +1082,8 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
     ///         day's word alone, so a front end can publish the whole day's timetable the moment
     ///         that word lands, including windows nobody has armed yet. Zero bankroll means that
     ///         day has no word and nothing is scheduled.
-    function _bonusTermsFor(uint24 day, uint256 period)
-        internal
+    function bonusTermsFor(uint24 day, uint256 period)
+        external
         view
         returns (
             uint128 bankroll,
@@ -1213,40 +1100,30 @@ contract CrapsViews is CrapsSeedViews, CrapsBattle, JackpotBattleViews {
         (bankroll, goal, boardStake) = (w.bankroll, w.goal, w.postedStake);
         battleStake = w.stakeUnits * _BATTLE_STAKE_UNIT;
         // The MOST this window can put up on top of the stakes, before any donation adds to it.
-        // Every window is a lottery, so a ceiling is the honest single number; `_bonusBoostBand`
-        // gives the spread and `boostOf` the figure once the table's word lands.
+        // Every window is a lottery, so a ceiling is the honest single number; `bonusBoostBand`
+        // gives the spread.
         boostQuote = _boostBase(w) * _BOOST_MAX_MULT;
-    }
-    function _shareOf(Window memory w, bool high) internal view override returns (uint256) {
-        if (w.bound >= _CUSTOM_SLOT_BASE || _isJackpotSlot(w.bound)) return 0;
-        unchecked {
-            uint256 slot = uint256(w.bound);
-            uint24 day = uint24(slot / _BONUS_SLOTS_PER_DAY);
-            uint256 packed = _loadBudget(day);
-            uint256 budget;
-            uint256 weight;
-            if (packed != 0) {
-                weight = packed >> _BUDGET_W_SHIFT;
-                budget = high ? ((_loadBudget(day) >> 112) & _BUDGET_MASK) : packed & _BUDGET_MASK;
-            } else {
-                uint256 word = _dailyWordAt(day);
-                if (word == 0) return 0;
-                weight = _routineWeight(word);
-                (uint256 m, uint256 h) = _drawBudgets(day);
-                // The HIGH budget is whole and unsplit. The main one is quoted at the ladder half
-                // it will be stored as, through the same helper the opening uses.
-                if (high) budget = h;
-                else (budget,) = _splitMainBudget(m);
-            }
-            // `slot % _BONUS_SLOTS_PER_DAY` names the period plus one — zero is the gap between
-            // days — so the period this window shares on is one below it.
-            return _windowShare(budget, weight, w.tier);
-        }
     }
     function preferredBoardOf(uint32 walletId) external view returns (uint32 chips) {
         (chips,) = CrapsPreferenceLib.decode(_passCreditsById[walletId]);
     }
     function progressivePool() external view returns (uint256) {
         return _progressive;
+    }
+}
+
+/// @dev Adds the settlement of a bet at a named window, for harnesses that grade day tickets.
+contract CrapsFieldViews is CrapsViews {
+    /// @dev The same settlement, for a slip whose id does NOT name the window it plays. A day
+    ///      ticket sits in all six, so the terms and the word are the WINDOW's, not the id's —
+    ///      the very pair settlement hands `_resolve` for a seat in the day tail.
+    function settlementIn(uint256 betId, uint64 slot) external view returns (Settlement memory) {
+        Window memory w = _slotWindow(slot);
+        (uint256 dayBase, uint64 dayN) = _dayField(slot);
+        uint64 ownN = uint64(w.entrants) - dayN - uint64(w.drawn);
+        uint64 local = uint64(betId);
+        w.seat = betId >> 64 == slot ? (local <= ownN ? local : local + dayN) : ownN + local;
+        require(betId >> 64 == slot || (betId & ~uint256(type(uint64).max)) == dayBase, "preview field");
+        return _fullSettlementOf(betId, _loadBet(betId), w, _slotWord(slot, _gameState()));
     }
 }

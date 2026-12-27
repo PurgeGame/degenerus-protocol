@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {FinalSweepPayoutLegs} from "../fuzz/FinalSweepPayoutLegs.t.sol";
+import {FinalSweepFixture} from "../fuzz/FinalSweepPayoutLegs.t.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
@@ -51,7 +51,7 @@ contract GnrusHolderSeed is GNRUS {
     }
 }
 
-contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
+contract GnrusFinalSweepGasTest is FinalSweepFixture, MinerloopGasProbe {
     function seedSweep(uint8 assets, bool holdings) external {
         require(msg.sender == address(this));
         if (holdings) {
@@ -89,10 +89,7 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
     }
 
     function test_GasHookAfterSinksPaid() public {
-        this.seedSweep(2, true);
-        vm.mockCall(address(gnrus), abi.encodeCall(gnrus.onFinalSweep, ()), bytes(""));
-        vm.prank(keeper); game.mineRun(0);
-        vm.clearMockedCalls();
+        _sinksPaid(2);
         (GlamsterdamReprice.Result memory r,) = _probe(address(gnrus), address(game),
             abi.encodeCall(gnrus.onFinalSweep, ()), GasBounds.TERMINAL_SWEEP_AFTER_READ);
         _report("gnrus_hook_after_sinks", r, GasBounds.TERMINAL_SWEEP_AFTER_READ);
@@ -132,7 +129,8 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         vm.deal(address(game), 1);
     }
 
-    /// @dev Last call-family step of `opcode` to `target` before `end`, and its gas operand.
+    /// @dev A call-family step of `opcode` to `target` and its gas operand: the first one when
+    ///      `end` is `type(uint256).max`, otherwise the last one before `end`.
     function _traced(VmSafe.DebugStep[] memory steps, uint8 opcode, address target, uint256 end)
         private pure returns (uint256 at, uint256 operand)
     {
@@ -147,7 +145,8 @@ contract GnrusFinalSweepGasTest is FinalSweepPayoutLegs, MinerloopGasProbe {
         require(at != type(uint256).max, "call not traced");
     }
 
-    /// @dev Last `kind` record of `account` before `end`.
+    /// @dev A `kind` record of `account`: the first one when `end` is `type(uint256).max`,
+    ///      otherwise the last one before `end`.
     function _record(VmSafe.AccountAccess[] memory acc, VmSafe.AccountAccessKind kind, address account, uint256 end)
         private pure returns (uint256 at)
     {

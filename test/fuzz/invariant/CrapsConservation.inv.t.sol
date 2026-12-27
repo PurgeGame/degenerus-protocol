@@ -3,12 +3,9 @@ pragma solidity 0.8.38;
 
 import {CrapsViews} from "../../craps/CrapsViews.sol";
 import {CrapsPins} from "../../craps/CrapsPins.sol";
-import {CrapsBattle} from "../../../contracts/CrapsBattle.sol";
 import {CrapsLensReader} from "../../../contracts/CrapsLens.sol";
 import {CrapsFlowHandler} from "../handlers/CrapsFlowHandler.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
-
-contract InvHarness is CrapsViews {}
+import {RunFloors, RunTally} from "../helpers/RunFloors.sol";
 
 /// @title CrapsConservation — the craps table's always-on structural invariants, handler-driven.
 ///
@@ -44,21 +41,21 @@ contract InvHarness is CrapsViews {}
 ///         reached in most runs (`RunFloors`), so a green campaign can never be one where nothing
 ///         moved.
 ///
-///         FALSIFIABILITY. Two focused tests seed the exact bug shapes: a progressive balance
-///         inflated with no funding behind it (field-isolated store into `_progressive`,
-///         slot 17 of the harness) trips (2), and an unbacked credit minted outside a
-///         settlement trips the repeat-settle ledger's premise by construction. A wired
-///         invariant that cannot register its own bug shape is decoration; these prove ours do.
+///         FALSIFIABILITY. A focused test seeds the bug shape of (2), a progressive balance
+///         inflated with no funding behind it (field-isolated store into `_progressive`), and
+///         shows it registers as a break. Two more drive the conversion door and a full window
+///         lifecycle by hand and show the rate and repeat-settle checks judging a real conversion
+///         and a real settlement.
 ///
-/// @dev Test-only. ZERO contracts/*.sol mutation. Runs under the [invariant] profile
+/// @dev Test-only. Runs under the [invariant] profile
 ///      (runs = 256, depth = 128, fail_on_revert = false).
-contract CrapsConservationInv is CrapsPins {
-    InvHarness internal craps;
+contract CrapsConservationInv is CrapsPins, RunTally {
+    CrapsViews internal craps;
     CrapsFlowHandler internal handler;
 
     function setUp() public {
         _installPins();
-        craps = new InvHarness();
+        craps = new CrapsViews();
         // Genesis is a Craps warm-up day; every fixture plays from genesis + 1.
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
@@ -103,7 +100,7 @@ contract CrapsConservationInv is CrapsPins {
 
     function invariant_progressiveNeverExceedsItsFunding() public view {
         assertLe(
-            craps.progressiveOf(),
+            craps.progressivePool(),
             handler.ghost_subsidies(),
             "progressive holds more than the protocol ever allocated"
         );
@@ -112,7 +109,7 @@ contract CrapsConservationInv is CrapsPins {
     function invariant_dayBooksSplitSound() public view {
         uint256 n = handler.openedDayCount();
         for (uint256 i = 0; i < n; ++i) {
-            uint24 day = handler.openedDayAt(i);
+            uint24 day = handler.ghost_openedDays(i);
             assertLe(
                 craps.highStakedOf(day),
                 craps.dayStaked(day),
@@ -140,7 +137,7 @@ contract CrapsConservationInv is CrapsPins {
     function invariant_resolvedNeverExceedsEntrants() public view {
         uint256 n = handler.slotCount();
         for (uint256 i = 0; i < n; ++i) {
-            CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(handler.slotAt(i)));
+            CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(handler.ghost_slots(i)));
             assertLe(b.resolved, b.entrants, "resolution cursor passed the head count");
         }
     }
@@ -162,23 +159,16 @@ contract CrapsConservationInv is CrapsPins {
         // once MIN_RUNS runs have completed.
         RunFloors.check("deliveries", handler.ghost_passDeliveries() > 0, "vacuous: no pass award was delivered");
         uint256 runs = _acc("CC_RUNS", 1);
-        uint256 deliveries = _acc("CC_deliveries", handler.ghost_passDeliveries());
         uint256 applies = _acc("CC_applies", handler.ghost_passApplies());
         uint256 conversions = _acc("CC_conversions", handler.ghost_conversions());
         uint256 highSeats = _acc("CC_highSeats", handler.ghost_highSeats());
         if (runs < MIN_RUNS) return;
-        assertGt(deliveries, 0, "vacuous: no pass award was ever delivered");
         assertGt(applies, 0, "vacuous: no banked pass was ever applied");
         assertGt(conversions, 0, "vacuous: no normal-to-high conversion ever succeeded");
         assertGt(highSeats, 0, "vacuous: no high-lane seat was ever taken");
     }
 
     uint256 private constant MIN_RUNS = 16;
-
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
 
     // ── Falsifiability ──────────────────────────────────────────────────────
 
@@ -192,12 +182,12 @@ contract CrapsConservationInv is CrapsPins {
         uint256 inflated = uint256(prior) + handler.ghost_subsidies() + 1_000_000;
         vm.store(address(craps), slot, bytes32(inflated));
         assertGt(
-            craps.progressiveOf(),
+            craps.progressivePool(),
             handler.ghost_subsidies(),
             "the seeded inflation must register as a break"
         );
         vm.store(address(craps), slot, prior);
-        assertLe(craps.progressiveOf(), handler.ghost_subsidies(), "restored state must be green");
+        assertLe(craps.progressivePool(), handler.ghost_subsidies(), "restored state must be green");
     }
 
     /// @dev Drive the conversion door by hand and prove its rate ghost is live: a seeded bank

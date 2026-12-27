@@ -2,9 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
@@ -28,9 +26,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         JackpotMergeAdvance pins its transactions. Both measured txs drive the REAL production
 ///         mineFlip() bytecode: the overlay below writes the pre-state (its word recorded
 ///         directly, so no battle is locked), then the real code is etched back before the call.
-/// @dev TEST-INFRA ONLY. No contracts/*.sol is mutated. Seeding happens in setUp() — a SEPARATE
-///      transaction from the measured body — so the measured call starts on a cold EIP-2929 access
-///      list, as a real keeper tx would. Seeding inline understates the phase-end tx by ~565k.
+/// @dev Seeding happens in setUp() — a SEPARATE transaction from the measured body — so the
+///      measured call starts on a cold EIP-2929 access list, as a real keeper tx would. Seeding
+///      inline understates the phase-end tx by ~565k.
 contract PhaseEndSeeder is DegenerusGame, BucketSeed {
     /// @notice The level-100 jackpot-phase-END pre-state, at every winner cap the leg can reach.
     /// @param lvl         the x00 level whose jackpot phase is closing
@@ -63,7 +61,7 @@ contract PhaseEndSeeder is DegenerusGame, BucketSeed {
 
         // Ticket-board buckets at lvl.
         for (uint8 q; q < 4; ++q) {
-            _fill(lvl, mainTraits[q], 130, base + uint160(q) * 0x40000);
+            _seedBucketDistinct(lvl, mainTraits[q], 130, base + uint160(q) * 0x40000);
         }
 
         // Populated far-future queues, levels lvl+2..lvl+100, distinct fresh wallets only. The
@@ -125,10 +123,6 @@ contract PhaseEndSeeder is DegenerusGame, BucketSeed {
         _setPrizePools(uint128(50 ether), uint128(300 ether));
         currentPrizePool = uint128(200 ether);
     }
-
-    function _fill(uint24 lvl_, uint8 trait, uint256 n, uint160 b) private {
-        _seedBucketDistinct(lvl_, trait, n, b);
-    }
 }
 
 /// @dev The seeded day is the daily phase of a delivered, published request: the engine selects
@@ -145,9 +139,6 @@ contract BoundarySessionSeeder is DegenerusGame {
 /// @dev Shared measurement seam: warp to day 400, etch-seed-restore, then drive the live mineFlip
 ///      and classify the winner events it emitted.
 abstract contract BoundaryGasFixture is AdvanceStageStream {
-    /// @dev EIP-7825 per-transaction gas cap. A single mineFlip tx above this is a permanent DoS.
-    uint256 internal constant EIP7825_TX_GAS_CAP = 16_777_216;
-
     bytes32 internal constant TICKET_WIN_SIG =
         keccak256(
             "JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)"
@@ -170,18 +161,9 @@ abstract contract BoundaryGasFixture is AdvanceStageStream {
     uint24 internal constant LVL = 100;
     uint256 internal wwxrpBefore;
 
-    /// @dev Day 400 sits far past the deploy seed window.
-    function _warpToDay(uint24 targetDay, uint256 intoDay) internal {
-        vm.warp(
-            (uint256(targetDay - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                intoDay
-        );
-    }
-
     function _etchSeedRestore() internal returns (PhaseEndSeeder seeder) {
-        _warpToDay(400, 3 hours);
+        // Day 400 sits far past the deploy seed window.
+        _warpPastReset(400, 3 hours);
         seeder = PhaseEndSeeder(payable(address(game)));
         vm.etch(address(game), type(PhaseEndSeeder).runtimeCode);
     }
@@ -199,10 +181,31 @@ abstract contract BoundaryGasFixture is AdvanceStageStream {
         BoundarySessionSeeder(payable(address(game))).openDailyPhase();
     }
 
-    /// @dev Registry owner of zero-based index `idx` (ticketOwners, slot 67).
+    /// @dev Address held at index `idx` of the `wallets` registry (GameSlots.WALLETS).
     function _ownerAt(uint256 idx) internal view returns (address) {
         return address(uint160(uint256(vm.load(address(game), bytes32(uint256(keccak256(abi.encode(GameSlots.WALLETS))) + idx)))));
     }
+
+    /// @dev Seeds the level-100 phase-end pre-state on day 400 through `seederRuntime` (a
+    ///      PhaseEndSeeder), opens its session and etches the production runtime back.
+    function _seedPhaseEndSession(bytes memory seederRuntime) internal {
+        uint256 word = uint256(keccak256("lvl100-phase-end")) | 1;
+        uint8[4] memory mainTraits = JackpotBucketLib.getRandomTraits(word);
+        mainTraits[3] = GoldSixLib.daily(mainTraits[3], word);
+        bytes memory realCode = address(game).code;
+        _warpPastReset(400, 3 hours);
+        vm.etch(address(game), seederRuntime);
+        // The level-100 phase end has drained every queue through level 100; the recycled
+        // far-future roots for levels 102..200 are free to bind (seedPhaseEnd fills them).
+        TQ.retireCompleted(address(game), LVL);
+        PhaseEndSeeder(payable(address(game))).seedPhaseEnd(LVL, word, mainTraits, uint160(0x1000000000));
+        _extendPhaseEndSeed(mainTraits);
+        _openSession();
+        _restore(realCode);
+    }
+
+    /// @dev Extra seeding while the seeder runtime is still etched.
+    function _extendPhaseEndSeed(uint8[4] memory mainTraits) internal virtual {}
 
     /// @dev The next stage from the stream. A coin+tickets leg's partial calls mark stage 8 and its
     ///      completing call on a final day marks 9: one leg. `ticketWins` counts queued
@@ -245,19 +248,7 @@ abstract contract BoundaryGasFixture is AdvanceStageStream {
 contract Lvl100PhaseEndAdvanceGas is BoundaryGasFixture {
     function setUp() public {
         _deployProtocol();
-
-        uint256 word = uint256(keccak256("lvl100-phase-end")) | 1;
-        uint8[4] memory mainT = JackpotBucketLib.getRandomTraits(word);
-        mainT[3] = GoldSixLib.daily(mainT[3], word);
-
-        bytes memory realCode = address(game).code;
-        PhaseEndSeeder seeder = _etchSeedRestore();
-        // The level-100 phase end has drained every queue through level 100; the recycled
-        // far-future roots for levels 102..200 are free to bind (seedPhaseEnd fills them).
-        TQ.retireCompleted(address(game), LVL);
-        seeder.seedPhaseEnd(LVL, word, mainT, uint160(0x1000000000));
-        _openSession();
-        _restore(realCode);
+        _seedPhaseEndSession(type(PhaseEndSeeder).runtimeCode);
     }
 
     function test_Lvl100PhaseEndAdvance_MaxGas() public {

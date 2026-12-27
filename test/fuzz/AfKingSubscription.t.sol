@@ -3,38 +3,18 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title AfKingSubscription -- the game-resident AFKing subscription acceptance properties: a seat is
 ///        the only credential and a passless holder is processed with no eviction, subscribe
 ///        charges no FLIP and buys nothing, a mineFlip whose advance runs the subscriber pass
 ///        emits one creditFlip_g317 bounty, and subscribe authorization follows the account rule.
 contract AfKingSubscription is DeployProtocol {
-
-
-    mapping(address => uint32) private _aidCache;
-
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     /// @dev keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)") — one per creditFlip_g317.
     bytes32 private constant COINFLIP_STAKE_UPDATED_SIG =
         keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
 
     /// @dev Game-resident module event signature (emitter == address(game) via delegatecall).
     bytes32 private constant SUB_EXPIRED_SIG = keccak256("SubscriptionExpired(uint32,uint8)");
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
 
     function setUp() public {
         _deployProtocol();
@@ -53,8 +33,8 @@ contract AfKingSubscription is DeployProtocol {
     function testPasslessCoinHolderProcessedNoEviction() public {
         address seated = makeAddr("seated_no_pass");
         _grantSeat(seated); // the coin IS the credential; no pass anywhere
-        _fundPool(seated, 1 ether);
-        _subscribeLootboxMode(seated, 1);
+        _fundAfkingFor(seated, 1 ether);
+        _subscribeLootbox(seated, 1);
         uint256 fundedBefore = game.afkingFundingOf(seated);
         assertEq(fundedBefore, 1 ether, "signup buys nothing");
 
@@ -68,27 +48,6 @@ contract AfKingSubscription is DeployProtocol {
         assertGt(_dailyQtyOf(seated), 0, "sub stays active");
         assertGt(_subscriberIndexOf(seated), 0, "sub stays in the iterable set");
         assertLt(game.afkingFundingOf(seated), fundedBefore, "the next day's pass bought");
-    }
-
-    // =========================================================================
-    // No FLIP prepay window at subscribe; horizon-encoded only
-    // =========================================================================
-
-    /// @notice subscribe NEVER charges FLIP. A no-pass subscriber's FLIP balance is
-    ///         UNCHANGED across subscribe.
-    function testSubscribeNoFlipChargeRegardlessOfPass() public {
-        // A passless, coin-holding subscriber is first-class (the AFKing Subscription Token
-        // credential admits it). The absence of a FLIP charge at subscribe is the property under
-        // test; the coin gate charges nothing either.
-        address nopass = makeAddr("subscribe_nopass");
-        uint256 seat = _grantSeat(nopass);
-        _fundPool(nopass, 1 ether); // the deposit is ETH, not FLIP
-        uint256 nopassBefore = coin.balanceOf(nopass); // == 0
-        vm.prank(nopass);
-        game.subscribe(0, true, 1, seat); // MUST NOT revert; charges no FLIP
-        assertEq(coin.balanceOf(nopass), nopassBefore, "no FLIP burned at subscribe (no pass)");
-        assertGt(_dailyQtyOf(nopass), 0, "passless coin-holder subscribed");
-        assertEq(game.afkingFundingOf(nopass), 1 ether, "subscribe buys nothing");
     }
 
     // =========================================================================
@@ -167,26 +126,6 @@ contract AfKingSubscription is DeployProtocol {
         assertGt(_subscriberIndexOf(s), 0, "the approved operator started S's run");
     }
 
-    /// @notice A third party may fund a subscriber's own prepaid bucket, and the daily buy
-    ///         draws from it; revoking nothing is needed because no one else's funds are ever drawn.
-    function testThirdPartyDepositFundsTheSubscribersOwnBucket() public {
-        address s = makeAddr("dep_s");
-        uint256 seat = _grantSeat(s);
-        uint32 sId = _aid(s);
-        vm.prank(s);
-        game.subscribe(0, true, 1, seat);
-        address funder = makeAddr("dep_funder");
-        vm.deal(funder, 1 ether);
-        vm.prank(funder);
-        game.depositAfkingFunding{value: 1 ether}(sId);
-        assertEq(game.afkingFundingOf(s), 1 ether, "the deposit lands in S's bucket");
-        assertEq(game.afkingFundingOf(funder), 0, "nothing in the funder's bucket");
-
-        _runStageOnce();
-        assertLt(game.afkingFundingOf(s), 1 ether, "the daily buy drew S's bucket");
-        assertGt(_subscriberIndexOf(s), 0);
-    }
-
     // =========================================================================
     // Internal helpers
     // =========================================================================
@@ -199,58 +138,11 @@ contract AfKingSubscription is DeployProtocol {
         game.mineRun(0);
     }
 
-    /// @dev Settle the game to a clean state: drive mineFlip + deliver the mock VRF word until
-    ///      advanceDue() is false and we are not rng-locked (PATTERNS §"Settle-to-clean-state VRF drain").
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != _lastFulfilledReqId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    mockVRF.fulfillRandomWords(reqId, vrfWord);
-                    _lastFulfilledReqId = reqId;
-                }
-            }
-        }
-    }
-
-    /// @dev Current game level (game.currentLvl() auto-getter for the `uint24 public level` storage var).
-    function _currentLevel() internal view returns (uint24) {
-        return game.currentLvl();
-    }
-
-    /// @dev Subscribe `who` in LOOTBOX mode (so the box STAGE materializes a stamp), dailyQuantity q.
-    function _subscribeLootboxMode(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest, self-funded
-    }
-
     /// @dev A fully-healthy buying sub (lootbox mode, seated with an AFKing Subscription Token, funded).
     function _setupHealthyBuyingSub(address who) internal {
         _grantSeat(who);
-        _fundPool(who, 1 ether);
-        _subscribeLootboxMode(who, 1);
-    }
-
-    /// @dev Credit `who`'s afkingFunding bucket with `amount` ETH (Δ5: depositAfkingFunding).
-    function _fundPool(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
-    }
-
-    // ---- Lane reads ----
-
-    function _dailyQtyOf(address who) internal view returns (uint8) {
-        return uint8(GameSlotKeys.subQuantity(address(game), game.walletIdOf_g3120(who)));
-    }
-
-    /// @dev `who`'s set position + 1; 0 = not in the set.
-    function _subscriberIndexOf(address who) internal view returns (uint256 position1) {
-        (, position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
+        _fundAfkingFor(who, 1 ether);
+        _subscribeLootbox(who, 1);
     }
 
     // ---- Event drain (emitter == address(game) — the game-resident module emits via delegatecall) ----
@@ -264,13 +156,6 @@ contract AfKingSubscription is DeployProtocol {
             delete _logsCache;
             for (uint256 i; i < logs.length; i++) _logsCache.push(logs[i]);
             _logsCacheReady = true;
-        }
-    }
-
-    function _countEvent(address emitter, bytes32 sig) internal returns (uint256 count) {
-        _drain();
-        for (uint256 i; i < _logsCache.length; i++) {
-            if (_logsCache[i].emitter == emitter && _logsCache[i].topics.length > 0 && _logsCache[i].topics[0] == sig) count++;
         }
     }
 

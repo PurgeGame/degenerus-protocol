@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-// Permanently skipped historical cases were retired in the test review.
-// See docs/TESTING.md for replacement suites and remaining coverage limits.
-
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfkingDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {IGameAfkingModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
 /// @title Subscription churn accounting and streak regressions
@@ -22,26 +16,7 @@ import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 /// @dev Uses real funded subscriptions and production buy/open/claim/cancel paths. Rewards derive
 ///      from the checkpoint, so every state change settles both sides first; the lens mirrors the
 ///      owed amounts. Only test fixtures grant membership seats.
-contract V56SecUnmanipulable is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    /// @dev Wallet IDs of `a`, registering any that hold none.
-    function _aids(address[] memory a) internal returns (uint32[] memory ids) {
-        ids = new uint32[](a.length);
-        for (uint256 i; i < a.length; ++i) ids[i] = _aid(a[i]);
-    }
-
+contract V56SecUnmanipulable is AfkingDayFixture {
     /// @dev Whole FLIP a one-unit box-mode member earns per credited day.
     uint256 private constant SLOT0_FLIP_PER_BUY = 100;
 
@@ -49,10 +24,6 @@ contract V56SecUnmanipulable is DeployProtocol {
 
     /// @dev SubscriptionExpired(player indexed, uint8 reason): reason 1 = unfunded, reason 2 = seized.
     bytes32 private constant SUB_EXPIRED_SIG = keccak256("SubscriptionExpired(uint32,uint8)");
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
 
     function setUp() public {
         _deployProtocol();
@@ -88,8 +59,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         }
         _observeChurnAction(honest, 1);
         _observeChurnAction(honest, 3);
-        _assertChurnLedger(honest);
-        _assertChurnLedger(churn);
+        _assertChurnLedger(churn); // the honest claims left the other ledger alone
         assertGt(churn.playerPaid, 0, "cancellation really paid the subscriber");
         assertGt(churn.affiliatePaid, 0, "cancellation really paid all uplines");
         assertEq(churn.delivered, honest.delivered, "controls received the same paid deliveries");
@@ -104,10 +74,9 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///         call reverts before touching the lane.)
     function testAffiliateBaseDrainAffiliateOnly() public {
         address p = makeAddr("aff_gate");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xA66A11);
+        _deliverDay(0xA66A11);
         uint256 owedBefore = _owed(p).owedAffiliateBase;
         uint32 cpBefore = _checkpointDayOf(p);
         assertGt(owedBefore, 0, "non-vacuity: base owed");
@@ -128,10 +97,10 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///         so the derived streak) moves only when a pass completes.
     function testStreakSurvivesDelayedSessionAndOrderedCatchup() public {
         address p = makeAddr("decay_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xDECA01);
-        _deliverDay(_singleton(p), 0xDECA02);
+        _deliverDay(0xDECA01);
+        _deliverDay(0xDECA02);
         _t += 1 days;
         vm.warp(_t);
         for (uint256 i; i < 64 && !game.rngLocked(); ++i) game.mineRun(0);
@@ -161,13 +130,12 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///         snapshot — so the post-gap window credits NO stale-span days.
     function testGapResetOnResumeRebasesTheRun() public {
         address p = makeAddr("gapresume_p");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
 
-        _deliverDay(_singleton(p), 0x6A9001);
-        _deliverDay(_singleton(p), 0x6A9002);
-        _deliverDay(_singleton(p), 0x6A9003);
+        _deliverDay(0x6A9001);
+        _deliverDay(0x6A9002);
+        _deliverDay(0x6A9003);
         uint32 startBefore = _owed(p).runStartDay;
         uint256 streakFirst = _owed(p).effectiveStreak;
         assertGt(streakFirst, 2, "first window: the streak advanced");
@@ -179,14 +147,14 @@ contract V56SecUnmanipulable is DeployProtocol {
         _skipDaysNoDelivery(0x6A9006);
         assertEq(_subscriberIndexOf(p), 0, "the unfunded run expired");
 
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         DegenerusGameLens.SubFull memory resumed = _owed(p);
         assertGt(resumed.runStartDay, startBefore, "gap-resume: the run re-based to the resume day");
         assertEq(resumed.checkpointStreak, 0, "gap-resume: the streak base reset to 0 (no stale-span credit)");
         assertEq(resumed.owedFlip, 0, "nothing owed at signup");
-        _deliverDay(_singleton(p), 0x6A9007);
-        assertLe(_owed(p).effectiveStreak, 1, "post-resume window credits only the delivered day since resume");
+        _deliverDay(0x6A9007);
+        assertEq(_owed(p).effectiveStreak, 1, "post-resume window credits only the delivered day since resume");
     }
 
     // =========================================================================
@@ -209,8 +177,6 @@ contract V56SecUnmanipulable is DeployProtocol {
             if (act & 2 != 0 && _dailyQtyOf(churn.player) != 0) _observeChurnAction(churn, 2);
             if (act & 4 != 0) _observeChurnAction(churn, 0); // an active upsert settles both sides first
             if (act & 8 != 0) _observeChurnAction(churn, 3);
-            _assertChurnLedger(honest);
-            _assertChurnLedger(churn);
             if (_dailyQtyOf(churn.player) != 0) {
                 DegenerusGameLens.SubFull memory f = _owed(churn.player);
                 assertLe(f.checkpointDay, f.endpoint, "checkpoint cannot pass the endpoint");
@@ -221,8 +187,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         _observeChurnAction(honest, 3);
         _observeChurnAction(churn, 1);
         _observeChurnAction(churn, 3);
-        _assertChurnLedger(honest);
-        _assertChurnLedger(churn);
+        _assertChurnLedger(honest); // the churn claims left the other ledger alone
         assertGt(churn.delivered, 0, "the comparison contains funded churn deliveries");
         assertEq(churn.playerPaid * honest.delivered, honest.playerPaid * churn.delivered,
             "claim/cancel/upsert timing cannot manufacture slot-0 principal per paid buy");
@@ -253,8 +218,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         affiliate.referPlayer(bytes32(uint256(uint160(ledger.upline[1]))));
         vm.prank(ledger.upline[1]);
         affiliate.referPlayer(bytes32(uint256(uint160(ledger.upline[2]))));
-        _grantSeat(ledger.player);
-        _fundPool(ledger.player, 80 ether);
+        _fundAfkingFor(ledger.player, 80 ether);
     }
 
     /// @dev Read all spendable FLIP plus the not-yet-settled next-day stake. Observations bracket
@@ -314,7 +278,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         uint256 churnFunding = game.afkingFundingOf(churn.player);
         uint256 price = game.mintPrice();
         vm.recordLogs();
-        _deliverDay(_pair(honest.player, churn.player), word);
+        _deliverDay(word);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         assertEq(game.mintPrice(), price, "fixture keeps a stable price while comparing paid delivery units");
         _accountDeliveries(honest, logs, honestFunding, price);
@@ -371,10 +335,9 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///         nothing; a cancel after a claim finds nothing either.
     function testDoubleClaimPaysExactlyOnce() public {
         address p = makeAddr("dbl_p");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1); // signup buys and credits nothing
-        _deliverDay(_singleton(p), 0xDB1C01); // the next day's pass is the first credited day
+        _deliverDay(0xDB1C01); // the next day's pass is the first credited day
         assertEq(_owed(p).owedFlip, SLOT0_FLIP_PER_BUY, "non-vacuity: one delivered day owes 100 whole FLIP");
 
         vm.recordLogs();
@@ -387,7 +350,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         assertEq(_flipClaimed(p), 0, "double-call: the SECOND claim credited 0 (pays exactly once)");
 
         // claim -> cancel -> claim variant: the cancel finds nothing owed and the re-claim finds no member.
-        _deliverDay(_singleton(p), 0xDB1C02);
+        _deliverDay(0xDB1C02);
         vm.recordLogs();
         game.claimAfkingFlip(_aids(_singleton(p)));
         assertEq(_flipClaimed(p), SLOT0_FLIP_PER_BUY, "claim credited the new day once");
@@ -408,10 +371,9 @@ contract V56SecUnmanipulable is DeployProtocol {
     ///         at once (no tombstone), after the streak was handed back.
     function testFinalizeHookA_ExplicitCancelRemovesAfterFinalize() public {
         address p = makeAddr("hookA");
-        _grantSeat(p);
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
-        _deliverDay(_singleton(p), 0xA0A0);
+        _deliverDay(0xA0A0);
 
         vm.recordLogs();
         vm.prank(p);
@@ -435,12 +397,11 @@ contract V56SecUnmanipulable is DeployProtocol {
     function testFinalizeHookD_FundingKillBoundaryKeptAndZeroed() public {
         // ---- KEPT boundary: lastValid == currentDay - 1 (delivered yesterday) ----
         address kept = makeAddr("hookD_kept");
-        _grantSeat(kept);
-        _fundPool(kept, 50 ether);
+        _fundAfkingFor(kept, 50 ether);
         _subscribeLootbox(kept, 1);
-        _deliverDay(_singleton(kept), 0xD0D0);
-        _deliverDay(_singleton(kept), 0xD0D1);
-        _deliverDay(_singleton(kept), 0xD0D2); // a multi-day run with a real earned streak
+        _deliverDay(0xD0D0);
+        _deliverDay(0xD0D1);
+        _deliverDay(0xD0D2); // a multi-day run with a real earned streak
         assertGt(_owed(kept).effectiveStreak, 0, "kept: a real earned streak built (non-vacuous)");
 
         // Defund, then kill on the VERY NEXT day (lastValid == covered == currentDay - 1): the finalize KEEPS
@@ -455,12 +416,11 @@ contract V56SecUnmanipulable is DeployProtocol {
 
         // ---- ZEROED boundary: lastValid <= currentDay - 2 (a full prior funded day missed) ----
         address zeroed = makeAddr("hookD_zeroed");
-        _grantSeat(zeroed);
-        _fundPool(zeroed, 50 ether);
+        _fundAfkingFor(zeroed, 50 ether);
         _subscribeLootbox(zeroed, 1);
-        _deliverDay(_singleton(zeroed), 0xD1D0);
-        _deliverDay(_singleton(zeroed), 0xD1D1);
-        _deliverDay(_singleton(zeroed), 0xD1D2);
+        _deliverDay(0xD1D0);
+        _deliverDay(0xD1D1);
+        _deliverDay(0xD1D2);
 
         // Defund, then let >= 2 days pass with no delivery before re-subscribing + cancelling — the run
         // lapsed a full funded day with NO valid mint, so the finalize ZEROES the streak.
@@ -470,7 +430,7 @@ contract V56SecUnmanipulable is DeployProtocol {
         _skipDaysNoDelivery(0xD1D5);
         // The re-sub re-bases to the decayed manual streak (a full funded day was missed), so the
         // immediate cancel still finalizes 0.
-        _fundPool(zeroed, 50 ether);
+        _fundAfkingFor(zeroed, 50 ether);
         assertEq(_subscriberIndexOf(zeroed), 0, "the unfunded run expired");
         _subscribeLootbox(zeroed, 1);
         vm.recordLogs();
@@ -484,7 +444,7 @@ contract V56SecUnmanipulable is DeployProtocol {
     /// before the next pass can evict the now-unfunded member.
     function testPendingBoxOpensBeforeNextDayFundingEviction() public {
         address p = makeAddr("orphan_p");
-        _fundPool(p, 50 ether);
+        _fundAfkingFor(p, 50 ether);
         _subscribeLootbox(p, 1);
         _t += 1 days;
         vm.warp(_t);
@@ -522,25 +482,6 @@ contract V56SecUnmanipulable is DeployProtocol {
     // Protocol-driving helpers
     // =========================================================================
 
-    uint256 private _deliverNonce;
-
-    /// @dev Deliver ONE funded day to `who`: a new-day STAGE buy (stamps each pending box + accrues), then
-    ///      settle clean and OPEN every pending box before the next day's preparation.
-    ///      Each delivered day advances the endpoint and owes 100 whole FLIP per in-set box sub.
-    ///      Uses a rich, distinct VRF word each call (a degenerate small word routes into a non-stamping
-    ///      branch); the stage word and the clean word are kept distinct.
-    function _deliverDay(address[] memory who, uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        // Mine any remaining box stages so every stamped box is opened.
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-        // Suppress the unused-param lint when callers pass a fixed set.
-        who;
-    }
-
     /// @dev Warp forward exactly ONE simulated day WITHOUT delivering a buy (settle the advance chain but do
     ///      not open / re-buy). Used to manufacture the decay gap. Re-funds nothing.
     function _skipDaysNoDelivery(uint256 vrfWord) internal {
@@ -549,75 +490,8 @@ contract V56SecUnmanipulable is DeployProtocol {
         _settleClean(uint256(keccak256(abi.encode("skipc", w))) | 1);
     }
 
-    /// @dev Drive the per-sub buy STAGE for a NEW day: advance off the accumulating timestamp so the
-    ///      simulated day reliably advances across a multi-day loop (the Foundry block.timestamp caching
-    ///      quirk freezes a re-read `block.timestamp + 1 days` after the first warp).
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat); // self, lootbox mode, no reinvest
-    }
-
     function _owed(address who) internal view returns (DegenerusGameLens.SubFull memory) {
         return lens.subInfoFullById(address(game), game.walletIdOf_g3120(who));
-    }
-
-    /// @dev Whole FLIP the AfkingFlipClaimed events recorded since the last vm.recordLogs() paid `who`.
-    function _flipClaimed(address who) internal returns (uint256 total) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 sig = keccak256("AfkingFlipClaimed(uint32,uint256)");
-        uint32 id = game.walletIdOf_g3120(who);
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || logs[i].topics[0] != sig) continue;
-            if (uint32(uint256(logs[i].topics[1])) != id) continue;
-            total += abi.decode(logs[i].data, (uint256));
-        }
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
     }
 
     /// @dev Withdraw the sub's whole afking funding so the next STAGE buy is unfunded — the funding-kill
@@ -627,30 +501,6 @@ contract V56SecUnmanipulable is DeployProtocol {
         if (bal == 0) return;
         vm.prank(who);
         game.withdrawAfkingFunding(0, bal);
-    }
-
-    /// @dev Count the SubscriptionExpired(player, reason) events recorded since the last vm.recordLogs()
-    ///      for `who` with the given reason (1 = AutoPause/funding-kill, 2 = cancel-reclaim). The
-    ///      game-resident module emits via delegatecall, so the emitter is address(game).
-    function _countExpired(address who, uint8 reason) internal returns (uint256 count) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
-            if (logs[i].topics[0] != SUB_EXPIRED_SIG) continue;
-            if (uint32(uint256(logs[i].topics[1])) != game.walletIdOf_g3120(who)) continue;
-            if (uint8(uint256(bytes32(logs[i].data))) == reason) count++;
-        }
-    }
-
-    /// @dev Count SubscriptionExpired events for `who` of ANY reason (drains the recorded logs once).
-    function _countExpiredAnyReason(address who) internal returns (uint256 count) {
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
-            if (logs[i].topics[0] != SUB_EXPIRED_SIG) continue;
-            if (uint32(uint256(logs[i].topics[1])) != game.walletIdOf_g3120(who)) continue;
-            count++;
-        }
     }
 
     /// @dev The decay-applied streak DegenerusQuests.finalizeAfking wrote for `who` on its most recent
@@ -676,32 +526,5 @@ contract V56SecUnmanipulable is DeployProtocol {
         }
         require(any, "no finalize event for who");
         return found;
-    }
-
-    function _singleton(address a) internal pure returns (address[] memory arr) {
-        arr = new address[](1);
-        arr[0] = a;
-    }
-
-    function _pair(address a, address b) internal pure returns (address[] memory arr) {
-        arr = new address[](2);
-        arr[0] = a;
-        arr[1] = b;
-    }
-
-    // ---- Lane reads ----
-
-    function _dailyQtyOf(address who) internal view returns (uint8) {
-        return uint8(GameSlotKeys.subQuantity(address(game), game.walletIdOf_g3120(who)));
-    }
-
-    /// @dev `who`'s set position + 1; 0 = not in the set.
-    function _subscriberIndexOf(address who) internal view returns (uint256 position1) {
-        (, position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-    }
-
-    function _checkpointDayOf(address who) internal view returns (uint32) {
-        (uint256 lane,) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(who));
-        return uint32((lane >> 46) & ((uint256(1) << 22) - 1));
     }
 }

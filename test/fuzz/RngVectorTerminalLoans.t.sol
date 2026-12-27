@@ -20,21 +20,7 @@ contract RngVectorTerminalLoans is TerminalLoanBase {
     address private carol = makeAddr("rv-loan-carol");
 
     function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 500 days);
-        vm.deal(address(game), 100_000 ether);
-        gameRuntime = address(game).code;
-        lens = new DegenerusGameLens();
-        _seeder().livePurchase(5);
-        _restore();
-        _fund(SDGNRS_ID, 5_000 ether);
-    }
-
-    function _account(address who) private returns (uint32 id) {
-        vm.deal(who, 1_000 ether);
-        id = _giveWalletId(who);
-        _seedLevel(id, 60, 4_000);
-        _seedLevel(id, 102, 4_000);
+        _setUpPurchasePhase(100_000 ether, 5_000 ether);
     }
 
     /// @dev The tracked loans' records and account owners, plus (with `balances`) the borrowers'
@@ -87,11 +73,8 @@ contract RngVectorTerminalLoans is TerminalLoanBase {
 
         // Inside the terminal window: the borrow door is shut and nothing moves.
         vm.prank(alice);
-        vm.expectRevert();
+        vm.expectRevert(bytes4(keccak256("E()")));
         game.borrow(a, 20, type(uint256).max, 0);
-        vm.prank(carol);
-        vm.expectRevert();
-        game.clearDebtNow{value: 1 ether}(c);
         for (uint256 i; i < 3; ++i) _mine(30_000_000);
         assertEq(_loanDigest(true), digest, "loans and balances frozen while the terminal word is out");
 

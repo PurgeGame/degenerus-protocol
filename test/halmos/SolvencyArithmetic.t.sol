@@ -3,6 +3,28 @@ pragma solidity 0.8.38;
 
 import "forge-std/Test.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
+import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
+
+/// @dev The production pool writers over freely chosen starting slots.
+contract PoolSlotsHarness is DegenerusGameAdvanceModule {
+    function load(bool frozen, uint256 live, uint256 pending) external {
+        prizePoolFrozen = frozen;
+        prizePoolsPacked = live;
+        prizePoolPendingPacked = pending;
+    }
+
+    function add(uint128 nextAdd, uint128 futureAdd) external {
+        _addPrizeContribution(nextAdd, futureAdd);
+    }
+
+    function unfreeze() external {
+        _unfreezePool();
+    }
+
+    function slots() external view returns (uint256 live, uint256 pending, bool frozen) {
+        return (prizePoolsPacked, prizePoolPendingPacked, prizePoolFrozen);
+    }
+}
 
 /// @title Solvency-arithmetic symbolic proofs (pre-C4A hardening, track 3)
 /// @notice Proves for ALL inputs the conservation/bound properties the audit agents
@@ -18,60 +40,57 @@ contract SolvencyArithmeticTest is Test {
     //     writers. No division → proves cleanly for all inputs.
     // -------------------------------------------------------------------------
     uint256 private constant HALF = (uint256(1) << 128) - 1; // POOL_HALF_MAX
+    uint256 private constant FUTURE_MAX = HALF >> 1; // POOL_FUTURE_MAX
+    uint256 private constant SENTINEL = uint256(1) << 255; // POOL_PENDING_SENTINEL
     uint256 private constant FUT = 128; // POOL_FUTURE_SHIFT
 
-    function check_packed_pool_roundtrip(uint256 next, uint256 future) public pure {
-        next &= HALF;
-        future &= HALF;
-        uint256 packed = (future << FUT) | next;
-        assert((packed & HALF) == next);
-        assert((packed >> FUT) == future);
+    PoolSlotsHarness private pools;
+
+    function setUp() public {
+        pools = new PoolSlotsHarness();
     }
 
-    /// @notice The half-setter (mirrors _setPrizePools): a whole-word write in which each
-    ///         half lands exactly, with no bleed between them and nothing else to keep.
-    function check_packed_pool_set_keeps_halves_separate(uint128 next, uint128 future)
-        public
-        pure
-    {
-        uint256 packed = (uint256(future) << FUT) | uint256(next);
-        assert((packed & HALF) == next);
-        assert((packed >> FUT) == future);
-    }
-
-    /// @notice The purchase-path add (mirrors _addPrizeContribution): each half saturates
-    ///         on its own, never wraps, and never carries into the other.
+    /// @notice The purchase-path add lands in the pending slot while frozen and the live slot
+    ///         otherwise: next saturates at 2^128 - 1, future at 2^127 - 1, bit 255 is carried
+    ///         through and the other slot is untouched.
     function check_packed_pool_add_saturates_per_half(
-        uint256 slot,
+        bool frozen,
+        uint256 live,
+        uint256 pending,
         uint128 nextAdd,
         uint128 futureAdd
-    ) public pure {
-        uint256 next = (slot & HALF) + nextAdd;
-        uint256 future = (slot >> FUT) + futureAdd;
-        if (next > HALF) next = HALF;
-        if (future > HALF) future = HALF;
-        uint256 packed = (future << FUT) | next;
-        assert((packed & HALF) == next);
-        assert((packed >> FUT) == future);
-        // Each half is at least what it started at: an add can only raise or clamp it.
-        assert((packed & HALF) >= (slot & HALF));
-        assert((packed >> FUT) >= (slot >> FUT));
+    ) public {
+        pools.load(frozen, live, pending);
+        pools.add(nextAdd, futureAdd);
+        (uint256 liveAfter, uint256 pendingAfter,) = pools.slots();
+
+        assert((frozen ? liveAfter : pendingAfter) == (frozen ? live : pending));
+        uint256 before = frozen ? pending : live;
+        uint256 written = frozen ? pendingAfter : liveAfter;
+        if (nextAdd == 0 && futureAdd == 0) {
+            assert(written == before);
+            return;
+        }
+        uint256 next = (before & HALF) + nextAdd;
+        uint256 future = ((before >> FUT) & FUTURE_MAX) + futureAdd;
+        assert((written & HALF) == (next > HALF ? HALF : next));
+        assert(((written >> FUT) & FUTURE_MAX) == (future > FUTURE_MAX ? FUTURE_MAX : future));
+        assert((written & SENTINEL) == (before & SENTINEL));
     }
 
-    /// @notice The unfreeze fold (mirrors _unfreezePool): halves ADD with saturation and
-    ///         can never bleed into one another; pending zeroes.
-    function check_packed_pool_fold(uint256 live, uint256 pending) public pure {
+    /// @notice The unfreeze fold: each half adds with its own saturation, the pending slot is
+    ///         left holding only the sentinel and the pool is unfrozen.
+    function check_packed_pool_fold(uint256 live, uint256 pending) public {
+        pools.load(true, live, pending);
+        pools.unfreeze();
+        (uint256 liveAfter, uint256 pendingAfter, bool frozen) = pools.slots();
+
         uint256 next = (live & HALF) + (pending & HALF);
-        uint256 future = (live >> FUT) + (pending >> FUT);
-        if (next > HALF) next = HALF;
-        if (future > HALF) future = HALF;
-        uint256 folded = (future << FUT) | next;
-        assert((folded & HALF) == next);
-        assert((folded >> FUT) == future);
-        // The fold never loses value: each folded half is at least the live half it
-        // started from, and at least the pending half it absorbed.
-        assert((folded & HALF) >= (live & HALF) || next == HALF);
-        assert((folded >> FUT) >= (live >> FUT) || future == HALF);
+        uint256 future = (live >> FUT) + ((pending >> FUT) & FUTURE_MAX);
+        assert((liveAfter & HALF) == (next > HALF ? HALF : next));
+        assert((liveAfter >> FUT) == (future > HALF ? HALF : future));
+        assert(pendingAfter == SENTINEL);
+        assert(!frozen);
     }
 
     // Winner geometry is exercised separately by the production gas suites.

@@ -3,8 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {DegenesisWeekOpening} from "../helpers/DegenesisWeekOpening.sol";
-import {VRFHandler} from "../helpers/VRFHandler.sol";
-import {TicketTrackingHandler} from "../handlers/TicketTrackingHandler.sol";
 import {TicketQueueInvariant} from "./TicketQueue.inv.t.sol";
 
 /// @title TicketQueueDegenesis -- ticket queue consistency after a real Degenesis week (turbo launch)
@@ -18,17 +16,7 @@ contract TicketQueueDegenesis is TicketQueueInvariant, DegenesisWeekOpening {
         return super._acc(string.concat("DGT_", k), v);
     }
 
-    function setUp() public override {
-        _deployProtocol();
+    function _openGame() internal override {
         _degenesisWeek(true);
-        ticketHandler = new TicketTrackingHandler(game, 10);
-        vrfHandler = new VRFHandler(mockVRF, game);
-        _primeTrackedRound();
-        targetContract(address(ticketHandler));
-        targetContract(address(vrfHandler));
-    }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 }

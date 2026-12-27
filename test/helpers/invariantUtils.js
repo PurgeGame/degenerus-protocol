@@ -12,10 +12,6 @@
  *
  * IMPORTANT: Only public view getters are used — no raw storage reads.
  * This ensures the invariant reflects the same values the contract operates on.
- *
- * NOTE on 1-wei sentinel: After claimWinnings(), claimablePool is NOT zero.
- * Each claim leaves a 1 wei sentinel in claimableWinnings[player] which is
- * included in claimablePool accounting. Do NOT assert claimablePool == 0 after claiming.
  */
 
 import hre from "hardhat";

@@ -3,11 +3,10 @@ pragma solidity 0.8.38;
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OrdinaryLootboxFixture} from "./helpers/OrdinaryLootboxFixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 
@@ -22,7 +21,7 @@ import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 /// two (the purchase completes the fixed day-2 LOOTBOX quest) is below the bonus-EV threshold, so competition for the shared bonus-EV
 /// allowance, other child reward branches, boon formulas and frozen pools are NOT
 /// established here. This is an accounting carrier, not a distribution/gas proof.
-contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
+contract OrdinaryLootboxEthSpinAccountingTest is OrdinaryLootboxFixture {
     address private constant PLAYER = address(0xA11CE);
     address private constant KEEPER = address(0xC0DE);
     uint256 private word;
@@ -30,7 +29,6 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
     bytes32 private constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
     bytes32 private constant DGNRS_BATCH = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
     bytes32 private constant CAPPED = keccak256("PayoutCapped(uint32,uint256,uint256)");
-    bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant QUEUED_ORDER_DOMAIN = 20;
     /// @dev PLAYER's committed entry position, recorded at its purchase.
     uint256 private position;
@@ -87,65 +85,6 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         vm.deal(PLAYER, 100 ether);
     }
 
-    /// @dev Finish every read consumer of the delivered cohorts. A shut craps window the day
-    ///      bound to the write buffer rides the next request, which the engine makes as mid-day
-    ///      work; answer and drain it too, so a fresh request is admissible.
-    function _settleIdle() private {
-        for (uint256 i; i < 20; ++i) {
-            uint256 request = mockVRF.lastRequestId();
-            if (request != 0) {
-                (,, bool done) = mockVRF.pendingRequests(request);
-                if (!done) mockVRF.fulfillRandomWords(request, uint256(keccak256(abi.encode("trailing", i))) | 2);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        revert("harness: cohorts never settled");
-    }
-
-    /// @dev One mineFlip given the smallest allowance that succeeds (bisection over snapshots).
-    ///      A zero-progress call reverts, so the minimal call runs exactly the next admitted chunk
-    ///      and leaves too little allowance to admit a later, larger one.
-    function _stepMinimal() private {
-        uint256 lo = 200_000;
-        uint256 hi = 30_000_000;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            uint256 snap = vm.snapshotState();
-            (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            vm.revertToStateAndDelete(snap);
-            if (ok) hi = mid;
-            else lo = mid;
-        }
-        game.mineRun{gas: hi}(0);
-    }
-
-    function _index() private view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
-    /// @dev The stored entry; settlement never rewrites it, only the read cursor passes it.
-    function _entry(uint48 index, uint256 pos) private view returns (uint256) {
-        return RecyclingState.boxEntry(address(game), index, pos);
-    }
-
-    /// @dev Queried only after `index` was sealed: once a later request has sealed the other
-    ///      buffer, the cohort at `index` completed first, so every entry in it is spent.
-    function _spent(uint48 index, uint256 pos) private view returns (bool) {
-        if (RecyclingState.readBuffer(address(game)) != index) return true;
-        uint256 cursor = (uint256(vm.load(address(game), bytes32(GameSlots.BOX_CURSOR)))
-            >> (GameSlots.BOX_CURSOR_OFFSET * 8)) & type(uint48).max;
-        return cursor > pos;
-    }
-
-    /// @dev Digest of a buffer's entries (count and words).
-    function _entries(uint48 index) private view returns (bytes32 digest) {
-        uint256 n = RecyclingState.boxCount(address(game), index);
-        digest = bytes32(n);
-        for (uint256 p; p < n; ++p) digest = keccak256(abi.encode(digest, _entry(index, p)));
-    }
-
     function _buy(uint256 size) private {
         vm.prank(PLAYER);
         game.purchaseOrderFor{value: 0.01 ether + size}(
@@ -157,35 +96,12 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         return EntropyLib.hash2(a, b);
     }
 
-    function _traits(uint256 entropy) private pure returns (uint32 packed) {
-        for (uint256 q; q < 4; ++q) {
-            uint256 color = (entropy >> (64 * q)) & 7;
-            uint256 symbol = (entropy >> (64 * q + 32)) & 7;
-            packed |= uint32(q * 64 + color * 8 + symbol) << (8 * q);
-        }
-    }
-
-    function _variance(uint256 seed) private pure returns (uint256) {
-        uint256 roll = uint24(seed >> 96) % 10_000;
-        uint256[6] memory cut = [uint256(0), 100, 500, 2500, 7000, 10_000];
-        uint256[5] memory lo = [uint256(40_000), 20_000, 10_000, 5923, 3600];
-        uint256[5] memory hi = [uint256(65_000), 35_000, 16_000, 9923, 7200];
-        for (uint256 i; i < 5; ++i) {
-            if (roll < cut[i + 1]) return lo[i] + (roll - cut[i]) * (hi[i] - lo[i]) / (cut[i + 1] - cut[i] - 1);
-        }
-        revert("unreachable variance");
-    }
-
-    function _target(uint256 seed) private pure returns (uint24) {
-        return uint16(seed) % 100 < 20 ? 6 + uint16(seed >> 24) % 46 : 1 + uint8(seed >> 16) % 5;
-    }
-
     /// @dev Independent oracle for the ordinary ETH-spin carrier at `word_`: `ok` is false unless the
     ///      word is an ordinary ETH spin whose win reaches the quarter-cash band, binds the live cash
     ///      cap at `future` and whose recirculated child pays sDGNRS. The box seed is the queued
     ///      entry's: H(19, H(20, word, position), 1); the
     ///      recirculated child's is H(16, H(92, spinSeed)).
-    function _reference(uint256 word_, uint48 index, uint256 pos, uint32 id, uint256 future, uint256 inventory)
+    function _reference(uint256 word_, uint256 pos, uint256 future, uint256 inventory)
         private
         pure
         returns (Expected memory e, bool ok)
@@ -230,27 +146,14 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         ok = e.childDgnrs > 0;
     }
 
-    /// @dev keccak256(abi.encode(a, b, c, d)) in scratch memory: the search below runs hundreds of
-    ///      thousands of candidates, and allocating for each would exhaust memory.
-    function _h4(uint256 a, uint256 b, uint256 c, uint256 d) private pure returns (uint256 r) {
-        assembly ("memory-safe") {
-            let p := mload(0x40)
-            mstore(p, a)
-            mstore(add(p, 0x20), b)
-            mstore(add(p, 0x40), c)
-            mstore(add(p, 0x60), d)
-            r := keccak256(p, 0x80)
-        }
-    }
-
     /// @dev The first word (searched deterministically: keccak256(abi.encode("eth-spin-carrier", k)))
     ///      that yields the carrier. An allocation-free prefilter passes only first boxes that draw
     ///      the ETH spin, and of those only spins scoring six or more reach the full oracle. The live
     ///      future may still grow by the second purchase, so the cap must bind at `future + 3 ether`.
-    function _carrierWord(uint48 index, uint32 id, uint256 future, uint256 inventory) private view returns (uint256 w) {
+    function _carrierWord(uint256 future, uint256 inventory) private view returns (uint256 w) {
         for (uint256 k = 1;; ++k) {
             // abi.encode("eth-spin-carrier", k): string offset, k, length 16, the padded bytes.
-            w = _h4(0x40, k, 16, uint256(bytes32("eth-spin-carrier")));
+            w = EntropyLib.hash4(0x40, k, 16, uint256(bytes32("eth-spin-carrier")));
             uint256 seed = EntropyLib.hash3(19, EntropyLib.hash3(20, w, position), 1);
             if (uint16(seed >> 40) % 20 != 19) continue;
             uint256 spinSeed = _hash(17, seed);
@@ -260,7 +163,7 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
             playerTraits = (playerTraits & ~(uint32(0xFF) << shift)) | (uint32(0x40 | (hero & 7)) << shift);
             (uint256 score,) = Ref.score(playerTraits, Ref.traits(_hash(90, spinSeed)));
             if (score < 6) continue;
-            (, bool ok) = _reference(w, index, position, id, future + 3 ether, inventory);
+            (, bool ok) = _reference(w, position, future + 3 ether, inventory);
             if (ok) return w;
         }
     }
@@ -288,18 +191,6 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         for (uint24 lvl = 1; lvl <= 51; ++lvl) {
             b.entries[lvl - 1] = game.entriesOwedView(lvl, PLAYER);
         }
-    }
-
-    /// @dev The FLIP a single recorded mineFlip paid its caller (MinerWork.flipReward).
-    function _minerReward(Vm.Log[] memory logs) private view returns (uint256 reward) {
-        uint256 seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == MINER_WORK) {
-                (,, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                ++seen;
-            }
-        }
-        assertEq(seen, 1, "one MinerWork per mineFlip");
     }
 
     /// @dev Box results (spin or opened box) emitted by the game in a recorded window.
@@ -368,11 +259,11 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         assertGt(request, 0);
         (,, bool fulfilled) = mockVRF.pendingRequests(request);
         assertFalse(fulfilled);
-        word = _carrierWord(index, id, game.futurePrizePoolView(), IsDGNRS(address(sdgnrs)).poolBalance(IsDGNRS.Pool(2)));
+        word = _carrierWord(game.futurePrizePoolView(), IsDGNRS(address(sdgnrs)).poolBalance(IsDGNRS.Pool(2)));
         mockVRF.fulfillRandomWords(request, word);
         // Publish the delivered midday word, in minimal checkpoints, up to the cohort's
         // human-box stage: the committed order is then mineFlip's next read consumer.
-        for (uint256 i; i < 100 && game.nextMinerAction() != 9; ++i) _stepMinimal(); // HumanBoxes
+        for (uint256 i; i < 100 && game.nextMinerAction() != 9; ++i) _mineAtFloor(); // HumanBoxes
         assertEq(game.nextMinerAction(), 9, "the committed order is the next read consumer");
         assertEq(_entry(index, position), committed, "publication alone opens nothing");
         assertFalse(_spent(index, position), "publication alone opens nothing");
@@ -388,7 +279,7 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         assertEq(game.currentLvl(), 0, "fixed live denomination");
         bytes32 nextEntries = _entries(index ^ 1);
         Balances memory beforeState = _balances();
-        (Expected memory e, bool carrier) = _reference(word, index, position, id, beforeState.future, beforeState.pools[2]);
+        (Expected memory e, bool carrier) = _reference(word, position, beforeState.future, beforeState.pools[2]);
         assertTrue(carrier, "searched word is the ordinary ETH-spin carrier");
         assertGt(e.cash, 0);
         assertGt(e.childDgnrs, 0);
@@ -400,7 +291,7 @@ contract OrdinaryLootboxEthSpinAccountingTest is DeployProtocol {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         // One parent spin and its one recirculated child: exactly one committed ordinary box consumed.
         _assertEvents(logs, e);
-        uint256 keeperReward = _minerReward(logs);
+        (,, uint256 keeperReward) = _soleMinerWork(logs);
         Balances memory afterState = _balances();
         assertEq(afterState.future + e.cash, beforeState.future, "future pool cash debit");
         assertEq(afterState.liability, beforeState.liability + e.cash, "matching funded claimable liability");

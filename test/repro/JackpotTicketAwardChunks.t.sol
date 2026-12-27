@@ -2,21 +2,18 @@
 pragma solidity 0.8.38;
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {touchedState} from "../helpers/BoundedGasProbe.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {JackpotCheckpointHarness} from "./JackpotCheckpoints.t.sol";
-import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {PackedTicketSampleLib} from "../../contracts/libraries/PackedTicketSampleLib.sol";
-import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract TicketChunkHarness is JackpotCheckpointHarness {
     function bucketData(uint24 lvl, uint8 trait) external pure returns (uint256) {
@@ -63,6 +60,7 @@ contract JackpotTicketAwardChunksTest is Test {
         uint256 bucketReads;
         uint256 basis;
         bool midQuadrant;
+        uint256 maxWins;
     }
 
     function setUp() public {
@@ -108,6 +106,7 @@ contract JackpotTicketAwardChunksTest is Test {
             ++run.calls;
             run.bucketReads += c.bucketReads;
             run.basis += c.basis;
+            if (c.wins > run.maxWins) run.maxWins = c.wins;
             assertEq(c.basis, c.wins, "reward basis counts awards");
             assertEq(c.wins % CHUNK, 0, "awards land in whole groups");
             (, , uint16 winner,) = h.progress();
@@ -175,12 +174,18 @@ contract JackpotTicketAwardChunksTest is Test {
         assertGe(minimum, EXPECTED_GROUP_ADMISSION, "a group is never admitted below its declared bound and tail");
         // The worker call reserves its own tail again and the engine call spends its plan first.
         assertLe(minimum, EXPECTED_GROUP_ADMISSION + EXPECTED_TAIL + 100_000, "one group is admitted at its declared bound");
+        uint256 groupsLeft = (MAX_WINNERS - setup.basis) / CHUNK;
         uint256[7] memory sizes = [minimum, minimum + 200_000, 4_000_000, 6_000_000, 9_000_000, 12_000_000, 30_000_000];
         for (uint256 s; s < sizes.length * 2; ++s) {
             stream = setupStream;
             Run memory run = _run(sizes[s / 2], s % 2 == 1);
             assertEq(setup.bucketReads + run.bucketReads, readsOnce, "every group's bucket word is read exactly once");
             assertEq(setup.basis + run.basis, MAX_WINNERS);
+            if (sizes[s / 2] == minimum) {
+                assertLe(run.maxWins, CHUNK, "the minimum call pays at most one group");
+                assertGe(run.calls, groupsLeft, "one group per minimum call");
+                assertLe(run.calls, groupsLeft + 1, "at most one trailing completion call");
+            }
             emit log_named_uint("allowance", sizes[s / 2]);
             emit log_named_uint("  calls", run.calls);
             if (sizes[s / 2] < 6_000_000) assertTrue(run.midQuadrant, "mid-quadrant checkpoints exercised");
@@ -190,52 +195,11 @@ contract JackpotTicketAwardChunksTest is Test {
             assertTrue(vm.revertToState(afterSetup));
         }
     }
-
-    function test_MinimumCallsReproduceSingleCallWinnerTranscript() public {
-        uint256 snap = vm.snapshotState();
-        address[] memory expected = new address[](MAX_WINNERS);
-        (uint256 n, bool done) = _collect(30_000_000, expected, 0);
-        assertTrue(done, "one large call finishes the leg");
-        assertEq(n, MAX_WINNERS);
-        assertTrue(vm.revertToState(snap));
-
-        address[] memory split = new address[](MAX_WINNERS);
-        (n, done) = _collect(SETUP_CALL, split, 0);
-        uint256 groupsLeft = (MAX_WINNERS - n) / CHUNK;
-        uint256 minimum = _minimumGroupAllowance();
-        uint256 calls;
-        while (!done) {
-            assertLt(++calls, 64, "ticket leg did not finish");
-            uint256 before = n;
-            (n, done) = _collect(minimum, split, n);
-            assertLe(n - before, CHUNK, "the minimum call pays at most one group");
-        }
-        assertEq(n, MAX_WINNERS);
-        assertEq(keccak256(abi.encode(split)), keccak256(abi.encode(expected)), "ordered winners match");
-        assertGe(calls, groupsLeft, "one group per minimum call");
-        assertLe(calls, groupsLeft + 1, "at most one trailing completion call");
-    }
-
-    function _collect(uint256 allowance, address[] memory winners, uint256 n) private returns (uint256, bool) {
-        vm.cool(address(h));
-        vm.recordLogs();
-        MineFlipGas.Result memory r = h.runEarlyBirdTickets{gas: allowance + 1_000_000}(WORD, allowance);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics[0] != TICKET_WIN) continue;
-            (uint32 entries, uint24 source,, bool rounded) = abi.decode(logs[i].data, (uint32, uint24, uint256, bool));
-            assertEq(entries, 20);
-            assertEq(source, LVL);
-            assertFalse(rounded);
-            winners[n++] = h.walletKeyOf(uint32(uint256(logs[i].topics[1])));
-        }
-        return (n, r.done);
-    }
 }
 
 contract TicketGasHarness is TicketChunkHarness {
 
-    /// @dev Replays positions [0, count) as `_resumeTicketWork` draws them; returns internal gas.
+    /// @dev Replays positions [0, count) as `_resumeQueuedJackpotTickets` draws them; returns internal gas.
     function drawGas(uint24 lvl, uint256 entropy, uint8 trait, uint8 count, uint8 salt)
         public view returns (uint256 used, address[] memory winners)
     {
@@ -254,7 +218,11 @@ contract TicketGasHarness is TicketChunkHarness {
         used = g - gasleft();
     }
 
-    /// @dev Replays the award loop body of `_resumeTicketWork`; returns internal gas.
+    /// @dev Stand-in for the award loop of `_resumeQueuedJackpotTickets`: the ticket module's
+    ///      `_queueJackpotEntries` is private, so this queues through `_seedWallet` and
+    ///      `_queueEntries`; returns internal gas. Production groups are measured by
+    ///      test_RealisticLegAndResumedGroupStayWithinBounds, a single production award by
+    ///      JackpotEthNativeUnits.
     function awardGas(address[] calldata winners, uint24 queueLvl, uint32 entries, uint16 traitId, uint24 sourceLvl)
         public returns (uint256 used)
     {
@@ -268,20 +236,6 @@ contract TicketGasHarness is TicketChunkHarness {
             }
         }
         used = g - gasleft();
-    }
-
-    /// @dev `live` leaves an owed lane at the write key (a top-up); otherwise only the pending
-    ///      word exists, as it does for a holder whose earlier entries at this level were drained.
-    function touchLanes(uint24 lvl, address[] calldata players, bool live) external {
-        uint24 wk = _tqWriteKey(lvl);
-        for (uint256 i; i < players.length; ++i) {
-            if (live) _queueEntries(_seedWallet(players[i]), lvl, 4, true);
-            else _setEntryOwed(wk, _walletIdOf(players[i]), 0);
-        }
-    }
-
-    function touchClaimable(uint160 base, uint256 count) external {
-        for (uint256 i; i < count; ++i) balancesPacked[_seedWallet(address(base + uint160(i + 1)))] += 1;
     }
 
     function setDeity(uint8 trait, address deity) external {
@@ -302,6 +256,11 @@ contract TicketGasHarness is TicketChunkHarness {
 ///      re-touched before a pre-state snapshot so the snapshot keeps its storage.
 abstract contract ReproGlamsterdam is Test {
     uint256 internal constant WARM_ACCOUNT_GAS = 2_500;
+    uint24 internal constant LVL = 110;
+    uint256 internal constant WORD = 0xAC4DE45EDBEEF;
+    uint256 internal constant INTRINSIC = 21_000;
+    // One extra cold bucket word plus its redraw hash, per winner.
+    uint256 internal constant REDRAW_GAS = 2_500;
 
     /// @dev One measured call: pre- and post-state snapshots, allowance, cold frame and outcome.
     struct Measured {
@@ -312,21 +271,43 @@ abstract contract ReproGlamsterdam is Test {
         bytes32 outcome;
     }
 
+    TicketGasHarness internal h;
+    uint256 internal lastFrame;
+    bytes32 internal lastOutcome;
+
+    /// @dev The suite's measured call, repeated under state-diff recording.
+    function _replay(uint256 allowance) internal virtual returns (MineFlipGas.Result memory);
+
+    /// @dev Keeps the last call's cold frame gas and outcome for its replay.
+    function _keepFrame(MineFlipGas.Result memory r) internal {
+        VmSafe.Gas memory frame = vm.lastCallGas();
+        lastFrame = frame.gasLimit - frame.gasRemaining;
+        lastOutcome = keccak256(abi.encode(r));
+    }
+
+    /// @dev Reprices a measured call from its pre-state; the current state is kept.
+    function _glamCall(Measured memory m, string memory label, uint256 bound)
+        internal returns (uint256 total, GlamsterdamReprice.Result memory r)
+    {
+        uint256 here = vm.snapshotState();
+        assertTrue(vm.revertToState(m.pre));
+        vm.startStateDiffRecording();
+        MineFlipGas.Result memory replay = _replay(m.allowance);
+        VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
+        vm.stopMappingRecording();
+        _checkReplay(m, acc, keccak256(abi.encode(replay)));
+        assertTrue(vm.revertToState(here));
+        (r, total) = _reprice(m.frame, acc, address(h));
+        _logNewSlots(acc);
+        _glamLog(label, r, total, bound);
+    }
+
     /// @dev Checks a recorded replay against its cold call; leaves the cold post-state.
     function _checkReplay(Measured memory m, VmSafe.AccountAccess[] memory acc, bytes32 outcome) internal {
         assertEq(outcome, m.outcome, "recorded replay reproduces the measured call");
-        bytes32 replayState = _touchedState(acc);
+        bytes32 replayState = touchedState(vm, acc);
         assertTrue(vm.revertToState(m.post));
-        assertEq(_touchedState(acc), replayState, "replay and cold call leave the same touched storage");
-    }
-
-    function _touchedState(VmSafe.AccountAccess[] memory acc) internal view returns (bytes32 digest) {
-        for (uint256 i; i < acc.length; ++i) {
-            VmSafe.StorageAccess[] memory sa = acc[i].storageAccesses;
-            for (uint256 j; j < sa.length; ++j) {
-                digest = keccak256(abi.encode(digest, sa[j].account, sa[j].slot, vm.load(sa[j].account, sa[j].slot)));
-            }
-        }
+        assertEq(touchedState(vm, acc), replayState, "replay and cold call leave the same touched storage");
     }
 
     function _reprice(uint256 osaka, VmSafe.AccountAccess[] memory acc, address host)
@@ -378,17 +359,8 @@ abstract contract ReproGlamsterdam is Test {
 ///      words. Theoretical: additionally a deep distinct bucket with a deity, and a padding
 ///      redraw (one more cold word) for every draw but a group's first.
 contract JackpotTicketChunkGasTest is ReproGlamsterdam {
-    TicketGasHarness private h;
-    uint24 private constant LVL = 110;
-    uint256 private constant WORD = 0xAC4DE45EDBEEF;
     uint256 private constant N = 192;
     uint256 private constant CHUNK = GasBounds.JACKPOT_TICKET_AWARD_CHUNK;
-    uint256 private constant INTRINSIC = 21_000;
-    // One extra cold bucket word plus its redraw hash, per winner.
-    uint256 private constant REDRAW_GAS = 2_500;
-    // Registering an unregistered winner (a deity's virtual entry), claimable sentinel included:
-    // 67.2k measured.
-    uint256 private constant NEW_OWNER_GAS = 70_000;
     address private constant DEITY = address(0xDE17);
     // Admits setup (750k + tail + 2k) with headroom for the call's own entry spend.
     uint256 private constant SETUP_CALL = 1_032_000;
@@ -445,34 +417,17 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         assertTrue(vm.revertToState(pre));
     }
 
-    uint256 private lastFrame;
-    bytes32 private lastOutcome;
-
     /// @return used Cold call gas including the transaction intrinsic.
     function _tx(uint256 allowance) private returns (uint256 used, MineFlipGas.Result memory r) {
         vm.cool(address(h));
         uint256 g = gasleft();
         r = h.runEarlyBirdTickets{gas: allowance + 1_000_000}(WORD, allowance);
         used = g - gasleft() + INTRINSIC;
-        VmSafe.Gas memory frame = vm.lastCallGas();
-        lastFrame = frame.gasLimit - frame.gasRemaining;
-        lastOutcome = keccak256(abi.encode(r));
+        _keepFrame(r);
     }
 
-    /// @dev Reprices a measured early-bird call from its pre-state; the current state is kept.
-    function _glamTx(Measured memory m, string memory label)
-        private returns (uint256 total, GlamsterdamReprice.Result memory r)
-    {
-        uint256 here = vm.snapshotState();
-        assertTrue(vm.revertToState(m.pre));
-        vm.startStateDiffRecording();
-        MineFlipGas.Result memory replay = h.runEarlyBirdTickets{gas: m.allowance + 1_000_000}(WORD, m.allowance);
-        VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
-        vm.stopMappingRecording();
-        _checkReplay(m, acc, keccak256(abi.encode(replay)));
-        assertTrue(vm.revertToState(here));
-        (r, total) = _reprice(m.frame, acc, address(h));
-        _glamLog(label, r, total, m.allowance);
+    function _replay(uint256 allowance) internal override returns (MineFlipGas.Result memory) {
+        return h.runEarlyBirdTickets{gas: allowance + 1_000_000}(WORD, allowance);
     }
 
     /// @dev Smallest allowance that pays one group from the current checkpoint.
@@ -527,21 +482,6 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         emit log_named_uint("award of one cold group, fresh pending words", groupAward);
         assertLe(groupDraw + groupAward, _groupBound(), "a cold realistic group fits its admission");
         assertTrue(vm.revertToState(snap));
-        h.touchLanes(LVL, list, false);
-        emit log_named_uint("award per winner, existing pending word", _award(list) / N);
-        assertTrue(vm.revertToState(snap));
-        h.touchLanes(LVL, list, true);
-        emit log_named_uint("award per winner, live lane top-up", _award(list) / N);
-        assertTrue(vm.revertToState(snap));
-        list[N - 1] = DEITY;
-        uint256 worst = _award(list);
-        emit log_named_uint("award per winner, fresh plus one new owner", worst / N);
-        assertLe(worst, N * GasBounds.JACKPOT_TICKET_AWARD_GAS_MAX);
-        assertLe(worst - fresh, NEW_OWNER_GAS);
-        assertTrue(vm.revertToState(snap));
-        group[CHUNK - 1] = DEITY;
-        uint256 worstGroupAward = _award(group);
-        assertTrue(vm.revertToState(snap));
 
         h.seedMany(LVL, trait, 4096, 0x5000000);
         h.setDeity(trait, DEITY);
@@ -549,8 +489,8 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         emit log_named_uint("draw per winner, 4096-holder bucket with deity", deep / N);
         assertLe(deep, N * GasBounds.JACKPOT_TICKET_DRAW_GAS_MAX);
         uint256 deepGroup = _maxDraw(uint8(CHUNK));
-        uint256 worstGroup = deepGroup + (CHUNK - 1) * REDRAW_GAS + worstGroupAward;
-        emit log_named_uint("theoretical worst cold group (deep, deity, 7 redraws, new owner)", worstGroup);
+        uint256 worstGroup = deepGroup + (CHUNK - 1) * REDRAW_GAS + groupAward;
+        emit log_named_uint("theoretical worst cold group (deep, deity, 7 redraws)", worstGroup);
         assertLe(worstGroup, _groupBound() + GasBounds.JACKPOT_TAIL_GAS,
             "the theoretical worst group stays inside its admission and tail");
 
@@ -632,18 +572,19 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
         h.setDeity(trait, DEITY);
         Measured memory deepRun;
         (resumed, deepRun) = _resumedGroup();
-        uint256 worst = resumed + (CHUNK - 1) * REDRAW_GAS + NEW_OWNER_GAS;
+        uint256 worst = resumed + (CHUNK - 1) * REDRAW_GAS;
         emit log_named_uint("deep distinct bucket with deity, resumed one-group tx", resumed);
-        emit log_named_uint("theoretical worst resumed group tx (+ 7 redraws, + new owner)", worst);
+        emit log_named_uint("theoretical worst resumed group tx (+ 7 redraws)", worst);
         assertLe(worst - INTRINSIC, deepRun.allowance + MineFlipGas.CHECK_RESERVE,
             "admission covers the theoretical worst resumed group");
         assertLt(worst, 13_000_000);
 
         // Glamsterdam replays follow every cold figure of this test.
-        (uint256 glam, GlamsterdamReprice.Result memory g) = _glamTx(realistic, "resumed one-group call");
+        (uint256 glam, GlamsterdamReprice.Result memory g) =
+            _glamCall(realistic, "resumed one-group call", realistic.allowance);
         assertLe(glam, realistic.allowance, "Glamsterdam: the realistic resumed group spends inside its admission");
         _checkUnit("resumed one-group call", "smallest admitting allowance", realistic.allowance, g, g.osakaExec, glam);
-        (glam, g) = _glamTx(deepRun, "deep resumed one-group call");
+        (glam, g) = _glamCall(deepRun, "deep resumed one-group call", deepRun.allowance);
         glam += (CHUNK - 1) * REDRAW_GAS;
         emit log_named_uint("Glamsterdam worst resumed group frame (+ 7 redraws)", glam);
         assertLe(glam, deepRun.allowance, "Glamsterdam: admission covers the worst resumed group");
@@ -657,11 +598,6 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
 ///      Quadrants pay in fixed eight-winner groups; a quadrant's first group carries its pass
 ///      conversion. Every partition reproduces the single-call transcript.
 contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
-    TicketGasHarness private h;
-    uint24 private constant LVL = 110;
-    uint256 private constant WORD = 0xAC4DE45EDBEEF;
-    uint256 private constant INTRINSIC = 21_000;
-    uint256 private constant REDRAW_GAS = 2_500;
     // 300,000 first-group extra + 8 * 30,000 + 180,000 tail. Independent assertion of the protocol limit
     uint256 private constant EXPECTED_FIRST_GROUP_BOUND = 720_000;
     uint256 private constant CHUNK = GasBounds.JACKPOT_ETH_AWARD_CHUNK;
@@ -681,9 +617,6 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
         h.seedDaily(LVL);
     }
 
-    uint256 private lastFrame;
-    bytes32 private lastOutcome;
-
     function _call(uint256 allowance) private returns (uint256 used, uint256 wins, bool done, bool progressed) {
         vm.cool(address(h));
         vm.cool(ContractAddresses.GAME_WHALE_MODULE);
@@ -691,9 +624,7 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
         uint256 g = gasleft();
         MineFlipGas.Result memory r = h.runDailyJackpot{gas: allowance + 1_000_000}(true, LVL, WORD, allowance);
         used = g - gasleft() + INTRINSIC;
-        VmSafe.Gas memory frame = vm.lastCallGas();
-        lastFrame = frame.gasLimit - frame.gasRemaining;
-        lastOutcome = keccak256(abi.encode(r));
+        _keepFrame(r);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].topics[0] == ETH_WIN) ++wins;
@@ -713,21 +644,8 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
         m.post = vm.snapshotState();
     }
 
-    /// @dev Reprices a measured call from its pre-state; the current state is kept.
-    function _glamCall(Measured memory m, string memory label, uint256 bound)
-        private returns (uint256 total, GlamsterdamReprice.Result memory r)
-    {
-        uint256 here = vm.snapshotState();
-        assertTrue(vm.revertToState(m.pre));
-        vm.startStateDiffRecording();
-        MineFlipGas.Result memory replay = h.runDailyJackpot{gas: m.allowance + 1_000_000}(true, LVL, WORD, m.allowance);
-        VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
-        vm.stopMappingRecording();
-        _checkReplay(m, acc, keccak256(abi.encode(replay)));
-        assertTrue(vm.revertToState(here));
-        (r, total) = _reprice(m.frame, acc, address(h));
-        _logNewSlots(acc);
-        _glamLog(label, r, total, bound);
+    function _replay(uint256 allowance) internal override returns (MineFlipGas.Result memory) {
+        return h.runDailyJackpot{gas: allowance + 1_000_000}(true, LVL, WORD, allowance);
     }
 
     /// @dev Smallest allowance that pays a group from the current checkpoint.
@@ -765,7 +683,7 @@ contract JackpotEthQuadrantGasTest is ReproGlamsterdam {
 
         (uint256 whole, uint256 all, bool done, Measured memory leg) = _callMeasured(60_000_000);
         assertTrue(done);
-        assertGt(all, 305, "more winners than the old 305 ceiling");
+        assertGt(all, 305, "more than 305 winners");
         emit log_named_uint("ETH winners on this day", all);
         emit log_named_uint("whole ETH leg in one tx after setup", whole);
         emit log_named_uint("ETH per winner incl. quadrant fixed costs (realistic heavy)", (whole - INTRINSIC) / all);

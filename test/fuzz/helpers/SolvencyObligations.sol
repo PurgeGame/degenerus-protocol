@@ -51,6 +51,11 @@ library SolvencyObligations {
         return address(game).balance + IStETH(ContractAddresses.STETH_TOKEN).balanceOf(address(game));
     }
 
+    /// @notice Game backing minus its canonical obligations.
+    function surplus(DegenerusGame game) internal view returns (int256) {
+        return int256(backing(game)) - int256(obligations(game));
+    }
+
     /// @notice The contract's TRUE ETH obligation set at the current state.
     /// @param game The DegenerusGame under test.
     /// @return The sum of all ETH obligations the contract is liable to pay out.

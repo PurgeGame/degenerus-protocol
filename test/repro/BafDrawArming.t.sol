@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
-
 import {Vm} from "forge-std/Vm.sol";
-import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {BafDriveBase} from "./VaultBafSettlement.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 /// @title BafDrawArming — the game arms exactly one draw day per BAF bracket.
 ///
@@ -26,8 +21,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///           one-day turbo collapse (flag 2), so the armed day is depositable.
 ///         - The level-10 BAF and the armed day's coinflip are one coin, reverse
 ///           flips included: the BAF pays when that flip wins and skips when it loses.
-contract BafDrawArming is DeployProtocol {
-    address private buyer = address(0xB4A1);
+contract BafDrawArming is BafDriveBase {
     address private minnow = address(0x314A);
 
     uint256 private simTime;
@@ -35,19 +29,9 @@ contract BafDrawArming is DeployProtocol {
     /// @dev When set, answers every request instead of the winning default.
     uint256 private forcedWord;
 
-    /// @dev Calls per driven day. Each call takes the smallest admitting allowance, and a single
-    ///      call runs only the units its bounds admit (calibrated for Glamsterdam state gas), so a day needs many calls.
-    uint256 private constant MAX_MINE_CALLS = 10_000;
-    uint256 private maxDayCalls;
-
-    /// @dev Clock offset folded into every fulfillment word (word = keccak(simTime, reqId)).
-    ///      Chosen so the level-10 BAF's daily-flip bit lands 1 (a skipped BAF would leave
-    ///      the draw unexercised; the epoch reachability assert guards against that).
-    uint256 private constant WORD_NUDGE = 1;
-
     function setUp() public {
         _deployProtocol();
-        simTime = block.timestamp + 1 days + WORD_NUDGE;
+        simTime = block.timestamp + 1 days + 1;
         vm.warp(simTime);
         vm.deal(address(game), 10_000 ether);
         vm.deal(buyer, 500_000 ether);
@@ -59,9 +43,6 @@ contract BafDrawArming is DeployProtocol {
     function testLevelTenLatchArmsTheDrawAndTheMinnowCanWin() public {
         vm.pauseGasMetering();
         _driveToLevelTenLatchDay();
-
-        emit log_named_uint("most mining calls in one driven day", maxDayCalls);
-        assertLt(maxDayCalls, MAX_MINE_CALLS, "harness: every driven day drains before its cap");
 
         // The latch armed tomorrow's flip day; nothing was armed before it
         // (asserted every pre-latch day inside the driver).
@@ -81,7 +62,7 @@ contract BafDrawArming is DeployProtocol {
 
         // Run the turbo collapse out: the transition resolves the level-10 BAF.
         _runFullDay();
-        assertGe(_jackpotFlags(), 2, "harness: level 10 must have collapsed under turbo");
+        assertGe(GameSlotKeys.jackpotFlags(address(game)), 2, "harness: level 10 must have collapsed under turbo");
         assertEq(_bafEpoch(10), 1, "harness: the level-10 BAF must have resolved, not skipped");
 
         // The deciding word selects the minnow — the book's only interval.
@@ -90,7 +71,7 @@ contract BafDrawArming is DeployProtocol {
         assertEq(
             coinflip.bafDrawWinner(word),
             game.walletIdOf_g3120(minnow),
-            "the sole sealed-window entrant wins Slice A2's draw"
+            "the sole sealed-window entrant wins the draw"
         );
     }
 
@@ -153,14 +134,14 @@ contract BafDrawArming is DeployProtocol {
             require(!game.gameOver(), "harness: gameOver before the level-10 latch");
             (uint24 lvl, , bool lastPurchaseDay_, , ) = game.purchaseInfo_g1027();
             if (lastPurchaseDay_ && lvl == 9) {
-                require(_jackpotFlags() == 1, "harness: the x0 latch must be tier 2");
+                require(GameSlotKeys.jackpotFlags(address(game)) == 1, "harness: the x0 latch must be tier 2");
                 return;
             }
             (uint24 armedDay, , ) = coinflip.bafDrawInfo();
             assertEq(armedDay, 0, "no non-x0 latch may arm the draw");
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
-                _buyTickets();
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
+                _buy4000Entries(buyer);
                 _tryCoinflipDeposit();
             }
             _runFullDay();
@@ -168,44 +149,7 @@ contract BafDrawArming is DeployProtocol {
         revert("harness: never reached the level-10 latch day");
     }
 
-    /// @dev Run the advance chain to exhaustion on the current (already-warped) day.
-    function _settleToday() internal {
-        for (uint256 i = 0; ; i++) {
-            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            _fulfillPending();
-            if (!_mine()) break;
-        }
-    }
-
-    /// @dev _levelPrizePool(lvl) — the mapping sits at slot 23. _levelPrizePool(L) is the
-    ///      target the NEXT level's pool must exceed; 0 until first recorded.
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    function _tryCoinflipDeposit() internal {
-        vm.prank(buyer);
-        try coinflip.playCoinflip(0, 500) {} catch {}
-    }
-
-    /// @dev One driver step. The engine composes every admitted checkpoint into a call and the
-    ///      miner now sends its own mid-day request whenever one is eligible (a shut Craps window
-    ///      on the write buffer). The driver models the original keeper flow: each call gets the
-    ///      smallest admitting allowance from a realistic ladder, and an optional mid-day request
-    ///      is left to the test (treated as idle). Returns false when no work was done.
-    function _mine() internal returns (bool) {
-        if (game.nextMinerAction() == uint8(DegenerusGameStorage.MinerAction.RequestMidday)) return false;
-        uint256[6] memory ladder = [uint256(1_500_000), 2_500_000, 3_500_000, 5_000_000, 9_000_000, 16_777_216];
-        for (uint256 r; r < ladder.length; ++r) {
-            (bool ok, bytes memory err) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-            if (bytes4(err) != MineFlipGas.InsufficientExecutionGas.selector) return false;
-        }
-        return false;
-    }
-
-    function _fulfillPending() internal {
+    function _fulfillPending() internal override {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
         (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
@@ -215,67 +159,10 @@ contract BafDrawArming is DeployProtocol {
         try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
     }
 
-    function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
-    }
-
     /// @dev Cross the day boundary and run the whole advance chain to the day seal.
     function _runFullDay() internal {
         simTime += 1 days + 1;
         vm.warp(simTime);
-        for (uint256 i = 0; ; i++) {
-            require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            _fulfillPending();
-            if (!_mine()) {
-                if (i > maxDayCalls) maxDayCalls = i;
-                break;
-            }
-        }
-    }
-
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(2)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
-    // ---- storage probes (shared shape with TurboBafTicketFloor) ----
-
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
-    }
-
-    /// @dev jackpotFlags — slot 0, byte 23.
-    function _jackpotFlags() internal view returns (uint8) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint8(s0 >> 184);
-    }
-
-    /// @dev jackpots.bafLevel[lvl].epoch — the mapping sits at Jackpots slot 2; epoch is
-    ///      the low uint64 of the packed struct slot.
-    function _bafEpoch(uint24 lvl) internal view returns (uint64) {
-        return
-            uint64(
-                uint256(
-                    vm.load(address(jackpots), keccak256(abi.encode(uint256(lvl), PeripheralSlots.JP_BAF_LEVEL)))
-                )
-            );
+        _settleToday();
     }
 }

@@ -5,10 +5,9 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {MineFlipAdmission} from "../fuzz/helpers/MineFlipAdmission.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
 /// @dev Storage-context helper for the cover-box pin: reads an entry of a box buffer and sets the two
@@ -33,7 +32,7 @@ contract ChainPinBoxProbe is DegenerusGameStorage {
 ///      prize pools, or the flush overwrites it and the result depends on how the queue was chunked.
 ///      The pin resolves one bet queue in one call and in many calls and compares the final value of
 ///      EVERY storage slot written, in every account.
-///      F-B4: `recordCoverBox` masks neither the per-box units nor the quantity, so every producer
+///      `recordCoverBox` masks neither the per-box units nor the quantity, so every producer
 ///      must hand it units <= LB_UNITS_MAX and a quantity <= 100.
 contract ChainPinWorkers is DeployProtocol {
     uint256 private constant FULL = 16_000_000;
@@ -58,6 +57,9 @@ contract ChainPinWorkers is DeployProtocol {
     bytes private boxProbeCode;
 
     address[] private bettors;
+    /// @dev Bet ids of the queued FLIP bets, and the bettors' summed FLIP once every bet was placed.
+    mapping(uint64 => bool) private flipBet;
+    uint256 private flipAfterBets;
 
     function setUp() public {
         _deployProtocol();
@@ -76,7 +78,7 @@ contract ChainPinWorkers is DeployProtocol {
     function test_DegeneretteQueueResolvesToIdenticalStateInOneCallAndInMany() public {
         vm.pauseGasMetering();
         _placeBets();
-        _seedFuturePool(5_000 ether);
+        _setFuturePool(5_000 ether);
         vm.warp(block.timestamp + 1 days);
 
         // Up to the daily request: stop when the engine waits for the word.
@@ -102,12 +104,13 @@ contract ChainPinWorkers is DeployProtocol {
                 continue;
             }
             atDegenerette = vm.snapshotState();
+            vm.recordLogs();
             _resolveAndSettle(FULL, false);
-            if (_paidSomething()) break;
+            if (_paidEth() && _mintedFlip()) break;
         }
         require(
             salt < 40,
-            string.concat("no word produced an ETH payout; stage missed ", vm.toString(missed), " last actions ", vm.toString(lastSeen))
+            string.concat("no word produced both an ETH payout and a FLIP mint; stage missed ", vm.toString(missed), " last actions ", vm.toString(lastSeen))
         );
 
         vm.revertToState(atDegenerette);
@@ -158,6 +161,7 @@ contract ChainPinWorkers is DeployProtocol {
             if (i % 3 == 2) {
                 try game.betDegenerette(0, 1, uint128(200 + 200 * (i % 4)), uint8(3 + i % 5), symbol) {
                     ++placed;
+                    flipBet[DQ.lastBetId(vm, address(game), RecyclingState.writeBuffer(address(game)))] = true;
                 } catch {}
             } else {
                 uint128 stake = uint128(0.01 ether * (1 + i % 5));
@@ -167,12 +171,7 @@ contract ChainPinWorkers is DeployProtocol {
             }
         }
         require(placed >= 20, "bets were not placed");
-    }
-
-    function _seedFuturePool(uint256 future) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        uint256 low = packed & ((uint256(1) << 128) - 1);
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32((future << 128) | low));
+        flipAfterBets = _bettorFlip();
     }
 
     function _fulfillWith(uint256 word) private {
@@ -190,30 +189,31 @@ contract ChainPinWorkers is DeployProtocol {
             lastSeen.push(bytes1(a));
             if (a == A_DEGEN) return true;
             if (a == 0 || a == 2) return false;
-            _stepMinimal();
+            _mineAtFloor();
         }
         return false;
     }
 
-    /// @dev One mineFlip with the smallest allowance that succeeds (bisection over snapshots), so a call
-    ///      cannot run through the stage the test wants to stop at.
-    function _stepMinimal() private {
-        uint256 lo = 200_000;
-        uint256 hi = 30_000_000;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            uint256 snap = vm.snapshotState();
-            (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            vm.revertToStateAndDelete(snap);
-            if (ok) hi = mid;
-            else lo = mid;
-        }
-        game.mineRun{gas: hi}(0);
-    }
-
-    function _paidSomething() private view returns (bool) {
+    function _paidEth() private view returns (bool) {
         for (uint256 i; i < bettors.length; ++i) {
             if (game.claimableWinningsOf(bettors[i]) > 1) return true;
+        }
+        return false;
+    }
+
+    function _bettorFlip() private view returns (uint256 sum) {
+        for (uint256 i; i < bettors.length; ++i) sum += coin.balanceOf(bettors[i]);
+    }
+
+    /// @dev Whether, in the recorded logs, a FLIP bet resolved to a nonzero payout and the bettors
+    ///      hold more FLIP than after placing.
+    function _mintedFlip() private returns (bool) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length < 4 || logs[i].topics[0] != DQ.RESOLVED_SIG) continue;
+            if (!flipBet[uint64(uint256(logs[i].topics[3]))]) continue;
+            (uint256 payout,,) = abi.decode(logs[i].data, (uint256, uint32, bytes));
+            if (payout != 0) return _bettorFlip() > flipAfterBets;
         }
         return false;
     }
@@ -344,14 +344,14 @@ contract ChainPinWorkers is DeployProtocol {
             _assertCoverEntry(id, q > 100 ? 100 : q, "whale pass");
         }
 
-        // Lazy pass.
+        // Lazy pass, from a fresh buyer: a wallet holding a whale pass is refused one.
+        address lazyBuyer = address(0xB04B0003);
+        vm.deal(lazyBuyer, 1 ether);
+        uint32 lazyId = _giveWalletId(lazyBuyer);
         vm.recordLogs();
-        vm.prank(buyer);
-        try game.purchaseLazyPass{value: 5 ether}(0, bytes32(0)) {
-            _assertCoverEntry(id, 1, "lazy pass");
-        } catch {
-            vm.getRecordedLogs();
-        }
+        vm.prank(lazyBuyer);
+        game.purchaseLazyPass{value: 0.24 ether}(0, bytes32(0));
+        _assertCoverEntry(lazyId, 1, "lazy pass");
 
         // Deity pass at the maximum price: the 30th paid sale, 19,200 ETH (5% box below level 10; the 10% box
         // of the same sale is checked in ChainPinGameDrive).
@@ -389,7 +389,6 @@ contract ChainPinWorkers is DeployProtocol {
             units = BoxOrderLib.boUnits(entry);
             assertEq(BoxOrderLib.boId(entry), id, string.concat(what, ": wallet id field"));
             assertEq(BoxOrderLib.boCount(entry), expectedQty, string.concat(what, ": quantity field"));
-            assertLe(BoxOrderLib.boCount(entry), 100, string.concat(what, ": quantity above 100"));
             assertEq(units, amount / (expectedQty * BoxOrderLib.SCALE), string.concat(what, ": units field wrapped"));
             assertLe(units, LB_UNITS_MAX, string.concat(what, ": units above LB_UNITS_MAX"));
             assertEq(BoxOrderLib.boHighBits(entry), 0, string.concat(what, ": bits spilled past the entry"));
@@ -432,7 +431,6 @@ contract ChainPinWorkers is DeployProtocol {
                 uint256 qty = BoxOrderLib.boCount(entry);
                 if (qty <= 1) continue;
                 bought = true;
-                assertLe(qty, 100, "sDGNRS whale buy: quantity above 100");
                 assertEq(qty, 100, "sDGNRS whale buy: the fold is 100 boxes");
                 assertEq(BoxOrderLib.boUnits(entry), amount / (qty * BoxOrderLib.SCALE), "units wrapped");
                 assertLe(BoxOrderLib.boUnits(entry), LB_UNITS_MAX, "units above LB_UNITS_MAX");

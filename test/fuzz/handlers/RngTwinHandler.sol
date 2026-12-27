@@ -368,7 +368,6 @@ contract RngTwinHandler is AnyInputHandler {
     bytes32 internal constant ADVANCE_TOPIC = keccak256("Advance(uint8,uint24)");
     bytes32 internal constant ENTRY_TRAITS_TOPIC =
         keccak256("EntryTraitsRevealed(uint256,uint256,uint256,uint256,uint144)");
-    bytes internal constant MINE = abi.encodeWithSignature("mineRun(uint32)", uint32(0));
     uint256 public constant ID_DONATE_ETH = 8;
     uint256 public constant ID_DONATE_STETH = 45;
     uint256 public constant ID_DAY_START = 52;
@@ -382,7 +381,6 @@ contract RngTwinHandler is AnyInputHandler {
 
     // ------------------------------------------------------------------ window state
     bool internal _inWindow;
-    bool internal _inAct;
     /// @dev The suite that deployed this handler. A call from anyone else is a campaign call, whose
     ///      verdicts and window counts are mirrored outside EVM state (see _reconcile).
     address internal immutable _suite;
@@ -392,7 +390,6 @@ contract RngTwinHandler is AnyInputHandler {
     string internal _prefix;
     /// @dev The kept world's doors: successes by phase (1 = before the fulfilment,
     ///      2 = fulfilment to first consuming mining call, 3 = later), and the calls in order.
-    uint256[4] internal _wAtt;
     uint256[4] internal _wLand;
     uint32[] internal _trace;
     bool internal _wDonated;
@@ -635,7 +632,6 @@ contract RngTwinHandler is AnyInputHandler {
         _campaign = msg.sender != _suite;
         _reconcile();
         _entropy = keccak256(abi.encode(_entropy, msg.data));
-        _inAct = true;
         uint24 lvl = game.currentLvl();
         uint256 n = windows + plainDrains;
         _settle();
@@ -706,15 +702,15 @@ contract RngTwinHandler is AnyInputHandler {
             address e = logs[i].emitter;
             bytes32 t = logs[i].topics[0];
             if (id == 77 && e == GAME_ADDR && (t == keccak256("EntriesBought(uint32,uint256,uint256)")
-                || t == keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)"))) return true;
+                || t == LOOTBOX_BUY_TOPIC)) return true;
             if (id == 86 && e == GAME_ADDR && t == keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)")) {
                 return true;
             }
-            if (id == 29 && e == GAME_ADDR && t == keccak256("WhalePassPurchased(uint32,uint256,uint256)")) return true;
+            if (id == 29 && e == GAME_ADDR && t == WHALE_PASS_TOPIC) return true;
             if ((id == 42 || id == 43) && e == SDGNRS_ADDR && (t == keccak256("RedemptionSubmitted(uint32,uint256,uint32)")
                 || t == keccak256("Burn(address,uint256,uint256,uint256,uint256)"))) return true;
             if (id == 0 && e == COINFLIP && t == keccak256("CoinflipDeposit(uint32,uint256)")) return true;
-            if (id == 1 && e == COIN && t == keccak256("Transfer(address,address,uint256)")
+            if (id == 1 && e == COIN && t == TRANSFER_TOPIC
                 && logs[i].topics.length > 1 && logs[i].topics[1] == bytes32(0)) return true;
             if (id == 14 && e == GAME_ADDR
                 && t == keccak256("AffiliateDgnrsClaimed(uint32,uint24,address,uint256,uint256)")) return true;
@@ -740,8 +736,6 @@ contract RngTwinHandler is AnyInputHandler {
                 (bool isId,,) = _idSpec(_topicOf(logs[i]));
                 if (isId) _stash.push(abi.encode(logs[i]));
             }
-        } else {
-            _inAct = false;
         }
         super._checkBystander(id);
     }
@@ -860,7 +854,7 @@ contract RngTwinHandler is AnyInputHandler {
     ///      open until the request for day + 3, and a world ends at its next request at the latest,
     ///      so the claim is open at the end of every world, whichever phase that request fell in.
     function _endFacts(uint24 drawDay) internal returns (uint256 f) {
-        f = uint256(_dailyIdx()) | (game.rngLocked() ? uint256(1) << 24 : 0)
+        f = uint256(GameSlotKeys.dailyIdx(address(game))) | (game.rngLocked() ? uint256(1) << 24 : 0)
             | (uint256(uint32(vrf.lastRequestId())) << 32) | (uint256(_nextAction()) << 64);
         if (drawDay == 0) return f;
         (bool found, uint32 idx, uint32 winner) = ITwinWwxrp(WWXRP_).findWinningEntry(drawDay);
@@ -892,7 +886,7 @@ contract RngTwinHandler is AnyInputHandler {
     function _probePacks() internal {
         if (game.gameOver() || game.livenessTriggered()) return;
         uint24 cur = game.currentLvl();
-        uint24 today = _dailyIdx();
+        uint24 today = GameSlotKeys.dailyIdx(address(game));
         for (uint256 i; i < actors.length; ++i) {
             uint32 wid = _wid(actors[i]);
             if (wid == 0) continue;
@@ -976,7 +970,6 @@ contract RngTwinHandler is AnyInputHandler {
         uint256 lastId = _lastId;
         _flush();
         delete _trace;
-        delete _wAtt;
         delete _wLand;
         delete _stash;
         delete _wSettled;
@@ -989,7 +982,7 @@ contract RngTwinHandler is AnyInputHandler {
         Win memory x;
         x.id = id;
         x.tR = block.timestamp;
-        x.openDay = _dailyIdx();
+        x.openDay = GameSlotKeys.dailyIdx(address(game));
         x.p = _plan(id);
         x.p.terminal = game.livenessTriggered() || game.gameOver();
         // A daily request for day d is the one that settles the WWXRP draw of day d - 1.
@@ -1045,16 +1038,13 @@ contract RngTwinHandler is AnyInputHandler {
     function _profile(Win memory x, uint256 msCompare) internal {
         uint256 probes = uint256(x.a1.msProbe) + x.a2.msProbe + x.b1.msProbe + x.b2.msProbe;
         uint256 doors = uint256(x.b1.msDoor) + x.b2.msDoor;
-        _addMs("TW_MS_A", _less(uint256(x.a1.msAll) + x.a2.msAll, uint256(x.a1.msProbe) + x.a2.msProbe));
-        _addMs("TW_MS_B", _less(uint256(x.b1.msAll) + x.b2.msAll, uint256(x.b1.msProbe) + x.b2.msProbe + doors));
-        _addMs("TW_MS_DOORS", doors);
-        _addMs("TW_MS_PROBES", probes);
-        _addMs("TW_MS_COMPARE", msCompare);
-    }
-
-    function _addMs(string memory k, uint256 ms) internal {
-        string memory key = string.concat(_prefix, k);
-        vm.setEnv(key, vm.toString(vm.envOr(key, uint256(0)) + ms));
+        uint256 msA = _less(uint256(x.a1.msAll) + x.a2.msAll, uint256(x.a1.msProbe) + x.a2.msProbe);
+        uint256 msB = _less(uint256(x.b1.msAll) + x.b2.msAll, uint256(x.b1.msProbe) + x.b2.msProbe + doors);
+        RngTwinReport._add(_prefix, "TW_MS_A", msA);
+        RngTwinReport._add(_prefix, "TW_MS_B", msB);
+        RngTwinReport._add(_prefix, "TW_MS_DOORS", doors);
+        RngTwinReport._add(_prefix, "TW_MS_PROBES", probes);
+        RngTwinReport._add(_prefix, "TW_MS_COMPARE", msCompare);
     }
 
     /// @dev The window's schedule, from the request, the clock and the fuzzer's calldata so far.
@@ -1118,7 +1108,7 @@ contract RngTwinHandler is AnyInputHandler {
     ///      gate hits (WWXRP._outcome: BIG one in 365, else SMALL one in 30) and whose bucket
     ///      holds an entry, so the draw has a winner to compare. `natural` when there is none.
     function _prizeWord(uint256 id, uint256 natural) internal view returns (uint256) {
-        uint24 today = _dailyIdx();
+        uint24 today = GameSlotKeys.dailyIdx(address(game));
         if (!game.rngLocked() || today < 2) return natural;
         uint256 filled;
         for (uint8 b; b < 10; ++b) {
@@ -1163,39 +1153,12 @@ contract RngTwinHandler is AnyInputHandler {
             vm.warp(p.tP[ph - 1]);
             _noteDeadline(w, ph);
             w.last = ph;
-            _minePhaseA(w, r, p, id, ph);
+            _minePhase(w, r, p, id, ph, false);
         }
         if (w.requested) w.reqState = _phaseState();
         _probeClaims(w, r, p.drawDay, false);
         w.rec = r;
         w.msAll = uint64(_ms(t0));
-    }
-
-    /// @dev One mining phase at the current timestamp: gas-bounded calls until the miner has
-    ///      nothing to do, waits for a word, or would send a mid-day request. A mid-day request
-    ///      follows from box orders, which only the door world holds, so it is left to the
-    ///      campaign's next mining call and gets its own window; a daily request is due by the
-    ///      clock in every world and is sent here.
-    function _minePhaseA(World memory w, Rec memory r, Plan memory p, uint256 id, uint8 ph) internal {
-        _act(w, ACT_PHASE + ph);
-        for (uint256 m; m < MINE_CAP; ++m) {
-            uint8 a = _nextAction();
-            _act(w, a);
-            if (_phaseDone(a)) break;
-            _packProbe(w);
-            bool ok = _stepA(p, ph, m);
-            _push(r, vm.getRecordedLogs(), ph);
-            if (!ok) {
-                _act(w, ACT_FAILED);
-                break;
-            }
-            ++w.mines;
-            if (vrf.lastRequestId() != id && !w.requested) {
-                w.requested = true;
-                _act(w, ACT_REQ);
-            }
-            if (m + 1 == MINE_CAP) w.capped = true;
-        }
     }
 
     /// @dev What the running level's purchase deadline says after a clock move, before any door or
@@ -1256,21 +1219,9 @@ contract RngTwinHandler is AnyInputHandler {
         return sel == NO_WORK || sel == RNG_NOT_READY;
     }
 
-    /// @dev One mining step of world A: the seeded gas; refused for gas, the per-transaction cap;
-    ///      refused again, all gas. World B's step does the same.
-    function _stepA(Plan memory p, uint8 ph, uint256 m) internal returns (bool ok) {
-        bytes memory ret;
-        vm.prank(KEEPER);
-        (ok, ret) = address(game).call{gas: _gasFor(p, ph, m)}(MINE);
-        if (ok || _settledRevert(ret)) return ok;
-        vm.prank(KEEPER);
-        (ok, ret) = address(game).call{gas: GAS_FULL}(MINE);
-        if (ok || _settledRevert(ret)) return ok;
-        vm.prank(KEEPER);
-        (ok,) = address(game).call(MINE);
-    }
-
-    function _stepB(Plan memory p, uint8 ph, uint256 m) internal returns (bool ok) {
+    /// @dev One mining step: the seeded gas; refused for gas, the per-transaction cap; refused
+    ///      again, all gas.
+    function _step(Plan memory p, uint8 ph, uint256 m) internal returns (bool ok) {
         bytes memory ret;
         (ok, ret) = _mineWith(KEEPER, _gasFor(p, ph, m));
         if (ok || _settledRevert(ret)) return ok;
@@ -1323,7 +1274,7 @@ contract RngTwinHandler is AnyInputHandler {
                 w.requested = _doors(p, 30 + ph, 0, 2 + _r(p.seed, 40 + ph) % 3, id, 3);
                 if (_wLand[3] != landed) r.afterLate = AFTER_LATE;
             }
-            _minePhaseB(w, r, p, id, ph);
+            _minePhase(w, r, p, id, ph, true);
         }
         if (w.requested) w.reqState = _phaseState();
         w.donated = _wDonated;
@@ -1338,7 +1289,12 @@ contract RngTwinHandler is AnyInputHandler {
         w.msAll = uint64(_ms(t0));
     }
 
-    function _minePhaseB(World memory w, Rec memory r, Plan memory p, uint256 id, uint8 ph) internal {
+    /// @dev One mining phase at the current timestamp: gas-bounded calls until the miner has
+    ///      nothing to do, waits for a word, or would send a mid-day request. A mid-day request
+    ///      follows from box orders, which only the door world holds, so it is left to the
+    ///      campaign's next mining call and gets its own window; a daily request is due by the
+    ///      clock in every world and is sent here. With `doors`, the plan's late doors run between calls.
+    function _minePhase(World memory w, Rec memory r, Plan memory p, uint256 id, uint8 ph, bool doors) internal {
         _act(w, ACT_PHASE + ph);
         for (uint256 m; m < MINE_CAP; ++m) {
             uint8 a = _nextAction();
@@ -1346,7 +1302,7 @@ contract RngTwinHandler is AnyInputHandler {
             if (_phaseDone(a)) break;
             _packProbe(w);
             _flush();
-            bool ok = _stepB(p, ph, m);
+            bool ok = _step(p, ph, m);
             _push(r, _take(), ph | r.afterLate);
             if (!ok) {
                 _act(w, ACT_FAILED);
@@ -1358,7 +1314,7 @@ contract RngTwinHandler is AnyInputHandler {
                 _act(w, ACT_REQ);
             }
             if (m + 1 == MINE_CAP) w.capped = true;
-            if (p.late && !w.requested) _between(w, r, p, id, ph, m);
+            if (doors && p.late && !w.requested) _between(w, r, p, id, ph, m);
         }
     }
 
@@ -1467,7 +1423,6 @@ contract RngTwinHandler is AnyInputHandler {
             (bool s,) = address(this).call(data);
             s;
             bool landed = oks[aid] != ok0;
-            ++_wAtt[phase];
             if (landed) {
                 ++_wLand[phase];
                 if (phase == 1) ++landedD1[aid];
@@ -1843,10 +1798,6 @@ contract RngTwinHandler is AnyInputHandler {
         }
     }
 
-    function isWordDependent(bytes32 kind) external returns (bool) {
-        return _isWd(kind);
-    }
-
     function _onlyWd(Ev[] memory evs) internal returns (Ev[] memory out) {
         out = new Ev[](evs.length);
         uint256 n;
@@ -2063,7 +2014,7 @@ contract RngTwinHandler is AnyInputHandler {
             " doors=", _traceString()
         ));
         if (_notedWindows == 1) _noteWorlds(x, "TWINW  ");
-        bytes32[] memory kinds = _kindsOf(_join(c.l1, c.l2), _join(c.g1, c.g2));
+        bytes32[] memory kinds = _distinctKinds(_join(_join(c.l1, c.l2), _join(c.g1, c.g2)));
         for (uint256 i; i < kinds.length && i < 6; ++i) {
             _noteEvents("lost-W", c.l1, x.a1.raw, kinds[i], 2);
             _noteEvents("gained-W", c.g1, x.b1.raw, kinds[i], 2);
@@ -2109,13 +2060,6 @@ contract RngTwinHandler is AnyInputHandler {
         all = new Ev[](a.length + b.length);
         for (uint256 i; i < a.length; ++i) all[i] = a[i];
         for (uint256 i; i < b.length; ++i) all[a.length + i] = b[i];
-    }
-
-    function _kindsOf(Ev[] memory a, Ev[] memory b) internal pure returns (bytes32[] memory kinds) {
-        Ev[] memory all = new Ev[](a.length + b.length);
-        for (uint256 i; i < a.length; ++i) all[i] = a[i];
-        for (uint256 i; i < b.length; ++i) all[a.length + i] = b[i];
-        return _distinctKinds(all);
     }
 
     function _noteEvents(string memory tag, Ev[] memory evs, Vm.Log[] memory raw, bytes32 kind, uint256 cap) internal {
@@ -2205,18 +2149,16 @@ contract RngTwinHandler is AnyInputHandler {
             }
         }
         if (w.doors.length == 0) return out;
-        out = string.concat(out, " doors=");
-        for (uint256 i; i < w.doors.length; ++i) {
-            uint256 t = w.doors[i];
-            string memory sep = i == 0 ? "" : ",";
-            string memory landed = t % 2 == 1 ? "+" : "-";
-            out = string.concat(out, sep, vm.toString(t / 10_000), ":", vm.toString((t % 10_000) / 2), landed);
-        }
+        out = string.concat(out, " doors=", _doorText(w.doors));
     }
 
-    function _traceString() internal view returns (string memory out) {
-        for (uint256 i; i < _trace.length; ++i) {
-            uint256 t = _trace[i];
+    function _traceString() internal view returns (string memory) {
+        return _doorText(_trace);
+    }
+
+    function _doorText(uint32[] memory trail) internal pure returns (string memory out) {
+        for (uint256 i; i < trail.length; ++i) {
+            uint256 t = trail[i];
             out = string.concat(
                 out, i == 0 ? "" : ",", vm.toString(t / 10_000), ":", vm.toString((t % 10_000) / 2), t % 2 == 1 ? "+" : "-"
             );
@@ -2419,7 +2361,7 @@ contract RngTwinHandler is AnyInputHandler {
         // players and packed traits of one revealed batch (the anonymous EntryTraitsRevealed)
         if (t == ENTRY_TRAITS_TOPIC) return (true, 0x00, 0x00);
         // wallet, stream (the run offset is cleared in _idKey), entries summed per stream (_mergeRuns)
-        if (t == keccak256("TraitsGenerated(uint32,uint256,uint32)")) return (true, 0x02, 0x00);
+        if (t == TRAITS_GENERATED_TOPIC) return (true, 0x02, 0x00);
         // winner, entry level, trait, source level, entry index, rounding
         if (t == keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)")) {
             return (true, 0x01, 0x00);
@@ -2431,7 +2373,7 @@ contract RngTwinHandler is AnyInputHandler {
             return (true, 0x04, 0x00);
         }
         // winner, level, trait, entry index
-        if (t == keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)")) return (true, 0x01, 0x00);
+        if (t == JACKPOT_ETH_WIN_TOPIC) return (true, 0x01, 0x00);
         // winner, level, trait, entry index
         if (t == keccak256("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)")) return (true, 0x01, 0x00);
         // winner, source
@@ -2439,7 +2381,7 @@ contract RngTwinHandler is AnyInputHandler {
         // day, the four main traits
         if (t == keccak256("DailyWinningTraits(uint24,uint32)")) return (true, 0x00, 0x00);
         // day, win flag, reward percent
-        if (t == keccak256("CoinflipDayResolved(uint24,bool,uint16,uint128)")) return (true, 0x04, 0x00);
+        if (t == DAY_RESOLVED_TOPIC) return (true, 0x04, 0x00);
         // level, round, candidate list
         if (t == keccak256("BafCandidates(uint24,uint16,uint32[])")) return (true, 0x00, 0x00);
         // level, day
@@ -2463,21 +2405,17 @@ contract RngTwinHandler is AnyInputHandler {
         // wallet, level, entry
         if (t == keccak256("DecimatorClaimed(uint32,uint24,uint64,uint256,uint256)")) return (true, 0x03, 0x00);
         // player, index, bet, result traits, spins
-        if (t == keccak256("DegeneretteResolved(uint32,uint32,uint64,uint256,uint32,bytes)")) {
-            return (true, 0x01, 0x00);
-        }
+        if (t == DEGENERETTE_TOPIC) return (true, 0x01, 0x00);
         // wallet, box index, rolled level, rounding, whether tickets and whether FLIP came out
-        if (t == keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)")) {
-            return (true, 0x01, 0x0c);
-        }
+        if (t == LOOTBOX_OPENED_TOPIC) return (true, 0x01, 0x0c);
         // player, bet, packed spins
-        if (t == keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)")) return (true, 0x0c, 0x00);
+        if (t == BOX_SPIN_TOPIC) return (true, 0x0c, 0x00);
         // wallet (the DGNRS branch was rolled)
         if (t == keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)")) return (true, 0x03, 0x00);
         // wallet, day, whether normal and whether high-roller passes came out
         if (t == keccak256("LootBoxCrapsPasses(uint32,uint32,uint32,uint24)")) return (true, 0x00, 0x03);
         // wallet, boon kind, boon tier
-        if (t == keccak256("LootBoxReward(uint32,uint8,uint256,uint256)")) return (true, 0x01, 0x00);
+        if (t == LOOTBOX_REWARD_TOPIC) return (true, 0x01, 0x00);
         // wallet, target level, entries per level, stats boost, freeze level
         if (t == keccak256("LootBoxWhalePassJackpot(uint32,uint256,uint24,uint32,uint24,uint24)")) {
             return (true, 0x01, 0x00);
@@ -2489,7 +2427,7 @@ contract RngTwinHandler is AnyInputHandler {
             return (true, 0x0e, 0x00);
         }
         // wallet, level, golds, all-gold tickets
-        if (t == keccak256("GoldenTicketFoil(uint32,uint24,uint8,uint8,uint256)")) return (true, 0x04, 0x00);
+        if (t == GOLDEN_FOIL_TOPIC) return (true, 0x04, 0x00);
         // wallet, level, quadrant, symbol
         if (t == keccak256("GoldenTicketArmed(uint32,uint24,uint8,uint8)")) return (true, 0x00, 0x00);
         // wallet, level, route, gold count, grand flag
@@ -2503,7 +2441,7 @@ contract RngTwinHandler is AnyInputHandler {
         // deity, recipient, day, slot, boon type
         if (t == keccak256("DeityBoonIssued(uint32,uint32,uint24,uint8,uint8)")) return (true, 0x00, 0x00);
         // player, days awarded
-        if (t == keccak256("QuestStreakBonusAwarded(uint32,uint16,uint24,uint24)")) return (true, 0x06, 0x00);
+        if (t == STREAK_BONUS_TOPIC) return (true, 0x06, 0x00);
         // battle, winning stop, winner, peak, end, score
         if (t == keccak256("CrapsBattleFinalized(bytes32,uint8,uint64,uint256,uint256,uint256,uint256)")) {
             return (true, 0x20, 0x00);
@@ -2549,7 +2487,7 @@ contract RngTwinHandler is AnyInputHandler {
         // bracket, winner, roll, total score
         if (t == keccak256("IncineratorResolved(uint24,uint32,uint256,uint256,uint256)")) return (true, 0x01, 0x00);
         // day, winner, big flag, prize, bucket, entry index
-        if (t == keccak256("DrawClaimed(uint24,uint32,bool,uint256,uint8,uint32)")) return (true, 0x00, 0x00);
+        if (t == DRAW_CLAIMED_TOPIC) return (true, 0x00, 0x00);
         // wallet, day, order, boon types
         if (t == keccak256("DegenesisBoonsRolled(uint32,uint8,uint32,uint24)")) return (true, 0x00, 0x00);
         // wallet, day, order, which rewards came out
@@ -2559,11 +2497,11 @@ contract RngTwinHandler is AnyInputHandler {
         // level, credited stack, entrants
         if (t == keccak256("DecimatorReferenceUpdated(uint24,uint64,uint40)")) return (true, 0x00, 0x00);
         // day, slot, quest type, flags, version (left out when the request found another level or phase)
-        if (t == keccak256("QuestSlotRolled(uint24,uint8,uint8,uint8,uint24)")) return (true, 0x00, 0x00);
+        if (t == QUEST_SLOT_TOPIC) return (true, 0x00, 0x00);
         // level, version, quest type, target (same condition)
-        if (t == keccak256("LevelQuestRolled(uint24,uint24,uint8,uint256)")) return (true, 0x00, 0x00);
+        if (t == QUEST_LEVEL_TOPIC) return (true, 0x00, 0x00);
         // wallet, draw day, ticket, tier, faces
-        if (t == keccak256("FoilMatchClaimed(uint32,uint24,uint256,uint8,uint256)")) return (true, 0x00, 0x00);
+        if (t == FOIL_MATCH_TOPIC) return (true, 0x00, 0x00);
     }
 
     /// @dev An identity record's key: kind, topics and the whitelisted data. Zero for a kind
@@ -2724,17 +2662,7 @@ contract RngTwinHandler is AnyInputHandler {
 
     /// @dev The identity notes, or the first amount-tier notes, joined for a verdict record.
     function _joinNotes(bool identity) internal view returns (string memory out) {
-        uint256 taken;
-        for (uint256 i; i < _notes.length && taken < 20; ++i) {
-            bytes memory b = bytes(_notes[i]);
-            if (b.length < 8) continue;
-            bool isId = b[6] == "I" || (b[6] == "i" && b[7] == "d");
-            bool soft = b[6] == "S" || b[6] == "s";
-            bool live = (b[6] == "L" && b[7] == "I") || (b[6] == "l" && b[7] == "i");
-            if (isId != identity || soft || live) continue;
-            out = string.concat(out, " || ", _notes[i]);
-            ++taken;
-        }
+        out = RngTwinReport._detail(_notes, identity);
         if (bytes(out).length == 0) out = " || (no note)";
     }
 
@@ -2771,7 +2699,7 @@ contract RngTwinHandler is AnyInputHandler {
         // A full note log must not hide these lines.
         _noteUncapped = true;
         _noteWorlds(x, "TWINW IDENTITY");
-        bytes32[] memory kinds = _kindsOf(_join(k.l1, k.l2), _join(k.g1, k.g2));
+        bytes32[] memory kinds = _distinctKinds(_join(_join(k.l1, k.l2), _join(k.g1, k.g2)));
         for (uint256 i; i < kinds.length && i < 6; ++i) {
             _noteEvents("id-lost-W", k.l1, x.a1.raw, kinds[i], 2);
             _noteEvents("id-gained-W", k.g1, x.b1.raw, kinds[i], 2);
@@ -3357,10 +3285,6 @@ contract RngTwinHandler is AnyInputHandler {
         return seenKinds.length;
     }
 
-    function doorTableSize() external view returns (uint256) {
-        return _doorList.length;
-    }
-
     function _initDoors() internal {
         _setDoor("cf_deposit(uint256,uint256,uint256)", "uuu", 0, 3);
         _setDoor("cf_claim(uint256,uint256,uint256)", "uuu", 1, 1);
@@ -3581,7 +3505,7 @@ library RngTwinReport {
     /// @dev The notes of one tier. Identity notes start "TWINW IDENTITY" / "TWINE id-"; soft and
     ///      live notes ("TWINW SOFT", "TWINE soft-", "TWINW LIVE", "TWINE live-") are
     ///      informational and stay out of both reasons.
-    function _detail(string[] memory n, bool identity) private view returns (string memory detail) {
+    function _detail(string[] memory n, bool identity) internal view returns (string memory detail) {
         uint256 taken;
         uint256 cap = vm.envOr("RNGTWIN_DUMP", false) ? 60 : 20;
         for (uint256 i; i < n.length && taken < cap; ++i) {
@@ -3596,7 +3520,7 @@ library RngTwinReport {
         }
     }
 
-    function _add(string memory p, string memory k, uint256 v) private {
+    function _add(string memory p, string memory k, uint256 v) internal {
         if (v == 0) return;
         string memory key = string.concat(p, k);
         vm.setEnv(key, vm.toString(vm.envOr(key, uint256(0)) + v));

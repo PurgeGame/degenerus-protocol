@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
-import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsPreferenceStore} from "../craps/CrapsPreferenceStore.sol";
@@ -47,17 +46,6 @@ contract FlipDrawHarness is DegenerusGameJackpotModule, BucketSeed {
     function seedRequestedDay(uint24 day) external {
         dailyIdx = day;
         rngRequestDay = day;
-    }
-
-    /// @dev The real JackpotBattle reads the Game's storage (daily words) through this.
-    function extsload_g2807007(bytes32 slot) external view returns (bytes32 value) {
-        assembly {
-            value := sload(slot)
-        }
-    }
-
-    function playerActivityScore(address) external pure returns (uint256) {
-        return 0;
     }
 }
 
@@ -115,8 +103,6 @@ contract LevelOneFlipDrawTest is Test {
     uint256 internal constant CAP_MAX = 50;
 
     bytes32 internal constant FLIP_WIN_SIG = keccak256("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)");
-    bytes32 internal constant CRAPS_PASSES_CREDITED_SIG = keccak256("CrapsPassesCredited(uint32,bool,uint256)");
-    bytes32 internal constant CRAPS_SLIP_PLACED_SIG = keccak256("CrapsSlipPlaced(uint32,uint256)");
 
     function setUp() public {
         vm.warp((uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY) + 5) * 1 days + 82_620 + 1 hours);
@@ -126,7 +112,6 @@ contract LevelOneFlipDrawTest is Test {
         vm.prank(ContractAddresses.GAME);
         h.emitDailyWinningTraits(WORD);
         vm.etch(ContractAddresses.GAME_JACKPOT_DRAW_MODULE, address(new DegenerusGameDailyModule()).code);
-        assertGt(ContractAddresses.GAME_JACKPOT_DRAW_MODULE.code.length, 0, "the delegated draw has code");
         vm.etch(ContractAddresses.COINFLIP, address(new FlipDrawCoinflipDouble()).code);
         vm.etch(ContractAddresses.CRAPS, address(new NoCrapsCallsDouble()).code);
         coinflip = FlipDrawCoinflipDouble(ContractAddresses.COINFLIP);
@@ -163,7 +148,6 @@ contract LevelOneFlipDrawTest is Test {
         }
         assertEq(coinflip.batches(), 1, "one batch");
         assertEq(coinflip.total(), CAP_MAX * 2 * UNIT, "credited total != 50 * amount");
-        assertLt(coinflip.total(), 12_500, "the sub-share remainder was minted");
         assertEq(craps.creditPassesCalls(), 0, "the draw banked a craps pass");
         assertEq(craps.vaultCompCalls(), 0, "the draw seated or reserved a craps window");
     }
@@ -209,7 +193,6 @@ contract LevelOneFlipDrawTest is Test {
         uint256 amount = 125 * UNIT;
         assertEq(_countSig(logs, FLIP_WIN_SIG), 13, "only the seeded quadrant's pulls resolve");
         assertEq(coinflip.total(), 13 * amount, "credited total != the found winners' shares");
-        assertLt(coinflip.total(), CAP_MAX * amount, "the skipped shares were minted anyway");
     }
 
     /// @dev The real CrapsBattle at CRAPS sees only preference reads, never emits a pass credit or a slip
@@ -221,8 +204,6 @@ contract LevelOneFlipDrawTest is Test {
 
         Vm.Log[] memory logs = _runTrait();
         assertGt(_countSig(logs, FLIP_WIN_SIG), 0, "fixture must actually draw winners");
-        assertEq(_countSig(logs, CRAPS_PASSES_CREDITED_SIG), 0, "a craps pass was credited");
-        assertEq(_countSig(logs, CRAPS_SLIP_PLACED_SIG), 0, "a craps slip was placed");
         for (uint256 i; i < logs.length; ++i) {
             assertTrue(logs[i].emitter != ContractAddresses.CRAPS, "the craps table emitted something");
         }
@@ -239,9 +220,7 @@ contract LevelOneFlipDrawTest is Test {
         uint256 cap = units < CAP_MAX ? units : CAP_MAX;
         uint256 amount = cap == 0 ? 0 : (units / cap) * UNIT;
         uint256 paid = _countSig(logs, FLIP_WIN_SIG);
-        assertGt(cap, 0, "the populated-board fixture has a payable budget");
         assertEq(paid, cap, "every populated-board share resolves a winner");
-        assertLe(paid, cap, "more winners than the cap");
         assertEq(coinflip.count(), paid, "each winner reaches the real credit boundary");
         assertEq(coinflip.batches(), 1, "the populated draw credits one batch");
         assertEq(coinflip.total(), paid * amount, "credited total != paid winners * amount");

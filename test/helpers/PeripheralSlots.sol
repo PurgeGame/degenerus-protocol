@@ -40,7 +40,7 @@ library PeripheralSlots {
     uint256 internal constant CF_STAKE_RING = 0;
     uint256 internal constant CF_DAY_RESULTS = 1;
     uint256 internal constant CF_PLAYER_STATE = 2;
-    bytes32 internal constant QUESTS_ROOT = 0x04343aaa474371a66bb47cad27e6432f6ed56b02c7b23c6e11e4d1818f7af200;
+    bytes32 internal constant QUESTS_ROOT = bytes32(QaSlots.QUESTS);
     uint256 internal constant JP_BAF_TOP = 3;
     uint256 internal constant JP_BAF_LEVEL = 1;
     uint256 internal constant JP_BAF_BANK_LEVELS = 2;

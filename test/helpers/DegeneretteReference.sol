@@ -27,11 +27,7 @@ library DegeneretteReference {
         }
     }
 
-    function drawWord(uint256 word, bool wwxrp) internal pure returns (uint256) {
-        return word; // The action tag separates the shared reel; no preliminary rehash.
-    }
-
-    function player(uint256 word, uint32 index, uint8 symbol, uint8 spin, bool wwxrp) internal pure returns (uint32 t) {
+    function player(uint256 word, uint8 symbol, uint8 spin) internal pure returns (uint32 t) {
         uint256 seed =
             uint256(keccak256(abi.encode(RngTags.BET_PLAYER, word, uint256(symbol), uint256(spin))));
         t = ordinary(uint256(keccak256(abi.encode(RngTags.SPIN_PLAYER, seed))));
@@ -39,7 +35,7 @@ library DegeneretteReference {
         t = (t & ~(uint32(0xFF) << shift)) | (uint32(0x40 | (symbol & 7)) << shift);
     }
 
-    function house(uint256 word, uint32 index, uint8 spin, bool wwxrp) internal pure returns (uint32) {
+    function house(uint256 word, uint8 spin) internal pure returns (uint32) {
         uint256 seed = uint256(keccak256(abi.encode(RngTags.BET_HOUSE, word, uint256(spin))));
         return traits(seed);
     }
@@ -57,5 +53,24 @@ library DegeneretteReference {
             else if ((a / 8) % 8 == (b / 8) % 8) ++s;
             if (bw) ++wilds;
         }
+    }
+
+    /// @dev Whether spin 0 pays (S >= 3) for the hero symbol taken from the house's lane 0.
+    function spin0Pays(uint256 word) internal pure returns (bool) {
+        uint32 houseTicket = house(word, 0);
+        (uint8 s,) = score(player(word, uint8(houseTicket & 7), 0), houseTicket);
+        return s >= 3;
+    }
+
+    /// @dev The first word of the `tag` sequence whose spin 0 scores at least `minScore` for `symbol`.
+    function wordScoring(string memory tag, uint8 symbol, uint8 minScore)
+        internal pure returns (uint256 word)
+    {
+        for (uint256 k; k < 200_000; ++k) {
+            word = uint256(keccak256(abi.encodePacked(tag, k)));
+            (uint8 s,) = score(player(word, symbol, 0), house(word, 0));
+            if (s >= minScore) return word;
+        }
+        revert("no word");
     }
 }

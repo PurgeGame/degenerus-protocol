@@ -36,20 +36,6 @@ contract GameSeeder is DegenerusGame, BucketSeed {
         uint16[4] calldata bucketCounts,
         uint160 base
     ) external {
-        _seedAdvanceWorstCase(lvl, rngWord, readOwed, writeOwed, winTraits, bucketCounts, base);
-    }
-
-    /// @dev Shared seeder body. Both external entrypoints route here so the named game-over regression
-    ///      and the parameterized fuzz write the identical pre-state shape from their own args.
-    function _seedAdvanceWorstCase(
-        uint24 lvl,
-        uint256 rngWord,
-        uint256 readOwed,
-        uint256 writeOwed,
-        uint8[4] memory winTraits,
-        uint16[4] memory bucketCounts,
-        uint160 base
-    ) private {
         uint24 day = dailyIdx + 30;
 
         // Reaching `lvl` means every level through it has materialized its queues. Queue slots recycle
@@ -74,9 +60,8 @@ contract GameSeeder is DegenerusGame, BucketSeed {
         _setLevelPrizePool(lvl, 100_000 ether);
         _recordDailyRng(day, rngWord); // the last sealed day's word; the ending requests its own
 
-        // lootbox entropy word the ticket batch reads at _lootboxWord(LR_INDEX-1).
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
+        // Buffer 1 takes new writes, so the published word below belongs to sealed read buffer 0.
+        rngFlagsAndNudges |= uint16(1) << 12;
         rngWordCurrent = rngWord | 1; _setRngSessionPublished(true); _setRngComplete(false);
 
         uint24 pl = lvl + 1; // purchaseLevel the drain processes (drain calls runTicketWork_g1150 for lvl+1)
@@ -95,20 +80,6 @@ contract GameSeeder is DegenerusGame, BucketSeed {
             uint160 b = base + uint160(0x100000) + uint160(q) * 0x40000;
             _seedBucketDistinct(pl, winTraits[q], n, b);
         }
-    }
-
-    /// @notice The game-over composition pre-state, kept verbatim-equivalent so
-    ///         the named regression drives the EXACT worst case through the reusable loop.
-    function seedGameOverWorstCase(
-        uint24 lvl,
-        uint256 rngWord,
-        uint256 readOwed,
-        uint256 writeOwed,
-        uint8[4] calldata winTraits,
-        uint16[4] calldata bucketCounts,
-        uint160 base
-    ) external {
-        _seedAdvanceWorstCase(lvl, rngWord, readOwed, writeOwed, winTraits, bucketCounts, base);
     }
 
     function _seedSlot(uint24 key, uint160 base, uint256 owed) private {
@@ -198,11 +169,9 @@ abstract contract AdvanceGasCeilingBase is DeployProtocol {
     ///         succeeds (no out-of-gas, no refused required checkpoint: a zero-progress call reverts) and
     ///         that the ending completes within the call budget. Each call's gas is logged.
     /// @param maxTxIters cap on mineFlip calls to drive.
-    /// @return maxTxGas     the largest single-call gas observed, including intrinsic (logged)
-    /// @return reachedHeavy whether the heavy branch was exercised — true once game-over latches after
-    ///                      the committed ticket batch and isolated terminal jackpot. If false, the
-    ///                      measurement is vacuous and the caller MUST fail acceptance.
-    function _driveAndAssertUnderCap(uint256 maxTxIters) internal returns (uint256 maxTxGas, bool reachedHeavy) {
+    /// @return maxTxGas  the largest single-call gas observed, including intrinsic (logged)
+    function _driveAndAssertUnderCap(uint256 maxTxIters) internal returns (uint256 maxTxGas) {
+        bool reachedHeavy;
         uint256 winners;
         for (uint256 i = 0; i < maxTxIters; ++i) {
             vm.recordLogs();

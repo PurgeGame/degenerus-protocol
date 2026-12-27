@@ -125,7 +125,7 @@ contract LootboxOpenBoundsTest is DeployProtocol {
         _cool();
         uint256 before = gasleft();
         vm.prank(address(sdgnrs));
-        host.redemption(alice, aliceId, amount, WORD, 7);
+        host.redemption(aliceId, amount, WORD, 7);
         uint256 used = before - gasleft();
         emit log_named_uint("redemption_order_20_boxes", used);
         assertLe(used, GasBounds.HUMAN_ENTRY_GAS + GasBounds.REDEMPTION_BOXES_MAX * GasBounds.HUMAN_BOX_GAS,
@@ -136,6 +136,6 @@ contract LootboxOpenBoundsTest is DeployProtocol {
     function test_RedemptionOrderFloor() public {
         GameFunding.reserve(0.01 ether);
         vm.prank(address(sdgnrs));
-        host.redemption(alice, aliceId, 0.01 ether, WORD, 8);
+        host.redemption(aliceId, 0.01 ether, WORD, 8);
     }
 }

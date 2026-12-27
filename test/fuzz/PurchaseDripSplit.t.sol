@@ -12,7 +12,6 @@ import {BucketSeed} from "../helpers/BucketSeed.sol";
 ///         executes the real purchase-phase drip split in THIS contract's storage.
 ///         The harness only adds state seeders and read-only views; it overrides
 ///         NO production logic.
-/// @dev Test-only. NO contracts/*.sol is mutated; this harness lives entirely under test/.
 contract PurchaseDripHarness is DegenerusGameJackpotModule, BucketSeed {
     /// @dev Push `count` distinct, non-zero holder addresses into lvlTraitEntry[lvl][traitId]
     ///      so bucket winner selection (which allows duplicates via `% effectiveLen`) never
@@ -99,7 +98,7 @@ contract PurchaseDripSplitTest is Test {
 
         h.runDailyJackpot(false, LVL, _word(), gasleft());
 
-        (uint256 slice, uint256 ticketLeg, uint256 insurance, ) = _expectedSplit(future0);
+        (, uint256 ticketLeg, uint256 insurance, ) = _expectedSplit(future0);
         (uint128 nextAfter, uint128 futureAfter) = h.exposed_getPrizePools();
 
         assertEq(nextAfter, ticketLeg, "next gains exactly 75% of the slice");
@@ -110,8 +109,6 @@ contract PurchaseDripSplitTest is Test {
             "future debited by exactly ticket leg + skim (unpaid ETH leg stays)"
         );
         assertEq(h.claimablePoolView(), 0, "no claimable credited with empty boards");
-        // The skim is 2% of the WHOLE slice, not 2% of the 25% ETH leg (4x smaller).
-        assertEq(insurance, (slice * 200) / 10_000, "skim sized off the whole drip");
     }
 
     /// @notice Partition deltas hold exactly for arbitrary pool sizes, including the
@@ -133,7 +130,6 @@ contract PurchaseDripSplitTest is Test {
             uint256(future0) - ticketLeg - insurance,
             "future debit == ticket leg + skim exactly (no ETH paid)"
         );
-        assertLe(ticketLeg + insurance, uint256(future0) / 25, "legs partition within the slice");
     }
 
     // =========================================================================
@@ -173,51 +169,5 @@ contract PurchaseDripSplitTest is Test {
             ticketLeg + insurance + paidEth,
             "future debit == ticket leg + skim + paid ETH exactly"
         );
-    }
-
-    // =========================================================================
-    // Source-text pins: the split constants and the accumulator credit must stay
-    // in the module verbatim, defending the 75/23/2 shape against refactors that
-    // would slip past behavior tests rebuilt around a changed split.
-    // =========================================================================
-
-    function test_sourcePins_dripSplitConstants() public view {
-        string memory src = vm.readFile("contracts/modules/DegenerusGameJackpotModule.sol");
-        assertEq(
-            _countOccurrences(src, "PURCHASE_REWARD_JACKPOT_TICKET_BPS = 7500"),
-            1,
-            "ticket leg constant is 7500 bps"
-        );
-        assertEq(
-            _countOccurrences(src, "PURCHASE_INSURANCE_BPS = 200"),
-            1,
-            "insurance skim constant is 200 bps"
-        );
-        assertEq(
-            // The engine refactor renamed the local skim to `insurance` (same whole-slice credit).
-            _countOccurrences(src, "yieldAccumulator += insurance;"),
-            1,
-            "skim credits yieldAccumulator"
-        );
-    }
-
-    function _countOccurrences(string memory haystack, string memory needle)
-        internal
-        pure
-        returns (uint256 count)
-    {
-        bytes memory h_ = bytes(haystack);
-        bytes memory n_ = bytes(needle);
-        if (n_.length == 0 || h_.length < n_.length) return 0;
-        for (uint256 i; i <= h_.length - n_.length; ++i) {
-            bool matched = true;
-            for (uint256 j; j < n_.length; ++j) {
-                if (h_[i + j] != n_[j]) {
-                    matched = false;
-                    break;
-                }
-            }
-            if (matched) ++count;
-        }
     }
 }

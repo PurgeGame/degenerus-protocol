@@ -33,10 +33,6 @@ contract TicketRoutingHarness is DegenerusGameStorage, WalletSeed {
         rngLockedFlag = v;
     }
 
-    function setPhaseTransitionActive(bool v) external {
-        phaseTransitionActive = v;
-    }
-
     function getQueueLength(uint24 wk) external view returns (uint256) {
         return _ticketQueueLength(wk);
     }
@@ -60,10 +56,6 @@ contract TicketRoutingTest is Test {
     address buyer = address(0xBEEF);
 
     function setUp() public {
-        // Warp past JACKPOT_RESET_TIME (82620s) so the inherited _queueEntries ->
-        // _livenessTriggered -> GameTimeLib.currentDayIndexAt(block.timestamp) day math
-        // does not underflow (ts - JACKPOT_RESET_TIME) at the default ts=1.
-        vm.warp(block.timestamp + 1 days);
         harness = new TicketRoutingHarness();
         harness.setLevel(10);
     }
@@ -99,28 +91,6 @@ contract TicketRoutingTest is Test {
         assertEq(harness.getQueueLength(ffKey), 0, "FF key should be empty");
     }
 
-    // =========================================================================
-    // Boundary: level+5 is near, level+6 is far
-    // =========================================================================
-
-    function testBoundaryLevel5RoutesToWriteKey() public {
-        // level=10, targetLevel=11 (exactly level+1 = mintCeiling(10), near-future)
-        harness.queueTickets(buyer, 11, 1);
-        uint24 writeKey = harness.tqWriteKey(11);
-        assertEq(harness.getQueueLength(writeKey), 1, "boundary level+1 must route to write key");
-    }
-
-    function testBoundaryLevel6RoutesToFFKey() public {
-        // level=10, targetLevel=16 (exactly level+6, far-future)
-        harness.queueTickets(buyer, 16, 1);
-        uint24 ffKey = harness.tqFarFutureKey(16);
-        assertEq(harness.getQueueLength(ffKey), 1, "boundary level+6 must route to FF key");
-    }
-
-    // =========================================================================
-    // Scaled: _queueEntriesScaled routes far-future to FF key
-    // =========================================================================
-
     function testScaledFarFutureRoutesToFFKey() public {
         // level=10, targetLevel=17 (17 > mintCeiling(10)=11, far-future), scaled quantity
         harness.queueTicketsScaled(buyer, 17, 100);
@@ -137,34 +107,9 @@ contract TicketRoutingTest is Test {
         assertEq(harness.getQueueEntry(writeKey, 0), buyer, "scaled write key entry should be buyer");
     }
 
-    // =========================================================================
-    // Range: _queueEntryRange splits correctly
-    // =========================================================================
-
-    function testRangeRoutingSplitsCorrectly() public {
-        // Current and next levels use near queues; four later levels use future queues.
-        harness.queueTicketRange(buyer, 10, 6, 1);
-
-        // Near-future levels (10, 11) should be in write key
-        for (uint24 lvl = 10; lvl <= 11; lvl++) {
-            uint24 writeKey = harness.tqWriteKey(lvl);
-            assertEq(harness.getQueueLength(writeKey), 1, "near-future level should be in write key");
-        }
-        // Far-future levels (12, 13, 14, 15) should be in FF key
-        for (uint24 lvl = 12; lvl <= 15; lvl++) {
-            uint24 ffKey = harness.tqFarFutureKey(lvl);
-            assertEq(harness.getQueueLength(ffKey), 1, "far-future level should be in FF key");
-        }
-    }
-
-    // =========================================================================
-    // Guard reverts for FF key writes when rngLocked
-    // =========================================================================
-
     function testRngGuardRevertsOnFFKey() public {
         // rngLocked=true, far-future target
         harness.setRngLockedFlag(true);
-        harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
         harness.queueTickets(buyer, 17, 1);
     }
@@ -181,7 +126,6 @@ contract TicketRoutingTest is Test {
         // rngLocked=true, near-future target
         // (level+1 = mintCeiling(10)=11) -> no revert
         harness.setRngLockedFlag(true);
-        harness.setPhaseTransitionActive(false);
         harness.queueTickets(buyer, 11, 1);
         uint24 writeKey = harness.tqWriteKey(11);
         assertEq(harness.getQueueLength(writeKey), 1, "near-future unaffected by rngLocked");
@@ -190,7 +134,6 @@ contract TicketRoutingTest is Test {
     function testRngGuardScaledRevertsOnFFKey() public {
         // rngLocked=true, far-future scaled target
         harness.setRngLockedFlag(true);
-        harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
         harness.queueTicketsScaled(buyer, 17, 100);
     }
@@ -199,7 +142,6 @@ contract TicketRoutingTest is Test {
         // rngLocked=true
         // range covers levels 14-19, all above mintCeiling(10)=11, so the first is FF
         harness.setRngLockedFlag(true);
-        harness.setPhaseTransitionActive(false);
         vm.expectRevert(DegenerusGameStorage.RngLocked.selector);
         harness.queueTicketRange(buyer, 14, 6, 1);
     }

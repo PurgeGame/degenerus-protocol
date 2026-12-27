@@ -56,8 +56,9 @@ def file_functions(path: Path) -> dict[str, str]:
     return _FILE_FUNCS[key]
 
 
-def strip_comments_strings(text: str) -> str:
-    """Comments and the contents of string literals blanked (line breaks kept)."""
+def strip_comments_strings(text: str, keep_strings: bool = False) -> str:
+    """Comments and the contents of string literals blanked (line breaks kept);
+    `keep_strings` leaves the literals."""
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
@@ -75,7 +76,7 @@ def strip_comments_strings(text: str) -> str:
             j = i + 1
             while j < n and text[j] != c:
                 j += 2 if text[j] == "\\" else 1
-            out.append(c + " " * (min(j, n) - i - 1) + (c if j < n else ""))
+            out.append(text[i:j + 1] if keep_strings else c + " " * (min(j, n) - i - 1) + (c if j < n else ""))
             i = j + 1
         else:
             out.append(c)
@@ -131,7 +132,7 @@ def door_calls(root: Path = ROOT) -> dict[tuple[str, str], list[str]]:
             continue
         for name, body in solidity_functions(p.read_text()).items():
             for m in re.finditer(r"_call\(\s*[^,]+,\s*([\w().]+)\s*,[^;]*?encodeWithSignature\(\s*\"([^\"]+)\"",
-                                 body, re.S):
+                                 strip_comments_strings(body, keep_strings=True), re.S):
                 key = targets.get(m[1].strip())
                 if key:
                     out.setdefault((key, m[2]), []).append(f"{rel}::{name}")
@@ -144,29 +145,44 @@ def _hints(key: str) -> list[str]:
     return sorted(out)
 
 
+def _names_contract(recv: str, key: str, root: Path) -> bool:
+    """The receiver names `key`'s contract: it holds a hint of the key that is not merely part of
+    another deployment's name (`sdgnrs` is not DGNRS, `coinflip` is not COIN)."""
+    p = root / "contracts/ContractAddresses.sol"
+    text = p.read_text() if p.is_file() else ""
+    own = key.lower().replace("_", "")
+    names = (n.lower().replace("_", "") for n in re.findall(r"address\s+internal\s+constant\s+(\w+)", text))
+    others = [n for n in names if n != own and n in recv]
+    return any(h in recv and not any(h in n for n in others) for h in _hints(key))
+
+
 def test_calls(root: Path, ref: str, signature: str, key: str | None = None) -> bool:
-    """`path::test` exists and its body calls the entry: the signature string, or
-    `<receiver>.<name>(` with a receiver that names the contract (when `key` is given)."""
+    """`path::test` exists and its body calls the entry: `<receiver>.call(abi.encodeWithSignature(
+    "<signature>"`, or `<receiver>.<name>(`, with a receiver that names the contract (when `key` is
+    given). A call written in a comment, or one that is only mocked, does not count."""
     if "::" not in ref:
         return False
     rel, fn = ref.split("::", 1)
     body = file_functions(root / rel).get(fn)
     if body is None:
         return False
-    if "handlers/" in rel and "_call(" in body:
+    code = strip_comments_strings(body, keep_strings=True)
+    bare = strip_comments_strings(body)
+    if "handlers/" in rel and "_call(" in code:
         # a handler door: the call must go to this entry's contract
         return key is None or any(r == f"{rel}::{fn}" for r in door_calls(root).get((key, signature), []))
-    if f'"{signature}"' in body:
-        return True
+    for m in re.finditer(r"(\w+)\)?\s*\.(?:static)?call\s*(?:\{[^}]*\}\s*)?\(\s*abi\.encodeWithSignature\(\s*"
+                         rf'"{re.escape(signature)}"', code):
+        if key is None or _names_contract(m[1].lower(), key, root):
+            return True
     if signature in ("receive()", "fallback()"):
-        for m in re.finditer(r"address\((\w+)\)\.call\{value:[^}]*\}\(\s*\"\"\s*\)", body):
-            if key is None or any(h in m[1].lower() for h in _hints(key)):
+        for m in re.finditer(r"address\((\w+)\)\.call\{value:[^}]*\}\(\s*\"\"\s*\)", bare):
+            if key is None or _names_contract(m[1].lower(), key, root):
                 return True
         return False
     name = signature.split("(")[0]
-    for m in re.finditer(rf"([\w\]\[]+)\)?\s*\.{re.escape(name)}\s*[({{]", body):
-        recv = m[1].lower()
-        if key is None or any(h in recv for h in _hints(key)):
+    for m in re.finditer(rf"([\w\]\[]+)\)?\s*\.{re.escape(name)}\s*[({{]", bare):
+        if key is None or _names_contract(m[1].lower(), key, root):
             return True
     return False
 
@@ -182,18 +198,22 @@ def test_exists(root: Path, ref: str) -> bool:
 # scripts/run-rng-witness-tests.py --evidence-dir writes one JSON per witness test, read from the
 # Foundry traces of that run (forge test --json -vvvv; nothing in the test records anything):
 #   {"format": EVIDENCE_FORMAT, "test": "path::name", "passed": bool, "sources_sha256": hex,
-#    "run_config": {"forge_version", "env"}, "addresses": {key: address}, "created": [address],
-#    "code_sha": {address: hex},
-#    "calls":  [{"seq", "end", "parent", "phase", "depth", "to", "keys", "from", "from_keys", "sel", "ok",
-#                "kept", "revert", "request_id"?, "word"?}],
+#    "run_config": {"forge_version", "env", "forge_config_sha256", "patched_pins_sha256"},
+#    "addresses": {key: address}, "created": [address], "code_sha": {address: hex},
+#    "calls":  [{"seq", "end", "parent", "outer", "phase", "depth", "to", "keys", "from", "from_keys", "sel",
+#                "ok", "kept", "revert", "gas", "data_sha", "sstores"?, "request_id"?, "word"?}],
 #    "events": [{"seq", "event", "word", "kept", "emitter_keys"}],
-#    "cheats": [{"seq", "phase", "cheat", "sig", "target", "data4"?, "id"?, "code_sha"?}],
+#    "cheats": [{"seq", "phase", "cheat", "sig", "target", "delegate"?, "data4"?, "id"?, "code_sha"?,
+#                "slot"?, "value"?}],
 #    "workers": [{"seq", "end", "parent", "to", "keys", "sel", "ok", "kept", "kind", "progressed", "done",
 #                 "data_sha"}],
-#    "markers": [{"seq", "phase", "kind": "variant"|"matched"|"fixture-end", "variant", "kept"}],
-#    "seeded":  [{"seq", "phase", "cheat", "target", "keys", "slot", "value", "old"}]}
-# (cheats of store/coolSlot/load carry "slot" and "value"; calls carry "outer" and, when Foundry
-# recorded steps, "sstores")
+#    "markers": [{"seq", "phase", "kind": "variant"|"matched"|"fixture-end", "variant", "kept", "root"}
+#                | {"seq", "phase", "kind": "wrote", "account", "slot", "root", "chain", "kept"}],
+#    "seeded":  [{"seq", "phase", "cheat", "target", "keys", "slot", "value", "old"}],
+#    "sstores": [{"seq", "account", "kept", "slots", "np", "changes": [[slot, old, new]]}],
+#    "unknown_cheats": [{"seq", "phase", "sel"}], "gas_metering": [seq], "frames_ns": [seq]}
+# (cheats of store/coolSlot/load carry "slot", store and load also "value"; a call has "sstores",
+# and the run's "sstores" has rows, only when Foundry recorded steps)
 # seq orders every frame of the Deployment, Setup and Execution traces (pre-order); end is the
 # last seq inside the frame; parent the seq of the enclosing frame; ok is the frame's own success,
 # kept that the frame and every frame around it succeeded (its writes persisted); revert the
@@ -291,10 +311,8 @@ MATCHED_KEY = "rng-chunk-matched"
 # test contract after its fixture seeding; only fixture-phase state cheats before it are exempt
 FIXTURE_KEY = "rng-fixture-end"
 # the storage a variant's crank calls wrote: after a variant's last crank call (before the
-# rollback that ends it), the test contract emits, once per distinct written root variable,
-# `log_named_bytes("rng-chunk-wrote", abi.encode(address account, uint256 rootSlot))`; rootSlot is
-# the written slot resolved to its root (mapping slots through Foundry's mapping recording to the
-# declared slot; otherwise the raw slot, which the gate attributes to a plain or array variable)
+# rollback that ends it), the test contract emits, once per distinct written slot,
+# `log_named_bytes("rng-chunk-wrote", ..)`; _wrote_marker reads its payload
 WROTE_KEY = "rng-chunk-wrote"
 # the determinism witnesses' files (check-rng-inputs CHUNK_WITNESSES): the runner records their
 # Execution steps (-vvvvv) so traced SSTOREs corroborate their write markers
@@ -366,7 +384,8 @@ _DIGESTS: dict[str, str] = {}
 # libraries they import, the Foundry configuration (profiles, fuzz seed, via-IR, remappings), and
 # the scripts that patch the deployment, predict its addresses and read the traces
 DIGEST_TREES = ("contracts", "test", "lib/forge-std/src", "node_modules/@openzeppelin")
-DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/run-rng-witness-tests.py",
+DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/lib/batch_runner.py",
+                "scripts/run-rng-witness-tests.py",
                 "scripts/lib/rng_gates.py", "scripts/lib/rng_cheat_allowlist.txt", "scripts/lib/patchForFoundry.js", "scripts/lib/predictAddresses.js",
                 "scripts/lib/selectProfile.js", "scripts/lib/deploymentProfiles.js", "package-lock.json")
 _JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}/[^"']+)["']""")
@@ -418,8 +437,8 @@ def sources_digest(root: Path) -> str:
 
 def facts_digest(root: Path) -> str:
     """The digest scripts/lib/rng_flow.py stamps on its facts (source_digest there): the contracts,
-    the golden layouts, deployments/eip170.json and rng_flow.py itself. Facts carrying another
-    digest describe another tree."""
+    the golden layouts, deployments/eip170.json, rng_flow.py itself and its Slither loader
+    (check-slither.py). Facts carrying another digest describe another tree."""
     root = Path(root)
     h = hashlib.sha256()
     inputs = sorted((root / "contracts").rglob("*.sol")) + sorted((root / "scripts/layout/golden").glob("*.json"))
@@ -428,6 +447,7 @@ def facts_digest(root: Path) -> str:
         h.update(str(p.relative_to(root)).encode())
         h.update(p.read_bytes())
     h.update((root / "scripts" / "lib" / "rng_flow.py").read_bytes())
+    h.update((root / "scripts" / "check-slither.py").read_bytes())
     return h.hexdigest()
 
 
@@ -461,7 +481,7 @@ def forge_config_sha(root: Path, env=None):
         r = subprocess.run(["forge", "config", "--json"], cwd=root, env=env, capture_output=True, text=True, timeout=120)
         out = hashlib.sha256(json.dumps(json.loads(r.stdout), sort_keys=True).encode()).hexdigest() \
             if r.returncode == 0 else None
-    except (OSError, ValueError, Exception):  # noqa: B014
+    except Exception:
         out = None
     if clean:
         _FORGE_CONFIG[key] = out
@@ -564,10 +584,9 @@ def _wrote_marker(data: str):
     try:
         ks, vs = int(_word(d, 0), 16) * 2, int(_word(d, 1), 16) * 2
         n = int(d[ks:ks + 64], 16)
-        # the key first, and every length bounded by the payload's own size (7b-9)
+        # the key first, and every length bounded by the payload's own size
         if n != len(WROTE_KEY) or bytes.fromhex(d[ks + 64:ks + 64 + 2 * n]).decode() != WROTE_KEY:
             return None
-        key = WROTE_KEY
         bl = int(d[vs:vs + 64], 16)
         if bl > len(d) // 2:
             return None
@@ -583,7 +602,7 @@ def _wrote_marker(data: str):
         offs = [int(b_[oo + 64 * (j + 1):oo + 64 * (j + 2)], 16) for j in range(no)]
     except (ValueError, UnicodeDecodeError):
         return None
-    if key != WROTE_KEY or nk != no or any(len(k) != 64 for k in keys):
+    if nk != no or any(len(k) != 64 for k in keys):
         return None
     return acct.lower(), hex(slot), hex(root), list(zip(keys, offs))
 
@@ -702,8 +721,9 @@ def _cheat_args(sig: str, data: str):
 
 
 def extract_evidence(traces, addresses: dict) -> dict:
-    """{"calls", "events", "cheats", "created", "code_sha", "workers", "markers"} of a test's Foundry
-    trace arenas ([[kind, {"arena": [...]}], ...], in phase order) with addresses {key: address}."""
+    """The trace-read evidence fields (the format above, "created" through "frames_ns") of a test's
+    Foundry trace arenas ([[kind, {"arena": [...]}], ...], in phase order) with addresses
+    {key: address}."""
     by_addr = defaultdict(list)
     for k, a in addresses.items():
         by_addr[a.lower()].append(k)
@@ -871,15 +891,11 @@ def extract_evidence(traces, addresses: dict) -> dict:
                    "keys": sorted(by_addr.get(to, [])), "from": frm, "from_keys": sorted(by_addr.get(frm, [])),
                    "sel": sel, "ok": bool(t.get("success")), "kept": kept[i],
                    "revert": None if t.get("success") else ("0x" + out[:8] if len(out) >= 8 else "0x"),
-                   # what a caller chooses for the call: its gas limit and calldata (p03 d)
+                   # what a caller chooses for the call: its gas limit and calldata
                    "gas": t.get("gas_limit"),
                    "data_sha": hashlib.sha256(bytes.fromhex(data[:len(data) // 2 * 2])).hexdigest()[:16]}
             if t.get("steps"):
-                # the frame's own SSTOREs, when Foundry recorded steps (never in setUp traces)
-                row["sstores"] = sorted({"0x" + f"{int(str(st['storage_change']['key']), 16):064x}"
-                                         for st in t["steps"] if isinstance(st, dict)
-                                         and isinstance(st.get("storage_change"), dict)
-                                         and st["storage_change"].get("reason") == "SSTORE"})
+                row["sstores"] = [f"0x{x:064x}" for x in ss]
             if sel == req and t.get("success") and len(out) >= 64:
                 row["request_id"] = int(out[:64], 16)
             if sel == ful and len(data) >= 8 + 64 * 4:
@@ -1078,7 +1094,7 @@ def _pranked_calls(ev: dict) -> list:
 # the shared fixture's own pranked calls into RNG machinery accounts during setUp (DeployProtocol):
 # (caller key, target key, selector). _quietCrapsTable runs the Craps maintenance the crank runs, as the
 # Game; _giveWalletId registers a wallet through the Affiliate's hook. Any other setUp call made as a
-# protocol address into a machinery account refuses (rng_seeding_problem; 8b G3)
+# protocol address into a machinery account refuses (rng_seeding_problem)
 FIXTURE_PRANK_CALLS = frozenset({
     ("GAME", "CRAPS", "runCrapsMaintenance_g10712(uint256)"),
     ("AFFILIATE", "GAME", "registerWallet_g9539(address,bool)"),
@@ -1114,13 +1130,13 @@ RNG_MACHINERY = {
     "GAME": ("DegenerusGame", ("rngRequestTime", "rngLockedFlag", "rngFlagsAndNudges", "rngWordCurrent",
                                "rngRequestDay", "lastDailyRequestWallDay", "lastVrfProcessedTimestamp", "vrfRequestId",
                                "vrfReissuedAt", "lootboxRngPacked", "rngDayTags", "degenesisWord", "rngWordByDay",
-                               # stored word-derived results (golden layout review, round 18)
+                               # stored word-derived results
                                "dailyFoilDraw", "playerClaimWord",
-                               # traits and entries the word's draws pick from (round 18b ruling)
+                               # traits and entries the word's draws pick from
                                "traitBucketLive", "traitBucketStale", "lvlTraitEntry", "deadTraitCount",
                                "decBattleEntries", "decBattleHeap", "protocolBoonEntries")),
     "CRAPS": ("CrapsBattle", ("_rngSlotCursor", "_rngSlots")),
-    # rule (round 19): stored word-derived results and the draw tables a word picks from are
+    # rule: stored word-derived results and the draw tables a word picks from are
     # machinery; player-created queues and ledgers (ticketQueue, boxQueue, foilQueue,
     # degeneretteQueue, ticketPending, bafPlayer) are not
     "COINFLIP": ("Coinflip", ("coinflipDayResultPacked", "bafDrawHeader", "bafDrawEntry", "bafDrawDay")),
@@ -1174,7 +1190,7 @@ _EXTRA: dict = {}
 
 def layout_rows_sha(rows) -> str:
     """sha256 of a layout file's rows (canonical JSON): the generators record it, the gate re-checks it
-    (8b G4: rows edited with the binding fields intact no longer pass); CI regenerates with --check."""
+    (rows edited with the binding fields intact do not pass); CI regenerates with --check."""
     return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -1227,7 +1243,6 @@ def golden_rows(root, key):
     (scripts/lib/deploymentProfiles.js; else a layout named like the key), or None."""
     k_ = (str(Path(root).resolve()), key)
     if k_ not in _GOLDEN:
-        text = ""
         text = default_profile_text(root)
         names = sorted({m_.group(2) for m_ in re.finditer(r'"key":\s*"(\w+)",\s*"contract":\s*"(\w+)",\s*"aliases":\s*\[([^\]]*)\]', text)
                         if key == m_.group(1) or f'"{key}"' in m_.group(3)}) or [key]
@@ -1241,7 +1256,7 @@ def golden_rows(root, key):
                 rows = extra_layout_rows(root, c)
                 if rows is not None:
                     break
-        ns = namespaced_rows(root, key) if root is not None else []
+        ns = namespaced_rows(root, key)
         _GOLDEN[k_] = (rows if isinstance(rows, list) else []) + ns if isinstance(rows, list) or ns else None
     return _GOLDEN[k_]
 
@@ -1364,7 +1379,7 @@ def rng_hits(row: dict, layout: dict) -> list:
             vars_ = [v for v in vars_ if changed >> (8 * v[1]) & ((1 << (8 * v[2])) - 1)]
         hits += [v[0] for v in vars_]
         hits += [n for base, n in lay["arrays"] if 0 <= s_ - base < ARRAY_SPAN]
-        # a mapping entry, or a member slot of a struct entry (up to 8 words)
+        # a mapping entry, or a member slot of a struct entry (up to MAX_VALUE_WORDS words)
         hits += [lay["maps"][s_ - j] for j in range(MAX_VALUE_WORDS) if s_ - j in lay.get("maps", {})]
         # fail closed: a slot no variable of the account explains exactly (a large or nested key)
         if not vars_ and not hits and s_ not in lay.get("known", ()) \
@@ -1425,7 +1440,7 @@ def rng_seeding_problem(ev: dict, root) -> str | None:
     return None
 
 
-def _call_stop(c, inner_w, inner_c, game_sels):
+def _call_stop(inner_w, inner_c, game_sels):
     """Where a crank call stopped, from the miner frame's own dispatches: the miner frame is the
     outermost GAME_MINER_MODULE frame inside the call (or, with the miner inlined in the Game, the
     outermost GAME crank frame); its dispatches are the worker frames it calls directly (a frame a
@@ -1519,7 +1534,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
     for c in outer:
         iw = workers[bisect.bisect_right(w_seq, c["seq"]):bisect.bisect_right(w_seq, c["end"])]
         ic = calls[bisect.bisect_left(c_seq, c["seq"]):bisect.bisect_right(c_seq, c["end"])]
-        info[c["seq"]] = _call_stop(c, iw, ic, game_sels)
+        info[c["seq"]] = _call_stop(iw, ic, game_sels)
     out = []
     for j, m in enumerate(marks):
         lo = m["seq"]
@@ -1536,7 +1551,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         same_k = [x["seq"] for x in marks if x["seq"] > lo and x["variant"] == m["variant"]]
         nxt = same_k[0] if same_k else float("inf")
         # the matched marker vouches only for what precedes it: the variant's calls and write
-        # markers end at its first matched marker (a crank call after it is not in the variant, 7b-2)
+        # markers end at its first matched marker (a crank call after it is not in the variant)
         ok_seq = min((x["seq"] for x in oks if x["variant"] == m["variant"] and lo < x["seq"] < nxt), default=None)
         hi_c = hi if ok_seq is None else min(hi, ok_seq)
         matched = ok_seq is not None
@@ -1589,7 +1604,7 @@ def chunk_variants(ev: dict, crank, root=None) -> list:
         last_end = max((c["end"] for c in cranks), default=None)
         # traced SSTOREs of kept frames inside a mined crank call with no frame outside the
         # protocol between them and the call (a player entry re-entered from a hook is not the
-        # crank's, 7b-5); per (account, slot) the bytes they changed (None: a change not recorded)
+        # crank's); per (account, slot) the bytes they changed (None: a change not recorded)
         done_ = {}
         for c in mined_c:
             for r_ in ev.get("sstores") or []:
@@ -1693,7 +1708,7 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
         stats["fulfilled"] += sum(1 for _r, f, _c in wins if f)
         stats["applied"] += sum(1 for _r, _f, c in wins if c)
 
-        def clean(r, upto):
+        def clean(upto):
             # nothing edited a protocol account in this history before the window's end, and no
             # protocol address was mocked before it
             return not any(x["seq"] < upto for x in hedits) and _mocks(cheats, prot, upto) is None
@@ -1706,7 +1721,7 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
                     continue
                 for r, _f, cons in wins:
                     if r["seq"] < c["seq"] and (cons is None or c["end"] < cons["seq"]):
-                        if clean(r, cons["end"] if cons is not None else c["end"]):
+                        if clean(cons["end"] if cons is not None else c["end"]):
                             return None
                         stats["edited"] += 1
                 continue
@@ -1716,7 +1731,7 @@ def window_problem(ev: dict, key: str, sel: str, crank, mode: str = "call", reve
             for r, f, cons in wins:
                 end = f if window == "pre-fulfil" else cons
                 if end is not None and r["seq"] < c["seq"] and c["end"] < end["seq"]:
-                    if clean(r, end["seq"] if window == "pre-fulfil" else end["end"]):
+                    if clean(end["seq"] if window == "pre-fulfil" else end["end"]):
                         return None
                     stats["edited"] += 1
     seen_ = ", ".join(f"{stats[k]} {k}" for k in ("branches", "requests", "fulfilled", "applied", "writer calls",
@@ -1874,7 +1889,7 @@ def chunk_evidence(evs: dict, root: Path, crank_writers, enums=frozenset()) -> d
     """{path::test: {"variants": chunk_variants(..), "sources_sha256": ..}} for the evidence that
     evidence_problem credits for root and that marks variants; crank_writers are the crank entries
     (`KEY.name(types)`)."""
-    crank = [(k, selector(sg)) for k, sg in (abi_signature(w, enums) for w in crank_writers) if k]
+    crank = [(k, selector(sg)) for k, sg in (abi_signature(w, enums) for w in crank_writers)]
     out = {}
     for ref, ev in evs.items():
         if evidence_problem(ev, root):

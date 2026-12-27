@@ -11,6 +11,8 @@ import json
 import re
 from pathlib import Path
 
+from writeset import root_of
+
 CONTAINERS = ("GAME", "COINFLIP", "JACKPOTS", "CRAPS", "SDGNRS", "QUESTS", "AFFILIATE", "WWXRP", "ADMIN")
 SHORT = {"Storage": "DegenerusGameStorage.sol", "JackpotModule": "DegenerusGameJackpotModule.sol",
          "AdvanceModule": "DegenerusGameAdvanceModule.sol", "GameOverModule": "DegenerusGameGameOverModule.sol"}
@@ -48,13 +50,6 @@ def variables(text):
     return out
 
 
-def root_of(label):
-    m = re.match(r"(ns\(\w+\)\.\w+)", label)
-    if m:
-        return m.group(1)
-    return re.split(r"[\[.~]", label)[0]
-
-
 def misses(args):
     d = Path(args.dir)
     t = load(d, "eip170")
@@ -64,10 +59,6 @@ def misses(args):
             for lb, (how, n, sites) in labels.items():
                 for s in sites:
                     reads[(c, root_of(lb))][s].add(name)
-        for c, labels in e["writes"].items():
-            for lb, (how, n, sites) in labels.items():
-                for s in sites:
-                    reads[(c, root_of(lb)) + ("W",)][s].add(name)
     rows = list(csv.DictReader((d / "known-misses.tsv").open(), delimiter="\t"))
     out = []
     tally = collections.Counter()
@@ -125,15 +116,11 @@ def diff_facts(args):
         c = FACT_ALIAS.get(c, c)
         return [(c, rest)]
 
-    def mroot(c, label):
-        m = re.match(r"ns\(\w+\)\.(\w+)", label)
-        return (c, m.group(1)) if m else (c, root_of(label))
-
     mine = collections.defaultdict(dict)        # entry -> (c, root) -> (how, first site)
     for name, e in t["entries"].items():
         for c, labels in e["writes"].items():
             for lb, (how, n, sites) in labels.items():
-                k = mroot(c, lb)
+                k = (c, root_of(lb).split(").")[-1])
                 prev = mine[name].get(k)
                 mine[name][k] = (how if prev is None else "+".join(sorted(set(prev[0].split("+")) | set(how.split("+")))),
                                  (prev[1] if prev else None) or (sites[0] if sites else ""))

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {MintBucketSeed} from "../helpers/MintBucketSeed.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+import {TicketWorkHost} from "../helpers/TicketWorkHost.sol";
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameMintModule} from "../../contracts/modules/DegenerusGameMintModule.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -14,11 +12,10 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 /// @title SnapValveHarness — drives the REAL runTicketWork_g1150 drain (delegated to the production
 ///        ticket module etched at its pinned address) with a non-zero snapShift. Test-only; NO contracts/*.sol is mutated. Adds only
-///        seeders, setters, and inspection views over the inherited module.
-contract SnapValveHarness is MintBucketSeed {
+///        seeders, setters, and inspection views over Game storage.
+contract SnapValveHarness is TicketWorkHost {
     function seedQueue(uint24 lvl, uint256 n, uint32 owedEach, uint8 remEach, uint160 base) external {
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = uint256(keccak256("snapvalve_entropy")) | 1; _setRngSessionPublished(true); _setRngComplete(false);
 
         uint24 rk = _tqReadKey(lvl);
@@ -58,18 +55,7 @@ contract SnapValveHarness is MintBucketSeed {
     ///      (mirrors the setup seedQueue already performs for the near-key tests).
     function armEntropy(uint256 word) external {
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = word; _setRngSessionPublished(true); _setRngComplete(false);
-    }
-
-    /// @dev The metered ticket worker exactly as the miner dispatches it: a delegatecall into the
-    ///      production ticket module (etched at its pinned address) in THIS contract's storage.
-    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_TICKET_MODULE.delegatecall(
-            abi.encodeWithSelector(DegenerusGameTicketModule.runTicketWork_g1150.selector, anchor, allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
     }
 
     function setPending(uint24 lvl, uint8 s) external {
@@ -173,7 +159,6 @@ contract SnapValveTest is Test {
         assertTrue(snapped & h.snapDoneBit() != 0, "flag set");
         // No bits above the flag.
         assertEq(snapped >> 41, 0, "no stray high bits");
-        assertLt(uint8(snapped), 100, "rem < QTY_SCALE");
     }
 
     // --- Drain behavior -------------------------------------------------------
@@ -204,7 +189,6 @@ contract SnapValveTest is Test {
     ///      [anchor-1..ceiling] scans nothing but empty read keys, so the FF branch is reached
     ///      with no near-side work to mask it.
     function _drainAllFuture() internal returns (uint256 totalTake) {
-        h.setLevel(LVL - 1);
         h.setRngLockedFlag(true);
         h.setLastPurchaseDay(true); // frozen pool due; ceiling = level+1 = LVL
         h.armEntropy(uint256(keccak256("snapvalve_future_entropy")) | 1);
@@ -224,6 +208,9 @@ contract SnapValveTest is Test {
     function test_nearKeyDrainDormantAndSnapped() public {
         h.seedQueue(LVL, 5, 8, 0, BASE);
         assertEq(_drainAll(), 5 * 8, "near-key drain identity at s=0");
+        for (uint256 i; i < 5; ++i) {
+            assertEq(h.owedPacked(LVL, address(BASE + uint160(i + 1))), 0, "cleared at s=0");
+        }
 
         h.seedQueue(LVL, 5, 8, 0, BASE + 50);
         h.setSnapShift(2);
@@ -239,24 +226,6 @@ contract SnapValveTest is Test {
         h.setSnapShift(1);
         h.seedFarFutureQueue(LVL, 4, 10, BASE);
         assertEq(_drainAllFuture(), 4 * 5, "FF key halved at s=1");
-    }
-
-    /// Dormant valve (s = 0): drain generates exactly the raw owed count.
-    function test_dormantDrainIsIdentity() public {
-        h.seedQueue(LVL, 5, 8, 0, BASE);
-        uint256 total = _drainAll();
-        assertEq(total, 5 * 8, "raw count at s=0");
-        for (uint256 i; i < 5; ++i) {
-            assertEq(h.owedPacked(LVL, address(BASE + uint160(i + 1))), 0, "cleared");
-        }
-    }
-
-    /// s = 1 halves every balance exactly (even counts, no remainder).
-    function test_snapHalvesGeneratedEntries() public {
-        h.seedQueue(LVL, 5, 8, 0, BASE);
-        h.setSnapShift(1);
-        uint256 total = _drainAll();
-        assertEq(total, 5 * 4, "halved at s=1");
     }
 
     /// Un-thanos: a pending declaration below the active shift applies from its

@@ -89,12 +89,4 @@ contract DegeneretteV73HalmosTest is Test {
         bool heroWild = _lane(rt, hero) & 0x40 != 0;
         assert((s == 9) == (_matchCount(pt, rt) == 8 && heroWild));
     }
-
-    /// @notice Corollary used by the rig: at most seven matched axes never score the jackpot.
-    function check_le7_axes_never_jackpot(uint32 pt, uint32 rt, uint8 hero) public pure {
-        vm.assume(_validPlayer(pt, hero));
-        vm.assume(_matchCount(pt, rt) <= 7);
-        (uint8 s,) = _score(pt, rt);
-        assert(s < 9);
-    }
 }

@@ -7,7 +7,7 @@ import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MockStETH} from "../../../contracts/mocks/MockStETH.sol";
-import {FLIP} from "../../../contracts/FLIP.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 
 /// @notice Exercises real request-close, settlement, parked retries and terminal claims.
 /// Ghosts record submitted tokens and canonical claim events, independently of reserve storage.
@@ -15,10 +15,9 @@ contract RedemptionHandler is Test, ChainCallJudge {
     sDGNRS public sdgnrs;
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
-    FLIP public coin;
-    address public coinflip;
     MockStETH internal mockSteth;
     address[] public actors;
+    address[] private claimants; // the actors, plus wallets another handler burns from
     uint32[] public batches;
     mapping(uint32 => bool) public batchSeen;
     mapping(uint32 => mapping(address => uint256)) public submitted;
@@ -34,19 +33,16 @@ contract RedemptionHandler is Test, ChainCallJudge {
     uint256 public ghost_claimCount;
     uint256 public ghost_resolvedBatches; // distinct batches observed with a written roll
     uint256 public successfulBurns;
-    uint256 public calls_burn;
     uint256 public calls_advanceDay;
-    uint256 public calls_claim;
-    uint256 public calls_triggerGameOver;
-    uint256 public calls_burnOnPreviousDay;
     bool public stethFallbackMode;
 
-    constructor(sDGNRS s, DegenerusGame g, MockVRFCoordinator v, FLIP c, uint256 n) {
-        sdgnrs = s; game = g; vrf = v; coin = c;
+    constructor(sDGNRS s, DegenerusGame g, MockVRFCoordinator v, uint256 n) {
+        sdgnrs = s; game = g; vrf = v;
         ghost_initialSupply = s.totalSupply();
         for (uint256 i; i < n; ++i) {
             address actor = address(uint160(0xD0000 + i));
             actors.push(actor);
+            claimants.push(actor);
             vm.deal(actor, 10 ether);
             vm.prank(address(g));
             // At 10,000 ETH backing, this supports real burns above the 0.01 ETH
@@ -55,7 +51,13 @@ contract RedemptionHandler is Test, ChainCallJudge {
             assertEq(funded, 1_000 ether, "handler actors receive usable redemption balances");
         }
     }
-    function setCoinflip(address c) external { coinflip = c; }
+    /// @dev Tracks the claims of a wallet that another handler burns from; both share the open batch.
+    function trackClaimant(address wallet) external { claimants.push(wallet); }
+    /// @dev A tracked wallet's burn into batch `id`.
+    function recordSubmission(uint32 id, address wallet, uint256 amount) public {
+        if (!batchSeen[id]) { batchSeen[id] = true; batches.push(id); }
+        submitted[id][wallet] += amount;
+    }
     function setStethMock(address s) external { mockSteth = MockStETH(payable(s)); }
     function getBatchCount() external view returns (uint256) { return batches.length; }
     function getActorCount() external view returns (uint256) { return actors.length; }
@@ -63,7 +65,6 @@ contract RedemptionHandler is Test, ChainCallJudge {
 
     function action_burn(uint256 actorSeed, uint256 amount) external { _burn(actorSeed, amount); }
     function _burn(uint256 seed, uint256 amount) private {
-        ++calls_burn;
         if (game.gameOver() || game.livenessTriggered()) return;
         address actor = actors[seed % actors.length];
         uint256 bal = sdgnrs.balanceOf(actor);
@@ -73,18 +74,12 @@ contract RedemptionHandler is Test, ChainCallJudge {
         uint256 supply = sdgnrs.totalSupply();
         vm.prank(actor);
         try sdgnrs.burn(amount) {
-            if (!batchSeen[id]) { batchSeen[id] = true; batches.push(id); }
-            submitted[id][actor] += amount;
+            recordSubmission(id, actor, amount);
             (, uint16 score) = sdgnrs.pendingRedemptions(game.walletIdOf_g3120(actor), id);
             if (frozenScore[id][actor] == 0) frozenScore[id][actor] = score;
             ++successfulBurns;
         } catch {}
         _trackSupply(supply);
-    }
-    /// @notice The old stuck-day rejection is now a valid burn into the next open batch.
-    function action_burnOnPreviousDay(uint256 seed) external {
-        ++calls_burnOnPreviousDay;
-        _burn(seed, 1e12);
     }
     function action_advanceDay(uint256 word) external {
         ++calls_advanceDay;
@@ -112,7 +107,6 @@ contract RedemptionHandler is Test, ChainCallJudge {
         _triggerGameOver();
     }
     function _triggerGameOver() private {
-        ++calls_triggerGameOver;
         if (game.gameOver()) return;
         uint256 supply = sdgnrs.totalSupply();
         vm.warp(block.timestamp + 130 days);
@@ -121,7 +115,6 @@ contract RedemptionHandler is Test, ChainCallJudge {
         _trackSupply(supply); _observeRolls();
     }
     function action_claim(uint256 actorSeed, uint256 batchSeed) external {
-        ++calls_claim;
         if (batches.length == 0) return;
         address actor = actors[actorSeed % actors.length];
         uint32 id = batches[batchSeed % batches.length];
@@ -160,10 +153,7 @@ contract RedemptionHandler is Test, ChainCallJudge {
         }
     }
     function _answer(uint256 word) private {
-        uint256 req = vrf.lastRequestId();
-        if (req == 0) return;
-        (,,bool done) = vrf.pendingRequests(req);
-        if (!done) { try vrf.fulfillRandomWords(req, word > 1 ? word : 2) {} catch {} }
+        OpenVrfRequest.tryAnswer(vrf, word > 1 ? word : 2);
     }
     function _crank() private {
         vm.recordLogs();
@@ -178,8 +168,8 @@ contract RedemptionHandler is Test, ChainCallJudge {
             uint32 id = uint32(uint256(e.topics[2]));
             uint32 walletId = uint32(uint256(e.topics[1]));
             address actor;
-            for (uint256 a; a < actors.length; ++a) {
-                if (game.walletIdOf_g3120(actors[a]) == walletId) { actor = actors[a]; break; }
+            for (uint256 a; a < claimants.length; ++a) {
+                if (game.walletIdOf_g3120(claimants[a]) == walletId) { actor = claimants[a]; break; }
             }
             assertTrue(actor != address(0), "claim belongs to a tracked ID");
             if (claimed[id][actor]) ++ghost_doubleClaim;

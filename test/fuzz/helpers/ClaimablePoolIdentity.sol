@@ -39,7 +39,6 @@ library ClaimablePoolIdentity {
         uint256 redemptionReserve;
         uint256 bafReserved;
         uint256 decimatorReserved;
-        uint256 liveDecimatorRounds;
         bool swept;
     }
 
@@ -141,7 +140,7 @@ library ClaimablePoolIdentity {
         t.vaultBudget = vaultBudget(game);
         t.redemptionReserve = redemptionReserve(game);
         t.bafReserved = bafReserved(game);
-        (t.decimatorReserved, t.liveDecimatorRounds) = decimatorReserved(game, maxLevel);
+        (t.decimatorReserved,) = decimatorReserved(game, maxLevel);
     }
 
     function sum(Terms memory t) internal pure returns (uint256) {

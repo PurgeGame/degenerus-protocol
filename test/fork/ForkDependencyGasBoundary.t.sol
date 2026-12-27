@@ -147,7 +147,6 @@ abstract contract ForkDependencyGasBoundaryBase is ForkDeployProtocol {
 
 bytes32 constant SNAPSHOT_TOPIC = keccak256("PrizePoolDailySnapshot(uint256,uint256,uint256,uint256,uint256,uint256,uint24)");
 bytes32 constant VRF_FUNDED_TOPIC = keccak256("VrfFunded(uint24,uint256,uint256)");
-bytes32 constant STAKE_FAILED_TOPIC = keccak256("StEthStakeFailed(uint256)");
 
 /// @dev Daily request: the refill reads the subscription's native balance (getSubscription), reads
 ///      Game's stETH for the yield surplus and funds the coordinator, all before the request.

@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
@@ -22,19 +21,6 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///   - the Vault and sDGNRS seats are never removed: they are settled and paused, and resume
 ///     automatically on the first day they can pay again.
 contract AfKingFundingWaterfall is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     bytes32 private constant SUB_EXPIRED_SIG = keccak256("SubscriptionExpired(uint32,uint8)");
     bytes32 private constant SUB_PAUSED_SIG = keccak256("SubscriptionPaused(uint32,bool)");
 
@@ -56,7 +42,7 @@ contract AfKingFundingWaterfall is DeployProtocol {
         address p = _ticketSub("wf_claim_only");
         uint256 cost = game.mintPrice();
         _setClaimable(p, cost + 5);
-        _fundPool(p, 1 ether);
+        _fundAfkingFor(p, 1 ether);
         _driveDay();
         assertEq(_claimable(p), 5, "claimable paid the cost and kept the rest");
         assertEq(game.afkingFundingOf(p), 1 ether, "prepaid untouched");
@@ -68,7 +54,7 @@ contract AfKingFundingWaterfall is DeployProtocol {
         address p = _ticketSub("wf_mixed");
         uint256 cost = game.mintPrice();
         _setClaimable(p, cost / 4 + 1);
-        _fundPool(p, 1 ether);
+        _fundAfkingFor(p, 1 ether);
         _driveDay();
         assertEq(_claimable(p), 1, "claimable drained to the sentinel");
         assertEq(game.afkingFundingOf(p), 1 ether - (cost - cost / 4), "prepaid paid exactly the residual");
@@ -79,7 +65,7 @@ contract AfKingFundingWaterfall is DeployProtocol {
     function test_PrepaidAlonePaysFullCost() public {
         address p = _ticketSub("wf_prepaid");
         uint256 cost = game.mintPrice();
-        _fundPool(p, 1 ether);
+        _fundAfkingFor(p, 1 ether);
         _driveDay();
         assertEq(_claimable(p), 1);
         assertEq(game.afkingFundingOf(p), 1 ether - cost);
@@ -95,7 +81,9 @@ contract AfKingFundingWaterfall is DeployProtocol {
         vm.prank(funder);
         game.depositAfkingFunding{value: 1 ether}(fundedId);
         assertEq(game.afkingFundingOf(funder), 0, "the funder holds no balance");
+        assertEq(game.afkingFundingOf(funded), 1 ether, "the deposit lands in the member's bucket");
         _driveDay();
+        assertLt(game.afkingFundingOf(funded), 1 ether, "the daily buy drew the member's bucket");
         assertGt(_subscriberIndexOf(funded), 0, "the funded member stays");
         assertEq(_subscriberIndexOf(other), 0, "the unfunded member expired: no shared pool pays for it");
     }
@@ -104,12 +92,12 @@ contract AfKingFundingWaterfall is DeployProtocol {
     // Unfunded handling
     // =========================================================================
 
-    /// @notice An unfunded ordinary member is removed at once with reason 1, forfeiting what it had not
-    ///         settled, and does not stop the next funded member being delivered.
-    function test_UnfundedOrdinaryExpiresAndForfeits() public {
+    /// @notice An unfunded ordinary member is removed at once with reason 1 and does not stop the next
+    ///         funded member being delivered.
+    function test_UnfundedOrdinaryExpiresAtOnce() public {
         address bad = _ticketSub("wf_bad");
         address good = _ticketSub("wf_good");
-        _fundPool(good, 1 ether);
+        _fundAfkingFor(good, 1 ether);
         uint256 setLen = game.subscriberSetLength();
         uint32 badId = _aid(bad);
         vm.recordLogs();
@@ -119,11 +107,6 @@ contract AfKingFundingWaterfall is DeployProtocol {
         assertEq(game.subscriberSetLength(), setLen - 1);
         assertGt(_subscriberIndexOf(good), 0);
         assertLt(game.afkingFundingOf(good), 1 ether, "the next funded member was delivered");
-        uint32[] memory ids = new uint32[](1);
-        ids[0] = badId;
-        vm.recordLogs();
-        game.claimAfkingFlip(ids);
-        assertEq(_countLogs(vm.getRecordedLogs(), keccak256("AfkingFlipClaimed(uint32,uint256)"), badId), 0, "nothing to claim: forfeited");
     }
 
     /// @notice The Vault and sDGNRS seats are never removed when unfunded: they are paused, keep their
@@ -151,21 +134,6 @@ contract AfKingFundingWaterfall is DeployProtocol {
     }
 
     // =========================================================================
-    // No settable exemption flag (grep-clean, complements the runtime tests)
-    // =========================================================================
-
-    /// @notice The protocol carve-out is the pinned wallet-ID equality ONLY: a source grep over the
-    ///         module finds zero settable-exemption symbols.
-    function testNoSettableExemptionFlagSymbol() public view {
-        string memory src = vm.readFile("contracts/modules/GameAfkingModule.sol");
-        assertFalse(_contains(src, "isExempt"), "no isExempt symbol (no settable exemption flag)");
-        assertFalse(_contains(src, "exemptFlag"), "no exemptFlag symbol");
-        assertFalse(_contains(src, "skipKillExempt"), "no skipKillExempt symbol");
-        assertTrue(_contains(src, "VAULT_WALLET_ID"), "the pinned-VAULT carve-out exists");
-        assertTrue(_contains(src, "SDGNRS_WALLET_ID"), "the pinned-SDGNRS carve-out exists");
-    }
-
-    // =========================================================================
     // Internal helpers
     // =========================================================================
 
@@ -182,11 +150,6 @@ contract AfKingFundingWaterfall is DeployProtocol {
         _aid(who);
         vm.prank(who);
         game.subscribe(0, true, 1, seat);
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
     }
 
     function _claimable(address who) internal view returns (uint256) {
@@ -211,10 +174,6 @@ contract AfKingFundingWaterfall is DeployProtocol {
         (, position1) = GameSlotKeys.subLane(address(game), id);
     }
 
-    function _subscriberIndexOf(address who) internal view returns (uint256) {
-        return _position1(game.walletIdOf_g3120(who));
-    }
-
     function _lens(uint32 id) internal view returns (DegenerusGameLens.SubFull memory) {
         return lens.subInfoFullById(address(game), id);
     }
@@ -230,23 +189,5 @@ contract AfKingFundingWaterfall is DeployProtocol {
             if (logs[i].emitter != address(game) || logs[i].topics.length < 2 || logs[i].topics[0] != sig) continue;
             if (uint32(uint256(logs[i].topics[1])) == id) count++;
         }
-    }
-
-    /// @dev Substring search over the contract source (for the grep-clean exemption-flag assertion).
-    function _contains(string memory haystack, string memory needle) internal pure returns (bool) {
-        bytes memory h = bytes(haystack);
-        bytes memory n = bytes(needle);
-        if (n.length == 0 || n.length > h.length) return false;
-        for (uint256 i = 0; i <= h.length - n.length; i++) {
-            bool ok = true;
-            for (uint256 j; j < n.length; j++) {
-                if (h[i + j] != n[j]) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) return true;
-        }
-        return false;
     }
 }

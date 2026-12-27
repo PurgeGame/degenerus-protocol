@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {GnrusFlipTicketsTest} from "./GnrusFlipTickets.t.sol";
+import {GnrusFlipFixture} from "./GnrusFlipTickets.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
-contract GnrusWwxrpTest is GnrusFlipTicketsTest {
+contract GnrusWwxrpTest is GnrusFlipFixture {
     function _fund(uint256 credit, uint256 held) private {
         vm.prank(address(game)); wwxrp.creditPrize(3, credit);
         vm.prank(ContractAddresses.VAULT); wwxrp.vaultMintTo(ContractAddresses.GNRUS, held);

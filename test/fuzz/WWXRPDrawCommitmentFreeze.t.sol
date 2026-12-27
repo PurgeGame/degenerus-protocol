@@ -3,33 +3,22 @@ pragma solidity 0.8.38;
 
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {WWXRP} from "../../contracts/WWXRP.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {WwxrpRequestFixture} from "./helpers/WwxrpDrawFixture.sol";
 
 /// @title WWXRPDrawCommitmentFreeze
 /// @notice The WWXRP daily draw for participation day d settles on the word recorded for day
 ///         d + 1. These tests drive the real daily request and its delivery and act between
 ///         them. An entry made after the request belongs to day d + 1, and nothing done after
 ///         the request moves day d's buckets, winner or prize.
-contract WWXRPDrawCommitmentFreezeTest is DeployProtocol {
+contract WWXRPDrawCommitmentFreezeTest is WwxrpRequestFixture {
     uint256 private constant COHORT = 6;
     uint256 private constant LATE = 12;
 
     address[COHORT] private cohort;
     address[LATE] private late;
     uint256[4] private landedByKind;
-
-    struct Outcome {
-        bool prize;
-        bool big;
-        uint8 bucket;
-        uint256 roll;
-        uint256 total;
-        uint32 entryIndex;
-        uint32 winnerId;
-        uint256 paid;
-        bytes32 dayState;
-    }
 
     function setUp() public {
         _deployProtocol();
@@ -78,7 +67,7 @@ contract WWXRPDrawCommitmentFreezeTest is DeployProtocol {
         uint256 word = _prizeWord(day, 1, 0);
         _deliver(word);
         assertEq(game.rngWordForDay(day + 1), 0, "delivered word is not recorded yet");
-        vm.expectRevert();
+        vm.expectRevert(WWXRP.WordUnavailable.selector);
         wwxrp.claim(day, 0);
         for (uint256 i = LATE / 2; i < LATE; ++i) _enter(late[i], 1_000_000);
         assertEq(_dayState(day), sealedState, "entries after delivery left day d untouched");
@@ -147,11 +136,6 @@ contract WWXRPDrawCommitmentFreezeTest is DeployProtocol {
         vm.deal(who, 1_000 ether);
     }
 
-    function _enter(address who, uint256 amount) private returns (bool ok) {
-        vm.prank(who);
-        try wwxrp.enterDraw(0, amount) { ok = true; } catch {}
-    }
-
     /// @dev Six pre-request entries with distinct weights (100 + 37 * i plus a seeded part).
     function _enterCohort(uint256 seed) private {
         for (uint256 i; i < COHORT; ++i) {
@@ -166,42 +150,8 @@ contract WWXRPDrawCommitmentFreezeTest is DeployProtocol {
         return false;
     }
 
-    /// @dev Mine until the daily request for the next logical day is outstanding. A stale
-    ///      mid-day request on the way is answered so the crank can proceed.
-    function _mineToRequest() private {
-        uint24 beforeDay = game.currentDayView_g542950();
-        for (uint256 i; i < 200 && game.currentDayView_g542950() == beforeDay; ++i) {
-            uint256 old = mockVRF.lastRequestId();
-            if (old != 0 && !_fulfilled(old)) mockVRF.fulfillRandomWords(old, 777);
-            game.mineRun(type(uint32).max);
-        }
-        assertEq(game.currentDayView_g542950(), beforeDay + 1, "daily request went out");
-        assertFalse(_fulfilled(mockVRF.lastRequestId()), "request outstanding");
-    }
-
-    function _deliver(uint256 word) private {
-        mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
-    }
-
-    function _finishDay() private {
-        for (uint256 i; i < 200; ++i) {
-            (bool complete,,) = game.dailySessionState();
-            if (complete) return;
-            game.mineRun(type(uint32).max);
-        }
-        fail("daily consumers did not complete");
-    }
-
-    function _fulfilled(uint256 id) private view returns (bool result) {
-        (,, result) = mockVRF.pendingRequests(id);
-    }
-
     function _warpNextDay() private {
         vm.warp(vm.getBlockTimestamp() + 1 days);
-    }
-
-    function _h(uint256 tag, uint256 word) private pure returns (uint256) {
-        return uint256(keccak256(abi.encode(tag, word)));
     }
 
     /// @dev A word whose gate hits (kind 1 = BIG, 2 = SMALL) and whose winning bucket holds the
@@ -221,33 +171,6 @@ contract WWXRPDrawCommitmentFreezeTest is DeployProtocol {
             (,, uint32 count) = wwxrp.bucketInfo(day, b);
             n += count;
         }
-    }
-
-    /// @dev Every header and entry of the day's ten buckets.
-    function _dayState(uint24 day) private view returns (bytes32 acc) {
-        for (uint8 b; b < 10; ++b) {
-            (uint256 raw, uint256 total, uint32 count) = wwxrp.bucketInfo(day, b);
-            acc = keccak256(abi.encode(acc, b, raw, total, count));
-            for (uint32 i; i < count; ++i) {
-                (uint32 id, uint256 cum) = wwxrp.entryAt(day, b, i);
-                acc = keccak256(abi.encode(acc, i, id, cum));
-            }
-        }
-    }
-
-    function _readAndClaim(uint24 day) private returns (Outcome memory o) {
-        bool available;
-        (available, o.prize, o.big, o.bucket, o.roll, o.total,) = wwxrp.previewOutcome(day);
-        assertTrue(available, "word recorded");
-        o.dayState = _dayState(day);
-        if (!o.prize) return o;
-        bool found;
-        (found, o.entryIndex, o.winnerId) = wwxrp.findWinningEntry(day);
-        assertTrue(found, "winning entry");
-        address winner = _fixturePayee(o.winnerId);
-        uint256 before = coinflip.coinflipAmount(winner);
-        wwxrp.claim(day, o.entryIndex);
-        o.paid = coinflip.coinflipAmount(winner) - before;
     }
 
     /// @dev Six seeded actions through real doors. Returns how many landed.

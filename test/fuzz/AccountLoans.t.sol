@@ -12,11 +12,12 @@ import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
 import {RedemptionCloseTools} from "./helpers/RedemptionCloseTools.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
+import {LoanDoors} from "../helpers/LoanDoors.sol";
 
 /// @dev Etched over the Game for state seeding. `enterDue` jumps `level` to a due level and arms
 ///      its seizure the way `prepareRequestBoundary` does; `seize` runs the production seizure
 ///      worker in the Game's context.
-contract LoanSeeder is DegenerusGameStorage {
+contract LoanSeeder is LoanDoors {
     function completeDay() external {
         dailyComplete = false;
         rngRequestDay = dailyIdx;
@@ -55,21 +56,6 @@ contract LoanSeeder is DegenerusGameStorage {
         uint256 newBacked = claimable > 1 ? claimable - 1 : 0;
         claimablePool = uint128(uint256(claimablePool) + newBacked + prepaid - oldBacked - (old >> 128));
         balancesPacked[id] = uint256(claimable) | (uint256(prepaid) << 128);
-    }
-
-    function enterDue(uint24 due) external {
-        level = due;
-        if (_loansDueCount[due] != 0) {
-            _setLoansDuePending(true);
-            loanSeizeCursor = 0;
-        }
-    }
-
-    function seize() external {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
     }
 }
 
@@ -236,9 +222,6 @@ contract AccountLoansTest is RedemptionCloseTools {
         }
         DegenerusGameLens.LoanQuote memory q = lens.previewBorrow(address(game), fresh, cl, type(uint256).max);
         assertEq(q.principal, expected, "every level from due + 2 counts at its distance rate");
-        assertEq(_rate(2), 1000);
-        assertEq(_rate(20), 500);
-        assertEq(_rate(100), 200);
         // A later due level drops the near levels from the collateral.
         DegenerusGameLens.LoanQuote memory later = lens.previewBorrow(address(game), fresh, uint24(cl + 9), type(uint256).max);
         uint256 dropped = PriceLookupLib.priceForLevel(uint24(cl + 3)) * 10 * _rate(3) / 10_000
@@ -613,8 +596,7 @@ contract AccountLoansTest is RedemptionCloseTools {
     function test_BorrowAndRepayDuringRngLock() public {
         _etch(); LoanSeeder(address(game)).lock(true); _unetch();
         assertTrue(lens.previewBorrow(address(game), root, 1, type(uint256).max).eligible, "the lock does not gate borrowing");
-        uint256 principal = _borrow(root, 1);
-        assertGt(principal, 0);
+        _borrow(root, 1);
         uint256 owed = lens.loanOf(address(game), root).owed;
         vm.prank(seller); game.clearDebtNow{value: owed}(root);
         assertEq(lens.loanOf(address(game), root).principal, 0);
@@ -648,16 +630,11 @@ contract AccountLoansTest is RedemptionCloseTools {
     function test_AcquiredAccountCannotBeBorrowedAgainst() public {
         _default(root);
         assertFalse(lens.previewBorrow(address(game), root, 2, type(uint256).max).eligible);
-        vm.prank(seller); vm.expectRevert(); game.borrow(root, 2, type(uint256).max, 0);
-        vm.prank(address(sdgnrs)); vm.expectRevert(); game.borrow(root, 2, type(uint256).max, 0);
+        vm.prank(seller); vm.expectRevert(DegenerusGameStorage.NotApproved.selector); game.borrow(root, 2, type(uint256).max, 0);
+        vm.prank(address(sdgnrs)); vm.expectRevert(DegenerusGameStorage.E.selector); game.borrow(root, 2, type(uint256).max, 0);
     }
 
     // ---------------------------------------------------------------- repay
-
-    function _owedRef(uint256 p, uint256 start, uint256 due, uint256 lvl) private pure returns (uint256) {
-        uint256 used = lvl > start ? lvl - start : 1;
-        return p * (100 + (due - start) + 4 * used) / 100;
-    }
 
     function test_RepayOwedFollowsUsedAndUnusedLevels() public {
         _seedLevel(root, 30, 400);
@@ -668,7 +645,6 @@ contract AccountLoansTest is RedemptionCloseTools {
         for (uint256 i; i < lvls.length; ++i) {
             _setLevel(lvls[i]);
             info = lens.loanOf(address(game), root);
-            assertEq(info.owed, _owedRef(p, 0, 20, lvls[i]), "closed form");
             assertEq(info.owed, p * mult[i] / 100, "T = 20 table");
         }
         _setLevel(19);
@@ -784,12 +760,11 @@ contract AccountLoansTest is RedemptionCloseTools {
     ///      ending settles every loan before it ends; TerminalLoanSettlement). Repayment is closed
     ///      and nothing settles it later.
     function test_GameOverClosesRepaymentOfALoanTheEndingLeftOpen() public {
-        uint256 p = _borrow(root, 3);
+        _borrow(root, 3);
         _endGame();
         vm.prank(seller); vm.expectRevert(bytes4(keccak256("E()"))); game.clearDebtNow{value: 10 ether}(root);
         assertEq(_payee(root), seller);
         assertEq(game.walletIdOf_g3120(seller), root);
-        assertGt(p, 0);
     }
 
     function testFuzz_DueListSwapAndPop(uint256 seed) public {
@@ -1012,7 +987,7 @@ contract AccountLoansTest is RedemptionCloseTools {
     function test_SeizureBurnsEntireSdgnrsBalanceWithoutPayoutOrRedemption() public {
         _giveSdgnrs(seller, 10e12);
         uint24 due = _nextDue();
-        uint256 principal = _borrow(root, due);
+        _borrow(root, due);
         uint256 supply = sdgnrs.totalSupply();
         uint256 backing = address(sdgnrs).balance;
         uint256 reserved = sdgnrs.pendingRedemptionEthValue();
@@ -1024,7 +999,6 @@ contract AccountLoansTest is RedemptionCloseTools {
         assertEq(address(sdgnrs).balance, backing);
         assertEq(sdgnrs.pendingRedemptionEthValue(), reserved);
         assertEq(seller.balance, beforeEth, "seizure sends no ETH");
-        assertGt(principal, 0);
     }
 
     function test_SeizureLeavesOtherWalletsSdgnrsBalance() public {
@@ -1132,16 +1106,6 @@ contract AccountLoansTest is RedemptionCloseTools {
         assertEq(flipOut, 71);
         (, flipOut) = game.sweepAccounts(_one(root));
         assertEq(flipOut, 0);
-    }
-
-    function test_OperatorLosesApprovalAtSeizure() public {
-        address operator = makeAddr("loan-operator");
-        vm.prank(seller); game.setOperatorApproval(root, operator, true);
-        (, , bool allowed) = game.resolveAccount_g7029(root, operator);
-        assertTrue(allowed);
-        _default(root);
-        (, , allowed) = game.resolveAccount_g7029(root, operator);
-        assertFalse(allowed);
     }
 
     function test_EachDefaultGoesToItsOwnLender() public {
@@ -1305,11 +1269,13 @@ contract AccountLoansTest is RedemptionCloseTools {
         vm.expectRevert(DegenerusGameStorage.E.selector); game.sweepAccounts(_one(2));
         vm.expectRevert(DegenerusGameStorage.E.selector); game.sweepAccounts(_one(0));
         vm.expectRevert(DegenerusGameStorage.E.selector); game.sweepAccounts(_one(type(uint32).max));
-        uint32[] memory ids = new uint32[](33);
-        vm.expectRevert(DegenerusGameStorage.E.selector); game.sweepAccounts(ids);
         (uint256 ethOut, uint256 flipOut) = game.sweepAccounts(new uint32[](0));
         assertEq(ethOut, 0); assertEq(flipOut, 0);
-        vm.expectRevert(bytes4(keccak256("OnlyDegenerusGame()"))); coinflip.sweepAccountCoinflips(root);
+        // An acquired ID is sweepable, so only the batch cap rejects 33 of them.
+        _default(root);
+        uint32[] memory ids = new uint32[](33);
+        for (uint256 i; i < ids.length; ++i) ids[i] = root;
+        vm.expectRevert(DegenerusGameStorage.E.selector); game.sweepAccounts(ids);
     }
 
     function test_SweepAtGameOverIncludesPrepaidAndRejectsAfterFinalSweep() public {

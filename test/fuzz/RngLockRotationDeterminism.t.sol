@@ -1,41 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
-// ============================================================================
-// RngLockRotationDeterminism.t.sol -- freeze-invariant fuzz under VRF rotation
-// ----------------------------------------------------------------------------
-// Freeze-invariant fuzz UNDER ROTATION. Extends the canonical harness
-// test/fuzz/RngLockDeterminism.t.sol: it reuses that harness'
-// snapshot/revert + byte-identity-digest comparison shape
-// (_snapshotPreLock / _revertToPreLock / _assertVrfOutputByteIdentity) and the
-// perturbation discipline, applied here to the ROTATION perturbation.
-//
-// Invariant proven: an emergency VRF coordinator/subscription rotation injected
-// BETWEEN a VRF request and its fulfilment cannot break the rngLock freeze
-// invariant -- given the SAME delivered VRF word, the rotation-perturbed run
-// produces a VRF-derived output byte-identical to the no-rotation baseline.
-//   Run A (perturbed): rotate the coordinator mid-window via
-//     updateVrfCoordinatorAndSub, then deliver the word on the NEW coordinator
-//     via the RE-ISSUED request (newVRF.lastRequestId(), NOT the abandoned old
-//     request -- that one is rejected by the rawFulfillRandomWords:1793 guard
-//     `requestId != vrfRequestId`).
-//   Run B (baseline): deliver the SAME word on the ORIGINAL coordinator, no
-//     rotation.
-//   assertEq(digestA, digestB).
-//
-// Admin rotation is EXEMPT-class vs PLAYERS: the abandoned old word never enters any digest; the
-// re-issued word is the only word consumed this cycle. rotSeed fuzzes the
-// rotation newKeyHash/newSubId, which the freeze invariant requires NOT to
-// affect the VRF-derived output -- so any digest drift is a real violation.
-//
-// This file does not modify the harness test/fuzz/RngLockDeterminism.t.sol.
-// ============================================================================
-
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
@@ -53,16 +21,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///      newKeyHash/newSubId, which the invariant requires NOT to affect the VRF-derived output.
 contract RngLockRotationDeterminism is DeployProtocol {
 
-    // ────────────────────────────────────────────────────────────────────
-    // Storage-slot constants (authoritative per `forge inspect DegenerusGame
-    // storage-layout` -- slots 37/38, NOT the drifted 38/39 analog in
-    // LootboxRngLifecycle.t.sol). Mirrors the RngLockDeterminism.t.sol
-    // header + VrfRotationLiveness.t.sol slot constants.
-    // ────────────────────────────────────────────────────────────────────
-    uint256 private constant SLOT_PACKED_0 = 0;
-    uint256 private constant SLOT_RNG_WORD_CURRENT = GameSlots.RNG_WORD_CURRENT;
     uint256 private constant SLOT_LOOTBOX_RNG_INDEX = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 private constant SLOT_LOOTBOX_RNG_WORD_BY_INDEX = GameSlots.RNG_DAY_TAGS;
 
     /// @dev Last VRF request id fulfilled on the ACTIVE coordinator; avoids
     ///      double-fulfil when the game reuses a stale rngWordCurrent across
@@ -91,34 +50,13 @@ contract RngLockRotationDeterminism is DeployProtocol {
         return address(_activeVRF) == address(0) ? mockVRF : _activeVRF;
     }
 
-    /// @dev NoWork() selector -- the engine's "no work available yet" signal (MinerModule; the
-    ///      old advance's NotTimeYet() no longer exists after 60d31f775). RngNotReady() (the
-    ///      OLD-bug permanent-revert failure mode) is deliberately NOT caught: it must propagate.
-    bytes4 private constant NOT_TIME_YET = bytes4(keccak256("NoWork()"));
-
-    /// @dev Advance one step, tolerating ONLY NotTimeYet(). Any other revert --
-    ///      including RngNotReady() -- is re-thrown verbatim so a defect mode
-    ///      fails the test naturally.
-    function _advanceTolerant() internal returns (bool progressed) {
-        try game.mineRun(0) {
-            return true;
-        } catch (bytes memory err) {
-            if (err.length >= 4 && bytes4(err) == NOT_TIME_YET) {
-                return false;
-            }
-            assembly {
-                revert(add(err, 0x20), mload(err))
-            }
-        }
-    }
-
     /// @dev Complete a full day on the ACTIVE coordinator: mineFlip -> fulfil
     ///      any pending request -> drain until unlocked, fulfilling any request
     ///      the drain fires. Stops on NoWork().
     function _completeDay(uint256 vrfWord) internal {
         _finishReadConsumers();
         MockVRFCoordinator c = _coord();
-        if (!_advanceTolerant()) return;
+        if (!_mineUnlessNoWork()) return;
         uint256 reqId = c.lastRequestId();
         if (reqId != _lastFulfilledReqId && reqId > 0) {
             c.fulfillRandomWords(reqId, vrfWord);
@@ -126,7 +64,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
         }
         for (uint256 i = 0; i < DRAIN_MAX_ITERATIONS; i++) {
             if (!game.rngLocked()) break;
-            if (!_advanceTolerant()) break;
+            if (!_mineUnlessNoWork()) break;
             uint256 r = c.lastRequestId();
             if (r != _lastFulfilledReqId && r > 0) {
                 c.fulfillRandomWords(r, vrfWord);
@@ -136,27 +74,8 @@ contract RngLockRotationDeterminism is DeployProtocol {
             _finishReadConsumers();
     }
 
-    /// @dev Drain the daily flow on the ACTIVE coordinator while rngLocked():
-    ///      mineFlip and fulfil any request the drain fires.
-    function _drainUntilUnlocked(uint256 vrfWord) internal {
-        MockVRFCoordinator c = _coord();
-        for (uint256 i = 0; i < DRAIN_MAX_ITERATIONS; i++) {
-            if (!game.rngLocked()) break;
-            if (!_advanceTolerant()) break;
-            uint256 r = c.lastRequestId();
-            if (r != _lastFulfilledReqId && r > 0) {
-                c.fulfillRandomWords(r, vrfWord);
-                _lastFulfilledReqId = r;
-            }
-        }
-    }
-
     function _readRngWordCurrent() internal view returns (uint256) {
         return RecyclingState.currentWord(address(game));
-    }
-
-    function _readVrfRequestId() internal view returns (uint256) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
     }
 
     function _readLootboxRngIndex() internal view returns (uint48) {
@@ -164,31 +83,18 @@ contract RngLockRotationDeterminism is DeployProtocol {
     }
 
     function _lootboxRngWord(uint48 index) internal view returns (uint256) {
-        bytes32 slot = keccak256(abi.encode(uint256(index), uint256(SLOT_LOOTBOX_RNG_WORD_BY_INDEX)));
         return uint256(bytes32(RecyclingState.word(address(game), uint48(index))));
     }
 
-    /// @dev Advance state to a daily VRF-request boundary on the ACTIVE
-    ///      coordinator. Mirrors _advanceToVrfRequestBoundary in RngLockDeterminism, but uses
-    ///      _advanceTolerant + _coord so it works pre- and post-rotation.
-    function _advanceToVrfRequestBoundary() internal returns (uint256 reqId) {
-        vm.warp(block.timestamp + 1 days);
-        _advanceTolerant();
-        reqId = _coord().lastRequestId();
-        require(reqId != 0, "harness: VRF request must be pending");
-        require(game.rngLocked(), "harness: rngLock must engage");
-        (, , bool fulfilled) = _coord().pendingRequests(reqId);
-        require(!fulfilled, "harness: VRF request already fulfilled");
-    }
-
-    /// @dev Fulfil `word` on the ACTIVE coordinator's `reqId` (if not already
-    ///      fulfilled), then drain the lock window. Mirrors _deliverMockVrf in RngLockDeterminism.
+    /// @dev While the daily lock is held, a preferred-board save must be refused.
     function _assertPreferredBoardFrozen() private {
         if (!game.rngLocked()) return;
         vm.prank(address(0xC0FFEE)); vm.expectRevert(CrapsBattleStorage.BetLocked.selector);
         crapsBattle.setPreferredBoard(0, 3);
     }
 
+    /// @dev Fulfil `word` on the ACTIVE coordinator's `reqId` (if not already
+    ///      fulfilled), then drain the lock window. Mirrors _deliverMockVrf in RngLockDeterminism.
     function _deliverMockVrf(uint256 reqId, uint256 word) internal {
         _assertPreferredBoardFrozen();
         MockVRFCoordinator c = _coord();
@@ -200,7 +106,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
         }
         for (uint256 i = 0; i < DRAIN_MAX_ITERATIONS; i++) {
             if (!game.rngLocked()) break;
-            if (!_advanceTolerant()) break;
+            if (!_mineUnlessNoWork()) break;
             uint256 r = c.lastRequestId();
             if (r != _lastFulfilledReqId && r > 0) {
                 c.fulfillRandomWords(r, word);
@@ -264,6 +170,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
     function _captureDailyVrfDigest() internal view returns (bytes32) {
         uint32 today = game.currentDayView_g542950();
         uint256 dayWord = game.rngWordForDay(uint24(today));
+        assertGt(dayWord, 0, "the day word was recorded");
         uint256 rngWordCurrent = _readRngWordCurrent();
         return keccak256(abi.encode(today, dayWord, rngWordCurrent));
     }
@@ -314,23 +221,8 @@ contract RngLockRotationDeterminism is DeployProtocol {
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
     ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                MockVRFCoordinator c = _coord();
-                uint256 id = c.lastRequestId();
-                (,, bool done) = c.pendingRequests(id);
-                if (done) return;
-                c.fulfillRandomWords(id, uint256(keccak256(abi.encode("rotation-midday", id))));
-                _lastFulfilledReqId = id;
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
+        uint256 id = _answerMiddayWork(_coord(), "rotation-midday");
+        if (id != 0) _lastFulfilledReqId = id;
     }
 
     /// @dev Publish the delivered mid-day session (the keeper's first action) and return the word
@@ -338,7 +230,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
     ///      so the publication is read from its event rather than from the reusable buffer.
     function _publishAndRead(uint48 index, string memory label) internal returns (uint256 word) {
         vm.recordLogs();
-        assertTrue(_advanceTolerant(), label);
+        assertTrue(_mineUnlessNoWork(), label);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter == address(game) && logs[i].topics.length != 0
@@ -375,7 +267,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
         // ---- Run A: perturbed (rotation mid-window) ----
         // Warp to a new day and fire the daily request (locked, word undelivered).
         vm.warp(block.timestamp + 1 days);
-        _advanceTolerant();
+        _mineUnlessNoWork();
         // Filter iterations where the daily request did not engage (e.g. the day
         // boundary produced no VRF request). Keeps the byte-identity assertion on
         // the reachable common case (matches the harness vm.assume filters).
@@ -406,7 +298,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
         // ---- Run B: baseline (no rotation) ----
         _revertToPreLock(preLockSnap);
         vm.warp(block.timestamp + 1 days);
-        _advanceTolerant();
+        _mineUnlessNoWork();
         uint256 baselineReqId = mockVRF.lastRequestId();
         if (!game.rngLocked() || baselineReqId == 0) {
             vm.assume(false);
@@ -469,9 +361,7 @@ contract RngLockRotationDeterminism is DeployProtocol {
         // Rotate while the mid-day request is in flight: the LR_MID_DAY==1 branch
         // re-issues on the new coordinator and PRESERVES LR_INDEX so the
         // new word lands in the SAME reserved slot N.
-        _assertPreferredBoardFrozen();
         MockVRFCoordinator newVRF = _rotateMidWindow(rotSeed);
-        _assertPreferredBoardFrozen();
         uint256 reissueReqId = newVRF.lastRequestId();
         if (reissueReqId == 0) {
             vm.assume(false);

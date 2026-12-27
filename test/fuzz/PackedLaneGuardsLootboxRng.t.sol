@@ -3,21 +3,10 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-
-/// @dev Reads the write buffer and its box entries through the game's own layout.
-contract PackedLaneBoxViewer is DegenerusGame {
-    function writeBuffer() external view returns (uint48) {
-        return _rngWriteBuffer();
-    }
-
-    function boxEntryAt(uint48 buffer, uint256 position) external view returns (uint256) {
-        return _boxEntryAt(buffer, position);
-    }
-}
+import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 /// @title PackedLaneGuardsLootboxRng -- the lootboxRngPacked write counts never carry into a neighbour
 /// @notice Each test writes a lane of `lootboxRngPacked` to its limit with vm.store and drives the
@@ -77,24 +66,6 @@ contract PackedLaneGuardsLootboxRng is DeployProtocol {
         assertEq(a & ~touched, b & ~touched, why);
     }
 
-    function _viewer() private returns (PackedLaneBoxViewer v, bytes memory real) {
-        real = address(game).code;
-        vm.etch(address(game), type(PackedLaneBoxViewer).runtimeCode);
-        v = PackedLaneBoxViewer(payable(address(game)));
-    }
-
-    function _writeBuffer() private returns (uint48 buffer) {
-        (PackedLaneBoxViewer v, bytes memory real) = _viewer();
-        buffer = v.writeBuffer();
-        vm.etch(address(game), real);
-    }
-
-    function _boxEntryAt(uint48 buffer, uint256 position) private returns (uint256 entry) {
-        (PackedLaneBoxViewer v, bytes memory real) = _viewer();
-        entry = v.boxEntryAt(buffer, position);
-        vm.etch(address(game), real);
-    }
-
     function _buyBoxes(uint256 cost) private {
         vm.prank(actor);
         game.purchaseOrderFor{value: cost + 1 ether}(
@@ -135,7 +106,7 @@ contract PackedLaneGuardsLootboxRng is DeployProtocol {
     function test_boxOrderAppendsAtTheLastFreePosition() public {
         _setLane(BOX_COUNT_SHIFT, MASK32, FULL - 1);
         uint256 before = _lr();
-        uint48 buffer = _writeBuffer();
+        uint48 buffer = RecyclingState.writeBuffer(address(game));
         vm.recordLogs();
         _buyBoxes(0.5 ether);
         (uint256 n, Vm.Log memory log) = _countLogs(vm.getRecordedLogs(), BOX_BUY);
@@ -152,7 +123,7 @@ contract PackedLaneGuardsLootboxRng is DeployProtocol {
         _assertOthersEqual(
             before, afterWord, (MASK32 << BOX_COUNT_SHIFT) | (MASK40 << PENDING_ETH_SHIFT), "no other lane moves"
         );
-        uint256 entry = _boxEntryAt(buffer, FULL - 1);
+        uint256 entry = RecyclingState.boxEntry(address(game), buffer, FULL - 1);
         assertEq(uint32(entry), game.walletIdOf_g3120(actor), "the entry at 2^32 - 2 is the buyer's");
     }
 

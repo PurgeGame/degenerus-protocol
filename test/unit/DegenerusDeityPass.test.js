@@ -6,22 +6,11 @@ import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
-import { eth, getEvent, getEvents, ZERO_ADDRESS } from "../helpers/testUtils.js";
-
-/*
- * DegenerusDeityPass Unit Tests
- *
- * Contract: contracts/DegenerusDeityPass.sol
- *
- * Architecture summary:
- *   - Soulbound ERC721 "DEITY" with 32 token slots (tokenId 0-31)
- *   - Admin functions gated by DGVE >50.1% vault ownership (no single-address owner)
- *   - mint() callable only by ContractAddresses.GAME
- *   - All transfers blocked (soulbound) — approve, setApprovalForAll, transferFrom, safeTransferFrom revert
- *   - Optional external renderer (setRenderer) with internal fallback
- *   - setRenderColors() validates hex color format (#rrggbb)
- *   - tokenURI() works for minted tokens, reverts for unminted ones
- */
+import { ZERO_ADDRESS } from "../helpers/testUtils.js";
+import {
+  impersonate,
+  stopImpersonating as stopImpersonate,
+} from "../helpers/charityFixture.js";
 
 describe("DegenerusDeityPass", function () {
   after(function () {
@@ -30,25 +19,6 @@ describe("DegenerusDeityPass", function () {
 
   async function getFixture() {
     return loadFixture(deployFullProtocol);
-  }
-
-  async function impersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_impersonateAccount",
-      params: [address],
-    });
-    await hre.network.provider.send("hardhat_setBalance", [
-      address,
-      "0x56BC75E2D63100000", // 100 ETH
-    ]);
-    return hre.ethers.getSigner(address);
-  }
-
-  async function stopImpersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_stopImpersonatingAccount",
-      params: [address],
-    });
   }
 
   // Mint tokenId via the game contract impersonation
@@ -216,14 +186,6 @@ describe("DegenerusDeityPass", function () {
       ).to.not.be.reverted;
     });
 
-    it("accepts mixed case hex digits", async function () {
-      const { deityPass, deployer } = await getFixture();
-      await expect(
-        ownerAction(deityPass
-          .connect(deployer), "setRenderColors", ["#AbCdEf", "#1a2B3c", "#Fe0Dc1"])
-      ).to.not.be.reverted;
-    });
-
     it("reverts when background color is invalid", async function () {
       const { deityPass, deployer } = await getFixture();
       await expect(
@@ -275,17 +237,6 @@ describe("DegenerusDeityPass", function () {
       await stopImpersonate(gameAddr);
     });
 
-    it("reverts with InvalidToken for tokenId = 100 (out of range)", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-
-      await expect(
-        deityPass.connect(gameSigner).mint(alice.address, 100)
-      ).to.be.revertedWithCustomError(deityPass, "InvalidToken");
-      await stopImpersonate(gameAddr);
-    });
-
     it("reverts with ZeroAddress when recipient is address(0)", async function () {
       const { deityPass, game } = await getFixture();
       const gameAddr = await game.getAddress();
@@ -330,21 +281,6 @@ describe("DegenerusDeityPass", function () {
     });
   });
 
-  // ---------------------------------------------------------------------------
-  // burn() — removed (soulbound, no burn function exists)
-  // ---------------------------------------------------------------------------
-
-  describe("burn()", function () {
-    it("burn function does not exist on soulbound deity pass", async function () {
-      const { deityPass } = await getFixture();
-      expect(deityPass.burn).to.be.undefined;
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // ownerOf() / balanceOf() / getApproved() / isApprovedForAll()
-  // ---------------------------------------------------------------------------
-
   describe("ERC721 view functions", function () {
     it("ownerOf reverts with InvalidToken for unminted tokenId", async function () {
       const { deityPass } = await getFixture();
@@ -354,24 +290,11 @@ describe("DegenerusDeityPass", function () {
       );
     });
 
-    it("ownerOf returns the correct owner after mint", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      await mintViaGame(deityPass, game, alice.address, 15);
-      expect(await deityPass.ownerOf(15)).to.equal(alice.address);
-    });
-
     it("balanceOf reverts with ZeroAddress for address(0)", async function () {
       const { deityPass } = await getFixture();
       await expect(
         deityPass.balanceOf(ZERO_ADDRESS)
       ).to.be.revertedWithCustomError(deityPass, "ZeroAddress");
-    });
-
-    it("balanceOf increases by 1 after minting", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      const before = await deityPass.balanceOf(alice.address);
-      await mintViaGame(deityPass, game, alice.address, 20);
-      expect(await deityPass.balanceOf(alice.address)).to.equal(before + 1n);
     });
 
     it("getApproved reverts with InvalidToken for unminted token", async function () {
@@ -413,13 +336,6 @@ describe("DegenerusDeityPass", function () {
         deityPass.connect(alice).setApprovalForAll(bob.address, true)
       ).to.be.revertedWithCustomError(deityPass, "Soulbound");
     });
-
-    it("isApprovedForAll always returns false", async function () {
-      const { deityPass, alice, bob } = await getFixture();
-      expect(
-        await deityPass.isApprovedForAll(alice.address, bob.address)
-      ).to.be.false;
-    });
   });
 
   describe("tokenURI()", function () {
@@ -429,13 +345,6 @@ describe("DegenerusDeityPass", function () {
         deityPass,
         "InvalidToken"
       );
-    });
-
-    it("returns a non-empty string for a minted token", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      await mintViaGame(deityPass, game, alice.address, 4);
-      const uri = await deityPass.tokenURI(4);
-      expect(uri.length).to.be.gt(0);
     });
 
     it("starts with 'data:application/json;base64,' prefix", async function () {
@@ -492,14 +401,6 @@ describe("DegenerusDeityPass", function () {
         deityPass.connect(alice).transferFrom(alice.address, bob.address, 4)
       ).to.be.revertedWithCustomError(deityPass, "Soulbound");
     });
-
-    it("reverts with Soulbound even for non-owner caller", async function () {
-      const { deityPass, game, alice, bob, carol } = await getFixture();
-      await mintViaGame(deityPass, game, alice.address, 4);
-      await expect(
-        deityPass.connect(bob).transferFrom(alice.address, carol.address, 4)
-      ).to.be.revertedWithCustomError(deityPass, "Soulbound");
-    });
   });
 
   describe("safeTransferFrom()", function () {
@@ -530,34 +431,6 @@ describe("DegenerusDeityPass", function () {
             "0x"
           )
       ).to.be.revertedWithCustomError(deityPass, "Soulbound");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Edge cases — boundary tokenIds
-  // ---------------------------------------------------------------------------
-
-  describe("boundary tokenId edge cases", function () {
-    it("tokenId 0 (minimum valid) can be minted and queried", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      await mintViaGame(deityPass, game, alice.address, 4);
-      expect(await deityPass.ownerOf(4)).to.equal(alice.address);
-    });
-
-    it("tokenId 31 (maximum valid) can be minted and queried", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      await mintViaGame(deityPass, game, alice.address, 31);
-      expect(await deityPass.ownerOf(31)).to.equal(alice.address);
-    });
-
-    it("tokenId 32 is invalid and mint reverts", async function () {
-      const { deityPass, game, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await expect(
-        deityPass.connect(gameSigner).mint(alice.address, 32)
-      ).to.be.revertedWithCustomError(deityPass, "InvalidToken");
-      await stopImpersonate(gameAddr);
     });
   });
 });

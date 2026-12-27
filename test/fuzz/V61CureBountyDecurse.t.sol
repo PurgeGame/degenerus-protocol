@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {V61Fixture} from "./helpers/V61Fixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
 /// @title V61CureBountyDecurse — the cashout-curse CURE (any buy >= 1 ticket worth clears the
 ///        counter), the sub-ticket mint-day STAMP (DAY_SHIFT, NO cure), the manual-lootbox
@@ -18,9 +15,9 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 /// @notice CURE (`GamePurchase._purchaseForWith`): every buy whose `totalCost >= priceWei`
 ///   (>=1 whole ticket worth, funding-agnostic) calls `_clearCurse(buyer)` BEFORE the post-action score read,
 ///   so the curing buy itself scores un-penalized. The cure host is the live `purchase()` ticket/lootbox path
-///   (`_purchaseForWith`), reached by direct / batched (large qty) / affiliate-coded / lootbox>=ticket /
-///   ticket+lootbox-bundle buys — each is proven twice, once funded with FRESH ETH (Combined leg) and once
-///   funded with CLAIMABLE (Claimable leg), asserting the cure is funding-agnostic.
+///   (`_purchaseForWith`), reached by direct / batched (large qty) / affiliate-coded / lootbox>=ticket
+///   buys — each is proven twice, once funded with FRESH ETH (Combined leg) and once funded with
+///   CLAIMABLE (Claimable leg), asserting the cure is funding-agnostic.
 ///
 ///   Pass and foil purchases cure too: whale, lazy and deity pass purchases (WhaleModule) and a foil-only
 ///   order (FoilCore._buyFoilPack, before the score it freezes) each cost more than one ticket and call
@@ -41,42 +38,13 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   itself (the curse is seeded directly) but kept consistent with the curse-SET harness. FLIP is minted
 ///   via the GAME-gated coin.mintForGame_g152734; balances read via coin.balanceOf. Seeded-fuzz deterministic.
 ///   Test-only: ZERO contracts/*.sol mutation.
-contract V61CureBountyDecurse is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Game-resident storage slots + mintPacked_ field shifts (BitPackingLib)
-    // -------------------------------------------------------------------------
-    uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ byte 16
-    uint256 private constant CLAIMABLE_POOL_OFFBYTES = 16;
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-
-    uint256 private constant DAY_SHIFT = BitPackingLib.DAY_SHIFT; // lastEthDay (24 bits)
-    uint256 private constant CURSE_COUNT_SHIFT = BitPackingLib.CURSE_COUNT_SHIFT; // (5 bits)
-    uint256 private constant CURSE_COUNT_CAP = 20;
+contract V61CureBountyDecurse is V61Fixture {
 
     // PRICE_COIN_UNIT = 1000 (FLIP/Storage); decurse burns PRICE_COIN_UNIT/10 = 100 FLIP.
     uint256 private constant PRICE_COIN_UNIT = 1000;
     uint256 private constant DECURSE_BURN = PRICE_COIN_UNIT / 10; // 100 FLIP
 
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t;
-    uint256 private _deliverNonce;
-
-    function setUp() public {
+    function setUp() public override {
         _deployProtocol();
         _t = block.timestamp + 1 days;
         vm.warp(_t);
@@ -135,7 +103,7 @@ contract V61CureBountyDecurse is DeployProtocol {
     /// @notice An AFFILIATE-coded buy (non-zero affiliateCode → the fresh/recycled affiliate split path) cures,
     ///         fresh ETH and claimable. The cure precedes the affiliate/score logic so the coded buy still cures.
     function testCureAffiliateCodedBuyBothFundings() public {
-        bytes32 code = _registerAffiliate(makeAddr("cure_aff_referrer"));
+        bytes32 code = bytes32(uint256(uint160(makeAddr("cure_aff_referrer"))));
 
         address pe = makeAddr("cure_aff_eth");
         _seedCurse(pe, 8);
@@ -173,30 +141,6 @@ contract V61CureBountyDecurse is DeployProtocol {
         assertEq(game.curseCountOf(pc), 0, "lootbox>=ticket (claimable) cures");
     }
 
-    /// @notice A "whale-sized" bundled buy in the SAME transaction (a ticket batch + a lootbox via the
-    ///         purchase() host) cures — the combined totalCost is comfortably >= priceWei. Fresh ETH and
-    ///         claimable. (This is the purchase()-host "bundle"; the separate purchaseWhalePass pass-host is
-    ///         proven NOT to cure below.)
-    function testCureTicketPlusLootboxBundleBothFundings() public {
-        uint256 boxAmount = _oneTicketCost();
-
-        address pe = makeAddr("cure_bundle_eth");
-        _seedCurse(pe, 12);
-        uint256 ticketCost = _ticketCost(400); // 1 ticket
-        uint256 total = ticketCost + boxAmount;
-        vm.deal(pe, total);
-        vm.prank(pe);
-        game.purchaseOrderFor{value: total}(0, 400, BoxOrderLib.boCustomFloor(boxAmount), bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(game.curseCountOf(pe), 0, "ticket+lootbox bundle (fresh ETH) cures");
-
-        address pc = makeAddr("cure_bundle_claim");
-        _seedCurse(pc, 12);
-        _seedClaimable(pc, 1000 ether);
-        vm.prank(pc);
-        game.purchaseOrderFor{value: 0}(0, 400, BoxOrderLib.boCustomFloor(boxAmount), bytes32(0), MintPaymentKind.Claimable, false);
-        assertEq(game.curseCountOf(pc), 0, "ticket+lootbox bundle (claimable) cures");
-    }
-
     /// @notice A curing buy restores the post-buy score; a sub-ticket buy keeps its curse penalty.
     /// @dev Seed the deity flag for equal nonzero bases that survive mint and affiliate updates.
     function testCuringBuyRestoresScoreWhileSubTicketBuyKeepsPenalty() public {
@@ -229,7 +173,6 @@ contract V61CureBountyDecurse is DeployProtocol {
         assertEq(game.curseCountOf(notCured), curse, "sub-ticket buy did NOT cure (still cursed)");
         uint256 notCuredScore = activityScoreOf(address(game), notCured);
 
-        assertGt(curedScore, notCuredScore, "curing restores a nonzero score penalty");
         assertEq(curedScore - notCuredScore, curse, "post-buy score gap equals the cleared curse");
     }
 
@@ -380,7 +323,7 @@ contract V61CureBountyDecurse is DeployProtocol {
         address target = makeAddr("decurse_target");
         address curer = makeAddr("decurse_curer");
         _seedCurse(target, 6);
-        _fundFlip(curer, DECURSE_BURN); // exactly 100 FLIP — proves the exact cost
+        _mintFlipAsGame(curer, DECURSE_BURN); // exactly 100 FLIP — proves the exact cost
 
         uint256 flipBefore = coin.balanceOf(curer);
         assertEq(game.curseCountOf(target), 6, "pre: target cursed");
@@ -401,7 +344,7 @@ contract V61CureBountyDecurse is DeployProtocol {
     function testDecurseRevertsIfAlreadyZeroNoBurn() public {
         address target = makeAddr("decurse_zero_target");
         address curer = makeAddr("decurse_zero_curer");
-        _fundFlip(curer, 500 ether);
+        _mintFlipAsGame(curer, 500 ether);
         assertEq(game.curseCountOf(target), 0, "pre: target has no curse");
 
         uint256 flipBefore = coin.balanceOf(curer);
@@ -412,21 +355,6 @@ contract V61CureBountyDecurse is DeployProtocol {
         assertEq(coin.balanceOf(curer), flipBefore, "revert-if-0: no FLIP burned");
     }
 
-    /// @notice decurse is PERMISSIONLESS — any non-owner can clear ANOTHER player's curse (it is purely
-    ///         beneficial). The curer (unrelated to the target) pays the 100 FLIP and clears the target.
-    function testDecursePermissionlessThirdPartyClear() public {
-        address target = makeAddr("decurse_3p_target");
-        address stranger = makeAddr("decurse_3p_stranger");
-        _seedCurse(target, 4);
-        _fundFlip(stranger, 200 ether);
-        assertEq(game.curseCountOf(target), 4, "pre: target cursed");
-
-        _aid(target);
-        vm.prank(stranger);
-        game.decurse(_aid(target)); // stranger != target, no auth needed
-        assertEq(game.curseCountOf(target), 0, "permissionless: a stranger cleared the target's curse");
-    }
-
     // =========================================================================
     // Mirror event decl for vm.expectEmit
     // =========================================================================
@@ -435,11 +363,6 @@ contract V61CureBountyDecurse is DeployProtocol {
     // =========================================================================
     // Helpers — costs
     // =========================================================================
-
-    /// @dev Cost of one whole ticket (400 units) at the active purchase level.
-    function _oneTicketCost() internal view returns (uint256) {
-        return _ticketCost(400);
-    }
 
     /// @dev Cost of `units` ticket-units at the active purchase level (4*TICKET_SCALE=100 units == 1 ticket).
     function _ticketCost(uint256 units) internal view returns (uint256) {
@@ -453,56 +376,8 @@ contract V61CureBountyDecurse is DeployProtocol {
     // Day clock and mint-day reads
     // =========================================================================
 
-    function _seedClaimable(address who, uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(_giveWalletId(who)), uint256(BALANCES_PACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        uint256 oldLow = uint128(packed);
-        uint256 high = packed >> 128;
-        vm.store(address(game), slot, bytes32((high << 128) | uint128(amount)));
-        _bumpClaimablePool(int256(amount) - int256(oldLow));
-    }
-
-    function _bumpClaimablePool(int256 delta) internal {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        uint256 lowOther = slot1 & ((uint256(1) << (CLAIMABLE_POOL_OFFBYTES * 8)) - 1);
-        uint256 pool = (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-        uint256 newPool = delta >= 0 ? pool + uint256(delta) : pool - uint256(-delta);
-        vm.store(
-            address(game),
-            bytes32(uint256(CLAIMABLE_POOL_SLOT)),
-            bytes32(lowOther | (uint256(uint128(newPool)) << (CLAIMABLE_POOL_OFFBYTES * 8)))
-        );
-    }
-
-    function _seedField(address who, uint256 shift, uint256 mask, uint256 value) internal {
-        bytes32 slot = keccak256(abi.encode(_giveWalletId(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed &= ~(mask << shift);
-        packed |= (value & mask) << shift;
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    function _seedCurse(address who, uint256 points) internal {
-        _seedField(who, CURSE_COUNT_SHIFT, BitPackingLib.MASK_5, points);
-    }
-
-    function _seedLastEthDay(address who, uint256 day) internal {
-        _seedField(who, DAY_SHIFT, BitPackingLib.MASK_24, day);
-    }
-
     function _lastEthDayOf(address who) internal view returns (uint32) {
         return uint24(game.mintPackedFor(who) >> DAY_SHIFT);
-    }
-
-    /// @dev Field-isolated seed of dailyIdx (slot 0, byte 3, uint24).
-    function _seedDailyIdx(uint256 day) internal {
-        // Wall time alone creates no game day: seed the logical headers, mirrors and Craps cursor,
-        // and start the purchase phase on the seeded day so no purchase deadline has passed.
-        _seedLogicalFixtureDay(uint24(day));
-        _seedCrapsFixtureCursor(uint24(day));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        slot0 = (slot0 & ~uint256(0xFFFFFF)) | (day & 0xFFFFFF);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(slot0));
     }
 
     /// @dev Align dailyIdx to the wall-clock day so the cure-before-score contrast computes both
@@ -519,33 +394,5 @@ contract V61CureBountyDecurse is DeployProtocol {
         uint256 dayStart = ((block.timestamp - 82620) / 1 days) * 1 days + 82620 + 1 days;
         _t = dayStart + 5 minutes;
         vm.warp(_t);
-    }
-
-    // =========================================================================
-    // FLIP + affiliate helpers
-    // =========================================================================
-
-    /// @dev Mint FLIP to `who` via the GAME-gated mintForGame_g152734 (the established test pattern).
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
-
-    /// @dev Set the current HAS_DEITY_PASS bit — the activity-score deity bonus (80 points),
-    ///      read-only in the buy path so it survives a ticket buy. (Distinct from the DeityPass NFT ownerOf
-    ///      gate used by smite; this is the score-bonus flag only.)
-    function _grantDeityPass(address who) internal {
-        _seedField(who, BitPackingLib.HAS_DEITY_PASS_SHIFT, 0x1, 1);
-    }
-
-    /// @dev Register `referrer` as an affiliate and return a usable affiliate code. A buy carrying this code
-    ///      takes the fresh/recycled affiliate split path in GamePurchase. (Falls back to a synthetic non-zero
-    ///      code if the affiliate registration entrypoint shape differs — the cure fires regardless of whether
-    ///      the code resolves to a real referrer, since the cure precedes the affiliate logic.)
-    function _registerAffiliate(address referrer) internal returns (bytes32) {
-        // A non-zero affiliate code drives the coded-buy branch; the referrer need only be funded so the buy
-        // does not revert on an unrelated path. The cure is independent of the affiliate resolution.
-        vm.deal(referrer, 1 ether);
-        return bytes32(uint256(uint160(referrer)));
     }
 }

@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
-import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
@@ -31,7 +30,7 @@ contract TerminalPayoutHarness is DegenerusGameGameOverModule, BucketSeed {
         _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, 1);
         _lrWrite(LR_GO_SWAP_SHIFT, LR_GO_SWAP_MASK, 1);
         _setRngTerminal();
-        _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
+        _setRngRequest(1);
         _setRngSessionPublished(true);
         rngLockedFlag = true;
         rngWordCurrent = word;

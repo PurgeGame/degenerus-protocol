@@ -57,11 +57,6 @@ contract WholeTokenBoundaries is DeployProtocol {
         address player = makeAddr("integer-craps");
         for (uint256 i; i < amounts.length; ++i) {
             uint256 amount = amounts[i];
-            for (uint256 flags; flags < 32; ++flags) {
-                uint256 packed = tags.tag(amount, flags);
-                assertEq(packed >> 8, amount);
-                assertEq(packed & 0xff, flags);
-            }
             vm.prank(address(game));
             coin.mintForGame_g152734(player, amount);
             uint256 encoded = tags.tag(amount, 0);

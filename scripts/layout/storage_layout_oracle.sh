@@ -20,7 +20,7 @@ CONTRACTS=(
   DegenerusRecordBounty
   # Craps table. CrapsBattle is the only one of the three craps contracts with storage; Craps and
   # LootboxCraps are stateless and inherited, so pinning CrapsBattle pins the whole table.
-  CrapsBattle JackpotBattle
+  CrapsBattle
 )
 # Delegatecall modules — must share DegenerusGame's storage layout exactly (run in its context).
 MODULES=(
@@ -51,7 +51,7 @@ PY
 fail=0
 
 if [ "$MODE" = "--capture" ]; then
-  for c in "${CONTRACTS[@]}" "${MODULES[@]}"; do
+  for c in "${CONTRACTS[@]}"; do
     if inspect_norm "$c" > "$GOLD/$c.json"; then
       n=$(python3 -c "import json;print(len(json.load(open('$GOLD/$c.json'))))" 2>/dev/null || echo "?")
       echo "captured $c ($n slots)"
@@ -64,37 +64,18 @@ if [ "$MODE" = "--capture" ]; then
 fi
 
 # ----- --check (default) -----
-for c in "${CONTRACTS[@]}" "${MODULES[@]}"; do
-  if [ ! -f "$GOLD/$c.json" ]; then
-    echo "::error:: no golden for $c (run: $0 --capture)"; fail=1; continue
+check_golden() { # contract, golden name
+  if [ ! -f "$GOLD/$2.json" ]; then
+    echo "::error:: no golden $2 for $1 (run: $0 --capture)"; fail=1; return
   fi
-  if ! diff -u "$GOLD/$c.json" <(inspect_norm "$c") > "$DIFF_DIR/layout-$c.diff" 2>&1; then
-    echo "::error:: STORAGE LAYOUT CHANGED for $c (slot/offset/type move):"
-    cat "$DIFF_DIR/layout-$c.diff"
+  if ! diff -u "$GOLD/$2.json" <(inspect_norm "$1") > "$DIFF_DIR/layout-$1.diff" 2>&1; then
+    echo "::error:: STORAGE LAYOUT CHANGED for $1 (slot/offset/type move):"
+    cat "$DIFF_DIR/layout-$1.diff"
     fail=1
   fi
-done
-
-# Delegatecall corruption gate: every label a module shares with the Game must sit at the
-# SAME slot+offset as in the Game (else a module write lands on a different Game variable).
-python3 - "$GOLD" "${MODULES[@]}" <<'PY' || fail=1
-import json, sys
-gold = sys.argv[1]; mods = sys.argv[2:]
-game = {e["label"]: (e["slot"], e["offset"]) for e in json.load(open(f"{gold}/DegenerusGame.json"))}
-bad = 0
-for m in mods:
-    try:
-        ml = json.load(open(f"{gold}/{m}.json"))
-    except FileNotFoundError:
-        continue
-    for e in ml:
-        l = e["label"]
-        if l in game and (e["slot"], e["offset"]) != game[l]:
-            print(f"::error:: {m}.{l} @ slot {e['slot']}/off {e['offset']} != Game slot {game[l][0]}/off {game[l][1]}")
-            bad = 1
-print("delegatecall shared-slot consistency (modules vs Game): " + ("FAIL" if bad else "OK"))
-sys.exit(bad)
-PY
+}
+for c in "${CONTRACTS[@]}"; do check_golden "$c" "$c"; done
+for c in "${MODULES[@]}"; do check_golden "$c" DegenerusGame; done
 
 # JackpotBattle delegates in CrapsBattle's context, never in the Game's context.
 if ! diff -u <(inspect_norm CrapsBattle) <(inspect_norm JackpotBattle); then

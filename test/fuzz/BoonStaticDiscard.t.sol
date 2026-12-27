@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {CompleteDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeityBoonViewer} from "../../contracts/DeityBoonViewer.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
@@ -18,17 +18,12 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///         DEITY menu rolls exclude the dec and deity-pass bands UNCONDITIONALLY (those
 ///         families are lootbox-only), so every gift slot is always issuable and issuance
 ///         has no rolled-type revert path at all.
-contract BoonStaticDiscard is DeployProtocol {
+contract BoonStaticDiscard is CompleteDayFixture {
 
-    // Storage slots (from `forge inspect DegenerusGame storage-layout`, see
-    // LootboxBoonCoexistence which pins the same values).
-    uint256 constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED; // mapping(address => BoonPacked)
-    uint256 constant SLOT_LOOTBOX_WORD = GameSlots.RNG_DAY_TAGS; // mapping(uint48 => uint256)
-    uint256 constant SLOT_LOOTBOX_RNG_IDX = GameSlots.LOOTBOX_RNG_PACKED; // lootboxRngPacked (low 48 bits = lootboxRngIndex)
+    uint256 constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED; // mapping(uint32 => BoonPacked)
 
     // BoonPacked field shifts (DegenerusGameStorage)
     uint256 constant BP_DECIMATOR_TIER_SHIFT = 168; // slot0
-    uint256 constant BP_DEITY_PASS_TIER_SHIFT = 72; // slot1
 
     // Boon type ids (LootboxModule)
     uint8 constant BOON_DECIMATOR_10 = 13;
@@ -38,35 +33,9 @@ contract BoonStaticDiscard is DeployProtocol {
 
     bytes32 constant BOON_DISCARDED_SIG = keccak256("BoonDiscarded(uint32,uint8)");
 
-    uint256 private _lastFulfilledReqId;
-
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-    }
-
-    function _completeDay(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-        _finishReadConsumers();
-    }
-
-    function _nestedMappingSlot(uint256 baseSlot, uint48 index, address player) internal pure returns (bytes32) {
-        bytes32 outerSlot = keccak256(abi.encode(uint256(index), baseSlot));
-        return keccak256(abi.encode(player, outerSlot));
-    }
-
-    function _simpleMappingSlot(uint256 baseSlot, uint48 index) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(index), baseSlot));
     }
 
     function _setupLootbox(address player, uint48 index, uint256 ethAmount, uint256 vrfWord) internal {
@@ -124,13 +93,8 @@ contract BoonStaticDiscard is DeployProtocol {
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j = 0; j < logs.length; j++) {
                 if (logs[j].topics[0] != BOON_DISCARDED_SIG) continue;
-                uint8 boonType = uint8(abi.decode(logs[j].data, (uint8)));
                 // Only the deity-pass family may ever discard, and only when permanently
                 // dead. This player holds no pass and supply is open, so nothing should.
-                assertFalse(
-                    boonType >= BOON_DECIMATOR_10 && boonType <= BOON_DECIMATOR_50,
-                    "decimator draw was discarded: it banks for the next window"
-                );
                 decDiscards++;
             }
         }

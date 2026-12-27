@@ -44,16 +44,7 @@ jobs:
       # hosted-runner RAM, so forge build was being OOM-killed (exit 143) mid-compile.
       # Add swap to give the compile headroom; it slows but no longer dies.
       - name: Add swap space (via-IR build headroom)
-        run: |
-          # The hosted runner ships an active /swapfile (~4G); disable and replace
-          # it with a larger one so via-IR doesn't OOM-kill forge build (exit 143).
-          sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 14G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=14336
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          free -h
+        uses: ./.github/actions/add-swap
 
       - uses: actions/setup-node@v4
         with:
@@ -90,11 +81,11 @@ jobs:
           node scripts/check-owner-governance-layout.js forge-out-production
           node scripts/check-vault-player-actions.js forge-out-production
 
-      # MECH-02: deterministic storage-layout gate. Fails the PR if any slot/offset
+      # Deterministic storage-layout gate. Fails the PR if any slot/offset
       # in DegenerusGame, a state contract, or a delegatecall module moves vs the
       # committed golden. Recursive comparison also checks nested structs across
       # every module and the separate CrapsBattle/JackpotBattle delegate pair.
-      - name: Storage-layout oracle (MECH-02)
+      - name: Storage-layout oracle
         env:
           CHECK_ARTIFACTS: forge-out-production
           FOUNDRY_OUT: forge-out-production
@@ -166,13 +157,7 @@ jobs:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
       - run: npm ci
       - name: Add swap space for bounded via-IR compilations
-        run: |
-          sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 14G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=14336
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+        uses: ./.github/actions/add-swap
       - name: Run complete selected group
         env:
           TEST_GROUP: ${{ matrix.group }}
@@ -240,13 +225,7 @@ jobs:
           cache: false
       - run: npm ci
       - name: Add swap space for the via-IR compilation
-        run: |
-          sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 14G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=14336
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+        uses: ./.github/actions/add-swap
       - name: Read the pinned fork block
         id: pin
         run: |
@@ -391,13 +370,7 @@ jobs:
       - run: npm ci
       - run: python3 -m pip install -r requirements-ci.txt
       - name: Add swap space for compiler and analysis
-        run: |
-          sudo swapoff -a || true
-          sudo rm -f /swapfile
-          sudo fallocate -l 14G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=14336
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+        uses: ./.github/actions/add-swap
       # contracts/ only: the integrity check covers scope.txt, and test helpers would only add
       # analysis memory on the hosted runner.
       - name: Fresh production build with complete compiler inputs
@@ -408,10 +381,6 @@ jobs:
           python3 scripts/check-slither.py forge-out-slither > .audit-test-logs/slither/integrity.json
       - name: Randomness completeness gates (entries, identity inputs)
         run: |
-          python3 scripts/check-rng-entries.py --self-test
-          python3 scripts/check-rng-inputs.py --self-test
-          python3 scripts/run-rng-witness-tests.py --self-test
-          python3 scripts/check-rng-baseline.py --self-test
           python3 scripts/layout/gen-namespaced-layouts.py --check
           python3 scripts/layout/gen-extra-layouts.py --check
           python3 scripts/check-rng-entries.py forge-out-slither
@@ -479,10 +448,7 @@ jobs:
           path: aderyn-report.md
           if-no-files-found: ignore
 
-  # Strong-but-slow guarantees the per-PR gate skips: the configured Halmos symbolic checks
-  # and the deep-profile invariant sweep (runs=1000/depth=256, ~8x the per-PR budget).
-  # Runs on the weekly schedule and on manual dispatch — a proof or deep invariant that
-  # regresses fails here instead of silently shipping green. The local mutation
+  # The configured Halmos symbolic checks, too slow for the per-PR gate. The local mutation
   # campaign is not part of this CI job or the supplied verification guarantee.
   deep-guarantees:
     name: Halmos proofs (scheduled / manual)

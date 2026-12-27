@@ -3,148 +3,46 @@ pragma solidity 0.8.38;
 
 import {StorageCensusLongRunTest} from "../census/StorageCensusLongRun.t.sol";
 import {Vm, VmSafe} from "forge-std/Vm.sol";
-import {console} from "forge-std/console.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
 
 /// @dev Replays the census workload (the inherited long run) and drives focused daily, purchase, box,
 ///      craps and hot-entry scenarios. Every replayed call checks each Degenesis cohort split's allocation.
 contract ConsolidationReplayTest is StorageCensusLongRunTest {
-    address[] private observed;
-    uint256 private checkpoint;
-    bool private warm;
-    address[] private replayModules;
-
     function setUp() public override {
-        vm.startMappingRecording();
         super.setUp();
-        replayModules.push(address(mintModule)); replayModules.push(address(boonModule));
-        replayModules.push(address(lootboxModule)); replayModules.push(address(afkingModule));
-        replayModules.push(address(degeneretteModule)); replayModules.push(address(ticketModule));
-        replayModules.push(address(degenesisModule)); replayModules.push(address(advanceModule));
-        replayModules.push(address(jackpotModule)); replayModules.push(address(jackpotDrawModule));
-        replayModules.push(address(decimatorModule)); replayModules.push(address(whaleModule));
-        replayModules.push(address(gameOverModule)); replayModules.push(address(bingoModule));
-        replayModules.push(address(foilModule)); replayModules.push(address(minerModule));
-        replayModules.push(address(rngModule));
-        _censusRegisterProtocol();
-        for (uint256 i; i < cast.length; ++i) _observe(cast[i], string.concat("player:", vm.toString(i)));
-        _observe(CENSUS_KEEPER, "keeper");
-        _observe(address(this), "fixture");
-        _observe(vault.dgve(), "DGVE");
-        _observe(_flipShare(), "DGVF");
-        _observe(address(game), "Game");
-        _observe(address(coin), "FLIP");
-        _observe(address(coinflip), "Coinflip");
-        _observe(address(vault), "Vault");
-        _observe(address(sdgnrs), "sDGNRS");
-        _observe(address(dgnrs), "DGNRS");
-        _observe(address(crapsBattle), "CRAPS");
-        _observe(address(wwxrp), "WWXRP");
-        _observe(address(gnrus), "GNRUS");
-        _observe(address(affiliate), "Affiliate");
-        _observe(address(quests), "Quests");
-        _observe(address(jackpots), "Jackpots");
-        // This workload's reward formula is zero at basefee zero, including failed attempts.
-        // A nonzero reward is a failure, never an excluded token ledger.
-        vm.fee(0);
+        vm.fee(0); // the mining reward formula is zero at basefee zero
     }
 
-    function _flipShare() private view returns (address) {
-        return address(uint160(uint256(keccak256(abi.encodePacked(hex"d694", address(vault), hex"01")))));
-    }
-
-    function _observe(address a, string memory name) private {
-        for (uint256 i; i < observed.length; ++i) if (observed[i] == a) return;
-        _censusRegister(a, name);
-        observed.push(a);
-        console.log(string.concat("DIFFNAME|", vm.toString(a), "|", name));
-    }
-
-
-    /// @dev Map the two ERC-7201 regions to logical owners.
-    ///      Mapping preimages come from the EVM recorder, never guessed from keys.
-    function _logicalStorage(address account, bytes32 slot) private view returns (string memory, bytes32) {
-        if (account != address(coinflip) && account != address(quests) && account != address(affiliate)) return (_name(account), slot);
-        uint256 q = 1901532333685506345381563804653063251365749963858977004851173307698040730112;
-        uint256 a = 66805284957968375743578360778328825040172275763452996655486391024476574631936;
-        uint256 at = uint256(slot);
-        if (at >= q && at < q + 4) return ("Quests", bytes32(at - q));
-        if (at >= a && at < a + 7) return ("Affiliate", bytes32(at - a));
-        (bool found, bytes32 key, bytes32 parent) = vm.getMappingKeyAndParentOf(account, slot);
-        if (found) {
-            at = uint256(parent);
-            if (at >= q && at < q + 4) return ("Quests", keccak256(abi.encode(key, at - q)));
-            if (at >= a && at < a + 3) return ("Affiliate", keccak256(abi.encode(key, at - a)));
-        }
-        return (_name(account), slot);
-    }
-
-    function _name(address a) private view returns (string memory) {
-        uint256 i = censusIndex[a];
-        return i == 0 ? vm.toString(a) : censusNames[i - 1];
-    }
-
-    function _ctx(string memory label, bool protocolPaid, address from, address to, uint256 value, bytes memory data)
+    function _ctx(string memory, bool, address from, address to, uint256 value, bytes memory data)
         internal override returns (bool ok, bytes memory ret)
     {
         vm.pauseGasMetering();
         ++censusSeq;
-        if (to == address(game) && data.length >= 4 && bytes4(data) == game.mineRun.selector) {
-            vm.prank(from, from);
-            label = string.concat(label, ":", vm.toString(game.nextMinerAction()));
-        }
-        // Equal account warmth at every call. Foundry does not reset SSTORE original values.
-        for (uint256 i; i < observed.length; ++i) vm.cool(observed[i]);
-        for (uint256 i; i < replayModules.length; ++i) vm.cool(replayModules[i]);
-        vm.cool(ContractAddresses.CRAPS_ENGINE);
-        vm.cool(address(0x1006)); vm.cool(address(0x1007));
-        if (warm) this.warmInputs(from, to, value, data);
         vm.recordLogs();
         vm.startStateDiffRecording();
         vm.prank(from, from);
         vm.resumeGasMetering();
         (ok, ret) = to.call{value: value}(data);
         vm.pauseGasMetering();
-        uint256 used = vm.lastCallGas().gasTotalUsed;
-        console.log(string.concat("DIFFTX|", vm.toString(censusSeq), "|", label, "|", protocolPaid ? "protocol" : "player", "|", ok ? "ok" : "revert", "|", vm.toString(ret), "|", vm.toString(used), "|", _name(from), "|", _name(to)));
-        this.collectDifferential();
-        if (ok) ++censusTxs; else ++censusFailedTxs;
+        this.checkWrites();
+        if (ok) ++censusTxs;
     }
 
-    function collectDifferential() external {
+    /// @dev A fresh frame bounds the access-record memory of a long replay.
+    function checkWrites() external {
         require(msg.sender == address(this));
         Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        _reconcileCohortAllocation(accesses, logs);
-        for (uint256 i; i < logs.length; ++i) {
-            console.log(string.concat("DIFFEVENT|", _name(logs[i].emitter), "|", vm.toString(abi.encode(logs[i].topics, logs[i].data))));
-        }
+        _reconcileCohortAllocation(accesses, vm.getRecordedLogs());
         for (uint256 i; i < accesses.length; ++i) {
-            Vm.AccountAccess memory a = accesses[i];
-            if (a.kind == VmSafe.AccountAccessKind.DelegateCall) {
-                console.log(string.concat("DIFFEDGE|", _name(a.account), "|", vm.toString(abi.encodePacked(bytes4(a.data)))));
-            }
-            if (a.kind == VmSafe.AccountAccessKind.StaticCall
-                && (a.account == ContractAddresses.CRAPS_ENGINE || a.account == address(0x1007))) {
-                console.log(string.concat("DIFFENGINE|", _name(a.account), "|",
-                    vm.toString(abi.encodePacked(bytes4(a.data))), "|", _name(a.accessor)));
-            }
-            for (uint256 j; j < a.storageAccesses.length; ++j) {
-                Vm.StorageAccess memory s = a.storageAccesses[j];
-                if (!s.isWrite || censusIndex[s.account] == 0 || a.reverted || s.reverted) continue;
-                ++censusCreates;
-                (string memory ownerName, bytes32 logicalSlot) = _logicalStorage(s.account, s.slot);
-                console.log(string.concat("DIFFSLOT|", ownerName, "|", vm.toString(logicalSlot), "|", vm.toString(vm.load(s.account, s.slot)), "|", vm.toString(s.previousValue)));
-            }
-            if (a.kind == VmSafe.AccountAccessKind.Call && a.value != 0) {
-                console.log(string.concat("DIFFETH|", _name(a.accessor), "|", vm.toString(a.accessor.balance)));
-                console.log(string.concat("DIFFETH|", _name(a.account), "|", vm.toString(a.account.balance)));
+            if (accesses[i].reverted) continue;
+            for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
+                Vm.StorageAccess memory s = accesses[i].storageAccesses[j];
+                if (s.isWrite && !s.reverted && s.previousValue == 0 && s.newValue != 0) ++censusCreates;
             }
         }
     }
@@ -176,8 +74,6 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
         }
         assertEq(futureDelta, quarters, "split future allocation");
         assertEq(insuranceDelta, quarters, "split insurance allocation");
-        console.log(string.concat("DIFFALLOCATION|", vm.toString(quarters),
-            "|", vm.toString(futureDelta), "|", vm.toString(insuranceDelta)));
     }
 
     /// @dev A request receives the same word regardless of profile worker batching.
@@ -186,56 +82,12 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
         return super._cFulfill(0xCE5505);
     }
 
-    function _crank(uint256 tag) internal override {
-        super._crank(tag);
-        _checkpoint();
-    }
-
-    function _checkpoint() private {
-        address[8] memory tokens = [address(coin), address(sdgnrs), address(dgnrs), address(wwxrp), address(gnrus), vault.dgve(), _flipShare(), address(mockStETH)];
-        for (uint256 i; i < observed.length; ++i) {
-            address a = observed[i];
-            console.log(string.concat("DIFFETH|", _name(a), "|", vm.toString(a.balance)));
-            for (uint256 j; j < tokens.length; ++j) {
-                (bool ok, bytes memory data) = tokens[j].staticcall(abi.encodeWithSignature("balanceOf(address)", a));
-                if (ok && data.length == 32) console.log(string.concat("DIFFTOKEN|", _name(tokens[j]), "|", _name(a), "|", vm.toString(abi.decode(data, (uint256)))));
-            }
-        }
-        console.log(string.concat("DIFFCHECK|", vm.toString(++checkpoint), "|", vm.toString(uint256(game.nextMinerAction())), "|", vm.toString(uint256(game.currentLvl()))));
-    }
-
     function _censusEnd() internal override {
         assertEq(censusMineReverts, 0, "replay must not hide a stalled miner");
-        _checkpoint();
         super._censusEnd();
     }
 
-    /// @dev A fresh frame bounds access-record memory across long warm replays.
-    function warmInputs(address from, address to, uint256 value, bytes calldata data) external {
-        require(msg.sender == address(this));
-        uint256 snapshot = vm.snapshotState();
-        vm.startStateDiffRecording();
-        vm.prank(from, from);
-        vm.resumeGasMetering();
-        (bool ok,) = to.call{value: value}(data);
-        vm.pauseGasMetering();
-        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
-        require(vm.revertToStateAndDelete(snapshot));
-        for (uint256 i; i < accesses.length; ++i) {
-            vm.warmSlot(accesses[i].account, bytes32(0));
-            for (uint256 j; j < accesses[i].storageAccesses.length; ++j) {
-                Vm.StorageAccess memory a = accesses[i].storageAccesses[j];
-                vm.warmSlot(a.account, a.slot);
-            }
-        }
-        ok; // The measured call must preserve both success and revert cases.
-    }
-
-    function testFocusedDaily() public { _focusedDaily(false); }
-    function testWarmDaily() public { _focusedDaily(true); }
-
-    function _focusedDaily(bool warm_) private {
-        warm = warm_;
+    function testFocusedDaily() public {
         vm.pauseGasMetering();
         _censusBegin("daily-focused");
         _playDeployDay();
@@ -268,43 +120,7 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
         _censusEnd();
     }
 
-    function testFocusedPurchases() public { _focusedPurchases(false); }
-    function testWarmPurchases() public { _focusedPurchases(true); }
-
-    function testFocusedBoxes() public { _focusedBoxes(false); }
-    function testWarmBoxes() public { _focusedBoxes(true); }
-
-    function _focusedBoxes(bool warm_) private {
-        warm = warm_;
-        vm.pauseGasMetering();
-        _censusBegin("box-focused");
-        _playDeployDay();
-        for (uint256 day = 1; day <= 7; ++day) _degenesisDay(day);
-        _seedFloats();
-        for (uint24 day = GameTimeLib.MAIN_LAUNCH_DAY; day < GameTimeLib.MAIN_LAUNCH_DAY + 6; ++day) {
-            _playDay(day);
-        }
-        _censusEnd();
-    }
-
-    function testFocusedCraps() public { _focusedCraps(false); }
-    function testWarmCraps() public { _focusedCraps(true); }
-
-    function _focusedCraps(bool warm_) private {
-        warm = warm_;
-        vm.pauseGasMetering();
-        _censusBegin("craps-focused");
-        _playDeployDay();
-        for (uint256 cohort = 1; cohort <= 7; ++cohort) _degenesisDay(cohort);
-        _seedFloats();
-        for (uint24 day = GameTimeLib.MAIN_LAUNCH_DAY; day < GameTimeLib.MAIN_LAUNCH_DAY + 8; ++day) {
-            _playDay(day);
-        }
-        _censusEnd();
-    }
-
-    function _focusedPurchases(bool warm_) private {
-        warm = warm_;
+    function testFocusedPurchases() public {
         vm.pauseGasMetering();
         _censusBegin("focused");
         _success("lazy-pass", cast[5], address(game), 0.24 ether,
@@ -376,14 +192,33 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
         _warpDay(2, 5 minutes);
         _crank(101);
         _success("degenesis-buy", cast[1], address(game), 0.01 ether, abi.encodeCall(game.purchaseDegenesisBox, (uint32(0), uint256(0.01 ether))));
-        _checkpoint();
     }
 
-    function testFocusedHotEntries() public { _focusedHotEntries(false); }
-    function testWarmHotEntries() public { _focusedHotEntries(true); }
+    function testFocusedBoxes() public {
+        vm.pauseGasMetering();
+        _censusBegin("box-focused");
+        _playDeployDay();
+        for (uint256 day = 1; day <= 7; ++day) _degenesisDay(day);
+        _seedFloats();
+        for (uint24 day = GameTimeLib.MAIN_LAUNCH_DAY; day < GameTimeLib.MAIN_LAUNCH_DAY + 6; ++day) {
+            _playDay(day);
+        }
+        _censusEnd();
+    }
 
-    function _focusedHotEntries(bool warm_) private {
-        warm = warm_;
+    function testFocusedCraps() public {
+        vm.pauseGasMetering();
+        _censusBegin("craps-focused");
+        _playDeployDay();
+        for (uint256 cohort = 1; cohort <= 7; ++cohort) _degenesisDay(cohort);
+        _seedFloats();
+        for (uint24 day = GameTimeLib.MAIN_LAUNCH_DAY; day < GameTimeLib.MAIN_LAUNCH_DAY + 8; ++day) {
+            _playDay(day);
+        }
+        _censusEnd();
+    }
+
+    function testFocusedHotEntries() public {
         vm.pauseGasMetering();
         _censusBegin("hot-entries");
         _crank(1);

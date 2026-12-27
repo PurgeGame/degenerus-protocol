@@ -29,13 +29,8 @@ contract CoinflipClaimSaturation is DeployProtocol {
         _resolveDay(2, false);
     }
 
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
-    }
-
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 w = uint256(keccak256(abi.encodePacked("saturation_word", epoch)));
         w = win ? (w | 1) : (w & ~uint256(1));
         vm.prank(GAME);

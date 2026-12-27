@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 
 import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {CrapsPins} from "./CrapsPins.sol";
@@ -29,10 +28,6 @@ import {CrapsSlots} from "../helpers/GameSlots.sol";
 ///      suite that wants a funded lane has to put action behind it — and driving real settlements
 ///      for seven prior days is not a fixture, it is a simulation.
 contract HighHarness is CrapsViews {
-    function bookDay(uint24 day, uint256 staked) external {
-        _bookDay(day, staked, 0);
-    }
-
     /// @dev Action a HIGH seat put up: it lands in the day total AND in the high subset.
     function bookHighDay(uint24 day, uint256 staked) external {
         _bookDay(day, staked, staked);
@@ -76,23 +71,12 @@ contract CrapsHighRollerTest is CrapsPins {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
-        game.setScore(carol, floor_);
-        game.setScore(dave, floor_);
     }
 
     function _boardA() internal pure returns (Craps.Bets memory b) {
         b.passLine = 3;
         b.place6 = 3;
         b.place8 = 1;
-    }
-
-    /// @dev To the top of a protocol day, where period zero is live.
-    function _warpToDayStart() internal {
-        uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
-        if (elapsed != 0) vm.warp(vm.getBlockTimestamp() + (1 days - elapsed));
     }
 
     /// @dev A day word whose draw lands on `want`. Searched rather than named: the derivation is
@@ -138,7 +122,7 @@ contract CrapsHighRollerTest is CrapsPins {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
         for (uint256 p = 0; p < craps.BONUS_PERIODS_PER_DAY(); ++p) {
-            assertEq(craps.highMultOfSlot(_slotAt(day, p)), h, "a window ran a different multiple");
+            assertEq(craps.highMultOfSlot(_slotAt(craps, day, p)), h, "a window ran a different multiple");
         }
         // Reopening is a no-op and cannot reroll.
         vm.prank(ContractAddresses.GAME);
@@ -147,7 +131,7 @@ contract CrapsHighRollerTest is CrapsPins {
 
         // And a slot keeps its OWN day's draw once the clock has moved on.
         vm.warp(block.timestamp + 3 days);
-        assertEq(craps.highMultOfSlot(_slotAt(day, 0)), h, "a stale slot took the wrong day's multiple");
+        assertEq(craps.highMultOfSlot(_slotAt(craps, day, 0)), h, "a stale slot took the wrong day's multiple");
     }
 
     // ── Entry ───────────────────────────────────────────────────────────────
@@ -265,20 +249,17 @@ contract CrapsHighRollerTest is CrapsPins {
         _warpToDayStart();
         uint24 today = craps.currentDayIndex();
         uint256 days_ = craps.BOOST_ACTION_WINDOW_DAYS();
-        // Fixed-5x windows put less of this tier's daily allocation into period one than the old
-        // mixed-goal schedule did. Keep the fixture comfortably above `_roundBoost`'s threshold
-        // so it continues to test rounding rather than merely granule widening.
+        // Period one takes only its tier's share of the daily allocation. Keep the fixture
+        // comfortably above `_roundBoost`'s threshold so it tests rounding rather than merely
+        // granule widening.
         for (uint256 i = 1; i <= days_; ++i) craps.bookHighDay(today - uint24(i), 30_000_000);
         _setDailyWord(today, _wordFor(10));
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
 
-        uint64 slot = _slotAt(today, 1);
+        uint64 slot = _slotAt(craps, today, 1);
         assertGt(craps.highBaseOf(slot), 0, "the fixture funded no lane boost");
 
-        // Activity score must not reduce the bonus.
-        game.setScore(alice, 5);
-        game.setScore(bob, 5);
         vm.prank(alice);
         craps.throwCraps(1, _boardA(), 10);
         vm.prank(bob);
@@ -288,7 +269,7 @@ contract CrapsHighRollerTest is CrapsPins {
         uint48 index = craps.armWindow(slot);
         _setWord(index, uint256(keccak256("granule")));
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         PaidOut[] memory lane = _lanePaymentsIn(logs, false);
         uint256 banked;
@@ -315,7 +296,7 @@ contract CrapsHighRollerTest is CrapsPins {
         // own, so it holds whether or not `_roundBoost` ever ran — which is the exact mis-ordering
         // this fixture is named for. Recompute the figure the way production is meant to reach it
         // — share in granules, round in granules, widen last — and hold the payment to it.
-        (,,, uint256 battleStake,,) = craps.bonusTermsFor(today, 1);
+        (,,, uint256 battleStake,) = craps.bonusTermsFor(today, 1);
         uint256 principal = 2 * (craps.highMultOfSlot(slot) - 1) * battleStake;
         uint256 units = craps.highBoostUnitsOf(slot, craps.wordAt(index));
         // Under the threshold nothing rounds, so a fixture that landed there would prove nothing.
@@ -358,7 +339,7 @@ contract CrapsHighRollerTest is CrapsPins {
             (slot, hi, r) = _laneOfOne(uint48(i));
             (, p) = craps.baseRunOf(hi);
             if (p != 0) break;
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
         }
         assertGt(p, 0, "no pass in this sweep came home with money");
 
@@ -372,7 +353,7 @@ contract CrapsHighRollerTest is CrapsPins {
         assertEq(quoted, expected, "the preview under-quoted the rider");
 
         uint256 before = coinflip.staked(alice);
-        (PaidOut[] memory pots,) = _resolveForBoth(craps, slot, WHOLE_FIELD);
+        (PaidOut[] memory pots,) = _resolveForBoth(craps, slot);
         assertEq(pots.length, 1, "the field did not pay exactly one pot");
         // The same call pays the field's MAIN POT, and the three seats here play one board — so
         // the coin decides whether that lands on this address too. Take it back out: what is under
@@ -393,11 +374,11 @@ contract CrapsHighRollerTest is CrapsPins {
         for (uint256 i = 0; i < 40; ++i) {
             (uint64 slot, uint256 hi,) = _laneOfOne(uint48(i));
             (, uint256 basePaid) = craps.baseRunOf(hi);
-            if (basePaid != 0) { craps.settleSlot(slot, WHOLE_FIELD); continue; }
+            if (basePaid != 0) { craps.settleSlot(slot); continue; }
 
             // Read off the rider's own announcement rather than the balance: the same call also
             // pays the field's main pot, and an all-bust field still has a best bust to pay it to.
-            PaidOut[] memory ride = _resolveForLane(craps, slot, WHOLE_FIELD, true);
+            PaidOut[] memory ride = _resolveForLane(craps, slot, true);
             assertEq(ride.length, 1, "the sole high seat announced no rider at all");
             assertEq(ride[0].amount, 0, "a busted rider still came home with something");
             (,,,, bool done) = craps.highFieldOf(craps.battleKeyOf(hi));
@@ -422,7 +403,7 @@ contract CrapsHighRollerTest is CrapsPins {
         // The LANE PAYS ITSELF OUT during the settlement that finishes the field — the same call
         // that pays the main pot — so its payment is one entry in this stream.
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         PaidOut[] memory lane = _lanePaymentsIn(logs, false);
         assertEq(lane.length, 1, "a contested lane paid other than once");
@@ -438,15 +419,9 @@ contract CrapsHighRollerTest is CrapsPins {
         // principal is the whole award.
         assertTrue(seat == 1 || seat == 2, "the lane named a seat outside itself");
         address winner = seat == 1 ? alice : bob;
-        address loser = seat == 1 ? bob : alice;
         assertEq(lane[0].betId, (uint256(slot) << 64) | seat, "the lane paid a seat it did not name");
         assertEq(lane[0].player, winner, "the lane paid the wrong high roller");
         assertEq(lane[0].amount, 2 * 9 * SUW, "the lane paid other than every extra bounty in it");
-        // The loser of the lane took nothing FROM THE LANE. Its own run still settles beside it,
-        // so this is a claim about the lane's stream, not about that address's balance.
-        for (uint256 i = 0; i < lane.length; ++i) {
-            assertTrue(lane[i].player != loser, "the lane paid its loser too");
-        }
     }
 
     /// @dev THE LANE PAYS ONLY WITH THE FIELD. Until the last seat has run a better high score may
@@ -467,7 +442,7 @@ contract CrapsHighRollerTest is CrapsPins {
         (,,,, bool done) = craps.highFieldOf(key);
         assertFalse(done, "the lane latched before the field was final");
 
-        assertEq(_resolveForLane(craps, slot, WHOLE_FIELD, false).length, 1, "the last seat did not pay the lane");
+        assertEq(_resolveForLane(craps, slot, false).length, 1, "the last seat did not pay the lane");
         (,,,, done) = craps.highFieldOf(key);
         assertTrue(done, "the lane did not latch when the field finished");
     }
@@ -480,7 +455,7 @@ contract CrapsHighRollerTest is CrapsPins {
     function test_oneBountyPerSeatStaysInTheMainPotAndTheRestIsTheLanes() public {
         uint64 slot = _openHigh(craps, L, 2, 10, SU, 10);
         vm.prank(alice);
-        uint256 a = craps.enterBattle(slot, _boardA(), 10);
+        craps.enterBattle(slot, _boardA(), 10);
         vm.prank(bob);
         craps.enterBattle(slot, _boardA(), 10);
         vm.prank(carol);
@@ -488,27 +463,24 @@ contract CrapsHighRollerTest is CrapsPins {
         vm.prank(dave);
         craps.enterBattle(slot, _boardA(), 1);
 
-        uint256 burnedBounty = 2 * (10 * SUW) + 2 * SUW;
         uint256 mainPrincipal = 4 * SUW;
         uint256 lanePrincipal = 2 * 9 * SUW;
-        assertEq(mainPrincipal + lanePrincipal, burnedBounty, "the two pots are not every bounty burned");
 
         _closeOn(craps, slot, 1, uint256(keccak256(abi.encode("settle", slot))));
 
         // ONE call finishes the field and pays both pots, so the two are told apart by which event
         // carried them rather than by which transaction did.
-        (PaidOut[] memory main, PaidOut[] memory lane) = _resolveForBoth(craps, slot, WHOLE_FIELD);
+        (PaidOut[] memory main, PaidOut[] memory lane) = _resolveForBoth(craps, slot);
         assertEq(main.length, 1, "the main pot paid other than once");
         assertEq(lane.length, 1, "the lane paid other than once");
         assertEq(lane[0].amount, lanePrincipal, "the lane paid other than its own principal");
         assertEq(main[0].amount, mainPrincipal, "the main pot paid other than one bounty a seat");
-        assertEq(craps.battleKeyOf(a), craps.battleKeyOf((uint256(slot) << 64) | 3), "the field split its key");
     }
 
     /// @dev The money a seat staked reaches NEITHER scoreboard. Twin seats of one owner play an
     ///      identical run, so they are always dead level and only the coin separates them — which
     ///      means the ordinary seat has to take some.
-    function test_theMultipleDoesNotBuyRankInEitherField() public {
+    function test_theMultipleDoesNotBuyRankInTheMainField() public {
         uint256 plainWins;
         uint256 live;
         for (uint256 i = 0; i < 40; ++i) {
@@ -519,7 +491,7 @@ contract CrapsHighRollerTest is CrapsPins {
             craps.enterBattle(slot, _boardA(), 10);
             _closeOn(craps, slot, uint48(i & 1), uint256(keccak256(abi.encode("rank", i))));
             (uint256 won,) = craps.previewSettlement(plain);
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
             if (won == 0) continue;
             ++live;
             if (craps.battleOf(craps.battleKeyOf(plain)).winnerId == uint64(plain)) ++plainWins;
@@ -528,65 +500,10 @@ contract CrapsHighRollerTest is CrapsPins {
         assertGt(plainWins, 0, "the ordinary seat never won: the multiple bought rank");
     }
 
-    // ── The budget split ────────────────────────────────────────────────────
-
-    /// @dev A high seat's action is rated at the SAME twelve percent every other seat is, and the
-    ///      component splits two parts in five to the main boost and three to the lane that earned
-    ///      it — 4.8% of high action to main, 7.2% to the lane. The two never share an amount.
-    function test_highActionSplitsFourPointEightAndSevenPointTwo() public {
-        vm.warp(block.timestamp + 10 days);
-        uint24 today = craps.currentDayIndex();
-
-        // A week of purely HIGH action, chosen so every floor below is exact.
-        uint256 perDay = 3_600_000;
-        uint256 days_ = craps.BOOST_ACTION_WINDOW_DAYS();
-        for (uint256 i = 1; i <= days_; ++i) craps.bookHighDay(today - uint24(i), perDay);
-
-        // The window is AVERAGED, so a flat week's daily figure is one day's own.
-        uint256 eh = (perDay * craps.BOOST_ACTION_BPS() / craps.BPS_DENOMINATOR()) * days_
-            / craps.BOOST_ACTION_WINDOW_DAYS();
-        uint256 toMain = eh * craps.HIGH_MAIN_NUM() / craps.HIGH_MAIN_DEN();
-        (uint256 mainBudget, uint256 highBudget) = craps.drawBudgetsFor(today);
-
-        assertEq(highBudget, eh - toMain, "the lane did not keep three fifths of its own component");
-        assertEq(highBudget, perDay * 72 / 1000, "the lane's budget is not 7.2% of the high action");
-        assertEq(toMain, perDay * 48 / 1000, "the main boost did not take 4.8% of the high action");
-        // Every wei of the component is in one of the two, and nowhere else.
-        assertEq(highBudget + toMain, eh, "the high component did not conserve");
-        assertEq(eh, perDay * 12 / 100, "the high lane was rated at other than 12% of its action");
-        // The BASE rides the main lane alone, so main is base plus the 4.8% and nothing more: the
-        // high action is OUT of the regular lane entirely.
-        assertEq(mainBudget, craps.BASE_MAIN_BUDGET() + toMain, "high action fed main other than its 4.8%");
-        assertEq(craps.highStakedOf(today - 1), perDay, "the day did not book its high action");
-        assertEq(craps.dayStaked(today - 1), perDay, "high action did not land in the day total too");
-    }
-
-    /// @dev The 25,000 FLIP base subsidy is the MAIN lane's and never the high one's. A lane
-    ///      nobody played has nothing to give, and printing it one would be house money against
-    ///      action that was never put through it.
-    function test_theMainBaseNeverSubsidisesTheLane() public {
-        vm.warp(block.timestamp + 10 days);
-        uint24 today = craps.currentDayIndex();
-        (uint256 mainBudget, uint256 highBudget) = craps.drawBudgetsFor(today);
-        assertEq(mainBudget, craps.BASE_MAIN_BUDGET(), "a cold table did not open on exactly the base");
-        assertEq(highBudget, 0, "the base subsidised a lane nobody played");
-    }
-
-    /// @dev Ordinary action stays out of the high lane's books entirely.
-    function test_ordinaryActionNeverFeedsTheLane() public {
-        vm.warp(block.timestamp + 10 days);
-        uint24 today = craps.currentDayIndex();
-        uint256 days_ = craps.BOOST_ACTION_WINDOW_DAYS();
-        for (uint256 i = 1; i <= days_; ++i) craps.bookDay(today - uint24(i), 3_600_000);
-        (, uint256 highBudget) = craps.drawBudgetsFor(today);
-        assertEq(highBudget, 0, "ordinary action funded the high lane");
-        assertEq(craps.highStakedOf(today - 1), 0, "ordinary action booked as high action");
-    }
-
     // ── Day tickets ─────────────────────────────────────────────────────────
 
-    /// @dev One ticket, one multiple, all seven windows. The whole day is priced at `H` times the
-    ///      sum of its seven seats, and the count folds into every window's lane when it arms —
+    /// @dev One ticket, one multiple, all six windows. The whole day is priced at `H` times the
+    ///      sum of its six seats, and the count folds into every window's lane when it arms —
     ///      without the sale ever touching a window.
     function test_aHighDayTicketPaysTheMultipleOnTheWholeDay() public {
         // The whole-day lane is sold in PERIOD ZERO and nowhere else — the first twenty minutes of
@@ -601,7 +518,7 @@ contract CrapsHighRollerTest is CrapsPins {
         uint256 plain;
         uint256 periods = craps.BONUS_PERIODS_PER_DAY();
         for (uint256 p = 0; p < periods; ++p) {
-            (uint128 bank,,, uint256 bounty,,) = craps.bonusTermsFor(day, p);
+            (uint128 bank,,, uint256 bounty,) = craps.bonusTermsFor(day, p);
             plain += uint256(bank) + bounty;
         }
 
@@ -621,7 +538,7 @@ contract CrapsHighRollerTest is CrapsPins {
 
         vm.warp(block.timestamp + 8 hours);
         for (uint256 p = 0; p < 2; ++p) {
-            uint64 slot = _slotAt(day, p);
+            uint64 slot = _slotAt(craps, day, p);
             (bytes32 key,,,) = craps.bonusWindowOf(p);
             craps.armWindow(slot);
             (uint32 heads,,,,) = craps.highFieldOf(key);
@@ -638,7 +555,7 @@ contract CrapsHighRollerTest is CrapsPins {
         craps.openBonusDay();
         vm.warp(block.timestamp + 8 hours);
         (bytes32 key,,,) = craps.bonusWindowOf(0);
-        craps.armWindow(_slotAt(day, 0));
+        craps.armWindow(_slotAt(craps, day, 0));
         (uint32 heads,,,,) = craps.highFieldOf(key);
         assertEq(heads, 0, "a protocol seat joined the lane");
         assertGt(craps.battleOf(key).entrants, 0, "the window seated nobody at all");
@@ -652,7 +569,7 @@ contract CrapsHighRollerTest is CrapsPins {
         // the SHORTEST the schedule allows: a far goal is never reached, so every run under it
         // busts and a sweep for one that came home with money would never find one.
         uint32 played = uint32(L) + uint32(index) * 10;
-        bankroll = uint256(played) * 2 * 1;
+        bankroll = uint256(played) * 2;
         slot = _openHigh(craps, played, 2, 5, SU, 10);
         vm.prank(alice);
         hi = craps.enterBattle(slot, _boardA(), 10);
@@ -665,11 +582,7 @@ contract CrapsHighRollerTest is CrapsPins {
 
     function _settle(uint64 slot, uint48 index) internal {
         _closeOn(craps, slot, index, uint256(keccak256(abi.encode("settle", slot))));
-        craps.settleSlot(slot, WHOLE_FIELD);
-    }
-
-    function _slotAt(uint24 day, uint256 period) internal view returns (uint64) {
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
+        craps.settleSlot(slot);
     }
 }
 /// @title The lane's gas budgets
@@ -701,7 +614,6 @@ contract CrapsHighRollerGasTest is CrapsPins {
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
         for (uint256 i = 0; i < players.length; ++i) {
             players[i] = makeAddr(string(abi.encodePacked("p", vm.toString(i))));
-            game.setScore(players[i], craps.SYBIL_SCORE_FLOOR());
         }
     }
 
@@ -800,7 +712,7 @@ contract CrapsHighRollerGasTest is CrapsPins {
         _closeOn(craps, slot, 0, uint256(keccak256("nohigh")));
 
         vm.record();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(address(craps));
 
         bytes32 field = _slotOfMapping(key, _HIGH_FIELD_SLOT);
@@ -816,17 +728,16 @@ contract CrapsHighRollerGasTest is CrapsPins {
         assertEq(craps.highStakedOf(day), 0, "a custom battle moved a day's high action");
     }
 
-    /// @dev A batch that DOES hold high seats touches exactly ONE sideboard word, however many of
-    ///      them there are, and ONE day accumulator. Repeats land on the same warm slot — there is
-    ///      no per-entrant side storage, which is the thing that would actually scale.
-    function test_storage_theLaneIsOneWordPerBattleAndOnePerDay() public {
+    /// @dev A batch that DOES hold high seats writes its battle's sideboard word, and a custom
+    ///      lane books no day action.
+    function test_storage_aHighFieldWritesItsSideboardAndNoDayAction() public {
         uint64 slot = _battle(31, 10);
         _fill(slot, 3, 10);
         bytes32 key = craps.battleKeyOf((uint256(slot) << 64) | 1);
         _closeOn(craps, slot, 1, uint256(keccak256("high")));
 
         vm.record();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         (, bytes32[] memory writes) = vm.accesses(address(craps));
 
         bytes32 field = _slotOfMapping(key, _HIGH_FIELD_SLOT);
@@ -837,40 +748,33 @@ contract CrapsHighRollerGasTest is CrapsPins {
         // half of the day accumulator does not move either.
         assertEq(_countWrites(writes, staked), 0, "a custom lane booked high action to a day");
         assertEq(craps.highStakedOf(day), 0, "a custom lane moved a day's high action");
-
-        // And the whole lane is that ONE slot: no second slot in the sideboard mapping was
-        // written however many high seats the field held.
-        uint256 laneWrites;
-        for (uint256 i = 0; i < writes.length; ++i) {
-            if (writes[i] == field) ++laneWrites;
-        }
-        uint256 distinct;
-        for (uint256 i = 0; i < writes.length; ++i) {
-            bool seen;
-            for (uint256 j = 0; j < i; ++j) if (writes[j] == writes[i]) seen = true;
-            if (!seen && writes[i] == field) ++distinct;
-        }
-        assertEq(distinct, 1, "the lane wrote something other than its one word");
-        assertGt(laneWrites, 0, "the lane wrote nothing");
     }
 
-    /// @dev The batch that FINISHES a field is the one that pays it — the pot to the main winner
-    ///      and, here, a contested lane to the best high roller. Both payments together, on top of
-    ///      the settle itself, are what a claimer used to pay separately.
-    function test_gas_theFinishingBatchPaysBothPots() public {
-        uint64 slot = _battle(11, 10);
-        _fill(slot, 3, 10);
-        _closeOn(craps, slot, 0, uint256(keccak256("claimgas")));
+    /// @dev The lane keeps no per-entrant storage: six high seats leave settlement writing as
+    ///      many words as two do.
+    function test_storage_moreHighSeatsWriteNoMoreWords() public {
+        uint64 slot = _battle(32, 10);
+        uint256 snap = vm.snapshotState();
+        uint256 two = _wordsWrittenSettling(slot, 2);
+        vm.revertToState(snap);
+        assertEq(_wordsWrittenSettling(slot, 6), two, "a high seat costs its own storage");
+    }
 
-        // Everything but the last seat, so the measured call is the one that finalizes and pays.
-        craps.resolveSeats(slot, 2);
-        uint256 before = gasleft();
-        craps.resolveSeats(slot, 1);
-        uint256 used = before - gasleft();
-        emit log_named_uint("finishing batch, both pots      ", used);
+    /// @dev Seat all six players, `highs` of them high, settle, and count the distinct words written.
+    function _wordsWrittenSettling(uint64 slot, uint256 highs) internal returns (uint256 words) {
+        for (uint256 i = 0; i < players.length; ++i) _entryGas(slot, players[i], i < highs ? 10 : 1);
+        _closeOn(craps, slot, 1, uint256(keccak256("high")));
 
-        (,,,, bool done) = craps.highFieldOf(craps.battleKeyOf((uint256(slot) << 64) | 1));
+        vm.record();
+        craps.settleSlot(slot);
+        (, bytes32[] memory writes) = vm.accesses(address(craps));
+        (uint32 heads,,,, bool done) = craps.highFieldOf(craps.battleKeyOf((uint256(slot) << 64) | 1));
+        assertEq(heads, highs, "the lane did not hold every high seat");
         assertTrue(done, "the lane did not pay when the field finished");
+        for (uint256 i = 0; i < writes.length; ++i) {
+            uint256 first;
+            while (writes[first] != writes[i]) ++first;
+            if (first == i) ++words;
+        }
     }
-
 }

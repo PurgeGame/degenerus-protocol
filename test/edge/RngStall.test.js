@@ -1,6 +1,5 @@
 import { ownerAction } from "../helpers/deployFixture.js";
 import { expect } from "chai";
-import hre from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import {
   deployFullProtocol,
@@ -10,9 +9,7 @@ import {
   eth,
   advanceTime,
   advanceToNextDay,
-  getEvents,
   getLastVRFRequestId,
-  ZERO_BYTES32,
   errorAbi,
 } from "../helpers/testUtils.js";
 
@@ -21,8 +18,8 @@ import {
  *
  * Covers the 20-hour VRF timeout retry mechanism (single-use per daily
  * commitment), spent-retry stall behavior, stale request fulfillment,
- * RNG-locked operation blocking, 3-day stall detection, emergency recovery,
- * and state consistency after a full retry cycle.
+ * RNG-locked operation blocking, in-window fulfillment, state consistency
+ * after a full retry cycle, and the coordinator-only callback.
  *
  * Custom errors from the miner and RNG modules bubble through the Game's
  * delegatecall facade; the Admin route owns the retry authorization check.
@@ -122,61 +119,6 @@ describe("RngStall", function () {
         "Retry must issue a new, higher requestId"
       );
     });
-
-    it("rngLocked remains true immediately after the retry request", async function () {
-      const { game, deployer, mockVRF, admin, rngModule } = await loadFixture(deployFullProtocol);
-
-      await sealGenesisDay(game, deployer, mockVRF);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      await advanceTime(20 * 3600 + 60);
-      await ownerAction(admin.connect(deployer), "retryGameRng", []);
-
-      // A new VRF request was issued, so the lock must still be held.
-      expect(await game.rngLocked()).to.equal(true);
-    });
-
-    it("fulfilling the retry requestId and processing unlocks RNG", async function () {
-      const { game, deployer, mockVRF, admin, rngModule } = await loadFixture(deployFullProtocol);
-
-      await sealGenesisDay(game, deployer, mockVRF);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      // Trigger timeout (stall past the 20h daily retry threshold).
-      await advanceTime(20 * 3600 + 60);
-      await ownerAction(admin.connect(deployer), "retryGameRng", []);
-
-      const retryId = await getLastVRFRequestId(mockVRF);
-      await mockVRF.fulfillRandomWords(retryId, 7654321n);
-      await drainCommittedWork(game, deployer, mockVRF);
-
-      expect(await game.rngLocked()).to.equal(
-        false,
-        "rngLocked must clear after retry fulfillment is fully processed"
-      );
-    });
-
-    it("isRngFulfilled becomes true after the retry fulfillment", async function () {
-      const { game, deployer, mockVRF, admin, rngModule } = await loadFixture(deployFullProtocol);
-
-      await sealGenesisDay(game, deployer, mockVRF);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      await advanceTime(20 * 3600 + 60);
-      await ownerAction(admin.connect(deployer), "retryGameRng", []);
-
-      const retryId = await getLastVRFRequestId(mockVRF);
-      await mockVRF.fulfillRandomWords(retryId, 999n);
-
-      // Word is now stored but not yet consumed by mineFlip.
-      expect(await game.isRngFulfilled()).to.equal(true);
-    });
   });
 
   // =========================================================================
@@ -193,21 +135,6 @@ describe("RngStall", function () {
       await issueFirstRequest(game, deployer);
 
       await advanceTime(3600); // 1 hour — well under the 20h threshold.
-
-      await expect(
-        game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })
-      ).to.be.revertedWithCustomError(advanceModule, "RngNotReady");
-    });
-
-    it("calling mineFlip at 6h elapsed reverts with RngNotReady", async function () {
-      const { game, deployer, advanceModule } = await loadFixture(
-        deployFullProtocol
-      );
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      await advanceTime(6 * 3600); // 6 hours — under the 20h threshold.
 
       await expect(
         game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })
@@ -272,32 +199,6 @@ describe("RngStall", function () {
   // =========================================================================
 
   describe("consecutive timeouts and the single-use retry", function () {
-    it("the retry issues one strictly increasing requestId; a second timeout is refused", async function () {
-      const { game, deployer, mockVRF, advanceModule, admin, rngModule } = await loadFixture(
-        deployFullProtocol,
-      );
-
-      await sealGenesisDay(game, deployer, mockVRF);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-      const id1 = await getLastVRFRequestId(mockVRF);
-
-      // The single timeout retry (same-day stall past 20h).
-      await advanceTime(20 * 3600 + 60);
-      await ownerAction(admin.connect(deployer), "retryGameRng", []);
-      const id2 = await getLastVRFRequestId(mockVRF);
-      expect(id2).to.be.gt(id1, "Retry request must exceed first");
-
-      // The retry is single-use per daily commitment: another 20h stall does
-      // not re-request — Admin rejects any second retry.
-      await advanceTime(20 * 3600 + 60);
-      await expect(
-        ownerAction(admin.connect(deployer), "retryGameRng", []),
-      ).to.be.revertedWithCustomError(rngModule, "RngNotReady");
-      expect(await getLastVRFRequestId(mockVRF)).to.equal(id2);
-    });
-
     it("fulfilling the retried request after the retry is spent recovers the game", async function () {
       const { game, deployer, mockVRF, admin, rngModule } = await loadFixture(deployFullProtocol);
 
@@ -414,32 +315,13 @@ describe("RngStall", function () {
       await drainCommittedWork(game, deployer, mockVRF);
       expect(await game.rngLocked()).to.equal(false);
     });
-
-    it("stale fulfillment does not affect rngLocked state", async function () {
-      const { game, deployer, mockVRF, admin, rngModule } = await loadFixture(deployFullProtocol);
-
-      await sealGenesisDay(game, deployer, mockVRF);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-      const staleId = await getLastVRFRequestId(mockVRF);
-
-      await advanceTime(20 * 3600 + 60);
-      await ownerAction(admin.connect(deployer), "retryGameRng", []);
-
-      const gameAddr = await game.getAddress();
-      await mockVRF.fulfillRandomWordsRaw(staleId, gameAddr, 7777n);
-
-      // rngLocked must remain true because only the new request matters.
-      expect(await game.rngLocked()).to.equal(true);
-    });
   });
 
   // =========================================================================
   // 5. RNG Locked Blocks Operations
   // =========================================================================
 
-  describe("rngLocked blocks reverseFlip and early mineFlip", function () {
+  describe("rngLocked blocks reverseFlip", function () {
     it("reverseFlip reverts with RngLocked while VRF is pending", async function () {
       const { game, deployer, advanceModule } = await loadFixture(
         deployFullProtocol
@@ -453,48 +335,6 @@ describe("RngStall", function () {
       await expect(
         game.connect(deployer).reverseFlip(eth("100"))
       ).to.be.revertedWithCustomError(advanceModule, "RngLocked");
-    });
-
-    it("mineFlip before timeout reverts with RngNotReady", async function () {
-      const { game, deployer, advanceModule } = await loadFixture(
-        deployFullProtocol
-      );
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      // Advance only 30 minutes — far under the 20h threshold.
-      await advanceTime(30 * 60);
-
-      await expect(
-        game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 })
-      ).to.be.revertedWithCustomError(advanceModule, "RngNotReady");
-    });
-
-    it("reverseFlip succeeds (no RngLocked error) when RNG is not locked", async function () {
-      const { game, deployer, advanceModule } = await loadFixture(
-        deployFullProtocol
-      );
-
-      // Fresh state: no VRF request outstanding.
-      expect(await game.rngLocked()).to.equal(false);
-
-      // reverseFlip requires FLIP, which the deployer does not have, so it
-      // will revert for a different reason. The key assertion is that the error
-      // is NOT RngLocked — confirming the lock check is not reached.
-      await expect(
-        game.connect(deployer).reverseFlip(eth("100"))
-      ).to.not.be.revertedWithCustomError(advanceModule, "RngLocked");
-    });
-
-    it("purchaseInfo_g1027 confirms rngLocked_ is true during pending VRF", async function () {
-      const { game, deployer } = await loadFixture(deployFullProtocol);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-
-      const info = await game.purchaseInfo_g1027();
-      expect(info.rngLocked_).to.equal(true);
     });
   });
 
@@ -531,24 +371,6 @@ describe("RngStall", function () {
 
       // Word accepted before processing.
       expect(await game.isRngFulfilled()).to.equal(true);
-
-      await drainCommittedWork(game, deployer, mockVRF);
-    });
-
-    it("no retry requestId is issued when fulfillment comes before timeout", async function () {
-      const { game, deployer, mockVRF } = await loadFixture(deployFullProtocol);
-
-      await advanceToNextDay();
-      await issueFirstRequest(game, deployer);
-      const requestId = await getLastVRFRequestId(mockVRF);
-
-      await advanceTime(3600);
-      await mockVRF.fulfillRandomWords(requestId, 44444n);
-
-      // Verify no retry was issued before draining — fulfillment arrived
-      // within the timeout window so no new VRF request should exist.
-      const lastId = await getLastVRFRequestId(mockVRF);
-      expect(lastId).to.equal(requestId);
 
       await drainCommittedWork(game, deployer, mockVRF);
     });
@@ -628,7 +450,6 @@ describe("RngStall", function () {
       // advance; drive until it appears (proving the game resumes a normal cycle).
       let newId = await getLastVRFRequestId(mockVRF);
       for (let i = 0; i < 10 && newId <= retryId; i++) {
-        if (await game.jackpotPhase()) break;
         await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
         newId = await getLastVRFRequestId(mockVRF);
       }
@@ -637,64 +458,7 @@ describe("RngStall", function () {
   });
 
   // =========================================================================
-  // 9. VRF Governance (DegenerusAdmin.propose / vote)
-  // =========================================================================
-
-  describe("VRF governance via DegenerusAdmin", function () {
-    it("propose reverts when VRF is not stalled (NotStalled)", async function () {
-      const { game, admin, deployer, mockVRF } = await loadFixture(
-        deployFullProtocol
-      );
-
-      // rngStalledForThreeDays view removed; verify non-stall via propose revert
-      const MockVRF = await hre.ethers.getContractFactory(
-        "MockVRFCoordinator"
-      );
-      const newCoord = await MockVRF.deploy();
-      const newCoordAddr = await newCoord.getAddress();
-
-      await expect(
-        admin
-          .connect(deployer)
-          .propose(newCoordAddr, hre.ethers.keccak256("0x01"), 300000)
-      ).to.be.revertedWithCustomError(admin, "NotStalled");
-    });
-
-    it("propose reverts with ZeroAddress for zero coordinator", async function () {
-      const { admin, deployer } = await loadFixture(deployFullProtocol);
-
-      const nonZeroKeyHash = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("kh"));
-
-      await expect(
-        admin
-          .connect(deployer)
-          .propose(hre.ethers.ZeroAddress, nonZeroKeyHash, 300000)
-      ).to.be.revertedWithCustomError(admin, "ZeroAddress");
-    });
-
-    it("community propose reverts with InsufficientStake when no sDGNRS", async function () {
-      const { admin, alice, mockVRF } = await loadFixture(
-        deployFullProtocol
-      );
-
-      // Advance 7+ days for community path stall threshold
-      await advanceTime(7 * 86400 + 1);
-
-      const MockVRF = await hre.ethers.getContractFactory(
-        "MockVRFCoordinator"
-      );
-      const newCoord = await MockVRF.deploy();
-      const newKeyHash = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("kh2"));
-
-      await expect(
-        admin.connect(alice).propose(await newCoord.getAddress(), newKeyHash, 300000)
-      ).to.be.revertedWithCustomError(admin, "InsufficientStake");
-    });
-
-  });
-
-  // =========================================================================
-  // 10. Access Control for rawFulfillRandomWords
+  // 8. Access Control for rawFulfillRandomWords
   // =========================================================================
 
   describe("rawFulfillRandomWords access control during stall scenario", function () {

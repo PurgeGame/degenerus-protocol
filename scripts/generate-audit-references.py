@@ -5,13 +5,9 @@ from collections import defaultdict
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'scripts/lib'))
-from audit_scope import inventory
 
 
 def walk(node):
@@ -46,6 +42,12 @@ contract AuditNamespaceLayouts {
         raise ValueError('\n'.join(errors))
     output.write_text(result.stdout)
     return compiled
+
+
+def layout_row(row, types):
+    t = types[row['type']]; start = row['offset'] * 8; size = int(t['numberOfBytes']) * 8
+    bits = f'{start}–{start+size-1}' if size <= 256 else 'root / multiple slots'
+    return f'| {row["slot"]} | {bits} | `{row["label"]}` | `{t["label"]}` |'
 
 
 class Reference:
@@ -260,9 +262,7 @@ class Reference:
                 lines += ['### Namespaced storage types', '']
             types = layout['types']
             for row in (layout['storage'] if name != 'AuditNamespaceLayouts' else []):
-                t = types[row['type']];start = row['offset'] * 8;size = int(t['numberOfBytes']) * 8
-                bits = f'{start}–{start+size-1}' if size <= 256 else 'root / multiple slots'
-                lines.append(f'| {row["slot"]} | {bits} | `{row["label"]}` | `{t["label"]}` |')
+                lines.append(layout_row(row, types))
             lines += ['']
             for t in types.values():
                 if 'members' not in t or t['label'] in struct_seen:
@@ -270,9 +270,7 @@ class Reference:
                 struct_seen.add(t['label'])
                 lines += [f'#### {t["label"]}', '', '| Relative slot | Bits | Member | Type |', '| --- | --- | --- | --- |']
                 for row in t['members']:
-                    mt=types[row['type']]; start=row['offset']*8;size=int(mt['numberOfBytes'])*8
-                    bits=f'{start}–{start+size-1}' if size<=256 else 'root / multiple slots'
-                    lines.append(f'| {row["slot"]} | {bits} | `{row["label"]}` | `{mt["label"]}` |')
+                    lines.append(layout_row(row, types))
                 lines+=['']
         return '\n'.join(lines)
 

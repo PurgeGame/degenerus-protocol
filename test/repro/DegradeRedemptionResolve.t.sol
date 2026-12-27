@@ -19,7 +19,7 @@ contract DegradeRedemptionResolveTest is RedemptionFixture {
         uint256 eth = address(sdgnrs).balance;
         _resolve();
         assertEq(sdgnrs.pendingRedemptionEthValue(), 10 ether);
-        assertEq(_rollOf(1), 100);
+        assertEq(_batchRoll(1), 100);
         assertEq(address(sdgnrs).balance, eth);
     }
     function test_ReachableReleaseUnchanged() public {
@@ -29,6 +29,6 @@ contract DegradeRedemptionResolveTest is RedemptionFixture {
     function test_SecondResolveIsNoOp() public {
         _seed(1 ether); _resolve(); _resolve();
         assertEq(sdgnrs.pendingRedemptionEthValue(), 10 ether);
-        assertEq(_rollOf(1), 100);
+        assertEq(_batchRoll(1), 100);
     }
 }

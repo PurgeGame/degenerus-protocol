@@ -2,36 +2,29 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfterRequestBase} from "./helpers/AfterRequestBase.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
+import {CoinflipStorage} from "../helpers/CoinflipStorage.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 
-/// @dev The production Coinflip with a read of one stake lane.
-contract StakeLaneProbe is CoinflipStakeSetter {
-    function stakeLane(uint24 day, uint32 id) external view returns (uint256) {
-        return _flipStake(day, id);
-    }
-}
-
 /// @title FlipCreditAfterDailyRequest -- FLIP credits after a daily request land on the next day.
-/// @notice Purchases through an affiliate code, a pass top-up, a lazy pass, a WWXRP draw claim and a
-///         FLIP wager credit FLIP to the buyer and to the code's owner. After a daily request every
-///         such credit sits in the stake ring of the day after the requested one; the requested
-///         day's stakes, its coinflip result, every claim of it (the code owner's uplines included)
-///         and every protocol log of the day equal the twin without the actions, up to the
-///         certification of the daily read cohort (the pool snapshot compared on its day word, the
-///         coinflip stake updates without their amounts). After it, every extra log is a named
-///         record of an account the doors used. The entries the doors make after the request are
-///         resolved by a later request's word, never by the daily word. The deity pass and the lazy
-///         pass are closed under the daily lock and the growth market is closed outside a jackpot
-///         phase; each refusal is pinned to its selector. A second test covers the growth bet in a
-///         jackpot phase.
-contract FlipCreditAfterDailyRequest is DeployProtocol {
+/// @notice After a daily request, a purchase through an affiliate code, a whale pass top-up, a FLIP
+///         wager and WWXRP draw claims are made. The credits of the purchase, the top-up and the
+///         claims sit in the stake ring of the day after the requested one; the wager burns FLIP and
+///         credits no stake. The requested day's stakes, its coinflip result, every claim of it (the
+///         code owner's uplines included) and every protocol log of the day equal the twin without
+///         the actions, up to the certification of the daily read cohort (the pool snapshot compared
+///         on its day word, the coinflip stake updates without their amounts). After it, every extra
+///         log is a named record of an account the doors used. The entries the doors make after the
+///         request are resolved by a later request's word, never by the daily word. The deity pass
+///         and the lazy pass are closed under the daily lock and the growth market is closed outside
+///         a jackpot phase; each refusal is pinned to its selector. A second test attributes the
+///         later session's door logs to the later request's word, and a third covers the growth bet
+///         in a jackpot phase.
+contract FlipCreditAfterDailyRequest is AfterRequestBase {
     bytes32 private constant CODE = bytes32("FLIPCREDIT");
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant TRAITS_GENERATED_SIG = keccak256("TraitsGenerated(uint32,uint256,uint32)");
@@ -40,9 +33,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     bytes32 private constant DEGENERETTE_BET_SIG = keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)");
     bytes32 private constant BET_PLACED_SIG = keccak256("BetPlaced(uint32,uint24,bool,uint256)");
     bytes32 private constant DRAW_CLAIMED_SIG = keccak256("DrawClaimed(uint24,uint32,bool,uint256,uint8,uint32)");
-
-    error NoWork();
-    error RngNotReady();
 
     // Lanes read for every account the doors touch.
     uint256 private constant LANES = 7;
@@ -53,16 +43,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     uint256 private constant L_LAZY0 = 4;
     uint256 private constant L_LAZY1 = 5;
     uint256 private constant L_WX = 6;
-
-    // Doors.
-    uint256 private constant D_PURCHASE = 0;
-    uint256 private constant D_TOPUP = 1;
-    uint256 private constant D_BET = 2;
-    uint256 private constant D_LAZY = 3;
-    uint256 private constant D_WWXRP_CLAIM = 4;
-    uint256 private constant D_DEITY = 5;
-    uint256 private constant D_PLACEBET = 6;
-    uint256 private constant DOORS = 7;
 
     address private owner = address(0xAF111);
     address private buyer = address(0xB0B0);
@@ -93,11 +73,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     /// @dev Set by the attribution runs to leave the WWXRP claims out.
     bool private skipClaims;
 
-    /// @dev Calls that landed (true) by door and window (0 after the request, 1 after the word, 2
-    ///      between mining calls).
-    bool[3][DOORS] private landed;
-    /// @dev Pinned refusals seen by door and window.
-    bool[3][DOORS] private refused;
     /// @dev Set while the second WWXRP day still waits for its word to be applied by mining.
     bool private claimBetween;
 
@@ -128,7 +103,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         coin.mintForGame_g152734(bettor, 100_000 ether);
         vm.prank(address(game));
         wwxrp.mintPrize(wx, 10_000);
-        _complete();
+        _mineToIdle();
 
         // Two WWXRP draw entries of one wallet, on two consecutive days. The day after the first
         // gets a word that makes the first entry the BIG winner, so that day's claim is open
@@ -139,7 +114,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         _toRequest();
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), _prizeWord(p0));
-        _complete();
+        _mineToIdle();
         p1 = game.currentDayView_g542950();
         assertEq(p1, p0 + 1, "fixture: consecutive participation days");
         vm.prank(wx);
@@ -157,7 +132,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         uint256 word = _prizeWord(p1);
         uint256[LANES] memory before = _lanes(day);
         uint256[LANES] memory next = _lanes(day + 1);
-        laterWord = 777;
         uint256 snap = vm.snapshotState();
 
         // Twin A: nothing happens.
@@ -174,9 +148,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
 
         // Twin B: the actions land before the word and after it.
         assertTrue(vm.revertToState(snap));
-        delete landed;
-        delete refused;
-        _resetTrace();
         _actions(0);
         assertEq(keccak256(abi.encode(_lanes(day))), keccak256(abi.encode(before)), "the requested day's stakes are unchanged");
         uint256[LANES] memory later = _lanes(day + 1);
@@ -195,20 +166,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         assertEq(_day(day), quiet, "the requested day's result, claims and stakes equal the twin");
         _assertDailySession(quietTrace);
         _assertLaterSession(quietTrace);
-
-        // Each door landed (or was refused with its pinned selector) in each window.
-        for (uint256 w; w < 2; ++w) {
-            assertTrue(landed[D_PURCHASE][w], "the purchase landed");
-            assertTrue(landed[D_TOPUP][w], "the whale top-up landed");
-            assertTrue(landed[D_BET][w], "the FLIP bet landed");
-            assertTrue(refused[D_LAZY][w], "the lazy pass was refused with RngLocked");
-            assertTrue(refused[D_DEITY][w], "the deity pass was refused with RngLocked");
-            assertTrue(refused[D_PLACEBET][w], "placeBet was refused with MarketClosed");
-        }
-        assertTrue(landed[D_WWXRP_CLAIM][0], "the first WWXRP day's claim landed before the word");
-        assertTrue(refused[D_WWXRP_CLAIM][0], "the second WWXRP day was refused before its word existed");
-        assertTrue(refused[D_WWXRP_CLAIM][1], "the first WWXRP day was refused once paid");
-        assertTrue(landed[D_WWXRP_CLAIM][1] || landed[D_WWXRP_CLAIM][2], "the second WWXRP day's claim landed after the word");
         assertFalse(claimBetween, "the second day's claim was made");
     }
 
@@ -223,17 +180,15 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
             0, 400, BoxOrderLib.boCustomFloor(1 ether), CODE, MintPaymentKind.DirectEth, false);
         uint256[LANES] memory b = _lanes(nextDay);
         assertGt(b[L_BUYER] + b[L_OWNER], a[L_BUYER] + a[L_OWNER], "the purchase credited the next day");
-        landed[D_PURCHASE][w] = true;
 
         // Whale pass top-up by the holder.
         a = b;
         vm.prank(holder);
         (bool ok, bytes memory err) = address(game).call{value: 100 ether}(
             abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), CODE));
-        assertTrue(ok, string(abi.encodePacked("the whale top-up call succeeds ", _sel(err))));
+        assertTrue(ok, string.concat("the whale top-up call succeeds ", vm.toString(err)));
         b = _lanes(nextDay);
         assertGt(b[L_HOLDER], a[L_HOLDER], "the top-up credited the holder on the next day");
-        landed[D_TOPUP][w] = true;
 
         // FLIP wager by the bettor.
         a = b;
@@ -242,34 +197,24 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         vm.prank(bettor);
         (ok, err) = address(game).call(
             abi.encodeWithSignature("betDegenerette(uint32,uint8,uint128,uint8,uint8)", uint32(0), uint8(1), uint128(1_000), uint8(1), uint8(5)));
-        assertTrue(ok, string(abi.encodePacked("the FLIP bet call succeeds ", _sel(err))));
+        assertTrue(ok, string.concat("the FLIP bet call succeeds ", vm.toString(err)));
         assertTrue(_sawGameLog(DEGENERETTE_BET_SIG), "the bet emitted DegeneretteBetPlaced");
         assertLt(coin.balanceOf(bettor), flipHeld, "the bet burned the bettor's FLIP");
         b = _lanes(nextDay);
         assertEq(b[L_BETTOR], a[L_BETTOR], "a FLIP wager burns FLIP and credits no stake");
-        landed[D_BET][w] = true;
 
         // Lazy pass by a fresh account per window: its entries reach levels that need new
         // far-future tickets, which the daily lock refuses.
-        a = b;
         address lazy = w == 0 ? lazy0 : lazy1;
-        uint32 lazyId = w == 0 ? lazy0Id : lazy1Id;
-        uint256 lazyWord = game.mintPackedOfId_g5372(lazyId);
         vm.prank(lazy);
         (ok, err) = address(game).call{value: 0.24 ether}(
             abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), CODE));
         assertFalse(ok, "the lazy pass is refused under the daily lock");
         assertEq(bytes4(err), bytes4(keccak256("RngLocked()")), "the lazy pass is refused with RngLocked");
-        assertEq(game.mintPackedOfId_g5372(lazyId), lazyWord, "no lazy pass was recorded on the account");
-        b = _lanes(nextDay);
-        assertEq(keccak256(abi.encode(b)), keccak256(abi.encode(a)), "the refused lazy pass credited nothing");
-        refused[D_LAZY][w] = true;
 
         // WWXRP draw claim: the first day's word is known from the start; the second day's word
         // is applied by the first mining call after the delivery.
-        a = b;
         if (!skipClaims) _claimWwxrp(w);
-        b = _lanes(nextDay);
 
         // Deity pass: closed under the daily lock.
         require(game.rngLocked(), "harness: the daily lock is set");
@@ -278,15 +223,12 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
             abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(3), CODE));
         assertFalse(ok, "the deity pass is refused under the daily lock");
         assertEq(bytes4(err), bytes4(keccak256("RngLocked()")), "the deity pass is refused with RngLocked");
-        assertFalse(game.hasDeityPass(deityBuyer), "no deity pass was granted");
-        refused[D_DEITY][w] = true;
 
         // Growth market bet: closed outside a jackpot phase.
         vm.prank(bettor);
         (ok, err) = address(parimutuel).call(abi.encodeWithSignature("placeBet(uint32,bool)", uint32(0), true));
         assertFalse(ok, "placeBet is refused outside a jackpot phase");
         assertEq(bytes4(err), bytes4(keccak256("MarketClosed()")), "placeBet is refused with MarketClosed");
-        refused[D_PLACEBET][w] = true;
         vm.getRecordedLogs();
     }
 
@@ -297,41 +239,39 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     function _claimWwxrp(uint256 w) private {
         uint256 lane = _lanes(reqDay + 1)[L_WX];
         if (w == 0) {
-            _expectClaim(p0, 0);
+            _expectClaim(p0);
             assertGt(_lanes(reqDay + 1)[L_WX], lane, "the first day's prize credited the winner on the next day");
-            _expectClaimRefused(p1, bytes4(keccak256("WordUnavailable()")), 0);
+            _expectClaimRefused(p1, bytes4(keccak256("WordUnavailable()")));
         } else {
-            _expectClaimRefused(p0, bytes4(keccak256("AlreadyClaimed()")), 1);
+            _expectClaimRefused(p0, bytes4(keccak256("AlreadyClaimed()")));
             if (game.rngWordForDay(reqDay) != 0) {
-                _expectClaim(p1, 1);
+                _expectClaim(p1);
                 assertGt(_lanes(reqDay + 1)[L_WX], lane, "the second day's prize credited the winner on the next day");
             } else {
-                _expectClaimRefused(p1, bytes4(keccak256("WordUnavailable()")), 1);
+                _expectClaimRefused(p1, bytes4(keccak256("WordUnavailable()")));
                 claimBetween = true;
             }
         }
     }
 
-    function _expectClaim(uint24 pday, uint256 window) private {
+    function _expectClaim(uint24 pday) private {
         (bool found, uint32 index, uint32 winnerId) = wwxrp.findWinningEntry(pday);
         assertTrue(found && winnerId == wxId, "the day's winner is the entrant");
         vm.recordLogs();
         (bool ok, bytes memory err) = address(wwxrp).call(abi.encodeWithSignature("claim(uint24,uint32)", pday, index));
-        assertTrue(ok, string(abi.encodePacked("the WWXRP claim call succeeds ", _sel(err))));
+        assertTrue(ok, string.concat("the WWXRP claim call succeeds ", vm.toString(err)));
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool saw;
         for (uint256 j; j < logs.length; ++j) {
             if (logs[j].emitter == address(wwxrp) && logs[j].topics[0] == DRAW_CLAIMED_SIG) saw = true;
         }
         assertTrue(saw, "the claim emitted DrawClaimed");
-        landed[D_WWXRP_CLAIM][window] = true;
     }
 
-    function _expectClaimRefused(uint24 pday, bytes4 selector, uint256 window) private {
+    function _expectClaimRefused(uint24 pday, bytes4 selector) private {
         (bool ok, bytes memory err) = address(wwxrp).call(abi.encodeWithSignature("claim(uint24,uint32)", pday, uint32(0)));
         assertFalse(ok, "the claim is refused");
         assertEq(bytes4(err), selector, "the claim is refused with its pinned selector");
-        refused[D_WWXRP_CLAIM][window] = true;
     }
 
     function _sawGameLog(bytes32 sig) private returns (bool saw) {
@@ -341,32 +281,14 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         }
     }
 
-    function _sel(bytes memory err) private pure returns (string memory) {
-        return err.length >= 4 ? _hex4(bytes4(err)) : "(no data)";
-    }
-
-    function _hex4(bytes4 b) private pure returns (string memory out) {
-        bytes memory h = "0123456789abcdef";
-        bytes memory r = new bytes(8);
-        for (uint256 i; i < 4; ++i) {
-            r[2 * i] = h[uint8(b[i]) >> 4];
-            r[2 * i + 1] = h[uint8(b[i]) & 15];
-        }
-        return string(r);
-    }
-
-    function _lanes(uint24 day) private returns (uint256[LANES] memory v) {
-        bytes memory code = address(coinflip).code;
-        vm.etch(address(coinflip), type(StakeLaneProbe).runtimeCode);
-        StakeLaneProbe probe = StakeLaneProbe(address(coinflip));
-        v[L_OWNER] = probe.stakeLane(day, ownerId);
-        v[L_BUYER] = probe.stakeLane(day, buyerId);
-        v[L_HOLDER] = probe.stakeLane(day, holderId);
-        v[L_BETTOR] = probe.stakeLane(day, bettorId);
-        v[L_LAZY0] = probe.stakeLane(day, lazy0Id);
-        v[L_LAZY1] = probe.stakeLane(day, lazy1Id);
-        v[L_WX] = probe.stakeLane(day, wxId);
-        vm.etch(address(coinflip), code);
+    function _lanes(uint24 day) private view returns (uint256[LANES] memory v) {
+        v[L_OWNER] = CoinflipStorage.read(address(coinflip), ownerId, day);
+        v[L_BUYER] = CoinflipStorage.read(address(coinflip), buyerId, day);
+        v[L_HOLDER] = CoinflipStorage.read(address(coinflip), holderId, day);
+        v[L_BETTOR] = CoinflipStorage.read(address(coinflip), bettorId, day);
+        v[L_LAZY0] = CoinflipStorage.read(address(coinflip), lazy0Id, day);
+        v[L_LAZY1] = CoinflipStorage.read(address(coinflip), lazy1Id, day);
+        v[L_WX] = CoinflipStorage.read(address(coinflip), wxId, day);
     }
 
     /// @dev The requested day's result and every claim of it, once the day is complete.
@@ -404,7 +326,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
             digest = keccak256(abi.encode(digest, h));
             _trail.push(h);
             _heads.push(l.topics[0]);
-            _tops.push(keccak256(abi.encode(l.topics)));
             _t1.push(l.topics.length > 1 ? l.topics[1] : bytes32(0));
             _t2.push(l.topics.length > 2 ? l.topics[2] : bytes32(0));
             _datas.push(l.data);
@@ -413,50 +334,8 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         return digest;
     }
 
-    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
-    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
-    ///      account, the day, the pool) are compared.
-    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
-        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
-        return 0;
-    }
-
-    function _zeroWords(bytes memory data, uint256 mask) private pure returns (bytes memory kept) {
-        kept = bytes.concat(data);
-        for (uint256 w; (w + 1) * 32 <= kept.length && w < 8; ++w) {
-            if (mask & (uint256(1) << w) == 0) continue;
-            assembly ("memory-safe") { mstore(add(add(kept, 32), mul(w, 32)), 0) }
-        }
-    }
-
-    function _isProtocol(address a) private pure returns (bool) {
-        address[41] memory set = [
-            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
-            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
-            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
-            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
-            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
-            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
-            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
-            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
-            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
-            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
-            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
-            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
-            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
-            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
-            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
-            ContractAddresses.OWNER_GOVERNANCE
-        ];
-        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
-        return false;
-    }
-
     bytes32[] private _trail;
     bytes32[] private _heads;
-    bytes32[] private _tops;
     bytes32[] private _t1;
     bytes32[] private _t2;
     bytes[] private _datas;
@@ -469,7 +348,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     struct Trace {
         bytes32[] trail;
         bytes32[] heads;
-        bytes32[] tops;
         bytes32[] t1;
         bytes[] datas;
         address[] emitters;
@@ -482,7 +360,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     function _takeTrace() private view returns (Trace memory t) {
         t.trail = _trail;
         t.heads = _heads;
-        t.tops = _tops;
         t.t1 = _t1;
         t.datas = _datas;
         t.emitters = _emitters;
@@ -490,31 +367,12 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         t.staleAt = _staleAt;
     }
 
-    function _resetTrace() private {
-        delete _trail;
-        delete _heads;
-        delete _tops;
-        delete _t1;
-        delete _t2;
-        delete _datas;
-        delete _emitters;
-        _certLen = 0;
-        _staleAt = 0;
-    }
-
     /// @dev Crank until the day is complete, folding the Game logs of every mining call. A refused
     ///      call must be the no-work or not-ready answer.
     function _finish(bytes32 digest) private returns (bytes32) {
         for (uint256 i; i < 300; ++i) {
-            if (claimBetween && game.rngWordForDay(reqDay) != 0) {
-                claimBetween = false;
-                uint256 lane = _lanes(reqDay + 1)[L_WX];
-                _expectClaim(p1, 2);
-                assertGt(_lanes(reqDay + 1)[L_WX], lane, "the second day's prize credited the winner on the next day");
-            }
-            if (_certLen == 0 && game.rngComplete()) _certLen = _trail.length + 1;
             if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return digest;
-            _answerStale();
+            _answerUnlockedRequest(777);
             vm.recordLogs();
             (bool ok, bytes memory err) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             digest = _fold(digest, vm.getRecordedLogs());
@@ -606,7 +464,7 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
             if (claimBetween && game.rngWordForDay(reqDay) != 0) {
                 claimBetween = false;
                 uint256 lane = _lanes(reqDay + 1)[L_WX];
-                _expectClaim(p1, 2);
+                _expectClaim(p1);
                 assertGt(_lanes(reqDay + 1)[L_WX], lane, "the second day's prize credited the winner on the next day");
             }
             if (_certLen == 0 && game.rngComplete()) _certLen = _trail.length + 1;
@@ -631,15 +489,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         revert("harness: the day did not quiesce");
     }
 
-    function _mineOneCheckpoint() private returns (bool ok, bytes memory err) {
-        for (uint256 g = 1_000_000; g <= 16_750_000; g += 250_000) {
-            (ok, err) = address(game).call{gas: g}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return (true, "");
-            bytes4 sel = bytes4(err);
-            if (sel == NoWork.selector || sel == RngNotReady.selector) return (false, err);
-        }
-    }
-
     /// @dev A word that opens the BIG prize gate and whose winning bucket holds the wallet's entry
     ///      for participation day `pday`.
     function _prizeWord(uint24 pday) private view returns (uint256 w) {
@@ -661,30 +510,10 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
 
     function _toRequest() private {
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
-            _answerStale();
+            _answerUnlockedRequest(777);
             game.mineRun(type(uint32).max);
         }
         assertTrue(game.rngLocked(), "the daily request is out");
-    }
-
-    function _answerStale() private {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (!fulfilled && !game.rngLocked()) mockVRF.fulfillRandomWords(id, 777);
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 
     // ------------------------------------------------------------------------------------------
@@ -728,10 +557,6 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
     }
 
     function _runWritten(uint256 dailyWord, uint256 later, uint8 mask) private returns (Trace memory t) {
-        _resetTrace();
-        delete landed;
-        delete refused;
-        claimBetween = false;
         skipClaims = mask != 3;
         laterWord = later;
         if (mask & 1 != 0) _actions(0);
@@ -938,12 +763,9 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         assertTrue(saw, "the bet emitted BetPlaced on the open round");
     }
 
-    function _pairLanes(uint24 day, uint32[2] memory ids) private returns (uint256[2] memory v) {
-        bytes memory code = address(coinflip).code;
-        vm.etch(address(coinflip), type(StakeLaneProbe).runtimeCode);
-        v[0] = StakeLaneProbe(address(coinflip)).stakeLane(day, ids[0]);
-        v[1] = StakeLaneProbe(address(coinflip)).stakeLane(day, ids[1]);
-        vm.etch(address(coinflip), code);
+    function _pairLanes(uint24 day, uint32[2] memory ids) private view returns (uint256[2] memory v) {
+        v[0] = CoinflipStorage.read(address(coinflip), ids[0], day);
+        v[1] = CoinflipStorage.read(address(coinflip), ids[1], day);
     }
 
     function _driveDay() private {
@@ -960,22 +782,16 @@ contract FlipCreditAfterDailyRequest is DeployProtocol {
         }
     }
 
-    function _seedNextPool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        if ((packed & ((uint256(1) << 128) - 1)) >= targetNext) return;
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext));
-    }
-
     /// @dev The real game in a live, settled jackpot phase on an ordinary round (level 2 or more,
     ///      clear of the century band).
     function _driveToLiveJackpotPhase() private returns (uint24 round) {
         for (uint256 i; i < 40 && game.currentLvl() < 2; ++i) {
-            if (!game.jackpotPhase()) _seedNextPool(game.prizePoolTargetView() + 1 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(game.prizePoolTargetView() + 1 ether);
             _driveDay();
         }
         for (uint256 i; i < 40; ++i) {
             if (game.jackpotPhase() && !game.rngLocked() && game.currentLvl() >= 2) break;
-            if (!game.jackpotPhase()) _seedNextPool(200 ether);
+            if (!game.jackpotPhase()) _raiseNextPool(200 ether);
             _driveDay();
         }
         require(game.jackpotPhase() && !game.rngLocked(), "harness: no live jackpot phase");

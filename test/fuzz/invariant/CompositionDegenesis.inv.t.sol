@@ -7,17 +7,10 @@ import {CompositionHandler} from "../handlers/CompositionHandler.sol";
 import {CompositionInvariant} from "./Composition.inv.t.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 
-/// @title CompositionDegenesis -- cross-module composition after a real Degenesis week (turbo launch)
-/// @notice Purchase, whale, advance-cycle and day-warp sequences on the game the sale left: level 1 after
-///         its turbo jackpot, the Vault budget and sDGNRS AFKing funded by the splits. Adds: nothing
-///         reopens the sale.
-contract CompositionDegenesis is CompositionInvariant, DegenesisWeekOpening {
+/// @dev The handler campaign on the game a turbo Degenesis week left.
+abstract contract CompositionDegenesisBase is CompositionInvariant, DegenesisWeekOpening {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
         return DEPLOY_TS_DEGENESIS;
-    }
-
-    function _vacuityPrefix() internal pure override returns (string memory) {
-        return "COMPOSITION_DEGENESIS_";
     }
 
     function setUp() public override {
@@ -26,13 +19,19 @@ contract CompositionDegenesis is CompositionInvariant, DegenesisWeekOpening {
         compositionHandler = new CompositionHandler(game, mockVRF, 8);
         targetContract(address(compositionHandler));
     }
+}
+
+/// @title CompositionDegenesis -- cross-module composition after a real Degenesis week (turbo launch)
+/// @notice Purchase, whale, advance-cycle and day-warp sequences on the game the sale left: level 1 after
+///         its turbo jackpot, the Vault budget and sDGNRS AFKing funded by the splits. Adds: nothing
+///         reopens the sale.
+contract CompositionDegenesis is CompositionDegenesisBase {
+    function _vacuityPrefix() internal pure override returns (string memory) {
+        return "COMPOSITION_DEGENESIS_";
+    }
 
     function invariant_degenesisSaleStaysClosed() public view {
         _assertSaleStaysClosed();
-    }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 }
 
@@ -40,11 +39,7 @@ contract CompositionDegenesis is CompositionInvariant, DegenesisWeekOpening {
 /// @notice Cohort 6 is mid-settlement and cohort 7 split but unpriced when the composition campaign
 ///         starts, so purchases, whale buys, advance cycles and day warps interleave with the backlog's
 ///         settlement, its pricing at a later request and the seventh close with its burn.
-contract CompositionDegenesisBacklog is CompositionInvariant, DegenesisWeekOpening {
-    function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
-        return DEPLOY_TS_DEGENESIS;
-    }
-
+contract CompositionDegenesisBacklog is CompositionDegenesisBase {
     function _vacuityPrefix() internal pure override returns (string memory) {
         return "COMPOSITION_DEGENESIS_BACKLOG_";
     }
@@ -53,19 +48,8 @@ contract CompositionDegenesisBacklog is CompositionInvariant, DegenesisWeekOpeni
         return true;
     }
 
-    function setUp() public override {
-        _deployProtocol();
-        _degenesisWeek(true);
-        compositionHandler = new CompositionHandler(game, mockVRF, 8);
-        targetContract(address(compositionHandler));
-    }
-
     function invariant_degenesisBacklogSettlesForward() public view {
         _assertBacklogSettlesForward();
-    }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 
     /// @notice From the hand-off, ordinary days drain the backlog: every remaining order resolves

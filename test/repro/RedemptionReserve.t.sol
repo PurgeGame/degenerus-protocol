@@ -62,9 +62,6 @@ contract RedemptionReserveTest is RedemptionFixture {
         if (!ok) assembly ("memory-safe") { revert(add(output, 32), mload(output)) }
         return output;
     }
-    function _closeFundedReserve() private {
-        _callHarness(abi.encodeCall(RedemptionReserveHarness.close, ()));
-    }
     function _fundOrdinary(uint256 amount) private {
         GameFunding.setClaimable(2, amount + 1);
     }
@@ -74,7 +71,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         assertFalse(_work(RESOLVE_ONLY_ALLOWANCE));
     }
     function _settlePaid(address who, uint32 batch) private {
-        uint256 expected = _claimBase(who, batch) * _rollOf(batch) / 100 / 2;
+        uint256 expected = _batchBase(who, batch) * _batchRoll(batch) / 100 / 2;
         uint256 before = game.claimableWinningsOf(who);
         vm.recordLogs();
         assertTrue(_work(9_000_000));
@@ -93,7 +90,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         _burn(bob, burnAmount);
         _burn(carol, burnAmount);
         vm.deal(address(game), 0);
-        _closeFundedReserve();
+        _closeAsGame();
         uint256 reserve = game.redemptionReserve();
         assertGt(reserve, 50 ether);
         uint256 ordinary = game.claimableWinningsOf(address(sdgnrs));
@@ -122,7 +119,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         uint256[3] memory expected;
         for (uint256 i; i < 3; ++i) {
             beforeCredits[i] = game.claimableWinningsOf(holders[i]);
-            expected[i] = _claimBase(holders[i], 1) / 2;
+            expected[i] = _batchBase(holders[i], 1) / 2;
         }
         vm.recordLogs();
         assertTrue(_work(9_000_000));
@@ -143,7 +140,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         _fundOrdinary(100 ether);
         _burn(alice, sdgnrs.totalSupply() / 100);
         vm.deal(address(game), 0);
-        _closeFundedReserve();
+        _closeAsGame();
         assertGt(game.redemptionReserve(), 0, "a close keeps the whole reserve in the Game");
         assertTrue(sdgnrs.redemptionSettlementPending_g153837());
         (uint256 preview,) = sdgnrs.previewBurnValue(sdgnrs.totalSupply());
@@ -154,7 +151,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         _fundOrdinary(100 ether);
         _burn(alice, sdgnrs.totalSupply() / 100);
         vm.deal(address(game), 0);
-        _closeFundedReserve();
+        _closeAsGame();
         _start(100);
         _settlePaid(alice, 1);
         uint256 leftover = game.redemptionReserve();
@@ -165,7 +162,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         _burn(bob, amount);
         uint256 expected = money * amount / supply / 1 gwei * 1 gwei;
         uint256 ordinary = game.claimableWinningsOf(address(sdgnrs));
-        _closeFundedReserve();
+        _closeAsGame();
         (, , uint96 base,,,) = sdgnrs.redemptionBatches(2);
         assertEq(base, expected, "next close includes released leftovers in price");
         assertEq(game.claimableWinningsOf(address(sdgnrs)) + game.redemptionReserve(), ordinary + leftover);
@@ -175,10 +172,10 @@ contract RedemptionReserveTest is RedemptionFixture {
         _burn(alice, sdgnrs.totalSupply() / 100);
         vm.deal(address(game), 0.1 ether);
         mockStETH.mint(address(game), 100 ether);
-        _closeFundedReserve();
+        _closeAsGame();
         assertGt(game.redemptionReserve(), 0);
         _terminalize();
-        uint256 expected = _claimBase(alice, 1);
+        uint256 expected = _batchBase(alice, 1);
         uint256 before = _received(alice);
         vm.prank(alice);
         sdgnrs.claimRedemption(0, 1);
@@ -194,7 +191,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         assertEq(preview, type(uint96).max, "preview uses the packed value ceiling");
         _burn(alice, tokens);
         vm.deal(address(game), 0);
-        _closeFundedReserve();
+        _closeAsGame();
         (,uint96 payout,uint96 base,,,) = sdgnrs.redemptionBatches(1);
         uint256 expected = uint256(type(uint96).max) * tokens / supply / 1 gwei * 1 gwei;
         assertEq(base, expected, "large ledger cannot wrap the batch base");
@@ -212,9 +209,9 @@ contract RedemptionReserveTest is RedemptionFixture {
             abi.encode(type(uint256).max));
         (uint256 preview,) = sdgnrs.previewBurnValue(sdgnrs.totalSupply() + _escrow());
         assertEq(preview, 100 ether, "unrepresentable token output contributes zero");
-        _closeFundedReserve();
+        _closeAsGame();
         _terminalize();
-        uint256 expected = _claimBase(alice, 1);
+        uint256 expected = _batchBase(alice, 1);
         uint256 before = alice.balance;
         vm.prank(alice);
         sdgnrs.claimRedemption(0, 1);
@@ -239,7 +236,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         _seedFlipBacking(1_000_000);
         _burn(alice, sdgnrs.totalSupply() / 100);
         vm.deal(address(game), 0);
-        _closeFundedReserve();
+        _closeAsGame();
         (,,, uint96 escrow,,) = sdgnrs.redemptionBatches(1);
         assertGt(escrow, 0);
         settlementWord = _wordForFlip(won);
@@ -273,7 +270,7 @@ contract RedemptionReserveTest is RedemptionFixture {
         uint256 leftover = game.redemptionReserve();
         assertGt(leftover, 0, "the unrolled remainder stays protected until the next close");
         uint256 ordinary = game.claimableWinningsOf(address(sdgnrs));
-        _closeFundedReserve();
+        _closeAsGame();
         assertEq(game.redemptionReserve(), 0);
         assertEq(uint256(vm.load(address(game), bytes32(GameSlots.REDEMPTION_RESERVE_STORED))), 1, "released reserve home retains its sentinel");
         assertEq(game.claimableWinningsOf(address(sdgnrs)), ordinary + leftover, "the remainder returns to ordinary backing");

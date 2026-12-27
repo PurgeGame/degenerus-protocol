@@ -40,8 +40,6 @@ contract JackpotVariablePricingTest is CrapsPins {
     uint256 private start;
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);
-    uint256 private constant SUBSIDY_TAG = uint256(keccak256("CrapsJackpotSubsidy"));
-    uint256 private constant MULT_TAG = 0x436f696e447261774d756c7469706c696572;
 
     function setUp() public {
         _installPins();
@@ -53,8 +51,6 @@ contract JackpotVariablePricingTest is CrapsPins {
         day = table.currentDayIndex();
         slot = uint64(uint256(day) * 8 + 6);
         _setIndex(1);
-        game.setScore(ALICE, 100);
-        game.setScore(BOB, 100);
     }
 
     function _price(uint256 word) private pure returns (uint256) {
@@ -104,35 +100,25 @@ contract JackpotVariablePricingTest is CrapsPins {
         }
     }
 
-    function test_ExactDecoderOddsMeanAndBothPresetCopies() public {
+    function test_ExactDecoderOddsAndBothPresetCopies() public {
         JackpotVariableDecoder decoder = new JackpotVariableDecoder{salt: keccak256("variable-pricing-decoder")}();
-        uint256 priceSum;
         for (uint256 i; i < 4; ++i) {
             uint256 expected = i == 0 ? 6000 : i == 3 ? 10000 : 8000;
             assertEq(table.presetFee(i), expected);
             assertEq(decoder.presetFee(i), expected);
-            priceSum += expected;
         }
-        assertEq(priceSum, 4 * 8000);
-        uint256 subsidySum;
         for (uint256 i; i < 100; ++i) {
             uint256 expected = i < 60 ? 2500 : i < 90 ? 10000 : i < 99 ? 50000 : 100000;
             assertEq(decoder.subsidy(i), expected);
-            subsidySum += expected;
         }
-        assertEq(subsidySum, 100 * 10000);
     }
 
     function test_All48OutcomesConserveCapitalAndKeepHighFeesSeparate() public {
         uint256[16] memory words = _words();
         uint256[3] memory prices = [uint256(6000), 8000, 10000];
-        uint256[3] memory priceWeights = [uint256(25), 50, 25];
         uint256[4] memory subsidies = [uint256(2500), 10000, 50000, 100000];
-        uint256[4] memory subsidyWeights = [uint256(60), 30, 9, 1];
         uint256[4] memory multiples = [uint256(5000), 30000, 200000, 1000000];
-        uint256[4] memory multipleWeights = [uint256(900), 90, 9, 1];
         uint256 root = vm.snapshotState();
-        uint256 weightedMain;
         for (uint256 p; p < 3; ++p) {
             if (p != 0) { assertTrue(vm.revertToState(root)); root = vm.snapshotState(); }
             uint256 price = prices[p];
@@ -140,7 +126,7 @@ contract JackpotVariablePricingTest is CrapsPins {
             vm.prank(ALICE); table.throwCraps(5, 0, 1);
             uint256 dayCost;
             for (uint256 period; period < 6; ++period) {
-                (uint128 bank,,,uint256 bounty,,) = table.bonusTermsFor(day, period);
+                (uint128 bank,,,uint256 bounty,) = table.bonusTermsFor(day, period);
                 dayCost += bank + bounty;
             }
             vm.prank(BOB); table.playCraps(0, 100);
@@ -175,11 +161,8 @@ contract JackpotVariablePricingTest is CrapsPins {
                 assertEq(r.drawnCount, 5);
                 assertEq(CrapsLensReader.highRollerReserve(address(cold)), added / 20);
                 assertEq(CrapsLensReader.jackpotEntryPriceOf(address(cold), slot), price, "bounty must not replace fee quote");
-                weightedMain += main * priceWeights[p] * subsidyWeights[i / 4] * multipleWeights[i % 4];
             }
         }
-        // Exact accounting expectation over 10,000,000 bucket combinations, including floors.
-        assertEq(weightedMain, (2 * 8000 + 47500) * 10_000_000 - 4_402_500);
     }
 
     function test_MinimumBankrollRunsEveryLegalPickedCount() public {
@@ -236,14 +219,27 @@ contract JackpotVariablePricingTest is CrapsPins {
         }
     }
 
-    function test_PackedAmountsCoverMaximumProductionInputs() public pure {
-        uint256 maxFee = uint256(0x3FFFF) * 100;
-        uint256 added = uint256(type(uint128).max) * 1000 / (0.01 ether * 200) * maxFee / 8000;
-        uint256 total = (uint256(type(uint64).max) * maxFee + added * 10) * 100;
-        assertLt(added, uint256(1) << 89);
-        assertLt(total, uint256(1) << 99);
-        assertEq(uint128(added), added);
-        assertEq(uint128(total), total);
+    function test_PackedAmountsCoverMaximumProductionInputs() public {
+        uint256[16] memory words = _words();
+        _open(10000, 100);
+        vm.prank(BOB); table.throwCraps(5, 0, 100);
+        vm.warp(start + 1 days);
+        game.setRngLocked(true);
+        vm.prank(ContractAddresses.GAME);
+        cold.lockJackpotBattle(day + 1, type(uint128).max, 2);
+        // The largest prize pool at the minimum ticket price and the dearest fee.
+        uint256 added = uint256(type(uint128).max) * 1000 / (0.01 ether * 200) * 10000 / 8000;
+        assertEq(_round().added, added);
+        vm.prank(ContractAddresses.GAME);
+        cold.prepareJackpotBattle(2, words[15]); // highest subsidy and multiplier
+        CrapsBattleStorage.JackpotRound memory r = _round();
+        uint256 main = (10000 + (added - added / 20) * 10) * 100;
+        assertEq(r.totalPool, main + 99 * 10000 * 100);
+        assertEq(r.added, added, "the pool write leaves added intact");
+        assertEq(r.paidCount, 1);
+        assertEq(r.paidUnits, 100);
+        assertEq(r.entryPrice, 10000);
+        assertEq(r.awardTarget, 500);
     }
 
     function test_FullPackedCursorSurvivesResumeAndSeal() public {

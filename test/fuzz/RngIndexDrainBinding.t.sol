@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
@@ -8,8 +7,6 @@ import {Vm} from "forge-std/Vm.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RngIndexDrainOracle} from "./handlers/RngIndexDrainHandler.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @notice Public-path daily ticket entropy binding and post-request box binding.
 /// The ordinary ticket oracle independently reconstructs generated traits and checks
@@ -46,16 +43,6 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         }
     }
 
-    /// @dev Read _lootboxWord(index) directly from storage.
-    function _lootboxWord(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev Read LR_INDEX from `lootboxRngPacked` (slot 33, low 48 bits).
-    function _lrIndex() internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
     /// @dev Purchase tickets for buyer at current level.
     function _purchase(uint256 qty, uint256 lootboxWei) internal {
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
@@ -71,14 +58,9 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         );
     }
 
-    /// @dev Advance + fulfill VRF + advance-until-unlock. Captures all logs
-    ///      emitted during the entire advance sequence (including the drain).
-    function _completeDayWithLogs(uint256 vrfWord)
-        internal
-        returns (Vm.Log[] memory logs)
-    {
-        _finishReadBoxes();
-        vm.recordLogs();
+    /// @dev Advance + fulfill VRF + advance-until-unlock.
+    function _completeDay(uint256 vrfWord) internal {
+        _finishReadConsumers();
         game.mineRun(0);
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId != lastFulfilledReqId && reqId > 0) {
@@ -89,29 +71,14 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
             if (!game.rngLocked()) break;
             game.mineRun(0);
         }
-        logs = vm.getRecordedLogs();
     }
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
     ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode("binding-midday", id))));
-                lastFulfilledReqId = id;
-            } else {
-                game.mineRun(0);
-            }
-        }
-        fail("harness: mid-day work did not settle");
+        uint256 id = _answerMiddayWork(mockVRF, "binding-midday");
+        if (id != 0) lastFulfilledReqId = id;
     }
 
     /// @dev One engine call under the smallest allowance that admits the next chunk (2M covers every
@@ -133,7 +100,7 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         fail("no allowance admitted the next engine chunk");
     }
 
-    function _advanceAndCheck(bool checkWrongWord, bool bounded) internal returns (uint256 batches, uint256 entries, uint256 buyerEntries) {
+    function _advanceAndCheck(bool bounded) internal returns (uint256 batches, uint256 entries, uint256 buyerEntries) {
         DrainSnapshot memory snap = _snapshotDrain(game);
         Vm.Log[] memory logs;
         if (bounded) {
@@ -143,33 +110,31 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
             game.mineRun(0);
             logs = vm.getRecordedLogs();
         }
-        // Two physical buffers (6d0e64b09): the committed word is the read buffer's (write ^ 1).
-        uint256 word = _wordAt(game, snap.index ^ 1);
+        // Two physical buffers: the committed word is the read buffer's (write ^ 1).
+        uint256 word = RecyclingState.word(address(game), snap.index ^ 1);
         DrainResult memory result = _checkDrain(game, snap, logs, word, buyer);
         assertEq(result.unsupported, 0, "fixture crossed into a different trait consumer");
         assertEq(result.mismatches, 0, "persisted ticket traits differ from committed-word replay");
         if (result.batches != 0) {
             assertGt(word, 0, "a ticket drain consumed an unpopulated commitment");
-            assertEq(_lrIndexOf(game), snap.index, "ticket drain must finish before the next index swap");
-            if (checkWrongWord) {
-                DrainResult memory mutant = _checkDrain(game, snap, logs, word ^ uint256(keccak256("wrong binding")), buyer);
-                assertGt(mutant.mismatches, 0, "oracle failed to reject a different committed word");
-            }
+            assertEq(RecyclingState.writeBuffer(address(game)), snap.index, "ticket drain must finish before the next index swap");
+            DrainResult memory mutant = _checkDrain(game, snap, logs, word ^ uint256(keccak256("wrong binding")), buyer);
+            assertGt(mutant.mismatches, 0, "oracle failed to reject a different committed word");
         }
         return (result.batches, result.entries, result.trackedEntries);
     }
 
-    function _exerciseDailyDrain(bool checkWrongWord) internal returns (uint256 batches, uint256 entries) {
+    function _exerciseDailyDrain() internal returns (uint256 batches, uint256 entries) {
         // One user plus the protocol's initial recipients remains below the seated
         // round floor. This size requires repeated ordinary batches / budget resumes.
         _purchase(40_000, 0);
         uint256 buyerEntries;
-        (batches, entries, buyerEntries) = _advanceAndCheck(checkWrongWord, false);
+        (batches, entries, buyerEntries) = _advanceAndCheck(false);
         uint256 request = mockVRF.lastRequestId();
         assertGt(request, 0, "daily fixture did not request VRF");
         mockVRF.fulfillRandomWords(request, uint256(keccak256("binding-daily-drain-word")));
         for (uint256 i; i < 100 && game.rngLocked(); ++i) {
-            (uint256 b, uint256 n, uint256 paid) = _advanceAndCheck(checkWrongWord, true);
+            (uint256 b, uint256 n, uint256 paid) = _advanceAndCheck(true);
             batches += b;
             entries += n;
             buyerEntries += paid;
@@ -179,14 +144,10 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         assertGe(buyerEntries, 400, "paid buyer entries did not all pass the binding oracle");
     }
 
-    function testBindingConsistencyDailyDrain() public {
-        _exerciseDailyDrain(false);
-    }
-
     /// @notice The same real persisted outputs must fail a deliberately wrong-word
     /// replay. The production-mutation campaign additionally changes its entropy read.
     function testBindingOracleRejectsWrongWord() public {
-        _exerciseDailyDrain(true);
+        _exerciseDailyDrain();
     }
 
     // =========================================================================
@@ -209,21 +170,21 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         // ── Mid-day prerequisite: today's daily RNG must already be consumed
         //    (the mid-day request is refused while _recordedDailyWord(today) == 0). Complete a
         //    day, then sit on the new day so today's word is committed.
-        _completeDayWithLogs(uint256(keccak256("midday-binding-setup-word")));
+        _completeDay(uint256(keccak256("midday-binding-setup-word")));
         _settleMidday();
         vm.warp(block.timestamp + 1 days);
-        _completeDayWithLogs(uint256(keccak256("midday-binding-setup-word-2")));
+        _completeDay(uint256(keccak256("midday-binding-setup-word-2")));
         _settleMidday();
 
-        _finishReadBoxes();
+        _finishReadConsumers();
 
         // ── Box A: a pre-request box buy creates pending lootbox ETH (clears the
         //    1-ether mid-day threshold) and keys itself at the LIVE index N.
         _purchase(400, 1 ether);
-        uint48 idxN = _lrIndex();
+        uint48 idxN = RecyclingState.writeBuffer(address(game));
         assertEq(_boxIdAt0(idxN), game.walletIdOf_g3120(buyer), "box A not keyed at live LR_INDEX");
         assertEq(_boxEth(idxN, buyer), 1 ether, "box A applied-ETH mis-keyed");
-        assertEq(_lootboxWord(idxN), 0, "live index already worded before request");
+        assertEq(RecyclingState.word(address(game), idxN), 0, "live index already worded before request");
 
         // ── Mid-day VRF request: bumps LR_INDEX N -> N+1 and reserves the in-flight
         //    word at index N (= the new LR_INDEX - 1). The word is NOT yet delivered. mineFlip
@@ -231,11 +192,11 @@ contract RngIndexDrainBindingTest is DeployProtocol, RngIndexDrainOracle {
         uint256 priorReq = mockVRF.lastRequestId();
         game.mineRun(0);
         assertGt(mockVRF.lastRequestId(), priorReq, "mineFlip issued the mid-day request");
-        uint48 idxLive = _lrIndex();
-        // Two physical buffers (6d0e64b09): the request seals N and the write side flips to N ^ 1.
+        uint48 idxLive = RecyclingState.writeBuffer(address(game));
+        // Two physical buffers: the request seals N and the write side flips to N ^ 1.
         assertEq(idxLive, idxN ^ 1, "mid-day request did not advance LR_INDEX by exactly 1");
         assertEq(
-            _lootboxWord(idxLive ^ 1),
+            RecyclingState.word(address(game), idxLive ^ 1),
             0,
             "in-flight LR_INDEX-1 word delivered before VRF fulfillment"
         );

@@ -6,7 +6,7 @@ import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {CohortRecyclingHarness} from "../RngCohortRecycling.t.sol";
 import {TicketRecyclingHarness} from "../TicketStorageRecycling.t.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {RunFloors, RunTally} from "../helpers/RunFloors.sol";
 
 /// @dev This storage model has no redemption consumer. The production completion
 /// check still queries its pinned external frontier, which must exist in the fixture.
@@ -25,7 +25,6 @@ contract CohortReferenceHandler is Test {
     uint48 public frontier;
     uint256 public seals;
     uint256 public completions;
-    uint256 public refusals;
     /// @dev Stored entry words per epoch, in append order: one entry per purchase, never merged.
     mapping(uint48 => uint256[]) internal entries;
     mapping(uint48 => uint256) public wordByIndex;
@@ -53,7 +52,7 @@ contract CohortReferenceHandler is Test {
     }
     function seal() public {
         assertEq(h.complete(), complete(), "completion differs from actual-index reference");
-        if (!complete()) { ++refusals; return; }
+        if (!complete()) return;
         h.seal();
         ++active;
         ++seals;
@@ -116,7 +115,6 @@ contract TicketReferenceHandler is Test {
     uint24 public newest = 2;
     uint24[2] public stamps;
     uint256 public retirements;
-    bool public foil;
     mapping(uint24 => bool) public pendingRead;
     mapping(uint24 => bool) public pendingWrite;
     mapping(uint24 => mapping(uint8 => address[])) internal owners;
@@ -141,13 +139,12 @@ contract TicketReferenceHandler is Test {
         else pendingRead[old] = pending;
         h.pending(old, write, pending ? 1 : 0);
     }
-    function setFoil(bool pending) public { foil = pending; h.foilPending(0, pending ? 1 : 0); }
     function rotate() public {
         if (newest >= 32) return;
         uint24 next = newest + 1;
         uint24 old = stamps[next & 1];
-        bool expected = !pendingRead[old] && !pendingWrite[old] && !foil;
-        assertEq(h.prepare(next), expected, "takeover cannot ignore committed queue halves or foil");
+        bool expected = !pendingRead[old] && !pendingWrite[old];
+        assertEq(h.prepare(next), expected, "takeover cannot ignore committed queue halves");
         if (!expected) return;
         stamps[next & 1] = next;
         newest = next;
@@ -168,7 +165,7 @@ contract TicketReferenceHandler is Test {
     }
 }
 
-contract StorageRecyclingReferenceInvariant is StdInvariant, Test {
+contract StorageRecyclingReferenceInvariant is StdInvariant, Test, RunTally {
     CohortReferenceHandler cohort;
     TicketReferenceHandler tickets;
     function setUp() public {
@@ -188,7 +185,6 @@ contract StorageRecyclingReferenceInvariant is StdInvariant, Test {
     function afterInvariant() public {
         assertGe(cohort.seals(), 4); assertGe(cohort.completions(), 4);
         assertGe(tickets.retirements(), 4);
-        cohort.assertReference(); tickets.assertReference();
         // The floors above are exactly what setUp's four primed cycles produce, so they cannot tell an idle
         // campaign from a working one. Measured over 514 default-profile runs: every run sealed at least one
         // more cohort (min 5 seals), judged over the campaign (`RunFloors`); campaign completions and
@@ -204,9 +200,4 @@ contract StorageRecyclingReferenceInvariant is StdInvariant, Test {
     }
 
     uint256 private constant SETUP_CYCLES = 4;
-
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
 }

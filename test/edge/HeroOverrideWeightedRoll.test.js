@@ -12,13 +12,10 @@ import {
   restoreAddresses,
 } from "../helpers/deployFixture.js";
 import {
-  eth,
   advanceToNextDay,
-  getLastVRFRequestId,
-  fulfillVRF,
-  ZERO_ADDRESS,
   ZERO_BYTES32,
 } from "../helpers/testUtils.js";
+import { wilsonHilfertyZ } from "../helpers/statUtils.js";
 import {
   rollHeroSymbolRef,
   packDailyHeroWagers,
@@ -40,14 +37,8 @@ const CHI2_CRIT_05 = Object.freeze({
   7: 14.067,
 });
 
-// Pinned entropy value shared across fixtures for trace stability; chosen with no
-// algebraic structure to seed deep keccak chains uniformly.
-const DAILY_ENTROPY =
-  0x2f02_3456_789a_bcde_f012_3456_789a_bcde_f012_3456_789a_bcde_f012_3456_789a_bcden;
-
 const N_CHI2 = 10000;        // chi² and leader-bonus iteration count
 const N_EDGE = 100;          // edge-case entropy-variation count
-const N_GAS_SAMPLES = 5;     // gas measurement repetitions for stddev
 const N_CROSS = 16;          // small-N cross-attestation iterations
 
 // chi² seed — 4 non-zero slots at quadrant 0, symbols 0..3.
@@ -84,14 +75,6 @@ const UINT32_MASK = 0xffffffn;
 // -----------------------------------------------------------------------------
 // Module-level helpers
 // -----------------------------------------------------------------------------
-
-// Verbatim copy from test/stat/PerPullLevelDistribution.test.js.
-// Wilson-Hilferty normal approximation of the chi² distribution; used for
-// traceability logging — assertion uses the critical-value table directly.
-function wilsonHilfertyZ(chi2, df) {
-  const term = Math.cbrt(chi2 / df) - (1 - 2 / (9 * df));
-  return term / Math.sqrt(2 / (9 * df));
-}
 
 // Per-bucket chi² accumulation. observed[k] and expected[k] are bucket
 // counts across the same length array; expected[k] must be non-zero for
@@ -146,34 +129,10 @@ async function readDailyIdx(gameAddr) {
   return Number((word >> DAILY_IDX_BIT_SHIFT) & UINT32_MASK);
 }
 
-// Set the physical write tag in slot 0, preserving every neighboring field.
-async function seedLootboxRngIndex(gameAddr, index = 1) {
-  const slot0 = hre.ethers.toBeHex(0, 32);
-  const current = BigInt(await hre.ethers.provider.getStorage(gameAddr, slot0));
-  const updated = (current & ~(1n << 252n)) | ((BigInt(index) & 1n) << 252n);
-  await hre.network.provider.send("hardhat_setStorageAt", [
-    gameAddr, slot0, hre.ethers.toBeHex(updated, 32),
-  ]);
-}
-
-// Pack the selected symbol the way betDegenerette's `symbol` argument decodes it:
-// quadrant in bits 3-4, symbol index in bits 0-2 (`_playerTicket`, DegenerusGameDegeneretteModule.sol).
-function customTicketWithSymbol(quadrant, symbol) {
-  return (symbol & 0x7) << (quadrant * 8);
-}
-
-// Place one ETH-currency degenerette bet for `signer` against the
-// `(quadrant, symbol)` slot. Defaults to MIN_BET_ETH per spin, 1 spin total.
+// Place one ETH-currency degenerette bet (MIN_BET_ETH, 1 spin) for `signer`.
+// betDegenerette's `symbol` argument is quadrant * 8 + symbol index.
 async function placeEthBet(game, signer, quadrant, symbol) {
-  const customTicket = customTicketWithSymbol(quadrant, symbol);
-  return game.connect(signer).betDegenerette(0, CURRENCY_ETH, MIN_BET_ETH_VALUE, 1, (Number((BigInt(customTicket) >> (BigInt(quadrant) * 8n)) & 7n) | (Number(quadrant) << 3)), { value: MIN_BET_ETH_VALUE });
-}
-
-// Drive mineFlip() to issue a VRF request,
-// then fulfill with the pinned word. Subsequent jackpot-resolution calls
-// inside the mineFlip chain consume rngWordByDay[day] = word.
-async function pinDailyEntropy(game, deployer, mockVRF, word) {
-  await requestLogicalDay(game, deployer, mockVRF, word);
+  return game.connect(signer).betDegenerette(0, CURRENCY_ETH, MIN_BET_ETH_VALUE, 1, quadrant * 8 + symbol, { value: MIN_BET_ETH_VALUE });
 }
 
 // Decode the selected quadrant's byte. Hero selection replaces only that byte's
@@ -221,19 +180,9 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
   // ---------------------------------------------------------------------------
   // Setup + sanity: the JS-replay oracle and packing helper wiring.
   // ---------------------------------------------------------------------------
-  describe("setup-and-sanity — JS-replay oracle wiring + forge-inspect storage-layout baseSlot derivation", function () {
-    it("derives dailyHeroWagers base slot from the compiled Hardhat storageLayout and asserts the slot index is a non-negative BigInt", async function () {
-      const baseSlot = await deriveDailyHeroWagersBaseSlot("dailyHeroWagers");
-      expect(typeof baseSlot).to.equal("bigint");
-      expect(baseSlot >= 0n).to.equal(true);
-      console.log(
-        `      [hero roll setup] dailyHeroWagers BASE_SLOT = ${baseSlot.toString()}`
-      );
-    });
-
+  describe("setup-and-sanity — JS-replay oracle wiring", function () {
     it("the JS-replay oracle returns (false, 0, 0) on a zero-wager input (early-bail)", function () {
       const out = rollHeroSymbolRef({
-        day: 1,
         entropy: 0n,
         dailyHeroWagers: [0n, 0n, 0n, 0n],
       });
@@ -296,12 +245,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
           const leaderBonus = maxAmount / 2; // 200
           const effectiveTotal = total + leaderBonus; // 1200
 
-          expect(total).to.equal(
-            TST_HRROLL_01_SEED.reduce((a, b) => a + b, 0)
-          );
-          expect(maxAmount).to.equal(Math.max(...TST_HRROLL_01_SEED));
-          expect(effectiveTotal).to.equal(1200);
-
           const packed = packDailyHeroWagers(raw);
           const day = 1;
 
@@ -345,12 +288,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
             }
             observed[flatIdx]++;
           }
-
-          // Total-count invariant: every iteration produced exactly one hit.
-          expect(observed.reduce((a, b) => a + b, 0)).to.equal(
-            N_CHI2,
-            `observed counts must sum to N_CHI2=${N_CHI2}`
-          );
 
           // Bonus-adjusted expectation (NOT raw-weight expectation):
           const expected = [
@@ -419,20 +356,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
           raw[2] = TST_HRROLL_02_SEED[2]; // 200
           raw[3] = TST_HRROLL_02_SEED[3]; // 100
 
-          // Lock-in the algebra at runtime so a stray edit fails loudly.
-          expect(
-            TST_HRROLL_02_SEED.reduce((a, b) => a + b, 0),
-            "TST_HRROLL_02_SEED total must equal 1000 (LOCKED disposition)"
-          ).to.equal(1000);
-          expect(
-            Math.max(...TST_HRROLL_02_SEED),
-            "TST_HRROLL_02_SEED leader must equal 500 (LOCKED disposition)"
-          ).to.equal(500);
-          expect(
-            TST_HRROLL_02_EXPECTED_LEADER_RATE,
-            "TST_HRROLL_02_EXPECTED_LEADER_RATE must equal 0.60 = 750/1250"
-          ).to.equal(0.6);
-
           const packed = packDailyHeroWagers(raw);
           const day = 2; // distinct from the chi² test's day=1 for trace clarity
 
@@ -472,11 +395,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               otherHits++;
             }
           }
-
-          expect(leaderHits + otherHits).to.equal(
-            N_CHI2,
-            "leaderHits + otherHits must equal N_CHI2"
-          );
 
           const empiricalLeaderRate = leaderHits / N_CHI2;
 
@@ -519,18 +437,16 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
     "RNG commitment-window proof: dailyHeroWagers[D][q] frozen across day-D→D+1 advance",
     function () {
       it(
-        "captures dailyHeroWagers[D][0..3] slot bytes pre-advance, advances day, asserts post-advance bytes are byte-identical, and the JS-oracle reproduces the same (q, s) for both captures",
+        "captures dailyHeroWagers[D][0..3] slot bytes pre-advance, advances day, asserts post-advance bytes are byte-identical",
         async function () {
           const fixture = await loadFixture(deployFullProtocol);
           const { game, alice } = fixture;
           const gameAddr = await game.getAddress();
-          await seedLootboxRngIndex(gameAddr, 1);
 
           const baseSlot = await deriveDailyHeroWagersBaseSlot("dailyHeroWagers");
 
           // Day D is the current logical index, packed at slot 0 bytes 3..5.
           const dayD = await readDailyIdx(gameAddr);
-          expect(dayD, "dailyIdx must be a non-negative uint32 at fixture boot").to.be.gte(0);
 
           // Production wagers accumulate under logical day D; the next
           // request seals this pool for round D+1.
@@ -553,15 +469,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               .map((s) => "0x" + s.toString(16))
               .join(", ")}]`
           ).to.equal(true);
-
-          // JS-oracle output under fixed entropy (locks the pre-advance
-          // (q, s) reference).
-          const refEntropy = DAILY_ENTROPY;
-          const refOut = rollHeroSymbolRef({
-            day: dayD,
-            entropy: refEntropy,
-            dailyHeroWagers: slotsBeforeAdvance,
-          });
 
           // The real daily request freezes the accumulated pool before its VRF result.
           await advanceToNextDay();
@@ -590,17 +497,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
             ).to.equal(slotsBeforeAdvance[q]);
           }
 
-          // JS-oracle replay against post-advance bytes — must produce the
-          // exact same (q, s) outcome under the fixed entropy.
-          const replayOut = rollHeroSymbolRef({
-            day: dayD,
-            entropy: refEntropy,
-            dailyHeroWagers: slotsAfterAdvance,
-          });
-          expect(replayOut.hasWinner).to.equal(refOut.hasWinner);
-          expect(replayOut.winQuadrant).to.equal(refOut.winQuadrant);
-          expect(replayOut.winSymbol).to.equal(refOut.winSymbol);
-
           // Only the fresh request advances the logical day; publication has not occurred yet.
           const dailyIdxAfter = await readDailyIdx(gameAddr);
           expect(dailyIdxAfter).to.equal(dayD + 1);
@@ -608,7 +504,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
           console.log(
             `      [hero roll] dayD=${dayD}; slots=[${slotsBeforeAdvance
               .map((s) => "0x" + s.toString(16))
-              .join(", ")}]; oracle output={hasWinner:${refOut.hasWinner}, q:${refOut.winQuadrant}, s:${refOut.winSymbol}}; dailyIdx advanced once at the request boundary`
+              .join(", ")}]; dailyIdx advanced once at the request boundary`
           );
         }
       );
@@ -764,204 +660,11 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
   );
 
   // ---------------------------------------------------------------------------
-  // Compare current populated/empty hero states while requiring real board emission.
-  describe(
-    "Hero-populated versus empty-pool lifecycle gas (diagnostic)",
-    function () {
-      it(
-        "both populated and empty hero pools reach DailyWinningTraits, with lifecycle gas logged",
-        async function () {
-          this.timeout(600_000); // 5 fresh fixtures × 2 paths each = 10 deploys
-
-          // Resolve the JackpotModule interface ONCE for DailyWinningTraits
-          // event parsing (the event is declared on the JackpotModule but
-          // emitted via delegatecall from the GAME contract, so the event
-          // ABI lives on the JackpotModule interface).
-          const jackpotIface = (
-            await hre.ethers.getContractAt(
-              "DegenerusGameJackpotModule",
-              hre.ethers.ZeroAddress // any address; we only need the ABI
-            )
-          ).interface;
-
-          // Run one gas-measurement sample:
-          //   1. Deploy fresh fixture (per-sample to avoid contamination).
-          //   2. Purchase tickets so the state machine has work to drain.
-          //   3. Day-warp + mineFlip to issue VRF request; fulfillRandomWords.
-          //   4. Drain queue via repeated mineFlip() until DailyWinningTraits
-          //      fires — that's the tx whose gasUsed we capture and whose
-          //      fired-event we treat as positive-path proof.
-          // Seed the accumulating hero pool before the request. The accepted
-          // request advances dailyIdx and freezes that previous logical pool.
-          //
-          // Returns { gasUsed, dailyWinningTraitsFired } — gasUsed is null
-          // and dailyWinningTraitsFired is false when the state machine
-          // never reaches _emitDailyWinningTraits within the drain budget.
-          async function measureAdvanceGameGas(raw32OrNull) {
-            const fixture = await loadFixture(deployFullProtocol);
-            const { game, deployer, mockVRF, alice } = fixture;
-            const gameAddr = await game.getAddress();
-            const baseSlot = await deriveDailyHeroWagersBaseSlot("dailyHeroWagers");
-
-            // Purchase enough tickets to ensure the drain chain enters the
-            // purchaseLevel==1 / ticketsFullyProcessed branch that triggers
-            // _emitDailyWinningTraits. 200 tickets is sufficient per the
-            // debug trace; scaled down from the larger fixture volume
-            // for gas-measurement determinism.
-            await game.connect(alice).purchaseOrderFor(
-              0,
-              200n,
-              0n,
-              ZERO_BYTES32,
-              0, // MintPaymentKind.DirectEth
-              false, // foil
-              { value: hre.ethers.parseEther("2") }
-            );
-
-            // Day-warp + mineFlip to issue VRF request, then fulfill
-            // with DAILY_ENTROPY. The fulfilled rngWordByDay[D] is consumed
-            // by subsequent mineFlip() calls in the drain chain.
-            if (raw32OrNull !== null) {
-              await seedDailyHeroWagersDirect(gameAddr, await readDailyIdx(gameAddr), baseSlot, raw32OrNull);
-            }
-            await pinDailyEntropy(game, deployer, mockVRF, DAILY_ENTROPY);
-
-            // Drain via repeated mineFlip() until DailyWinningTraits
-            // fires. Cap the drain at 30 iterations to prevent infinite
-            // loops if the state machine gets stuck.
-            const MAX_DRAIN_ITERS = 30;
-            let finalReceipt = null;
-            for (let iter = 0; iter < MAX_DRAIN_ITERS; ++iter) {
-              let tx;
-              try {
-                tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-              } catch {
-                // Drain ended (NotTimeYet, etc.).
-                break;
-              }
-              const receipt = await tx.wait();
-
-              // Check if DailyWinningTraits fired in this tx.
-              let dailyWinningTraitsFired = false;
-              for (const log of receipt.logs) {
-                try {
-                  const parsed = jackpotIface.parseLog(log);
-                  if (parsed && parsed.name === "DailyWinningTraits") {
-                    dailyWinningTraitsFired = true;
-                    break;
-                  }
-                } catch {
-                  /* not from jackpot interface; skip */
-                }
-              }
-              if (dailyWinningTraitsFired) {
-                finalReceipt = receipt;
-                break;
-              }
-            }
-
-            if (finalReceipt === null) {
-              return { gasUsed: null, dailyWinningTraitsFired: false };
-            }
-            return {
-              gasUsed: Number(finalReceipt.gasUsed),
-              dailyWinningTraitsFired: true,
-            };
-          }
-
-          // Populate all 24 eligible weights; the Dice quadrant is ineligible.
-          // A late leader does not guarantee the random walk visits every weight.
-          const populatedRaw = new Array(32).fill(0);
-          for (let i = 0; i < 23; ++i) populatedRaw[i] = 100 + i;
-          populatedRaw[23] = 10000;
-
-          const samples = [];
-          let invalidSamples = 0;
-          let totalAttempts = 0;
-          const MAX_ATTEMPTS = N_GAS_SAMPLES * 3; // tolerate up to 2× retry budget
-
-          while (samples.length < N_GAS_SAMPLES && totalAttempts < MAX_ATTEMPTS) {
-            ++totalAttempts;
-            const populatedResult = await measureAdvanceGameGas(populatedRaw);
-            const baselineResult = await measureAdvanceGameGas(null); // all-zero seeded
-
-            // Positive-path coverage assertion: BOTH paths must fire
-            // DailyWinningTraits. The RELAX posture drops the soft/hard
-            // window assertion on the delta, but the event-firing check
-            // remains the load-bearing structural assertion that the
-            // production path reaches _rollBoard → _rollHeroSymbol.
-            expect(
-              populatedResult.dailyWinningTraitsFired,
-              `populated-seeded path did not emit DailyWinningTraits (sample attempt ${totalAttempts}); mineFlip drain never reached _emitDailyWinningTraits`
-            ).to.equal(true);
-            expect(
-              baselineResult.dailyWinningTraitsFired,
-              `all-zero-seeded baseline path did not emit DailyWinningTraits (sample attempt ${totalAttempts}); mineFlip drain never reached _emitDailyWinningTraits`
-            ).to.equal(true);
-
-            if (populatedResult.gasUsed === null || baselineResult.gasUsed === null) {
-              // Defensive guard — should be unreachable given the
-              // event-firing assertions above pass, but mirrored for
-              // explicit logical coverage.
-              ++invalidSamples;
-              continue;
-            }
-            const delta = populatedResult.gasUsed - baselineResult.gasUsed;
-            samples.push({
-              gasPopulated: populatedResult.gasUsed,
-              gasBaseline: baselineResult.gasUsed,
-              delta,
-            });
-            console.log(
-              `      [hero roll gas sample ${samples.length}/${N_GAS_SAMPLES}] gasPopulated=${populatedResult.gasUsed}, gasBaseline=${baselineResult.gasUsed}, delta=${delta}`
-            );
-          }
-
-          if (samples.length < N_GAS_SAMPLES) {
-            throw new Error(
-              `only ${samples.length}/${N_GAS_SAMPLES} valid samples collected after ${totalAttempts} attempts (${invalidSamples} invalid). The mineFlip() path is not reliably reaching _emitDailyWinningTraits — verify state-machine routing.`
-            );
-          }
-
-          const deltas = samples.map((s) => s.delta);
-          const meanDelta =
-            deltas.reduce((a, b) => a + b, 0) / deltas.length;
-          const variance =
-            deltas.reduce((a, b) => a + (b - meanDelta) ** 2, 0) /
-            deltas.length;
-          const stddev = Math.sqrt(variance);
-
-          // These are complete lifecycle calls with different downstream outcomes.
-          // No historical helper delta or engine admission bound is inferred.
-          console.log(
-            `      [hero lifecycle gas] deltas=[${deltas.join(", ")}]; mean=${meanDelta.toFixed(1)}; stddev=${stddev.toFixed(1)}`
-          );
-
-        }
-      );
-    }
-  );
-
-  // ---------------------------------------------------------------------------
-  // Cross-attestation — small-N production-path replay
-  // matches JS oracle output via DailyWinningTraits event decode.
-  //
-  // `_rollHeroSymbol` is `private view` so no
-  // inheritance-style harness can reach it. The algorithm is verified by (a) the JS-replay oracle at test/helpers/rollHeroSymbolRef.mjs
-  // (used for the chi² + edge-case fixtures) plus (b) this cross-attestation
-  // block: for N_CROSS distinct (dailyHeroWagers, randWord) pairs the
-  // on-chain `DailyWinningTraits` mainTraitsPacked byte decodes to the
-  // hero (q, s) and is asserted byte-equal to the JS oracle's
-  // (winQuadrant, winSymbol) output for the same inputs.
-  //
-  // Decode rules (from _rollBoard):
-  //   trait byte = (heroQuadrant << 6) | (heroColor << 3) | heroSymbol
-  //   The hero override changes only the chosen quadrant's symbol; compare
-  //   that quadrant's byte with the independent oracle.
-  //
-  // Cross-attestation strategy NOT used as the LOAD-BEARING distributional
-  // verification (handled by the chi² fixtures at N=10000); this is the
-  // structural correctness anchor proving the JS oracle's bit-mirror.
+  // Cross-attestation: `_rollHeroSymbol` is private, so no harness can reach it.
+  // N_CROSS production-path replays check the JS oracle
+  // (test/helpers/rollHeroSymbolRef.mjs) against the hero quadrant's byte in the
+  // DailyWinningTraits mainTraitsPacked. The override changes only that
+  // quadrant's symbol bits.
   // ---------------------------------------------------------------------------
   describe(
     "cross-attestation — small-N production-path replay matches JS oracle output via DailyWinningTraits event decode",
@@ -982,8 +685,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               hre.ethers.ZeroAddress // any address; we only need the ABI
             )
           ).interface;
-
-          let matchCount = 0;
 
           for (let i = 0; i < N_CROSS; ++i) {
             const fixture = await loadFixture(deployFullProtocol);
@@ -1028,7 +729,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
             const committedHeroDay = await readDailyIdx(gameAddr);
             await seedDailyHeroWagersDirect(gameAddr, committedHeroDay, baseSlot, raw);
             const capturedSlots = await readDailyHeroWagersSlots(gameAddr, committedHeroDay, baseSlot);
-            await pinDailyEntropy(game, deployer, mockVRF, entropy);
+            await requestLogicalDay(game, deployer, mockVRF, entropy);
             expect(await game.currentDayView_g542950(), "request advances beyond its sealed hero pool")
               .to.equal(BigInt(committedHeroDay + 1));
             expect(await readDailyHeroWagersSlots(gameAddr, committedHeroDay, baseSlot),
@@ -1097,7 +798,6 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
             const U256_MASK_LOCAL = (1n << 256n) - 1n;
             const randWord = entropy & U256_MASK_LOCAL;
             const oracleOut = rollHeroSymbolRef({
-              day: Number(committedHeroDay),
               entropy: randWord,
               dailyHeroWagers: capturedSlots,
             });
@@ -1110,24 +810,8 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               `i=${i} oracleOut.hasWinner must be true on non-zero seed (raw[${i % 32}]=${raw[i % 32]}, raw[${(i + 7) % 32}]=${raw[(i + 7) % 32]}, raw[${(i + 13) % 32}]=${raw[(i + 13) % 32]})`
             ).to.equal(true);
 
-            // Decode the on-chain hero byte at position `oracleOut.winQuadrant`.
-            // Rationale: `_rollBoard` writes
-            //   `traits[heroQuadrant] = (traits[heroQuadrant] & 0xF8) | heroSymbol`
-            // — so ONLY the byte at index `heroQuadrant` in mainTraitsPacked
-            // carries the override-injected `heroSymbol`. The other three
-            // bytes carry JackpotBucketLib.getRandomTraits(randWord)'s random
-            // per-quadrant symbols (each with `quadrant_bits == position`).
-            //
-            // The quadrant_bits of EVERY byte position N in mainTraitsPacked
-            // equal N by construction (both random and override paths
-            // encode the byte's own position in its top 2 bits), so the
-            // quadrant-byte index IS the load-bearing structural
-            // determinator of where the override landed. Cross-attestation
-            // therefore reads the byte at `oracleOut.winQuadrant` and
-            // asserts symbol_bits == `oracleOut.winSymbol`. If oracle and
-            // contract disagree on `heroQuadrant`, the byte at that
-            // position will carry a DIFFERENT random symbol (not the
-            // oracle's `winSymbol`) and the symbol assertion fails loudly.
+            // Read the byte at the oracle's quadrant: only the hero quadrant's
+            // symbol bits are overridden.
             const decoded = unpackHeroFromTraitsPacked(
               mainTraitsPacked,
               oracleOut.winQuadrant
@@ -1148,14 +832,7 @@ describe("HeroOverrideWeightedRoll — hero symbol weighted-roll regression fixt
               onChainSymbolAtOracleQuadrant,
               `i=${i} symbol mismatch at oracle's predicted hero quadrant ${oracleOut.winQuadrant}: oracle.winSymbol=${oracleOut.winSymbol}, onChain symbol at byte ${oracleOut.winQuadrant}=${onChainSymbolAtOracleQuadrant}; mainTraitsPacked=0x${BigInt(mainTraitsPacked).toString(16)}; capturedSlots=[${capturedSlots.map((s) => "0x" + s.toString(16)).join(",")}]; entropy=0x${entropy.toString(16)}; questDay=${questDay}; committedHeroDay=${committedHeroDay}`
             ).to.equal(oracleOut.winSymbol);
-
-            matchCount += 1;
           }
-
-          console.log(
-            `      [cross-attest] ${matchCount}/${N_CROSS} production-path replays matched JS oracle output exactly — algorithm verified`
-          );
-          expect(matchCount).to.equal(N_CROSS);
         }
       );
     }

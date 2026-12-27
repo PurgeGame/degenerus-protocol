@@ -2,14 +2,14 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @dev Seed only the committed phase preconditions. Settlement and callbacks are production code.
-contract VaultBackstopHost is DegenerusGame {
+contract VaultBackstopHost is NativeStageHost {
     function seedPhase(uint24 day, uint24 stamp, uint8 mode) external {
         vaultFlipSettledDay = stamp;
         dailyIdx = day;
@@ -33,14 +33,6 @@ contract VaultBackstopHost is DegenerusGame {
     }
 
     function stamp() external view returns (uint24) { return vaultFlipSettledDay; }
-
-    function phase(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
-    }
 }
 
 contract VaultBackstopSeeder is CoinflipStakeSetter {
@@ -90,7 +82,7 @@ contract VaultFlipBackstopTest is DeployProtocol {
             _seed(45, DAY - 45, mode);
             uint256 allowanceBefore = coin.vaultMintAllowance();
             bytes32 packedBefore = vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY));
-            MineFlipGas.Result memory r = host.phase(9_000_000);
+            MineFlipGas.Result memory r = host.dailyWith(9_000_000);
             assertTrue(r.progressed);
             assertFalse(r.done, "settlement is its own checkpoint");
             assertTrue(game.rngLocked(), "later phases retain the lock");
@@ -119,12 +111,12 @@ contract VaultFlipBackstopTest is DeployProtocol {
 
     function test_lowContinuationRefusesWithoutUpdatingStampButFirstUnitCanRun() public {
         _seed(45, DAY - 45, 0);
-        MineFlipGas.Result memory refused = host.phase(MineFlipGas.budget(500_000, 10_000, false));
+        MineFlipGas.Result memory refused = host.dailyWith(MineFlipGas.budget(500_000, 10_000, false));
         assertFalse(refused.progressed);
         assertEq(host.stamp(), DAY - 45);
         (, uint24 cursor) = _position();
         assertEq(cursor, DAY - 45);
-        MineFlipGas.Result memory first = host.phase(MineFlipGas.budget(500_000, 10_000, true));
+        MineFlipGas.Result memory first = host.dailyWith(MineFlipGas.budget(500_000, 10_000, true));
         assertTrue(first.progressed);
         assertEq(host.stamp(), DAY);
     }
@@ -136,7 +128,7 @@ contract VaultFlipBackstopTest is DeployProtocol {
         (uint128 bank,) = _position();
         assertEq(bank, 76 * 12_500, "44 + 31 + 1 recovery backlog retained");
         assertEq(host.stamp(), DAY - 76);
-        assertTrue(host.phase(9_000_000).progressed);
+        assertTrue(host.dailyWith(9_000_000).progressed);
         (uint128 afterBank,) = _position();
         assertEq(afterBank, bank);
         assertEq(host.stamp(), DAY);
@@ -147,7 +139,7 @@ contract VaultFlipBackstopTest is DeployProtocol {
         vm.mockCallRevert(ContractAddresses.JACKPOTS,
             abi.encodePacked(bytes4(keccak256("recordBafFlip(uint32,uint24,uint256)")), abi.encode(uint32(1))), abi.encodeWithSignature("TestFailure()"));
         vm.expectRevert(bytes4(keccak256("TestFailure()")));
-        host.phase(9_000_000);
+        host.dailyWith(9_000_000);
         assertEq(host.stamp(), DAY - 90);
         (uint128 bank, uint24 cursor) = _position();
         assertEq(bank, 0);
@@ -155,7 +147,7 @@ contract VaultFlipBackstopTest is DeployProtocol {
         (, uint24 gnrusCursor) = _positionFor(3);
         assertEq(gnrusCursor, DAY - 90, "Vault failure leaves GNRUS cursor unchanged");
         vm.clearMockedCalls();
-        assertTrue(host.phase(9_000_000).progressed);
+        assertTrue(host.dailyWith(9_000_000).progressed);
         (bank, cursor) = _position();
         assertEq(bank, 90 * 12_500);
         assertEq(cursor, DAY);

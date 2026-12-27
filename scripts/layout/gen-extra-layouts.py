@@ -10,30 +10,21 @@ change fails closed until this script runs again.
 
   python3 scripts/layout/gen-extra-layouts.py [--root TREE] [--check]
 """
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, hashlib, json, runpy, sys
 from pathlib import Path
+
+# The solc runner lives in the sibling generator (its hyphenated name cannot be imported).
+solc_storage_layout = runpy.run_path(str(Path(__file__).with_name("gen-namespaced-layouts.py")))["solc_storage_layout"]
 
 EXTRA = [("AFKING_SUB_TOKEN", "contracts/AFKingSubscriptionToken.sol", "AFKingSubscriptionToken")]
 
 
 def layout(root: Path, src: str, contract: str):
-    ver = re.search(r'solc_version\s*=\s*"([\d.]+)"', (root / "foundry.toml").read_text()).group(1)
-    solc = os.environ.get("RNG_SOLC", os.path.expanduser(f"~/.svm/{ver}/solc-{ver}"))
-    inp = {"language": "Solidity", "sources": {src: {"urls": [src]}},
-           "settings": {"remappings": ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"],
-                        "evmVersion": "osaka", "outputSelection": {src: {contract: ["storageLayout"]}}}}
-    allow = ",".join([str(root), str((root / "node_modules").resolve()), str((root / "lib").resolve())])
-    r = subprocess.run([solc, "--standard-json", "--base-path", str(root), "--allow-paths", allow],
-                       input=json.dumps(inp), capture_output=True, text=True, cwd=root)
-    out = json.loads(r.stdout)
-    errs = [e for e in out.get("errors", []) if e.get("severity") == "error"]
-    if errs:
-        raise SystemExit(json.dumps(errs[:3])[:2000])
-    lay = out["contracts"][src][contract]["storageLayout"]
+    lay, files, ver = solc_storage_layout(root, src, {"urls": [src]}, contract)
     types = lay["types"] or {}
     rows = [{"label": s["label"], "slot": s["slot"], "offset": s["offset"], "bytes": types[s["type"]]["numberOfBytes"],
              "encoding": types[s["type"]]["encoding"], "typeLabel": types[s["type"]]["label"]} for s in lay["storage"]]
-    return rows, sorted(out["sources"]), ver
+    return rows, files, ver
 
 
 def main():

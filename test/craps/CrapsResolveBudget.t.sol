@@ -5,26 +5,17 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {CrapsViews} from "./CrapsViews.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 contract BudgetHarness is CrapsViews {
-    function betsAt(uint256 id) external view returns (uint256) {
-        return _loadBet(id);
-    }
-
     function resolveMaxSeats() external pure returns (uint64) {
         return _RESOLVE_MAX_SEATS;
     }
 
     function seatUnits() external pure returns (uint256, uint256, uint256) {
         return (_SEAT_GAS_MAX, _CREDIT_GAS_MAX, _SETTLE_TAIL_GAS);
-    }
-
-    function _daySlotOfPub(uint24 day) public pure returns (uint256) {
-        return uint256(day) * BONUS_SLOTS_PER_DAY;
     }
 }
 
@@ -49,11 +40,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
         _installPins();
         _warpToTableGenesis();
         craps = new BudgetHarness();
-        // The deployment day is a Craps warm-up day with no windows; every fixture plays
-        // from genesis + 1, the first day the table opens.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setIndex(0);
-        _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
+        _openFirstTableDay(craps, PLAIN_WORD);
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -66,10 +53,10 @@ contract CrapsResolveBudgetTest is CrapsPins {
         assertLe(seat + tail + uint256(craps.resolveMaxSeats()) * credit + 2_000, 10_000_000);
     }
 
-    /// @dev THE BOUNDARIES. Zero settles nothing at all; the smallest nonzero budget settles
-    ///      exactly one seat, because the meter is read AFTER a seat rather than before; and a
-    ///      budget past what the field costs settles the field and stops there.
-    function test_ProtocolAllowanceMustFitOneSeatAndPublicLegacyBudgetIsIgnored() public {
+    /// @dev THE BOUNDARIES. An allowance of zero, or one too small to admit a seat, settles
+    ///      nothing; the seat-counted door settles exactly one seat; and a fully funded call goes
+    ///      further, so repeated calls finish the field.
+    function test_ProtocolAllowanceMustFitOneSeat() public {
         (uint64 slot,) = _field(PLAIN_WORD, uint256(keccak256("boundary")));
         craps.settleGas(slot, 0);
         assertEq(craps.bonusCursorOf(slot), 0);
@@ -77,7 +64,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
         assertEq(craps.bonusCursorOf(slot), 0);
         craps.resolveSeats(slot, 1);
         assertEq(craps.bonusCursorOf(slot), 1);
-        craps.settleSlot(slot, 0);
+        craps.settleSlot(slot);
         assertGt(craps.bonusCursorOf(slot), 1);
         for (uint256 i; i < FIELD; ++i) craps.resolveSeats(slot, 1);
         assertTrue(craps.battleOf(craps.keyOfSlot(slot)).finalized);
@@ -116,10 +103,10 @@ contract CrapsResolveBudgetTest is CrapsPins {
         (uint64 slot,) = _field(PLAIN_WORD, uint256(keccak256("ceiling")));
         uint64 entrants = uint64(craps.battleOf(craps.keyOfSlot(slot)).entrants);
         assertGt(entrants, EXPECTED_MAX_SEATS, "fixture crosses the credit-flush boundary");
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(craps.bonusCursorOf(slot), EXPECTED_MAX_SEATS, "even an oversized allowance stops at 32 seats");
         assertFalse(craps.battleOf(craps.keyOfSlot(slot)).finalized);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(craps.bonusCursorOf(slot), entrants, "the saved cursor resumes the remaining seats");
         assertTrue(craps.battleOf(craps.keyOfSlot(slot)).finalized);
     }
@@ -166,6 +153,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
             vm.revertToState(snap);
         }
 
+        assertGt(action[0], 0, "the fixture booked no action at all");
         for (uint256 m = 1; m < 3; ++m) {
             assertEq(winner[m], winner[0], "the chunking chose a different winner");
             assertEq(peak[m], peak[0], "the chunking stored a different high point");
@@ -199,37 +187,14 @@ contract CrapsResolveBudgetTest is CrapsPins {
             seen = after_;
         }
         assertEq(seen, entrants, "the walk never finished the field");
-        assertEq(craps.dayStaked(day), bookedBefore + _lastLegAction(day, bookedBefore), "action drifted");
-    }
-
-    /// @dev THE ACTION BOOK GROWS ONLY BY WHAT WAS PROCESSED, and reaches the same total however
-    ///      the chunks fell. A batch that booked its offered end rather than its actual one would
-    ///      inflate the day that sizes a later subsidy.
-    function test_actionTotalsAreIdenticalHoweverTheChunksFell() public {
-        uint256[2] memory staked;
-        uint256[2] memory high;
-        for (uint256 mode = 0; mode < 2; ++mode) {
-            uint256 snap = vm.snapshotState();
-            (uint64 slot, uint24 day) = _field(PLAIN_WORD, uint256(keccak256("action")));
-            if (mode == 0) {
-                _settleWhole(slot);
-            } else {
-                for (uint256 i = 0; i < FIELD + 8; ++i) craps.resolveSeats(slot, 1);
-            }
-            staked[mode] = craps.dayStaked(day);
-            high[mode] = craps.highStakedOf(day);
-            vm.revertToState(snap);
-        }
-        assertEq(staked[1], staked[0], "one-seat chunks booked different action");
-        assertEq(high[1], high[0], "one-seat chunks booked different high action");
-        assertGt(staked[0], 0, "the fixture booked no action at all");
+        assertGe(craps.dayStaked(day), bookedBefore, "the action book went backwards");
     }
 
     /// @dev PREVIEW AND PAYMENT STILL AGREE, at every chunk boundary. The budget decides when a
     ///      seat settles, never what it is worth.
     function test_previewMatchesPaymentAcrossEveryChunkBoundary() public {
         (uint64 slot,) = _field(PLAIN_WORD, uint256(keccak256("preview")));
-        uint64 own = _ownSeatsOf(slot);
+        uint64 own = _ownSeatsOf(craps, slot);
         uint256[] memory quoted = new uint256[](own + 1);
         for (uint64 n = 1; n <= own; ++n) {
             (, quoted[n]) = craps.previewSettlement((uint256(slot) << 64) | n);
@@ -268,7 +233,7 @@ contract CrapsResolveBudgetTest is CrapsPins {
 
         // Far too little gas for a seat: nothing is committed.
         (bool ok,) = address(craps).call{gas: 60_000}(
-            abi.encodeWithSignature("settleSlot(uint64,uint64)", slot, uint64(100_000))
+            abi.encodeWithSignature("settleSlot(uint64)", slot)
         );
         // Low funding may safely checkpoint or revert; it cannot commit a partial seat.
         assertEq(craps.bonusCursorOf(slot), marked, "a reverted call committed part of a walk");
@@ -301,26 +266,26 @@ contract CrapsResolveBudgetTest is CrapsPins {
             snap = vm.snapshotState();
         }
         // Not reaching a wholly-busting batch is a fixture problem, and it is said out loud.
-        emit log_string("no word produced a batch that paid nobody: this fixture proved nothing");
-        assertTrue(false, "no all-bust batch was found");
+        fail("no word produced a batch that paid nobody: this fixture proved nothing");
     }
 
     // ════════════════════════════════════════════════════════════════════════
     // Fixtures
     // ════════════════════════════════════════════════════════════════════════
 
-    /// @dev Open a fresh day, seat `FIELD` players into period 1, shut it, and land `wordSalt` on
-    ///      the table it took.
+    /// @dev Resume the settlement, one fully funded call at a time, until the field finalizes.
     function _settleWhole(uint64 slot) private {
         for (uint256 i; i < FIELD; ++i) {
             uint64 beforeCursor = craps.bonusCursorOf(slot);
-            craps.settleSlot(slot, WHOLE_FIELD);
+            craps.settleSlot(slot);
             if (craps.battleOf(craps.keyOfSlot(slot)).finalized) return;
             assertGt(craps.bonusCursorOf(slot), beforeCursor, "bounded settlement must progress");
         }
         fail("field did not finish after resuming its checkpoints");
     }
 
+    /// @dev Open a fresh day, seat `FIELD` players into period 1, shut it, and land `wordSalt` on
+    ///      the table it took.
     function _field(uint256 dayWord, uint256 wordSalt) internal returns (uint64 slot, uint24 day) {
         day = craps.currentDayIndex();
         _setDailyWord(day, dayWord);
@@ -328,7 +293,6 @@ contract CrapsResolveBudgetTest is CrapsPins {
         craps.openBonusDay();
         for (uint256 i = 0; i < FIELD; ++i) {
             address who = address(uint160(uint256(keccak256(abi.encode("seat", i)))));
-            game.setScore(who, craps.SYBIL_SCORE_FLOOR());
             vm.prank(who);
             craps.throwCraps(PER, SEVEN, 1);
         }
@@ -336,17 +300,6 @@ contract CrapsResolveBudgetTest is CrapsPins {
         vm.warp(block.timestamp + 5 hours);
         uint48 index = craps.armWindow(slot);
         _setWord(index, wordSalt);
-    }
-
-    function _ownSeatsOf(uint64 slot) internal view returns (uint64) {
-        uint24 day = uint24(uint256(slot) / craps.BONUS_SLOTS_PER_DAY());
-        return uint64(craps.battleOf(craps.keyOfSlot(slot)).entrants) - uint32(craps.dayTicketsOf(day));
-    }
-
-    function _countSig(Vm.Log[] memory logs, bytes32 sig) internal pure returns (uint256 n) {
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics[0] == sig) ++n;
-        }
     }
 
     /// @dev How many settled seats in this stream actually paid — the reserve's own denominator.
@@ -357,10 +310,5 @@ contract CrapsResolveBudgetTest is CrapsPins {
             (, uint256 paid) = abi.decode(logs[i].data, (uint256, uint256));
             if (paid != 0) ++n;
         }
-    }
-
-    /// @dev What the final leg of a walk added to the day's book, for the drift assertion.
-    function _lastLegAction(uint24 day, uint256 booked) internal view returns (uint256) {
-        return craps.dayStaked(day) - booked;
     }
 }

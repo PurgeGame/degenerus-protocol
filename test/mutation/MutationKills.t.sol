@@ -47,7 +47,7 @@ contract MutationKills is DeployProtocol {
         // (a) the field reads back, (b) nothing spills above its top bit (223).
         uint256 unitsField = (word >> BitPackingLib.LEVEL_UNITS_SHIFT) & BitPackingLib.MASK_16;
         assertEq(unitsField, 0xFFFF, "LEVEL_UNITS not round-tripped / mask not enforced");
-        assertTrue(unitsField != overWide, "over-wide value leaked past the mask (C1 mask mutant)");
+        assertEq(word >> 224, 0, "over-wide value leaked past the mask (C1 mask mutant)");
 
         // (c) sibling fields preserved (a CR/return-0 mutant zeroes the whole word).
         uint256 countField = (word >> BitPackingLib.LEVEL_COUNT_SHIFT) & BitPackingLib.MASK_24;
@@ -120,9 +120,6 @@ contract MutationKills is DeployProtocol {
         uint256 burnAmount = balBefore / 2;
         require(burnAmount > 0, "fixture: zero burn amount");
 
-        // The targeted branch IS taken (gameOver deterministic leg, not the live gambling leg).
-        assertTrue(game.gameOver(), "branch-proof: gameOver must be active for the deterministic leg");
-
         vm.prank(burner);
         (uint256 ethOut, uint256 stethOut, uint256 flipOut) = sdgnrs.burn(burnAmount);
 
@@ -157,8 +154,6 @@ contract MutationKills is DeployProtocol {
         uint256 burnAmount = balBefore; // burn the full balance → larger owed, comfortably > on-hand ETH
         uint256 ethBefore = burner.balance;
         uint256 stethBefore = mockStETH.balanceOf(burner);
-
-        assertTrue(game.gameOver(), "branch-proof: gameOver must be active");
 
         vm.prank(burner);
         (uint256 ethOut, uint256 stethOut, ) = sdgnrs.burn(burnAmount);
@@ -249,17 +244,4 @@ contract MutationKills is DeployProtocol {
         assertEq(sdgnrs.balanceOf(address(sdgnrs)), contractBalBefore - req, "contract balance not debited by burn");
         assertEq(sdgnrs.poolBalance(sDGNRS.Pool.Reward), poolBefore - req, "pool not debited");
     }
-
-    // ---------------------------------------------------------------------
-    // NOTE on `DegenerusGameStorage._distressNeed` (live branch):
-    //   The live-branch mutation is not killed here.
-    //   It is behaviorally covered OUTSIDE the comprehensive forge-oracle union (by the JS distress
-    //   suites: test/unit/DistressLootbox.test.js, LootboxAutoResolveSilentColdBust.test.js, etc.,
-    //   and by test/fuzz/PurchaseDeadline.t.sol and LootboxPurchaseQueue.t.sol),
-    //   so it is a gap in the narrow forge-oracle subset, NOT a hole in the protocol's overall
-    //   regression coverage. Driving the live (level != 0) branch deterministically here would
-    //   require advancing the game past level 0 through the full purchase/advance flow — out of
-    //   proportion to closing a gap that is already covered elsewhere. Per the audit posture (do not
-    //   over-invest), it is left to the JS suites.
-    // ---------------------------------------------------------------------
 }

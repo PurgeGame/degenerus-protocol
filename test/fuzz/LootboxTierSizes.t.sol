@@ -2,10 +2,9 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LootboxDriveFixture} from "./helpers/LootboxDriveFixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {EvTaperRef} from "../helpers/EvTaperRef.sol";
@@ -36,92 +35,7 @@ contract RateViewer is DegenerusGame {
 ///         `price * 5` fails). These buy each type
 ///         as its own purchase, read the stored per-box values, then open the boxes and read the
 ///         sizes back off `LootBoxOpened`.
-contract LootboxTierSizes is DeployProtocol {
-    address internal actor;
-
-    bytes32 internal constant OPENED =
-        keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        mockVRF.fundSubscription(1, 100e18);
-        actor = makeAddr("tierActor");
-        vm.deal(actor, 100 ether);
-    }
-
-    function _idx() internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
-    function _word(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev The `LootBoxOpened` tag of queued entry `position` in `buffer`.
-    function _tag(uint48 buffer, uint256 position) internal pure returns (uint48) {
-        return uint48((uint256(1) << 46) | (position << 1) | buffer);
-    }
-
-    /// @dev The mid-day request, issued by `caller`'s mineFlip as the engine's next action (the
-    ///      only door to a mid-day word). Returns the fresh request's ID.
-    function _mineMiddayRequest(address caller) internal returns (uint256 reqId) {
-        uint256 prior = mockVRF.lastRequestId();
-        vm.prank(caller);
-        game.mineRun(0);
-        reqId = mockVRF.lastRequestId();
-        assertGt(reqId, prior, "mineFlip issued the mid-day request");
-        assertFalse(game.rngLocked(), "a mid-day request, not the daily one");
-    }
-
-    function _driveDailyCycleOnce() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        if (priceWei != 0 && priceWei <= actor.balance) {
-            vm.prank(actor);
-            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-        }
-        for (uint256 i; i < 10 && !game.rngLocked(); i++) {
-            vm.warp(block.timestamp + 1 days);
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-            if (game.rngLocked()) break;
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("daily", i))) | 1) {} catch {}
-                }
-            }
-        }
-        for (uint256 i; i < 10 && game.rngLocked(); i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("dailyword", i))) | 1) {} catch {}
-                }
-            }
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-        }
-        // A fresh request waits for every read consumer of the day's cohort to finish. A shut
-        // craps window the day bound to the write buffer rides the next request, which the engine
-        // makes as mid-day work; answer and drain it too, until the engine is idle.
-        for (uint256 i; i < 20; i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("trailing", i))) | 1);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) break;
-            if (!game.advanceDue()) continue; // a fresh request waits for its word
-            vm.prank(actor);
-            game.mineRun(0);
-        }
-        assertTrue(game.rngComplete(), "harness: the day's cohorts all completed");
-    }
-
+contract LootboxTierSizes is LootboxDriveFixture {
     /// @notice Each preset stores 1x / 5x / 25x the purchase level's ticket price per box and a
     ///         custom its exact units; the charged wei is quantity times that value.
     function test_kindsStoreOneFiveTwentyFivePricesPerBox() public {
@@ -185,14 +99,13 @@ contract LootboxTierSizes is DeployProtocol {
         uint48 N = _idx();
 
         address[3] memory who = [makeAddr("smalls"), makeAddr("mediums"), makeAddr("larges")];
-        uint256[3] memory orders = [BoxOrderLib.boOrder(3, 0, 0, 0, 0), BoxOrderLib.boOrder(0, 3, 0, 0, 0), BoxOrderLib.boOrder(0, 0, 3, 0, 0)];
-        uint256[3] memory mults = [uint256(1), 5, 25];
+        uint256[3] memory orders = [BoxOrderLib.boSmalls(3), BoxOrderLib.boMeds(3), BoxOrderLib.boLarges(3)];
         uint256[3] memory pos;
         for (uint256 t; t < 3; t++) {
             vm.deal(who[t], 100 ether);
             pos[t] = RecyclingState.boxCount(address(game), N);
             vm.prank(who[t]);
-            game.purchaseOrderFor{value: 3 * mults[t] * priceWei + 1 ether}(0, 400, orders[t], bytes32(0), MintPaymentKind.DirectEth, false);
+            game.purchaseOrderFor{value: 3 * 5 ** t * priceWei + 1 ether}(0, 400, orders[t], bytes32(0), MintPaymentKind.DirectEth, false);
             assertEq(RecyclingState.boxCount(address(game), N), pos[t] + 1, "each purchase appends one entry");
         }
 
@@ -201,7 +114,7 @@ contract LootboxTierSizes is DeployProtocol {
         uint256[3] memory expected;
         for (uint256 t; t < 3; t++) {
             (uint256 size, uint256 ev, uint256 boost, uint256 adj) = _rates(N, pos[t]);
-            assertEq(size, mults[t] * priceWei, "stored per-box value is the tier's multiple");
+            assertEq(size, 5 ** t * priceWei, "stored per-box value is the tier's multiple");
             expected[t] = _expected(size, ev, boost, adj);
         }
 

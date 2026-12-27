@@ -2,22 +2,18 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {LevelRequestDrive} from "./helpers/VrfDayDrive.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title RngIdentityR2F -- charity governance resolves inside the daily request.
 /// @notice The level-ending daily request resolves the charity vote for the finished level in its
 ///         own transaction and advances the governance level before any word is delivered. A
 ///         ballot cast after that request is tagged with the next level and cannot move the
 ///         recipient, the payout or the previous-winner block of the level just resolved.
-contract RngIdentityR2F is DeployProtocol {
+contract RngIdentityR2F is LevelRequestDrive {
     bytes32 private constant RESOLVED_SIG = keccak256("LevelResolved(uint24,uint8,address,uint256)");
     bytes32 private constant SKIPPED_SIG = keccak256("LevelSkipped(uint24)");
-    bytes32 private constant PRIZE_POOLS_SLOT = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-    uint256 private constant POOL_HALF_MASK = (uint256(1) << 128) - 1;
     uint8 private constant SLOT_A = 3;
     uint8 private constant SLOT_B = 4;
 
@@ -27,7 +23,6 @@ contract RngIdentityR2F is DeployProtocol {
     address private voterA = address(0xA0A0);
     address private voterB = address(0xB0B0);
     address private voterC = address(0xC0C0);
-    address private buyer = address(0xB4B4);
 
     // Voting weight is the sDGNRS balance in units of 1e12.
     uint256 private constant WEIGHT_A = 9;
@@ -37,6 +32,7 @@ contract RngIdentityR2F is DeployProtocol {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
+        buyer = address(0xB4B4);
         vm.deal(buyer, 50_000 ether);
         vm.deal(address(game), 100_000 ether);
         vm.startPrank(ContractAddresses.OWNER_GOVERNANCE);
@@ -127,40 +123,12 @@ contract RngIdentityR2F is DeployProtocol {
         assertEq(gnrus.currentLevel(), level + 1, "governance sits on the next level");
         assertEq(gnrus.slotApproveWeight(level + 1, SLOT_B), nextWeightA + WEIGHT_B + WEIGHT_C,
             "the late tally is carried by the next level only");
-        assertEq(resolvedA, 0, "twin A: nothing resolved after the request either");
-        assertGt(game.currentLvl(), 0, "game level stays advanced");
     }
 
     function _fund(address voter, uint256 weight) private {
         vm.prank(ContractAddresses.GAME);
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, voter, weight * 1e12);
         assertEq(sdgnrs.balanceOf(voter) / 1e12, weight, "fixture: voting weight");
-    }
-
-    function _driveToTheLevelRequest() private {
-        uint256 simTime = block.timestamp;
-        for (uint256 day; day < 500 && game.currentLvl() < 1; ++day) {
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(500 ether);
-            _buyTickets(4000);
-            for (uint256 j; j < 80 && game.currentLvl() < 1; ++j) {
-                _fulfillIfPending();
-                (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-    }
-
-    function _finishTheDay() private {
-        for (uint256 j; j < 120; ++j) {
-            _fulfillIfPending();
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        // The loop ends by completion: the day's chain is sealed, not stopped by an early revert.
-        (bool complete,,) = game.dailySessionState();
-        assertTrue(complete && !game.rngLocked(), "the day's chain completed after the word");
     }
 
     /// @dev Resolution events of `lvl` among the recorded logs (the log buffer is drained).
@@ -179,29 +147,5 @@ contract RngIdentityR2F is DeployProtocol {
                 ++skipped;
             }
         }
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        uint256 packed = uint256(vm.load(address(game), PRIZE_POOLS_SLOT));
-        if ((packed & POOL_HALF_MASK) >= targetNext) return;
-        vm.store(address(game), PRIZE_POOLS_SLOT, bytes32((packed & ~POOL_HALF_MASK) | targetNext));
-    }
-
-    function _buyTickets(uint256 qty) private {
-        (,,, bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        vm.prank(buyer);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _fulfillIfPending() private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
     }
 }

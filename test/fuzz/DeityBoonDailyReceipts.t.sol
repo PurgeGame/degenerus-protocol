@@ -4,7 +4,6 @@ import {GameBoonActions} from "../../contracts/modules/GameBoonActions.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 contract MultipleBoonRngSeeder is DegenerusGameStorage {

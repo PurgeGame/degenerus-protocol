@@ -15,24 +15,16 @@ contract ClaimableSeeder is DegenerusGame, WalletSeed {
     }
 }
 
-/// @title PostGameOverShortfall — after game over, a stETH leg that cannot move never blocks what exists.
-/// @notice The daily auto-stake keeps the claimable pool in ETH during play, but the terminal payout
-///         credits winners out of stETH-heavy prize pools, so after game over later claimants are
-///         paid partly in stETH. A stopped Lido (transfers revert) or an stETH loss (the balance
-///         runs short) must only limit what can be taken, never block what exists.
-contract PostGameOverShortfall is DeployProtocol {
+/// @dev Latches game over through the liveness timeout and the real crank.
+abstract contract GameOverDriver is DeployProtocol {
     address internal keeper = address(0xBEEF);
-    address internal alice = address(0xA11CE);
 
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        vm.deal(keeper, 100 ether);
-        mockVRF.fundSubscription(1, 100e18);
+    /// @dev Tag mixed into each fulfilled word.
+    function _wordTag() internal pure virtual returns (string memory) {
+        return "sweep-word";
     }
 
-    /// @dev Latch game over through the liveness timeout and the real crank (FinalSweepPayoutLegs'
-    ///      driver: advance, fulfil whatever VRF request is pending, repeat).
+    /// @dev Advance, fulfil whatever VRF request is pending, repeat.
     function _driveToGameOver() internal {
         vm.warp(block.timestamp + 370 days);
         for (uint256 i; i < 40 && !game.gameOver(); i++) {
@@ -42,12 +34,32 @@ contract PostGameOverShortfall is DeployProtocol {
             if (reqId != 0) {
                 (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
                 if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("shortfall-word", i))) | 1) {}
+                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(_wordTag(), i))) | 1) {}
                         catch {}
                 }
             }
         }
         require(game.gameOver(), "fixture: game over never latched");
+    }
+}
+
+/// @title PostGameOverShortfall — after game over, a stETH leg that cannot move never blocks what exists.
+/// @notice The daily auto-stake keeps the claimable pool in ETH during play, but the terminal payout
+///         credits winners out of stETH-heavy prize pools, so after game over later claimants are
+///         paid partly in stETH. A stopped Lido (transfers revert) or an stETH loss (the balance
+///         runs short) must only limit what can be taken, never block what exists.
+contract PostGameOverShortfall is GameOverDriver {
+    address internal alice = address(0xA11CE);
+
+    function setUp() public {
+        _deployProtocol();
+        vm.warp(block.timestamp + 1 days);
+        vm.deal(keeper, 100 ether);
+        mockVRF.fundSubscription(1, 100e18);
+    }
+
+    function _wordTag() internal pure override returns (string memory) {
+        return "shortfall-word";
     }
 
     function _seedClaimable(address player, uint256 amount) internal {

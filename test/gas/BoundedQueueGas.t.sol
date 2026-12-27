@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {BoundedDeployProtocol} from "../helpers/BoundedDeployProtocol.sol";
+import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
@@ -46,11 +45,11 @@ contract BoundedQueueHost is DegenerusGame, WalletSeed {
     }
     function cursor(bool bets) external view returns (uint256) { return bets ? degeneretteCursor : boxCursor; }
 }
-contract BoundedQueueGasTest is BoundedDeployProtocol, BoundedGasProbe {
+contract BoundedQueueGasTest is DeployProtocol, BoundedGasProbe {
     address private constant PLAYER = address(0xA11CE);
     BoundedQueueHost private host;
     function setUp() public {
-        _deployBounded(true);
+        _deployProtocol(true);
         vm.etch(address(crapsBattle), vm.getDeployedCode("CrapsBattle.sol:CrapsBattle"));
         vm.warp(block.timestamp + 20 days);
         TicketQueueStorage.retireCompleted(address(game), 24);

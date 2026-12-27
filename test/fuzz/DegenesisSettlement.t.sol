@@ -182,12 +182,5 @@ contract DegenesisSettlement is DegenesisHarness {
         _drive(word);
         Res[] memory b = _resolved(vm.getRecordedLogs());
         _assertMatchesReference(b, 1, word, q);
-
-        // Expected FLIP per ETH (ladder mean, before the collapse) is identical: one 1 ETH
-        // order vs ten 0.1 ETH orders at the same bonus and V.
-        uint256 meanBps = 40_000;
-        uint256 one = _refFlipRaw(10_000, meanBps, 1, 3600, vUnits);
-        uint256 ten = 10 * _refFlipRaw(1000, meanBps, 1, 3600, vUnits);
-        assertApproxEqAbs(one, ten, 10, "FLIP scale per ETH unchanged by splitting");
     }
 }

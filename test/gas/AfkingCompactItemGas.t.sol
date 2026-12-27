@@ -8,12 +8,6 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 
 contract AfkingItemGasHost is AfkingStethHost {
-    function setCheckpoint(address player, uint24 day) external {
-        uint256 position = _subPosition1(_walletIdOf(player)) - 1;
-        uint256 lane = _subLaneAt(position);
-        _setSubLaneAt(position, _withSubCheckpoint(lane, day, _subCheckpointStreak(lane)));
-    }
-
     function markRemoval(address player) external {
         uint256 position = _subPosition1(_walletIdOf(player)) - 1;
         _setSubLaneAt(position, _subLaneAt(position) | SUB_REMOVAL_BIT);

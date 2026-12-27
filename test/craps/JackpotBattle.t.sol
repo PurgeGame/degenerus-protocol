@@ -6,94 +6,19 @@ import {CrapsLensReader} from "../../contracts/CrapsLens.sol";
 
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {JackpotBattleFieldLib} from "../../contracts/libraries/JackpotBattleFieldLib.sol";
-import {CrapsPreferenceStore} from "./CrapsPreferenceStore.sol";
 
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {IJackpotBattle} from "../../contracts/interfaces/IJackpotBattle.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {JackpotTableHarness} from "./JackpotTableHarness.sol";
-import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
-import {FlipRoundLib} from "../../contracts/libraries/FlipRoundLib.sol";
 import {CrapsPriceLib} from "../../contracts/libraries/CrapsPriceLib.sol";
 import {LegacyCrapsEngine} from "../helpers/LegacyCrapsEngine.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
-
-
-
-/// @dev An independent recomputation of one battle run: the same engine entry, driven with the
-///      terms the battle's spec names, so the battle's orchestration (dedupe, units, the bust
-///      rule, the pot) is graded against runs it did not compute itself.
-contract BattleRef is Craps {
-    uint256 internal constant DICE_TAG = 0x436f696e4472617744696365; // "CoinDrawDice"
-    uint256 internal constant COIN_DRAW_SCATTER_TAG = 0x436f696e4472617753636174746572; // "CoinDrawScatter"
-    uint256 internal constant ROTATING_SHOOTER_TAG = 0x526f746174696e6753686f6f746572; // "RotatingShooter"
-
-    /// @dev The scheduled row for a board the dice threw whole: 15% of shooters, +32% profit.
-    uint256 internal constant BOOST_ROW = 12 | (30 << 8);
-
-    /// @dev One run at 0-based seat `j` of an `n`-wallet field, its turn in CrapsBattle's form.
-    function run(uint256 word, address p, uint256 chipFlip, uint256 j, uint256 n)
-        external
-        pure
-        returns (SlipResult memory r)
-    {
-        uint256 bankroll = chipFlip * 50;
-        Bets memory b;
-        _scatterInto(b, uint256(keccak256(abi.encode(word, COIN_DRAW_SCATTER_TAG, uint256(uint160(p))))), chipFlip, 10);
-        bytes32 seed = keccak256(abi.encode(word, DICE_TAG));
-        uint256 start = uint256(keccak256(abi.encode(ROTATING_SHOOTER_TAG, seed))) % n;
-        uint256 offset = ((j + 1) + n - 1 - start) % n;
-        r = _settleSlip(b, seed, bankroll, bankroll * 5, 22, 200, uint256(uint160(p)), BOOST_ROW | ((offset + 1) << 16));
-    }
-
-    /// @dev Independent canonical decoder and boost lookup, with no production codec use.
-    function runBoard(uint256 word, address p, uint256 chipFlip, uint256 j, uint256 n, uint32 chips)
-        external pure returns (SlipResult memory r)
-    {
-        uint256 placed;
-        for (uint256 i; i < 10; ++i) placed += (chips >> (i * 3)) & 7;
-        uint16[8] memory rows = [uint16(0x200f), 0x1d0e, 0x1d0c, 0x1d0b, 0x1d09, 0x1808, 0x1706, 0x1205];
-        Bets memory b = _boardFrom(chips, chipFlip);
-        _scatterInto(b, uint256(keccak256(abi.encode(word, COIN_DRAW_SCATTER_TAG, uint256(uint160(p))))), chipFlip, 10 - placed);
-        bytes32 seed = keccak256(abi.encode(word, DICE_TAG));
-        uint256 start = uint256(keccak256(abi.encode(ROTATING_SHOOTER_TAG, seed))) % n;
-        uint256 turn = (j + n - start) % n + 1;
-        uint256 bankroll = chipFlip * 50;
-        return _settleSlip(b, seed, bankroll, bankroll * 5, 22, 200, uint256(uint160(p)), rows[placed] | (turn << 16));
-    }
-
-    /// @dev A raw slip with a caller-chosen hand cap, returning its shape for the gas envelope.
-    function capped(uint256 packed, bytes32 seed, uint256 hands, uint256 budget, uint256 turn)
-        external
-        pure
-        returns (uint256 h, uint256 rolls)
-    {
-        Bets memory b = _boardFrom(packed, 1);
-        SlipResult memory r = _settleSlip(b, seed, 1e30, 0, hands, budget, 0xBEEF, BOOST_ROW | (turn << 16));
-        return (r.handsPlayed, r.totalRolls);
-    }
-
-    /// @dev A raw slip at a caller-chosen roll budget, for the exact-cap property.
-    function slip(uint256 packed, uint256 chipFlip, bytes32 seed, uint256 bankroll, uint256 goal, uint256 budget)
-        external
-        pure
-        returns (SlipResult memory r)
-    {
-        Bets memory b = _boardFrom(packed, chipFlip);
-        r = _settleSlip(b, seed, bankroll, goal, _MAX_SLIP_HANDS, budget, 0xBEEF, 0);
-    }
-
-    /// @dev Sum of the board's stakes, for the cut-hand accounting check.
-    function stake(uint256 packed, uint256 chipFlip) external pure returns (uint256) {
-        return _stakeFor(_boardFrom(packed, chipFlip));
-    }
-}
 
 contract JackpotBattleTest is CrapsPins {
     JackpotTableHarness internal table;
@@ -128,12 +53,9 @@ contract JackpotBattleTest is CrapsPins {
         vm.prank(ContractAddresses.GAME);
         table.openBonusDay();
         table.clearDayBodies(day);
-        game.setScore(alice, 100);
-        game.setScore(bob, 100);
     }
 
     function _enter(address player, bool wholeDay) internal returns (uint256 id) {
-        game.setScore(player, 100);
         vm.prank(player);
         if (wholeDay) {
             table.playCraps(0, 1);
@@ -595,7 +517,7 @@ contract JackpotBattleTest is CrapsPins {
     function test_DayPriceUsesNewPresetsAndDrawnJackpotFee() public {
         uint256 total;
         for (uint256 p; p < 6; ++p) {
-            (uint128 bank,,,uint256 bounty,,) = table.bonusTermsFor(day,p);
+            (uint128 bank,,,uint256 bounty,) = table.bonusTermsFor(day,p);
             total += bank + bounty;
             if (p == 5) assertEq(uint256(bank) + bounty, 8_000);
         }
@@ -640,7 +562,6 @@ contract JackpotBattleTest is CrapsPins {
     }
 
     function _enterHigh(address player, uint16 multiple) private {
-        game.setScore(player, 100);
         vm.prank(player);
         table.throwCraps(5, 0, multiple);
     }

@@ -5,7 +5,6 @@ import {QaSlots} from "../helpers/QaSlots.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 
@@ -29,7 +28,6 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
     bytes32 private constant E_COMPLETED = keccak256("QuestCompleted(uint32,uint24,uint8,uint8,uint32,uint256)");
 
     uint256 private price;
-    uint256 private _lastFulfilledReqId;
     uint256 private _t;
     uint256 private _nonce;
 
@@ -77,9 +75,9 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 cflip0 = coinflip.coinflipAmountById(cid);
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
-        _buy(control);
+        _buyOneTicket(control, price);
 
         assertEq(n, 1, "one completion");
         assertEq(slot, 0, "the primary");
@@ -94,7 +92,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         );
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (n,,) = _completions(id, vm.getRecordedLogs());
         assertEq(n, 0, "the mask dedups a second buy");
         assertEq(_checkpointStreak(id), checkpoint0 + 1);
@@ -103,13 +101,13 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
     function test_BuyThenSubscribeCreditsNothingExtra() public {
         address p = makeAddr("buyFirst");
         uint32 id = _fund(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         uint256 streak1 = _field(id, OFF_STREAK, 16);
         assertEq(_field(id, OFF_MASK, 8) & 1, 1, "non-vacuity: the buy completed the primary");
 
         vm.recordLogs();
         _subscribe(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n,,) = _completions(id, vm.getRecordedLogs());
 
         assertEq(n, 0, "no completion");
@@ -120,7 +118,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         address p = makeAddr("resub");
         uint32 id = _fund(p);
         _subscribe(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         uint256 credited = _checkpointStreak(id);
         vm.prank(p);
         game.subscribe(0, false, 0, 0);
@@ -129,7 +127,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
 
         vm.recordLogs();
         _subscribe(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n,,) = _completions(id, vm.getRecordedLogs());
 
         assertEq(n, 0, "no second credit");
@@ -150,9 +148,9 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 cflip1 = coinflip.coinflipAmountById(cid);
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
-        _buy(control);
+        _buyOneTicket(control, price);
 
         assertEq(n, 1);
         assertEq(slot, 0);
@@ -190,9 +188,9 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 flipAfterCancel = coinflip.coinflipAmountById(id);
         uint256 cflip0 = coinflip.coinflipAmountById(cid);
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
-        _buy(control);
+        _buyOneTicket(control, price);
         assertEq(n, 1, "the primary completes");
         assertEq(slot, 0, "the primary");
         assertEq(reward, 0, "the run already paid this day's slot-0 reward");
@@ -225,9 +223,9 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 streak0 = _field(id, OFF_STREAK, 16);
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
-        _buy(control);
+        _buyOneTicket(control, price);
         assertEq(n, 1, "one completion");
         assertEq(slot, 0, "the primary");
         assertEq(reward, SLOT0_REWARD, "the slot-0 reward");
@@ -244,7 +242,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
     function test_CancelOnTheStartDayLeavesTheDayBillable() public {
         address p = makeAddr("startDayBilled");
         uint32 id = _fund(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         assertEq(_field(id, OFF_STREAK, 16), 1, "non-vacuity: a live streak");
         uint256 anchor = _field(id, OFF_LAST_ACTIVE, 24);
         _deliverDay();
@@ -256,7 +254,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         assertEq(_field(id, OFF_LAST_ACTIVE, 24), anchor, "the start day is not an anchor");
         _deliverDay();
 
-        _buy(p);
+        _buyOneTicket(p, price);
         assertEq(_field(id, OFF_STREAK, 16), 1, "the start day was missed: reset, then the day's primary");
     }
 
@@ -274,7 +272,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
 
         vm.recordLogs();
         _subscribe(p);
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward,) = _completions(id, vm.getRecordedLogs());
         assertEq(n, 1, "the primary completes");
         assertEq(reward, 0, "no start-day reward on a day the earlier run already credited");
@@ -296,7 +294,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         assertGt(_fixtureGameDay(), _field(id, OFF_LAST_COMPLETED, 24), "non-vacuity: a day after the stamp");
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
         assertEq(n, 1, "one completion");
         assertEq(slot, 0, "the primary");
@@ -321,7 +319,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 handed = _field(id, OFF_STREAK, 16);
 
         vm.recordLogs();
-        _buy(p);
+        _buyOneTicket(p, price);
         (uint256 n, uint256 reward, uint8 slot) = _completions(id, vm.getRecordedLogs());
         assertEq(n, 1, "one completion");
         assertEq(slot, 0, "the primary");
@@ -365,12 +363,6 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
         uint256 seat = _grantSeat(p);
         vm.prank(p);
         game.subscribe(0, false, 1, seat);
-    }
-
-    function _buy(address p) private {
-        vm.deal(p, p.balance + price);
-        vm.prank(p);
-        game.purchaseOrderFor{value: price}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
     }
 
     function _completions(uint32 id, Vm.Log[] memory logs)
@@ -420,24 +412,7 @@ contract AfkingSubscribeDayCreditTest is DeployProtocol {
     }
 
     function _settle(uint256 vrfWord) private {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfill(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfill(vrfWord);
-        }
-    }
-
-    function _fulfill(uint256 vrfWord) private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
+        _drainDelivering(vrfWord, 240);
     }
 }
 

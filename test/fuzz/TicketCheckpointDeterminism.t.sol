@@ -10,39 +10,19 @@ import {TicketEntropy} from "../../contracts/libraries/TicketEntropy.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {TicketCohortCommit} from "../helpers/TicketCohortCommit.sol";
 
-contract TicketCheckpointHarness is DegenerusGameTicketModule, WalletSeed {
+contract TicketCheckpointHarness is DegenerusGameTicketModule, WalletSeed, TicketCohortCommit {
     function initialize(uint24 lvl) external { level = lvl; dailyIdx = 10; }
     function credit(address player, uint24 lvl, uint32 scaled) external { _queueEntriesScaled(_seedWallet(player), lvl, scaled); }
-    function commit(uint256 word, bool future) external {
-        rngWordCurrent = word < 2 ? 2 : word;
-        _setRngSessionPublished(true);
-        rngLockedFlag = true;
-        if (future) {
-            earlyTicketLevel = level + 2;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, MID_DAY_FUTURE_POOL);
-        } else {
-            // The daily request swaps both cohorts; foil keys follow foilWriteSlot (017ac4cdf).
-            ticketWriteSlot = !ticketWriteSlot;
-            foilWriteSlot = !foilWriteSlot;
-            (foilWriteCount, foilReadCount) = (foilReadCount, foilWriteCount);
-        }
-    }
     function frozenFuture(uint24 lvl) external { earlyTicketLevel = lvl; lastPurchaseDay = true; }
     function flipSlot() external { ticketWriteSlot = !ticketWriteSlot; }
     function seedBuffer(uint24 lvl) external { _setTicketBufferLevel(lvl); }
     function setSnap(uint8 shift) external { snapShift = shift; }
     function seedFoil(address buyer, uint24 lvl) external {
-        uint80 owner = (uint80(_seedWallet(buyer)) << OWNER_IDX_SHIFT);
-        foilRecord[lvl & 3][_seedWallet(buyer)] = (uint256(lvl) << _FOIL_LEVEL_SHIFT) | (uint256(10_000) << _FOIL_MULT_SHIFT);
-        _foilAppend(_foilWriteKey(), (uint256(owner >> OWNER_IDX_SHIFT) << 192) | (uint256(lvl) << 160));
-    }
-    function _foilAppend(uint24 key, uint256 pack) internal {
-        uint256 i = _foilCount(key);
-        uint256 s = _foilSlot(key, i);
-        assembly ("memory-safe") { sstore(s, pack) }
-        if (key == _foilWriteKey()) foilWriteCount = uint32(i + 1);
-        else foilReadCount = uint32(i + 1);
+        uint32 id = _seedWallet(buyer);
+        foilRecord[lvl & 3][id] = (uint256(lvl) << _FOIL_LEVEL_SHIFT) | (uint256(10_000) << _FOIL_MULT_SHIFT);
+        _foilAppend(_foilWriteKey(), (uint256(id) << 192) | (uint256(lvl) << 160));
     }
     function terminal(uint24 drain) external {
         _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, drain == level ? 1 : 2);
@@ -61,20 +41,10 @@ contract TicketCheckpointHarness is DegenerusGameTicketModule, WalletSeed {
     }
     function offset() external view returns (uint32) { return ticketSoloOffset; }
     function frontier() external view returns (uint32, uint256) { return (ticketCursor, ticketSeats); }
-    function foilState() external view returns (uint256, uint32, uint24) {
-        return (foilReadCount, foilCursor, foilGenerationDay);
-    }
     function owed(address player, uint24 lvl, bool future) external view returns (uint80) {
         return _owedOf(future ? _tqFarFutureKey(lvl) : _tqReadKey(lvl), player);
     }
-    function digest(uint24 lvl) external view returns (bytes32 out, uint256 count) {
-        for (uint256 t; t < 256; ++t) {
-            uint256 n = _bucketLength(lvl, t);
-            count += n;
-            out = keccak256(abi.encode(out, t, n));
-            for (uint256 i; i < n; ++i) out = keccak256(abi.encode(out, _bucketOwnerAt(lvl, uint8(t), i)));
-        }
-    }
+    function digest(uint24 lvl) external view returns (bytes32 out, uint256 count) { return _bucketsDigest(lvl); }
     function idOf(address who) external view returns (uint32) { return _walletIdOf(who); }
     function stream(uint24 lvl, uint256 qi, address player) external view returns (uint256) {
         return TicketEntropy.identity(_tqReadKey(lvl), lvl, qi, _walletIdOf(player));
@@ -297,7 +267,12 @@ contract TicketCheckpointDeterminismTest is Test {
         for (uint256 calls; calls < 50; ++calls) {
             MineFlipGas.Result memory r = h.runTicketWork_g1150(anchor, FULL);
             assertTrue(r.progressed || r.done, "terminal drain made no progress");
-            if (r.done) return;
+            if (r.done) {
+                (, uint256 count) = h.digest(1);
+                assertEq(count, ALIGNED_SOLO_ENTRIES + 6 * 4, "every swapped-in entry generated exactly once");
+                assertEq(h.offset(), 0, "no solo offset left behind");
+                return;
+            }
         }
         fail("terminal drain must finish the swapped-in queue");
     }
@@ -341,9 +316,8 @@ contract TicketCheckpointDeterminismTest is Test {
         }
         h.commit(WORD, true);
         compare(3, 0, ROUND_ALLOWANCE, true);
-        (bytes32 result, uint256 count) = h.digest(3);
+        (, uint256 count) = h.digest(3);
         assertEq(count, entries, "every whole credited entry is generated exactly once");
-        emit log_named_bytes32("OWED8_FUTURE_DIGEST", result);
     }
     function test_snapIsAppliedOnceAcrossSoloCheckpoints() public {
         h.credit(player(0), 1, 600_075);
@@ -415,7 +389,7 @@ contract TicketCheckpointDeterminismTest is Test {
         h.credit(player(0), 1, 1_000_075);
         h.commit(WORD, false);
         uint256 snap = vm.snapshotState();
-        (bool ok, bytes memory first) = address(h).call{gas: 10_000_000}(
+        (bool ok,) = address(h).call{gas: 10_000_000}(
             abi.encodeCall(h.runTicketWork_g1150, (uint24(2), FULL))
         );
         assertTrue(ok);
@@ -423,7 +397,7 @@ contract TicketCheckpointDeterminismTest is Test {
         (bytes32 inventory,) = h.digest(1);
         uint80 pending = h.owed(player(0), 1, false);
         assertTrue(vm.revertToStateAndDelete(snap));
-        (ok, first) = address(h).call{gas: 20_000_000}(abi.encodeCall(h.runTicketWork_g1150, (uint24(2), FULL)));
+        (ok,) = address(h).call{gas: 20_000_000}(abi.encodeCall(h.runTicketWork_g1150, (uint24(2), FULL)));
         assertTrue(ok);
         assertEq(h.control(), control, "tx gas only must not select a different prefix");
         (bytes32 other,) = h.digest(1);

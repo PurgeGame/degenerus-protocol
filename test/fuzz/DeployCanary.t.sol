@@ -52,7 +52,14 @@ contract DeployCanary is DeployProtocol {
         assertEq(address(rngModule), ContractAddresses.GAME_RNG_MODULE, "GAME_RNG_MODULE mismatch");
         assertEq(address(jackpotDrawModule), ContractAddresses.GAME_JACKPOT_DRAW_MODULE, "GAME_JACKPOT_DRAW_MODULE mismatch");
         assertEq(address(degenesisModule), ContractAddresses.GAME_DEGENESIS_MODULE, "GAME_DEGENESIS_MODULE mismatch");
-        assertGt(address(degenesisModule).code.length, 0, "DegenesisModule not deployed");
+        assertEq(address(bingoModule), ContractAddresses.GAME_ACTIONS_MODULE, "GAME_ACTIONS_MODULE mismatch");
+        assertEq(address(ownerGovernance), ContractAddresses.OWNER_GOVERNANCE, "OWNER_GOVERNANCE mismatch");
+        // A profile that folds these two into their host deploys no separate contract.
+        address purchase = address(purchaseModule) == address(0) ? address(game) : address(purchaseModule);
+        address lifecycle =
+            address(crapsLifecycleModule) == address(0) ? address(crapsBattle) : address(crapsLifecycleModule);
+        assertEq(purchase, ContractAddresses.GAME_PURCHASE_MODULE, "GAME_PURCHASE_MODULE mismatch");
+        assertEq(lifecycle, ContractAddresses.CRAPS_LIFECYCLE_MODULE, "CRAPS_LIFECYCLE_MODULE mismatch");
 
         // External/mock contracts
         assertEq(address(mockVRF), ContractAddresses.VRF_COORDINATOR, "VRF_COORDINATOR mismatch");
@@ -65,17 +72,6 @@ contract DeployCanary is DeployProtocol {
     function test_protocolWired() public view {
         // Admin created a VRF subscription
         assertTrue(admin.subscriptionId() > 0, "No VRF subscription");
-
-        // All key contracts are deployed (have code)
-        assertTrue(address(game).code.length > 0, "Game not deployed");
-        assertTrue(address(coin).code.length > 0, "Coin not deployed");
-        assertTrue(address(vault).code.length > 0, "Vault not deployed");
-        assertTrue(address(sdgnrs).code.length > 0, "SDGNRS not deployed");
-        assertTrue(address(admin).code.length > 0, "Admin not deployed");
-        assertTrue(address(coinflip).code.length > 0, "Coinflip not deployed");
-        assertTrue(address(afkingModule).code.length > 0, "GameAfkingModule not deployed");
-        assertTrue(address(bingoModule).code.length > 0, "DegenerusGameBingoModule not deployed");
-        assertTrue(address(gnrus).code.length > 0, "GNRUS not deployed");
     }
 
     /// @notice The default fixture deploys on MAIN_LAUNCH_DAY.

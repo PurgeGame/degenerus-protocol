@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { patchContractAddresses } from "../../scripts/lib/patchContractAddresses.js";
+import { TEST_VRF_KEY } from "../../scripts/lib/vrfNativeConfig.js";
 
 describe("Deployment optional configuration isolation", function () {
   let scratch;
@@ -16,7 +17,7 @@ describe("Deployment optional configuration isolation", function () {
     scratch = mkdtempSync(join(tmpdir(), "degenerus-config-test-"));
     target = join(scratch, "ContractAddresses.sol");
     writeFileSync(target, readFileSync(new URL("../../contracts/ContractAddresses.sol", import.meta.url)));
-    patchContractAddresses(new Map(), pinned, 20699, null, target);
+    patchContractAddresses(new Map(), pinned, 20699, TEST_VRF_KEY, target);
   });
 
   afterEach(function () {
@@ -35,14 +36,14 @@ describe("Deployment optional configuration isolation", function () {
   });
 
   it("clears the integration when the next build omits them", function () {
-    patchContractAddresses(new Map(), {}, 20700, null, target);
+    patchContractAddresses(new Map(), {}, 20700, TEST_VRF_KEY, target);
     assertAddresses({ ENS_REVERSE_REGISTRAR: zero });
   });
 
   it("resets an empty integration", function () {
     patchContractAddresses(new Map(), {
       ENS_REVERSE_REGISTRAR: "",
-    }, 20700, null, target);
+    }, 20700, TEST_VRF_KEY, target);
     assertAddresses({ ENS_REVERSE_REGISTRAR: zero });
   });
 });

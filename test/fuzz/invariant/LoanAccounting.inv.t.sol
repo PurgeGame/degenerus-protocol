@@ -6,7 +6,7 @@ import {console} from "forge-std/console.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {LoanAccountingHandler} from "../handlers/LoanAccountingHandler.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {RunFloors, EnvCounters} from "../helpers/RunFloors.sol";
 
 /// @title LoanAccounting -- account loans against an independent spec ledger (docs/ACCOUNT-LOANS.md)
 /// @notice After every step:
@@ -21,10 +21,11 @@ import {RunFloors} from "../helpers/RunFloors.sol";
 ///         5. owners, open loans and due lists match the model (a seizure takes exactly the
 ///            defaulted account and revokes its seller, only acquired accounts are swept, one open
 ///            loan per account, swap-and-pop lists).
-///         `afterInvariant` requires each run to have borrowed (on day 20 and after it), repaid,
-///         auto-repaid and seized; the handler's fixed opening forces all of them.
+///         `afterInvariant` sets progress floors for borrows (on day 20 and after it), repayment,
+///         auto-repayment and seizure (`RunFloors`: once 16 runs have completed, at least half of
+///         them must have met each); the handler's fixed opening forces all of them.
 /// @dev Campaign size: the repo `[invariant]` default (256 runs x 128 depth).
-contract LoanAccountingInvariant is DeployProtocol {
+contract LoanAccountingInvariant is DeployProtocol, EnvCounters {
     LoanAccountingHandler public handler;
 
     function setUp() public {
@@ -84,40 +85,31 @@ contract LoanAccountingInvariant is DeployProtocol {
         RunFloors.check("autoRepays", handler.ghost_autoRepays() > 0, "no auto-repayment");
         RunFloors.check("seizures", handler.ghost_seizures() > 0, "no seizure");
 
-        _bump("LA_RUNS", 1);
-        _bump("LA_CALLS", handler.calls());
-        _bump("LA_BORROWS", handler.ghost_borrows());
-        _bump("LA_TICKET_BORROWS", handler.ghost_ticketBorrows());
-        _bump("LA_DAY20_BORROWS", handler.ghost_day20Borrows());
-        _bump("LA_JACKPOT_BORROWS", handler.ghost_jackpotBorrows());
-        _bump("LA_VAULT_LOANS", handler.ghost_vaultLoans());
-        _bump("LA_REPAYS", handler.ghost_repays());
-        _bump("LA_REPAYS_CLAIMABLE", handler.ghost_repaysFromClaimable());
-        _bump("LA_REPAYS_AFKING", handler.ghost_repaysFromAfking());
-        _bump("LA_AUTO_REPAYS", handler.ghost_autoRepays());
-        _bump("LA_SEIZURES", handler.ghost_seizures());
-        _bump("LA_ORDINARY_SWEEP_REJECTS", handler.ghost_ordinarySweepRejects());
-        _bump("LA_CHUNKED", handler.ghost_chunkedSettles());
-        _bump("LA_WORKER_ADEQUATE_GAS", handler.ghost_adequateGasRuns());
-        _bump("LA_WORKER_STARVED", handler.ghost_starvedRuns());
-        _bump("LA_FALLBACK_ADEQUATE_GAS", handler.ghost_fallbackAtAdequateGas());
-        _bump("LA_WORKER_CHUNK_CAP_HIT", handler.ghost_workerChunkCapHit());
-        _bump("LA_SWEEPS", handler.ghost_sweeps());
-        _bump("LA_CLAIMS", handler.ghost_claims());
-        _bump("LA_GATE_REJECTS", handler.ghost_gateRejects());
-        _bump("LA_CLOSED", handler.ghost_closed());
-        string[21] memory keys = ["LA_RUNS", "LA_CALLS", "LA_BORROWS", "LA_TICKET_BORROWS", "LA_DAY20_BORROWS",
-            "LA_JACKPOT_BORROWS", "LA_VAULT_LOANS", "LA_REPAYS", "LA_REPAYS_CLAIMABLE", "LA_REPAYS_AFKING",
-            "LA_AUTO_REPAYS", "LA_SEIZURES",
-            "LA_ORDINARY_SWEEP_REJECTS", "LA_CHUNKED", "LA_SWEEPS", "LA_CLAIMS", "LA_GATE_REJECTS",
-            "LA_WORKER_ADEQUATE_GAS", "LA_WORKER_STARVED", "LA_FALLBACK_ADEQUATE_GAS", "LA_WORKER_CHUNK_CAP_HIT"];
-        for (uint256 i; i < keys.length; ++i) {
-            console.log(string.concat("LA_REPORT ", keys[i], "=", vm.toString(vm.envOr(keys[i], uint256(0)))));
-        }
-        console.log(string.concat("LA_REPORT LA_CLOSED=", vm.toString(vm.envOr("LA_CLOSED", uint256(0)))));
+        _tally("LA_RUNS", 1);
+        _tally("LA_CALLS", handler.calls());
+        _tally("LA_BORROWS", handler.ghost_borrows());
+        _tally("LA_TICKET_BORROWS", handler.ghost_ticketBorrows());
+        _tally("LA_DAY20_BORROWS", handler.ghost_day20Borrows());
+        _tally("LA_JACKPOT_BORROWS", handler.ghost_jackpotBorrows());
+        _tally("LA_VAULT_LOANS", handler.ghost_vaultLoans());
+        _tally("LA_REPAYS", handler.ghost_repays());
+        _tally("LA_REPAYS_CLAIMABLE", handler.ghost_repaysFromClaimable());
+        _tally("LA_REPAYS_AFKING", handler.ghost_repaysFromAfking());
+        _tally("LA_AUTO_REPAYS", handler.ghost_autoRepays());
+        _tally("LA_SEIZURES", handler.ghost_seizures());
+        _tally("LA_ORDINARY_SWEEP_REJECTS", handler.ghost_ordinarySweepRejects());
+        _tally("LA_CHUNKED", handler.ghost_chunkedSettles());
+        _tally("LA_WORKER_ADEQUATE_GAS", handler.ghost_adequateGasRuns());
+        _tally("LA_WORKER_STARVED", handler.ghost_starvedRuns());
+        _tally("LA_WORKER_CHUNK_CAP_HIT", handler.ghost_workerChunkCapHit());
+        _tally("LA_SWEEPS", handler.ghost_sweeps());
+        _tally("LA_CLAIMS", handler.ghost_claims());
+        _tally("LA_GATE_REJECTS", handler.ghost_gateRejects());
+        _tally("LA_CLOSED", handler.ghost_closed());
     }
 
-    function _bump(string memory key, uint256 by) internal {
-        vm.setEnv(key, vm.toString(vm.envOr(key, uint256(0)) + by));
+    /// @dev Adds to a campaign counter and reports its running total.
+    function _tally(string memory key, uint256 by) internal {
+        console.log(string.concat("LA_REPORT ", key, "=", vm.toString(_bump(key, by))));
     }
 }

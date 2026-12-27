@@ -9,6 +9,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GlamsterdamGame} from "../../contracts/profiles/glamsterdam/GlamsterdamGame.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {QaSlots} from "../helpers/QaSlots.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 contract GnrusDonationHost is GnrusTicketHost {
@@ -66,8 +67,7 @@ contract GnrusDonationsTest is DeployProtocol {
         game.purchaseOrderFor{value: value}(3, 400, 0, code, MintPaymentKind.DirectEth, false);
     }
     function _unchangedFunds() private view {
-        bytes32 root = 0x93b2738aa52d403a1d6cd7cad14e72a7cda308b6a92d312ff0746cbfb7eec800;
-        assertEq(vm.load(address(affiliate), keccak256(abi.encode(uint32(3), uint256(root) + 2))), bytes32(0));
+        assertEq(vm.load(address(affiliate), keccak256(abi.encode(uint32(3), QaSlots.REFERRAL))), bytes32(0));
         assertEq(host.ledger(3), ledgerBefore, "GNRUS ETH balances never fund gifts");
         assertEq(coin.balanceOf(ContractAddresses.GNRUS), 2000);
         assertEq(coinflip.previewFlipBackingById(3), 8000);
@@ -84,14 +84,14 @@ contract GnrusDonationsTest is DeployProtocol {
     function test_paidAdmissionAndRegistryExhaustion() public {
         host.registryLength(3_000_000_001);
         assertLt(price, 0.04 ether);
-        vm.expectRevert(); _buy(price, 0);
+        vm.expectRevert(DegenerusGameStorage.E.selector); _buy(price, 0);
         uint256 tickets = (0.04 ether + price - 1) / price;
         vm.prank(DONOR);
         game.purchaseOrderFor{value: tickets * price}(3, tickets * 400, 0, 0, MintPaymentKind.DirectEth, false);
         assertEq(game.walletIdOf_g3120(DONOR), 3_000_000_001);
         host.registryLength(uint256(type(uint32).max) + 1);
         vm.deal(address(0xD011), 1 ether);
-        vm.prank(address(0xD011)); vm.expectRevert();
+        vm.prank(address(0xD011)); vm.expectRevert(DegenerusGameStorage.E.selector);
         game.purchaseOrderFor{value: tickets * price}(3, tickets * 400, 0, 0, MintPaymentKind.DirectEth, false);
         _buy(price, 0); // Existing donors remain admitted even at registry capacity.
         _unchangedFunds();
@@ -125,45 +125,39 @@ contract GnrusDonationsTest is DeployProtocol {
     }
 
     function test_registeredDonorOverpayAlsoReverts() public {
-        uint32 id = _giveWalletId(DONOR);
-        uint256 beforeDonor = host.ledger(id);
-        vm.expectRevert();
+        _giveWalletId(DONOR);
+        vm.expectRevert(DegenerusGameStorage.E.selector);
         _buy(price + 1 ether, bytes32(0));
-        assertEq(host.ledger(id), beforeDonor);
-        _unchangedFunds();
     }
 
     function test_unregisteredDonorOverpayReverts() public {
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameStorage.E.selector);
         _buy(price + 1, bytes32(0));
-        assertEq(host.readEntries(4), 0);
-        _unchangedFunds();
     }
 
     function test_underpaymentCannotDrawGnrusAfking() public {
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameStorage.E.selector);
         _buy(price - 1, bytes32(0));
-        _unchangedFunds();
     }
 
     function test_boxClaimableCombinedAndFoilRequireAuthorization() public {
         for (uint8 kind; kind < 4; ++kind) {
             vm.prank(DONOR);
-            vm.expectRevert();
+            // Only the foil leg resolves the account; the other shapes fail the donation check.
+            vm.expectRevert(kind == 3 ? DegenerusGameStorage.NotApproved.selector : DegenerusGameStorage.E.selector);
             game.purchaseOrderFor{value: price}(3, 400, kind == 0 ? 1 : 0, bytes32(0),
                 kind == 1 ? MintPaymentKind.Claimable : kind == 2 ? MintPaymentKind.Combined : MintPaymentKind.DirectEth,
                 kind == 3);
         }
-        _unchangedFunds();
     }
 
     function test_otherPaidEntriesRemainAuthorized() public {
         _buy(price, bytes32(0));
         vm.startPrank(DONOR);
-        vm.expectRevert(); game.redeemFlip(3, 400);
-        vm.expectRevert(); game.purchaseWhalePass{value: 10 ether}(3, 1, bytes32(0));
-        vm.expectRevert(); game.purchaseLazyPass{value: 10 ether}(3, bytes32(0));
-        vm.expectRevert(); game.purchaseDeityPass{value: 10 ether}(3, 1, bytes32(0));
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector); game.redeemFlip(3, 400);
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector); game.purchaseWhalePass{value: 10 ether}(3, 1, bytes32(0));
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector); game.purchaseLazyPass{value: 10 ether}(3, bytes32(0));
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector); game.purchaseDeityPass{value: 10 ether}(3, 1, bytes32(0));
         vm.stopPrank();
         _unchangedFunds();
     }
@@ -172,19 +166,19 @@ contract GnrusDonationsTest is DeployProtocol {
         uint32 donorId = _giveWalletId(DONOR);
         vm.prank(DONOR);
         affiliate.createAffiliateCode(bytes32("DONOR"), 25);
-        uint256 vaultBefore = coinflip.coinflipAmountById(1);
-        uint256 sdgnrsBefore = coinflip.coinflipAmountById(2);
         uint256 snap = vm.snapshotState();
         _buy(price, bytes32("DONOR"));
         uint256 gnrusPending = coinflip.coinflipAmountById(3);
         assertEq(affiliate.getReferrerIdById(3), 1);
         assertEq(affiliate.affiliateScore(4, donorId), 200);
-        assertGe(coinflip.coinflipAmountById(1), vaultBefore);
-        assertGe(coinflip.coinflipAmountById(2), sdgnrsBefore);
+        uint256 vaultWithCode = coinflip.coinflipAmountById(1);
+        uint256 sdgnrsWithCode = coinflip.coinflipAmountById(2);
         _unchangedFunds();
         assertTrue(vm.revertToState(snap));
         _buy(price, bytes32(0));
         assertEq(coinflip.coinflipAmountById(3), gnrusPending, "supplied code has no reward effect");
+        assertEq(coinflip.coinflipAmountById(1), vaultWithCode, "supplied code pays the Vault nothing extra");
+        assertEq(coinflip.coinflipAmountById(2), sdgnrsWithCode, "supplied code pays sDGNRS nothing extra");
         assertEq(affiliate.getReferrerIdById(3), 1);
     }
 
@@ -193,7 +187,6 @@ contract GnrusDonationsTest is DeployProtocol {
         assertGt(host.mintWord(), 0);
         uint256 score = game.playerActivityScoreById(3);
         assertGt(score, 0);
-        uint256 pending = coinflip.coinflipAmountById(3);
         (uint32 leader,) = affiliate.affiliateTop(4);
         assertEq(leader, game.walletIdOf_g3120(DONOR));
         uint256 sdgnrsBefore = sdgnrs.balanceOf(ContractAddresses.GNRUS);
@@ -207,17 +200,16 @@ contract GnrusDonationsTest is DeployProtocol {
         vm.etch(address(coinflip), type(GnrusFlipSeeder).runtimeCode);
         // coinflipAmount includes carry; the direct lane starts at 7000 and may receive buy rewards.
         assertGe(GnrusFlipSeeder(address(coinflip)).stake(nextDay), 7000);
-        assertGt(pending, 0);
     }
 
     function test_glamsterdamRouteSharesDonationChecks() public {
         bytes memory original = address(game).code;
         vm.etch(address(game), type(GlamsterdamGame).runtimeCode);
         _buy(price, bytes32("IGNORED"));
-        vm.expectRevert(); _buy(price - 1, bytes32(0));
-        vm.expectRevert(); _buy(price + 1, bytes32(0));
+        vm.expectRevert(DegenerusGameStorage.E.selector); _buy(price - 1, bytes32(0));
+        vm.expectRevert(DegenerusGameStorage.E.selector); _buy(price + 1, bytes32(0));
         vm.prank(DONOR);
-        vm.expectRevert();
+        vm.expectRevert(DegenerusGameStorage.NotApproved.selector);
         game.purchaseOrderFor{value: price}(3, 400, 0, bytes32(0), MintPaymentKind.DirectEth, true);
         vm.etch(address(game), original);
         assertEq(host.readEntries(4), 400);
@@ -228,10 +220,9 @@ contract GnrusDonationsTest is DeployProtocol {
         for (uint8 i; i < 2; ++i) {
             uint256 snap = vm.snapshotState();
             host.end(i == 0);
-            vm.expectRevert(); _buy(price, bytes32(0));
+            vm.expectRevert(DegenerusGameStorage.E.selector); _buy(price, bytes32(0));
             assertTrue(vm.revertToState(snap)); vm.deleteStateSnapshot(snap);
         }
-        _unchangedFunds();
     }
 
     // ---- Donor rewards: the donation's FLIP belongs to the donor ----
@@ -246,7 +237,6 @@ contract GnrusDonationsTest is DeployProtocol {
         uint32 id;
         uint256 stake;
         uint256 stakeEvents;
-        uint256 gnrusStake;
         uint256 otherStake;
         uint256 questReward; // the donor's own quest completions (its affiliate quest)
         uint256 levelDone;
@@ -270,9 +260,7 @@ contract GnrusDonationsTest is DeployProtocol {
                 if (who == r.id) {
                     r.stake += amount;
                     ++r.stakeEvents;
-                } else if (who == 3) {
-                    r.gnrusStake += amount;
-                } else {
+                } else if (who != 3) {
                     r.otherStake += amount;
                 }
             } else if (l.emitter == address(quests)) {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {AccountFixture} from "./AccountFixture.t.sol";
 import {IDegenerusQuests} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -46,10 +45,6 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
     // Helpers
     // ---------------------------------------------------------------------
 
-    function _boonSlot1(uint32 id) private pure returns (bytes32) {
-        return bytes32(uint256(keccak256(abi.encode(uint256(id), GameSlots.BOON_PACKED))) + 1);
-    }
-
     function _lane(uint32 id, uint8 currency) private view returns (uint256) {
         return (uint256(vm.load(address(game), _boonSlot1(id))) >> (BP_DEGEN_LANE0_SHIFT + 24 * uint256(currency)))
             & BP_LANE_MASK;
@@ -63,11 +58,6 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
         s1 = (s1 & ~(BP_LANE_MASK << shift)) | (lane << shift);
         vm.store(address(game), _boonSlot1(id), bytes32(s1));
         assertEq(_lane(id, currency) & 3, tier, "fixture: boon written");
-    }
-
-    function _fundFlip(address who, uint256 amount) private {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
     }
 
     function _expectQuest(uint32 earner, uint32 notEarner) private {
@@ -125,8 +115,8 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
     function test_StrangerFlipBetForAccount_IsAGiftFundedByTheCaller() public {
         _grantBoon(ownerId, CURRENCY_FLIP, 3);
         uint256 boonLane = _lane(ownerId, CURRENCY_FLIP);
-        _fundFlip(giver, 10_000);
-        _fundFlip(owner, 10_000);
+        _mintFlipAsGame(giver, 10_000);
+        _mintFlipAsGame(owner, 10_000);
 
         _expectQuest(giverId, ownerId);
         (uint256 bet, uint32 betOwner) = _bet(giver, ownerId, CURRENCY_FLIP, 1_000, 3, 0);
@@ -144,10 +134,11 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
         address fresh = makeAddr("gift_fresh_giver");
         vm.deal(fresh, 1 ether);
         assertEq(game.walletIdOf_g3120(fresh), 0, "fixture: unregistered giver");
-        vm.expectCall(address(quests), abi.encodeWithSelector(IDegenerusQuests.handleDegenerette_g3.selector, recipientId), 0);
+        // The next wallet ID is the current length of the wallet table.
+        uint32 freshId = uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS))));
+        _expectQuest(freshId, recipientId);
         (uint256 bet,) = _bet(fresh, recipientId, CURRENCY_ETH, 0.01 ether, 2, 0.02 ether);
-        uint32 freshId = game.walletIdOf_g3120(fresh);
-        assertGt(freshId, 0, "the paying funder registered");
+        assertEq(game.walletIdOf_g3120(fresh), freshId, "the paying funder registered");
         assertEq(uint32(bet), recipientId, "the bet belongs to the recipient");
     }
 
@@ -166,7 +157,7 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
     ///      boon is spent on the bet.
     function test_WalletFlipBetForOwnId_BurnsItsFlipAndSpendsItsBoon() public {
         _grantBoon(ownerId, CURRENCY_FLIP, 3);
-        _fundFlip(owner, 10_000);
+        _mintFlipAsGame(owner, 10_000);
 
         _expectQuest(ownerId, giverId);
         (uint256 bet, uint32 betOwner) = _bet(owner, ownerId, CURRENCY_FLIP, 1_000, 3, 0);
@@ -208,8 +199,8 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
     function test_OperatorFlipBetForAccount_BurnsFromThePayee() public {
         vm.prank(owner);
         game.setOperatorApproval(ownerId, operator, true);
-        _fundFlip(owner, 10_000);
-        _fundFlip(operator, 10_000);
+        _mintFlipAsGame(owner, 10_000);
+        _mintFlipAsGame(operator, 10_000);
 
         vm.expectCall(address(quests), abi.encodeWithSelector(IDegenerusQuests.handleDegenerette_g3.selector, ownerId), 1);
         (uint256 bet,) = _bet(operator, ownerId, CURRENCY_FLIP, 500, 2, 0);
@@ -224,8 +215,8 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
     function test_OperatorOfAnotherAccount_BetIsAGift() public {
         vm.prank(owner);
         game.setOperatorApproval(0, operator, true);
-        _fundFlip(recipient, 10_000);
-        _fundFlip(operator, 10_000);
+        _mintFlipAsGame(recipient, 10_000);
+        _mintFlipAsGame(operator, 10_000);
         _grantBoon(recipientId, CURRENCY_FLIP, 2);
         uint256 boonLane = _lane(recipientId, CURRENCY_FLIP);
 
@@ -254,7 +245,7 @@ contract DegeneretteGiftByAccountTest is AccountFixture {
         address lenderAddr = _lenderAddress(lender);
         _grantBoon(ownerId, CURRENCY_FLIP, 2);
         uint256 boonLane = _lane(ownerId, CURRENCY_FLIP);
-        _fundFlip(owner, 10_000);
+        _mintFlipAsGame(owner, 10_000);
         uint256 lenderFlip = coin.balanceOf(lenderAddr);
 
         (uint256 bet,) = _bet(owner, ownerId, CURRENCY_FLIP, 500, 2, 0);

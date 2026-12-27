@@ -4,8 +4,12 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
@@ -22,19 +26,19 @@ contract FoilDrainMiddaySwap is DeployProtocol {
 
     uint256 private simTime;
 
-    bytes32 private constant FOIL_SEED_TAG = keccak256("foil-seed");
+    /// @dev Word delivered to each daily request, by request ID.
+    mapping(uint256 => uint256) private dailyWordOf;
 
     // Storage slots (forge inspect DegenerusGame storage-layout).
     uint256 private constant SLOT_LVL_TRAIT_ENTRY = GameSlots.LVL_TRAIT_ENTRY;
-    uint256 private constant SLOT_RNG_WORD_BY_DAY = GameSlots.RNG_WORD_BY_DAY;
     uint256 private constant SLOT_FOIL_RECORD = GameSlots.FOIL_RECORD;
-    uint256 private constant SLOT_FOIL_CURSORS = GameSlots.FOIL_CURSOR;
 
     struct Pack {
         address buyer;
         uint24 lvl;
         uint24 resolveDay;
         uint16 multBps;
+        uint256 requestAtBuy;
     }
 
     function setUp() public {
@@ -79,7 +83,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         Pack memory pack = _buyFoil(p);
 
         // The swap only fires with work on the write side, so seed a ticket cohort first.
-        _buyTickets();
+        _buy4000Entries(ticketBuyer);
 
         // Fire the mid-day request (and its ticket swap) before the pack has generated.
         bool swapped = _middayRequest();
@@ -105,10 +109,13 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         // latches, but leave the word unfulfilled.
         simTime += 1 days + 1;
         vm.warp(simTime);
-        (bool ok, ) = address(game).call(
-            abi.encodeWithSignature("mineRun(uint32)", uint32(0))
-        );
-        ok; // the first advance of a day may partial-drain; either way we probe the lock
+        for (uint256 i; i < 100 && !game.rngLocked(); ++i) {
+            (bool ok, ) = address(game).call(
+                abi.encodeWithSignature("mineRun(uint32)", uint32(0))
+            );
+            if (!ok) break;
+        }
+        assertTrue(game.rngLocked(), "C: the daily request is in flight");
 
         address p = address(0xF0333);
         Pack memory pack = _buyFoil(p);
@@ -122,8 +129,8 @@ contract FoilDrainMiddaySwap is DeployProtocol {
     // D. Sparse buys across non-contiguous days
     // ---------------------------------------------------------------------
 
-    /// The buy-side cursor skip (`foilGenerationDay = resolveDay` when the drain has caught up)
-    /// must neither strand an earlier populated bucket nor rewind onto a drained one.
+    /// Packs bought on separate days, with idle days between, each generate exactly once:
+    /// the cohort swap neither strands a pending pack nor re-walks a drained one.
     function testSparseBuysNeverStrandOrDoubleFile() public {
         vm.pauseGasMetering();
         _warmUpDays(2);
@@ -187,7 +194,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
 
         address p = address(0xF0666);
         Pack memory pack = _buyFoil(p);
-        _buyTickets();
+        _buy4000Entries(ticketBuyer);
         vm.recordLogs();
         _middayRequest();
         _drainMidday();
@@ -258,6 +265,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         assertTrue(record >> 255 != 0, string.concat(tag, ": pack never generated"));
         uint8[16] memory expected;
         for (uint256 i; i < 16; ++i) expected[i] = uint8(record >> (56 + 8 * i));
+        _assertLinesDeriveFromCommittedWord(pack, expected, tag);
 
         // Expected multiset, indexed by trait id.
         uint16[256] memory want;
@@ -278,19 +286,37 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         assertEq(total, 16, string.concat(tag, ": entry count must be exactly 16"));
     }
 
-    /// The SAME derivation `_deriveFoilLines` performs: four keccak seeds off
-    /// (entropy, buyerId, level, FOIL_SEED_TAG, i), each sliced into four 64-bit lanes
-    /// through the boosted cut ladder, with the quadrant tag OR'd in.
+    /// The stored lines equal the derivation from the word of the first daily request made
+    /// after the purchase: not the one in flight at the buy, and not a mid-day word.
+    function _assertLinesDeriveFromCommittedWord(Pack memory pack, uint8[16] memory stored, string memory tag)
+        internal
+        view
+    {
+        uint256 word;
+        uint256 last = mockVRF.lastRequestId();
+        for (uint256 id = pack.requestAtBuy + 1; id <= last && word == 0; ++id) word = dailyWordOf[id];
+        assertTrue(word != 0, string.concat(tag, ": no daily word delivered after the buy"));
+        uint8[16] memory derived =
+            _deriveFoilTraits(game.walletIdOf_g3120(pack.buyer), pack.lvl, word, pack.multBps, stored);
+        for (uint256 i; i < 16; ++i) {
+            assertEq(stored[i], derived[i], string.concat(tag, ": stored line differs from the committed word"));
+        }
+    }
+
+    /// The derivation `_deriveFoilLines` performs: four seeds off (tag, entropy, wallet ID and
+    /// level, line), each sliced into four 64-bit lanes through the boosted cut ladder, with the
+    /// quadrant bits OR'd in. A gold six the level's cap refused is stored as its replacement.
     function _deriveFoilTraits(
         uint32 buyerId,
         uint24 lvl,
         uint256 entropy,
-        uint16 multBps
+        uint16 multBps,
+        uint8[16] memory stored
     ) internal pure returns (uint8[16] memory out) {
         uint256[7] memory cut = DegenerusTraitUtils.foilCuts(multBps);
         for (uint256 i = 0; i < 4; i++) {
             uint256 seed = uint256(
-                keccak256(abi.encode(entropy, uint256(buyerId), lvl, FOIL_SEED_TAG, i))
+                EntropyLib.hash4(RngTags.FOIL_LINES, entropy, (uint256(buyerId) << 24) | lvl, i)
             );
             out[i * 4 + 0] = DegenerusTraitUtils.foilTrait(uint64(seed), cut);
             out[i * 4 + 1] =
@@ -299,9 +325,11 @@ contract FoilDrainMiddaySwap is DeployProtocol {
             out[i * 4 + 2] =
                 DegenerusTraitUtils.foilTrait(uint64(seed >> 128), cut) |
                 128;
-            out[i * 4 + 3] =
+            uint8 last =
                 DegenerusTraitUtils.foilTrait(uint64(seed >> 192), cut) |
                 192;
+            if (last == GoldSixLib.TRAIT && stored[i * 4 + 3] != last) last = GoldSixLib.replacement(seed);
+            out[i * 4 + 3] = last;
         }
     }
 
@@ -315,6 +343,7 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         vm.deal(p, 50_000 ether);
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
         uint24 lvl = _activeTicketLevelProbe();
+        uint256 requestAtBuy = mockVRF.lastRequestId();
         vm.prank(p);
         game.purchaseOrderFor{value: priceWei * 10}(
             0,
@@ -329,7 +358,8 @@ contract FoilDrainMiddaySwap is DeployProtocol {
             buyer: p,
             lvl: lvl,
             resolveDay: resolveDay,
-            multBps: multBps
+            multBps: multBps,
+            requestAtBuy: requestAtBuy
         });
     }
 
@@ -343,23 +373,9 @@ contract FoilDrainMiddaySwap is DeployProtocol {
 
     function _warmUpDays(uint256 n) internal {
         for (uint256 i = 0; i < n; i++) {
-            _buyTickets();
+            _buy4000Entries(ticketBuyer);
             _runFullDay();
         }
-    }
-
-    function _buyTickets() internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(ticketBuyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(
-            0,
-            4000,
-            0,
-            bytes32(0),
-            MintPaymentKind.DirectEth,
-            false
-        );
     }
 
     function _middayRequest() internal returns (bool swapped) {
@@ -411,11 +427,10 @@ contract FoilDrainMiddaySwap is DeployProtocol {
 
     function _fulfillPending() internal {
         uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
         uint256 word = uint256(keccak256(abi.encode(simTime, reqId)));
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
+        // A daily request carries its logical day; a mid-day request carries zero.
+        bool daily = uint24(uint256(vm.load(address(game), bytes32(GameSlots.RNG_REQUEST_DAY)))) != 0;
+        if (OpenVrfRequest.answer(mockVRF, word) && daily) dailyWordOf[reqId] = word;
     }
 
     // =====================================================================
@@ -435,32 +450,6 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         uint256 packed = _packedFoilRecord(lvl, who);
         resolveDay = uint24(packed);
         multBps = uint16(packed >> 24);
-    }
-
-    /// foilCursor | foilGenerationDay | foilFirstDrawDay — slot 62 at byte offsets 0/4/7.
-    function _foilGenerationDay() internal view returns (uint24) {
-        uint256 s = uint256(
-            vm.load(address(game), bytes32(SLOT_FOIL_CURSORS))
-        );
-        return uint24(s >> 32);
-    }
-
-    function _foilFirstDrawDay() internal view returns (uint24) {
-        uint256 s = uint256(
-            vm.load(address(game), bytes32(SLOT_FOIL_CURSORS))
-        );
-        return uint24(s >> 56);
-    }
-
-    /// _recordedDailyWord(day) — slot 10.
-    function _rngWordByDay(uint24 day) internal view returns (uint256) {
-        return
-            uint256(
-                vm.load(
-                    address(game),
-                    bytes32(SLOT_RNG_WORD_BY_DAY + (uint256(day) & 1))
-                )
-            );
     }
 
     /// How many times `who` appears in lvlTraitEntry[lvl][traitId]. Uses the fixed parity buffer.
@@ -499,27 +488,9 @@ contract FoilDrainMiddaySwap is DeployProtocol {
         }
     }
 
-    /// dailyIdx — slot 0, byte 3.
-    function _dailyIdx() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(GameSlots.DAILY_IDX))));
-        return uint24(s0 >> 24);
-    }
-
-    /// level — slot 0, bytes [12:15).
-    function _level() internal view returns (uint24) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return uint24(s0 >> 96);
-    }
-
-    /// ticketWriteSlot — slot 0, byte 25.
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> 200) & 1) != 0;
-    }
-
     /// The level a foil buy routes to right now — mirrors `_activeTicketLevel()` for the
     /// purchase-phase / jackpot-phase split this suite drives.
     function _activeTicketLevelProbe() internal view returns (uint24) {
-        return game.jackpotPhase() ? _level() : _level() + 1;
+        return game.jackpotPhase() ? GameSlotKeys.level(address(game)) : GameSlotKeys.level(address(game)) + 1;
     }
 }

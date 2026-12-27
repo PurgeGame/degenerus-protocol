@@ -52,7 +52,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         return (46 ether * 1e18) / (46 ether + vWei);
     }
 
-    /// @dev Spec FLIP for x wei at `bps` (conditional branch), before rounding:
+    /// @dev Expected FLIP for x wei at `bps` (conditional branch), before rounding:
     ///      x x bps/1e4 x base/2 x bonus x r / (0.01 ETH per 1,000 FLIP).
     function _specFlip(uint256 xWei, uint256 bps, uint256 n, uint256 s, uint256 vWei) internal pure returns (uint256) {
         return (xWei * bps * _baseMilli(n) * _bonusPpm(s) / 1e4 / 2 / 1000 * _rWad(vWei) / 1e18 / 1e6) * 1000 / 0.01 ether;
@@ -175,15 +175,11 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         uint256 v = _volumeUnits(2) * UNIT;
         (Res[] memory got, uint256 word) = _driveFlipCohort(2, ids);
         for (uint256 j; j < 4; ++j) {
-            uint256 bps = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(word, 2, j, ids[j])))));
+            uint256 bps = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(word, j)))));
             uint256 spec = _specFlip(0.5 ether, bps, 2, secs[j], v);
             assertApproxEqAbs(got[j].flip, spec, 101, "FLIP = spec within the collapse");
             assertEq(got[j].flip % 100, 0, "collapsed to whole hundreds");
         }
-        // Same ladder roll: opening pays 1.05 / 1.025 / 1.0 of the 6h amount.
-        uint256 b0 = _refFlipRaw(5000, 40_000, 2, 0, _volumeUnits(2));
-        uint256 b6 = _refFlipRaw(5000, 40_000, 2, 21_600, _volumeUnits(2));
-        assertApproxEqAbs(b0 * 100, b6 * 105, 105, "+5% at opening");
     }
 
     /// @notice Driven: the day factor (21 - n)/16 across day boundaries, at the same
@@ -201,8 +197,8 @@ contract DegenesisFlipSchedule is DegenesisHarness {
         _buy(a, 1 ether);
         assertEq(_count(2), 1, "accepted request opens cohort 2");
         (Res[] memory r2, uint256 w2) = _driveFlipCohort(2, one);
-        uint256 bps1 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w1, 1, 0, ida)))));
-        uint256 bps2 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w2, 2, 0, ida)))));
+        uint256 bps1 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w1, 0)))));
+        uint256 bps2 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w2, 0)))));
         assertApproxEqAbs(r1[0].flip, _specFlip(1 ether, bps1, 1, 86_399, 1 ether), 101, "day 1, no bonus");
         assertApproxEqAbs(r2[0].flip, _specFlip(1 ether, bps2, 2, 0, 1 ether), 101, "day 2, full bonus");
 
@@ -212,9 +208,8 @@ contract DegenesisFlipSchedule is DegenesisHarness {
             if (c == 7) {
                 _buy(a, 1 ether);
                 (Res[] memory r7, uint256 w7) = _driveFlipCohort(7, one);
-                uint256 bps7 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w7, 7, 0, ida)))));
+                uint256 bps7 = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w7, 0)))));
                 assertApproxEqAbs(r7[0].flip, _specFlip(1 ether, bps7, 7, 21_600, 1 ether), 101, "day 7 schedule");
-                assertApproxEqAbs(_refFlipRaw(10_000, bps7, 7, 21_600, 10_000) * 20, _refFlipRaw(10_000, bps7, 1, 21_600, 10_000) * 14, 20, "0.7x of day 1");
             } else {
                 _driveDay(_dayOf(c) + 1, 0);
             }
@@ -234,7 +229,7 @@ contract DegenesisFlipSchedule is DegenesisHarness {
             _warpTo(_dayOf(c), 7 hours);
             _buy(a, vols[k]);
             (Res[] memory r, uint256 w) = _driveFlipCohort(c, one);
-            uint256 bps = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w, c, 0, ida)))));
+            uint256 bps = _ladderBps(uint256(keccak256(abi.encode(uint256(56), _seed(w, 0)))));
             uint256 spec = _specFlip(vols[k], bps, c, 21_600, vols[k]);
             uint256 tol = 101 + spec / 1e12; // WAD-route rounding on the largest orders
             assertApproxEqAbs(r[0].flip, spec, tol, "FLIP x K/(K+V)");

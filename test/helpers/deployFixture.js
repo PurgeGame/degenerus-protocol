@@ -11,14 +11,13 @@ import {
   KEY_TO_CONTRACT,
 } from "../../scripts/lib/predictAddresses.js";
 import { patchContractAddresses } from "../../scripts/lib/patchContractAddresses.js";
+import { deployContract } from "../../scripts/lib/deployHelpers.js";
 import { withDelegateMetadata } from "../../scripts/lib/profileAbi.js";
 
 // Module-level state: patch + compile happens only once per test run
 let _patched = false;
-let _patchedAddresses = null;
 let _patchedExternal = null;
 let _patchedDayBoundary = null;
-let _patchedVrfKeyHash = null;
 // loadFixture restores chain snapshots without restoring JavaScript module globals. Retain
 // each Game's registrar so helpers never use a different fixture's most recent deployment.
 const _registrarByGame = new Map();
@@ -69,8 +68,8 @@ export async function deployFullProtocol({
   }
 
   // --- Phase 1: Deploy mocks ---
-  const mockVRF = await deploy("MockVRFCoordinator");
-  const mockStETH = await deploy("MockStETH");
+  const mockVRF = await deployContract(hre, "MockVRFCoordinator");
+  const mockStETH = await deployContract(hre, "MockStETH");
 
   // --- Phase 2: Predict protocol addresses ---
   const startingNonce = await deployer.getNonce();
@@ -97,10 +96,8 @@ export async function deployFullProtocol({
     // Changed pins still recompile; identical pins can reuse that exact build.
     await hre.run("compile", { quiet: true });
     _patched = true;
-    _patchedAddresses = predicted;
     _patchedExternal = external;
     _patchedDayBoundary = deployDayBoundary;
-    _patchedVrfKeyHash = vrfKeyHash;
   }
 
   // --- Phase 4: Deploy every protocol contract ---
@@ -111,7 +108,7 @@ export async function deployFullProtocol({
       await reserveDeploymentNonces(deployer,key,startingNonce);
     const contractName = KEY_TO_CONTRACT[key];
     const args = getConstructorArgs(key, predicted, affiliateBootstrap, finalizeIcons);
-    const contract = await deploy(contractName, args);
+    const contract = await deployContract(hre, contractName, args);
     const addr = await contract.getAddress();
     contracts[key] = contract;
     deployedAddrs.set(key, addr);
@@ -250,24 +247,10 @@ export async function ownerAction(target, method, args = [], options = {}) {
 
 // --- Internal helpers ---
 
-async function deploy(contractName, args = []) {
-  const factory = await hre.ethers.getContractFactory(contractName);
-  const contract = await factory.deploy(...args);
-  await contract.waitForDeployment();
-  return contract;
-}
-
 function getConstructorArgs(key, predicted, affiliateBootstrap, finalizeIcons) {
   if (key === "ICONS_32") return [finalizeIcons];
   if (usesAffiliateBootstrap(key)) {
     return affiliateBootstrap;
-  }
-  if (key === "AF_KING") {
-    // AfKing has a 3-arg constructor (subCostEthTarget, bountyEthTarget,
-    // lootboxMin), all non-zero (each reverts on 0). Mirrors the foundry helper
-    // test/fuzz/helpers/DeployProtocol.sol. The args set immutables only and
-    // make no cross-contract calls, so they do not affect the predicted address.
-    return [5_000_000_000n, 885_000_000n, 10_000_000_000n];
   }
   return [];
 }

@@ -118,21 +118,11 @@ contract GasRouteSweepVrfTest is GasRouteSweep {
         uint256 allowance_ = gasAmount > gap ? gasAmount - gap : 0;
         (bool ok, bytes memory out) = address(h).call{gas: gasAmount}(abi.encodeWithSelector(
             h.distributeYieldSurplus.selector, uint256(0), MineFlipGas.budget(allowance_, mult, must)));
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok) r.selector = out.length >= 4 ? bytes4(_head(out)) : bytes4(0);
+        _setOutcome(r, ok, out);
         r.digest = _stateDigest();
         // The intended outcome: the subscription was topped up to the target and the remaining surplus split.
         r.canonical = c.fundCalls() == 1 && c.nativeBalance() == h.target();
         vm.revertToStateAndDelete(snap);
-    }
-
-    function _head(bytes memory b) private pure returns (bytes32 w) {
-        assembly ("memory-safe") { w := mload(add(b, 32)) }
-    }
-
-    function _multipliers() internal pure returns (uint32[8] memory) {
-        return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
     }
 
     /// @dev The coordinator's reads and funding cost `coordPct` percent of their declared minimums, the stETH

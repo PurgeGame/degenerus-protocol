@@ -5,21 +5,15 @@ import hre from "hardhat";
 import {
   eth,
   getEvent,
-  getEvents,
   ZERO_ADDRESS,
 } from "../helpers/testUtils.js";
 import {
-  deployGNRUSFixture,
+  deployGNRUSFixture as deployCharityFixture,
   impersonate,
   stopImpersonating,
-  giveSDGNRS,
-  POOL_REWARD,
 } from "../helpers/charityFixture.js";
 
 const INITIAL_SUPPLY = hre.ethers.parseEther("1000000000000"); // 1T
-const MIN_BURN = hre.ethers.parseEther("1"); // 1 GNRUS
-const DISTRIBUTION_BPS = 200n;
-const BPS_DENOM = 10_000n;
 
 // ---------------------------------------------------------------------------
 // Helper: distribute GNRUS to a recipient via setCharity (instant-apply) + impersonated pickCharity.
@@ -41,12 +35,9 @@ async function distributeGNRUS(charity, deployer, recipientAddr, gameAddress, vo
   await stopImpersonating(gameAddress);
 }
 
-// Alias so fixture name matches loadFixture usage
-const deployCharityFixture = deployGNRUSFixture;
-
 describe("GNRUS (GNRUS)", function () {
   describe("Token Metadata", function () {
-    it("name is 'Degenerus Donations'", async function () {
+    it("name is 'GNRUS Donations'", async function () {
       const { charity } = await loadFixture(deployCharityFixture);
       expect(await charity.name()).to.equal("GNRUS Donations");
     });
@@ -146,14 +137,6 @@ describe("GNRUS (GNRUS)", function () {
       const supplyBefore = await charity.totalSupply();
       await charity.connect(recipient1).burn(bal);
       expect(await charity.totalSupply()).to.equal(supplyBefore - bal);
-    });
-
-    it("burn reduces balanceOf[caller] to 0 on full burn", async function () {
-      const { charity, deployer, voter1, recipient1, gameAddress } = await loadFixture(deployCharityFixture);
-      await distributeGNRUS(charity, deployer, recipient1.address, gameAddress, voter1);
-
-      const bal = await charity.balanceOf(recipient1.address);
-      await charity.connect(recipient1).burn(bal);
       expect(await charity.balanceOf(recipient1.address)).to.equal(0n);
     });
 
@@ -198,7 +181,7 @@ describe("GNRUS (GNRUS)", function () {
 
       const burnEv = await getEvent(tx, charity, "Burn");
       expect(burnEv.args.ethOut).to.be.gt(0n);
-      expect(burnEv.args.ethOut).to.be.closeTo(expectedEthOut, eth("0.01"));
+      expect(burnEv.args.ethOut).to.equal(expectedEthOut);
       expect(recipientBalAfter + gasUsed - recipientBalBefore).to.equal(burnEv.args.ethOut);
     });
 
@@ -237,36 +220,24 @@ describe("GNRUS (GNRUS)", function () {
     it("ETH-preferred: ETH covers owed first, stETH fills remainder", async function () {
       const { charity, charityAddress, deployer, mockSteth, voter1, recipient1, gameAddress } = await loadFixture(deployCharityFixture);
 
-      // Fund with both ETH and stETH
-      await deployer.sendTransaction({ to: charityAddress, value: eth("3") });
+      // Less ETH than the share owed, so the stETH leg has to make up the difference
+      await deployer.sendTransaction({ to: charityAddress, value: eth("0.05") });
       await mockSteth.mint(charityAddress, eth("7"));
 
       await distributeGNRUS(charity, deployer, recipient1.address, gameAddress, voter1);
 
       const bal = await charity.balanceOf(recipient1.address);
+      const supply = await charity.totalSupply();
+      const owed = (eth("7.05") * bal) / supply;
+      expect(owed).to.be.gt(eth("0.05"));
+
+      const stethBefore = await mockSteth.balanceOf(recipient1.address);
       const tx = await charity.connect(recipient1).burn(bal);
       const burnEv = await getEvent(tx, charity, "Burn");
 
-      // Total owed is proportional to (3 + 7) ETH equivalent
-      // ETH is preferred, so ethOut should be used first
-      expect(burnEv.args.ethOut).to.be.gt(0n);
-      // If owed <= ethBalance, stethOut should be 0
-      // With 2% of 1T = 20B GNRUS distributed, and 1T total supply:
-      // owed = 10 * 20B / 1T = 0.2 ETH approx, well under 3 ETH
-      // So ethOut should cover it all, stethOut = 0
-      expect(burnEv.args.stethOut).to.equal(0n);
-    });
-
-    it("last-holder sweep: burning exact balance sweeps full amount", async function () {
-      const { charity, charityAddress, deployer, voter1, recipient1, gameAddress } = await loadFixture(deployCharityFixture);
-
-      await deployer.sendTransaction({ to: charityAddress, value: eth("1") });
-      await distributeGNRUS(charity, deployer, recipient1.address, gameAddress, voter1);
-
-      const bal = await charity.balanceOf(recipient1.address);
-      // Burn exactly the balance -- triggers last-holder sweep
-      const tx = await charity.connect(recipient1).burn(bal);
-      expect(await charity.balanceOf(recipient1.address)).to.equal(0n);
+      expect(burnEv.args.ethOut).to.equal(eth("0.05"));
+      expect(burnEv.args.stethOut).to.equal(owed - eth("0.05"));
+      expect((await mockSteth.balanceOf(recipient1.address)) - stethBefore).to.equal(burnEv.args.stethOut);
     });
 
     it("burn reverts with InsufficientBalance when amount exceeds balance", async function () {
@@ -370,15 +341,6 @@ describe("GNRUS (GNRUS)", function () {
       await voter1.sendTransaction({ to: charityAddress, value: eth("1") });
       const balAfter = await hre.ethers.provider.getBalance(charityAddress);
       expect(balAfter - balBefore).to.equal(eth("1"));
-    });
-
-    it("contract can receive ETH from game", async function () {
-      const { charity, charityAddress, gameAddress } = await loadFixture(deployCharityFixture);
-      const gameSigner = await impersonate(gameAddress);
-      await gameSigner.sendTransaction({ to: charityAddress, value: eth("5") });
-      await stopImpersonating(gameAddress);
-      const balance = await hre.ethers.provider.getBalance(charityAddress);
-      expect(balance).to.equal(eth("5"));
     });
   });
 

@@ -2,53 +2,30 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {DeadVrfFixture} from "../fuzz/helpers/DeadVrfFixture.sol";
 import {DeadVrfSeeder} from "../fuzz/helpers/DeadVrfSeeder.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 
 /// @dev The DeadVrfEnding seeder plus the post-swap probes this repro needs. Etched only to
 ///      seed and to read; every measured call runs the production DegenerusGame runtime.
 contract PostSwapSeeder is DeadVrfSeeder {
-    /// @dev Occurrences across all 256 trait buckets of `lvl`.
-    function bucketTotal(uint24 lvl) external view returns (uint256 total) {
-        for (uint256 t; t < 256; ++t) total += _bucketLength(lvl, t);
-    }
-
     function jackpotPaid() external view returns (uint256) {
         return _goRead(GO_JACKPOT_PAID_SHIFT, GO_JACKPOT_PAID_MASK);
     }
 
-    function inventoryDigest(uint24 lvl) external view returns (bytes32 digest) {
-        for (uint256 t; t < 256; ++t) {
-            uint256 n = _bucketLength(lvl, t);
-            digest = keccak256(abi.encode(digest, t, n));
-            for (uint256 i; i < n; ++i) {
-                digest = keccak256(abi.encode(digest, _bucketOwnerAt(lvl, uint8(t), i)));
-            }
-        }
-    }
+    function inventoryDigest(uint24 lvl) external view returns (bytes32 digest) { (digest,) = _bucketsDigest(lvl); }
 
 }
 
 /// @notice Low supplied gas may pause or revert a post-swap drain, but must never
 ///         advance terminal payouts past unpaid tickets or change the eventual awards.
-contract TerminalDrainPostSwapStarvationTest is DeployProtocol {
+contract TerminalDrainPostSwapStarvationTest is DeadVrfFixture {
     uint24 private constant LVL = 5000; // purchase phase: the terminal ticket level is LVL + 1
     uint24 private constant TLVL = LVL + 1;
 
-    bytes private realCode;
     uint32[] private cohortPos;
     address[] private cohort;
-
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 200 days);
-        vm.deal(address(game), 100 ether);
-        realCode = address(game).code;
-    }
 
     // ---------------------------------------------------------------- harness helpers
 
@@ -57,7 +34,7 @@ contract TerminalDrainPostSwapStarvationTest is DeployProtocol {
         s = PostSwapSeeder(payable(address(game)));
     }
 
-    function _restore() private {
+    function _restore() internal override {
         vm.etch(address(game), realCode);
     }
 

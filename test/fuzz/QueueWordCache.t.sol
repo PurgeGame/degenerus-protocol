@@ -17,16 +17,14 @@ import {WalletSeed} from "../helpers/WalletSeed.sol";
 ///      queue word is loaded at most once per call. These tests check the cache against an
 ///      uncached oracle computed here from raw queue lanes and the canonical queue rotation.
 contract QueueWordCacheHarness is DegenerusGameStorage, WalletSeed {
-    uint24 private constant FAR_FUTURE_BIT = uint24(1) << 22;
-
     /// @dev Far-future lanes hold whole entries only (no remainder field), so far-future seeds
     ///      carry no remainder.
     function idOf(address who) external view returns (uint32) { return _walletIdOf(who); }
 
-    function seed(uint24 key, uint24 lvl, uint256 n, uint32 ownerStart, uint256 entropy, uint8 shape) external {
+    function seed(uint24 key, uint256 n, uint32 ownerStart, uint256 entropy, uint8 shape) external {
         uint256[] storage owners = wallets;
         assembly ("memory-safe") { sstore(owners.slot, add(ownerStart, 1)) }
-        bool farFuture = key & FAR_FUTURE_BIT != 0;
+        bool farFuture = key & TICKET_FAR_FUTURE_BIT != 0;
         for (uint256 i; i < n; ++i) {
             uint80 bits = (uint80(_seedWallet(address(uint160(0x123400 + i)))) << OWNER_IDX_SHIFT);
             uint32 pos = uint32(bits >> OWNER_IDX_SHIFT);
@@ -42,7 +40,7 @@ contract QueueWordCacheHarness is DegenerusGameStorage, WalletSeed {
 
     /// @dev Append `count` entries owing far more than any test's gas can drain after the seeded
     ///      ones, so the walk never exhausts the queue and the worker never leaves the round phase.
-    function seedPadding(uint24 key, uint24 lvl, uint256 count) external {
+    function seedPadding(uint24 key, uint256 count) external {
         for (uint256 i; i < count; ++i) {
             uint80 bits = (uint80(_seedWallet(address(uint160(0x567800 + i)))) << OWNER_IDX_SHIFT);
             uint32 pos = uint32(bits >> OWNER_IDX_SHIFT);
@@ -74,7 +72,7 @@ contract QueueWordCacheHarness is DegenerusGameStorage, WalletSeed {
     ///      `shift` the snap shift, and the checkpoint marker is `key` so the persisted cursor and
     ///      seats are resumed, not reset. Returns the anchor mineFlip passes in that state.
     function prime(uint24 key, uint24 lvl, uint256 idx, uint256 entropy, uint8 shift) external returns (uint24 anchor) {
-        if (key & FAR_FUTURE_BIT != 0) {
+        if (key & TICKET_FAR_FUTURE_BIT != 0) {
             // The last-purchase request holds the lock: the frozen pool of lvl is due.
             level = lvl - 1;
             lastPurchaseDay = true;
@@ -227,7 +225,7 @@ contract QueueWordCacheTest is QueueWordCacheBase {
     }
 
     function test_AlignedEightOwners_OneQueueRead() public {
-        h.seed(3, 3, 8, 1 << 24, 99, 1);
+        h.seed(3, 8, 1 << 24, 99, 1);
         Observation memory o = _observe(3, 3, 0, 8, 99, 0, REALISTIC_GAS);
         uint256 reveals = _assertCache(o, 3, 3, 8, 99, 0, 0);
         assertEq(o.nextIdx, 8, "all eight owners seated");
@@ -235,12 +233,10 @@ contract QueueWordCacheTest is QueueWordCacheBase {
         // Eight lanes resolved from one load: the uncached walk loaded the word once per seat.
         assertEq(o.queueReads, 1);
         assertEq(o.distinctWords, 1);
-        emit log_named_uint("CACHED_QUEUE_READS", o.queueReads);
-        emit log_named_uint("SEATS_FROM_CACHED_WORD", o.nextIdx);
     }
 
     function test_UnalignedEightOwners_TwoQueueReads() public {
-        h.seed(3, 3, 16, 0xffffff00, 17, 1);
+        h.seed(3, 16, 0xffffff00, 17, 1);
         // Rotation start 13 of 16: logical 5..12 sit at physical 2..9, straddling two words.
         assertEq(TicketEntropy.queueStart(3, 16, 17), 13, "fixture: canonical rotation");
         Observation memory o = _observe(3, 3, 5, 16, 17, 0, REALISTIC_GAS);
@@ -251,7 +247,7 @@ contract QueueWordCacheTest is QueueWordCacheBase {
     }
 
     function test_ScatteredResumedSeats_AndFrontier() public {
-        h.seed(3, 3, 40, 0xf0000000, 51, 1);
+        h.seed(3, 40, 0xf0000000, 51, 1);
         uint256 resumed = uint256(1) | (uint256(8) << 32) | (uint256(18) << 64) | (uint256(24) << 96);
         h.resume(resumed);
         Observation memory o = _observe(3, 3, 24, 40, 51, 0, REALISTIC_GAS);
@@ -285,8 +281,8 @@ contract QueueWordCacheTest is QueueWordCacheBase {
         uint8 shift = shiftSeed % 5;
         // A published read word is never 0 or the waiting sentinel 1.
         uint256 entropy = seed < 2 ? seed + 2 : seed;
-        h.seed(key, lvl, n, ownerStart, seed, shapeSeed % 3);
-        h.seedPadding(key, lvl, 12);
+        h.seed(key, n, ownerStart, seed, shapeSeed % 3);
+        h.seedPadding(key, 12);
         n += 12;
         for (uint256 chunk; chunk < 3; ++chunk) {
             uint256 seatsBefore = h.seats();
@@ -308,7 +304,7 @@ abstract contract QueueWordCacheColdFixture is QueueWordCacheBase {
     function _seats() internal pure virtual returns (uint256) { return 0; }
     function setUp() public {
         _deploy();
-        h.seed(3, 3, 64, 0xf0000000, 99, 1);
+        h.seed(3, 64, 0xf0000000, 99, 1);
         h.resume(_seats());
     }
 

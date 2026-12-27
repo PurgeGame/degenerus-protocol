@@ -1,76 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Gold coverage (100% on >=1-gold draws) + multi-gold tie-break uniformity.
-// Tester-driven loops — production bytes invoked per sample.
-// Heavy MC — runs ONLY under `npm run test:stat`. Mirrors test/unit/JackpotSoloPicker.test.js
-// "multi-gold uniform distribution" shape, scaled to 100K samples per goldCount + adds the explicit >=1-gold
-// coverage record over a randomly-distributed goldCount sweep.
+// Gold coverage (100% on >=1-gold draws), with production bytes invoked per sample.
+// Heavy MC — runs ONLY under `npm run test:stat`.
 //
-// ---------------------------------------------------------------------------
-// Architecture:
-//
-//   The coverage test uses jsWeightedColorBucket (replicated inline, drift-guarded by
-//   the boundary harness) to draw heavy-tail color bytes for each
-//   of the 4 quadrants. The draw is conditioned on >=1 gold (color==7) by
-//   resampling the entire colors[4] array on no-gold draws — this matches
-//   the coverage claim ("over 100K draws with >=1 gold ... returns a gold
-//   quadrant in 100% of cases"). Each sample then calls the production
-//   pickSoloQuadrant(traits, entropy) via JackpotSoloTester and asserts the
-//   chosen quadrant carries color 7.
-//
-//   The tie-break test fixes goldCount ∈ {2, 3, 4} per case and asserts uniform
-//   distribution over the gold quadrants via chi-squared at df = goldCount-1.
-//   Same shape as test/unit/JackpotSoloPicker.test.js (multi-gold uniform distribution) but
-//   with distinct seeds (`0xC010_0050 ^ goldCount`)
-//   and 100K samples per goldCount.
-// ---------------------------------------------------------------------------
+// Draws heavy-tail color bytes for each of the 4 quadrants, resampling the whole array until at
+// least one is gold (color==7), then asserts pickSoloQuadrant returns a gold quadrant.
 
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
-import { expect } from "chai";
-import hre from "hardhat";
-import { jackpotSoloFixture as deployTester } from "../helpers/jackpotSoloFixture.js";
-
-// Trait byte helpers — [QQ][CCC][SSS] format. Quadrant 2 bits, color 3 bits,
-// symbol 3 bits. The helper inspects (traits[i] >> 3) & 7 for color tier.
-function trait(quadrant, color, symbol) {
-  return (BigInt(quadrant & 3) << 6n) | (BigInt(color & 7) << 3n) | BigInt(symbol & 7);
-}
-
-function traitsByColors(colors) {
-  return [trait(0, colors[0], 0), trait(1, colors[1], 0), trait(2, colors[2], 0), trait(3, colors[3], 0)];
-}
-
-// Deterministic 256-bit PRNG: keccak256(seed || counter). Cryptographically
-// uniform AND reproducible — fixed seed makes any failure exactly replayable.
-function makeRng(seed) {
-  const seedHex = "0x" + BigInt.asUintN(256, BigInt(seed)).toString(16).padStart(64, "0");
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    return BigInt(hre.ethers.keccak256(seedHex + counterHex));
-  };
-}
-
-// JS replica of DegenerusTraitUtils.weightedColorBucket(uint32 rnd).
-// Drift guard: the boundary harness asserts equality with the
-// production tester at every threshold edge (scaled ∈ {0, 63, 64, ..., 254,
-// 255}). If this replica drifts from the production thresholds, the boundary
-// harness FAILS FIRST.
-function jsWeightedColorBucket(rnd) {
-  const scaled = (rnd * 256n) >> 32n;
-  if (scaled < 64n) return 0;
-  if (scaled < 128n) return 1;
-  if (scaled < 192n) return 2;
-  if (scaled < 224n) return 3;
-  if (scaled < 240n) return 4;
-  if (scaled < 248n) return 5;
-  if (scaled < 254n) return 6;
-  return 7;
-}
-
-// Critical chi-squared values at alpha = 0.05 keyed by df.
-// The tie-break test uses df = goldCount - 1 ∈ {1, 2, 3} → {3.841, 5.991, 7.815}.
-const CHI2_CRIT_05 = { 1: 3.841, 2: 5.991, 3: 7.815, 4: 9.488, 5: 11.070, 6: 12.592, 7: 14.067 };
+import { jackpotSoloFixture as deployTester, traitsByColors } from "../helpers/jackpotSoloFixture.js";
+import { makeRng } from "../helpers/statUtils.js";
+import { weightedColorBucket as jsWeightedColorBucket } from "../helpers/ticketTraitsRef.mjs";
 
 // ===========================================================================
 // Gold coverage — 100% on >=1-gold draws.
@@ -88,7 +26,6 @@ describe("100% gold coverage on >=1-gold draws", function () {
     // Distinct per-test seed (reproducibility). Hex literal 0xC010_0004.
     const rng = makeRng(0xC010_0004);
 
-    let goldDraws = 0;
     let goldCountHistogram = [0, 0, 0, 0, 0]; // index = goldCount ∈ {1,2,3,4}; slot 0 unused
 
     for (let i = 0; i < SAMPLES; i++) {
@@ -114,7 +51,6 @@ describe("100% gold coverage on >=1-gold draws", function () {
       }
       const goldCount = colors.filter((c) => c === 7).length;
       goldCountHistogram[goldCount]++;
-      goldDraws++;
 
       const traits = traitsByColors(colors);
       const result = await tester.pickSoloQuadrant(traits, entropy);
@@ -130,74 +66,11 @@ describe("100% gold coverage on >=1-gold draws", function () {
       }
     }
 
-    // Pass criterion is binary: 100% of >=1-gold draws return a gold quadrant.
-    // The loop throws on the first failure, so reaching this assertion means
-    // all SAMPLES draws hit a gold quadrant.
-    expect(goldDraws).to.equal(SAMPLES);
+    // The loop throws on the first non-gold pick.
     console.log(
       `  ${SAMPLES} >=1-gold draws, gold-quadrant hit rate 100% ` +
       `(goldCount histogram: 1→${goldCountHistogram[1]} 2→${goldCountHistogram[2]} ` +
       `3→${goldCountHistogram[3]} 4→${goldCountHistogram[4]})`
     );
   });
-});
-
-// ===========================================================================
-// Tie-break uniformity over 100K samples per goldCount ∈ {2, 3, 4}.
-// For each goldCount, fix a colors[4] array placing gold in known positions
-// and sample 100K random entropies. Bucket the returned quadrant indices
-// by their position in goldQuads. Chi-squared at df = goldCount - 1 vs
-// uniform expected = SAMPLES / goldCount.
-// ===========================================================================
-
-describe("tie-break uniformity over 100K samples per goldCount ∈ {2, 3, 4}", function () {
-  this.timeout(300000); // 5 min budget for the 3 sweeps in series
-
-  // Fixtures — colors[4] with the listed quadrants carrying color 7.
-  const cases = [
-    { goldCount: 2, colors: [7, 0, 7, 0], goldQuads: [0, 2] },
-    { goldCount: 3, colors: [7, 7, 0, 7], goldQuads: [0, 1, 3] },
-    { goldCount: 4, colors: [7, 7, 7, 7], goldQuads: [0, 1, 2, 3] },
-  ];
-
-  for (const { goldCount, colors, goldQuads } of cases) {
-    it(`distributes uniformly across ${goldCount} gold quadrants over 100K samples`, async function () {
-      const { tester } = await loadFixture(deployTester);
-      const traits = traitsByColors(colors);
-      const SAMPLES = 100_000;
-      const counts = new Array(goldCount).fill(0);
-      // Distinct per-goldCount seed (reproducibility).
-      const rng = makeRng(0xC010_0050 ^ goldCount);
-
-      for (let i = 0; i < SAMPLES; i++) {
-        const entropy = rng();
-        const result = await tester.pickSoloQuadrant(traits, entropy);
-        const idx = goldQuads.indexOf(Number(result));
-        if (idx < 0) {
-          throw new Error(
-            `(goldCount=${goldCount}) returned non-gold quadrant ${result} ` +
-            `for entropy=0x${entropy.toString(16)} colors=[${colors.join(",")}]`
-          );
-        }
-        counts[idx]++;
-      }
-
-      // Chi-squared vs uniform.
-      const expected = SAMPLES / goldCount;
-      let chi2 = 0;
-      for (const c of counts) {
-        chi2 += ((c - expected) ** 2) / expected;
-      }
-      const df = goldCount - 1;
-      const crit = CHI2_CRIT_05[df];
-      console.log(
-        `  goldCount=${goldCount}: chi²=${chi2.toFixed(3)} (crit=${crit} df=${df}) ` +
-        `counts=[${counts.join(",")}]`
-      );
-      expect(
-        chi2,
-        `chi²=${chi2.toFixed(3)} >= ${crit} (df=${df}, goldCount=${goldCount}, counts=[${counts.join(",")}])`,
-      ).to.be.lessThan(crit);
-    });
-  }
 });

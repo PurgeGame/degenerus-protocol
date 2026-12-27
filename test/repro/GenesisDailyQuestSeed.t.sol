@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {QaSlots} from "../helpers/QaSlots.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title GenesisDailyQuestSeed — the deploy day carries a seeded daily quest pair.
 ///
@@ -20,7 +17,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 contract GenesisDailyQuestSeed is DeployProtocol {
     uint8 private constant QUEST_TYPE_MINT_ETH = 1;
     uint8 private constant QUEST_TYPE_FOIL = 4;
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
 
     address private player;
 
@@ -28,20 +24,6 @@ contract GenesisDailyQuestSeed is DeployProtocol {
         _deployProtocol();
         player = makeAddr("genesis_player");
         vm.deal(player, 100 ether);
-        vm.deal(address(game), 1_000 ether);
-
-        // betDegenerette reverts while lootboxRngIndex == 0. Production crosses
-        // that at the deploy day's first advance request; mirror the post-crank state
-        // (shape shared with BigRecordArming).
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
-        RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
     }
 
     function testDeployDayCarriesTheSeededPair() public {

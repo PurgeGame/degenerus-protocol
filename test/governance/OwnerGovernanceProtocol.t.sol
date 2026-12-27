@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegenerusVaultShare, DegenerusVault} from "../../contracts/DegenerusVault.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusAdmin} from "../../contracts/DegenerusAdmin.sol";
 import {Icons32Data} from "../../contracts/Icons32Data.sol";
 import {WWXRP} from "../../contracts/WWXRP.sol";
@@ -264,13 +263,6 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         approveWeight = approve;
     }
 
-    /// @dev The denominator view, called by signature.
-    function _denominator(uint256 id) internal view returns (uint256) {
-        (bool ok, bytes memory out) = address(admin).staticcall(abi.encodeWithSignature("votingDenominator(uint256)", id));
-        require(ok, "votingDenominator");
-        return abi.decode(out, (uint256));
-    }
-
     /// @dev Two holders with voting weight, sDGNRS backed so a live burn clears the minimum
     ///      redemption value, then an owner proposal 45 hours into a stall.
     function _backedProposal() internal returns (uint256 id, uint256 snapshot, address next) {
@@ -329,7 +321,7 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         assertEq(approveWeight, lateWeight);
         assertEq(uint8(state), uint8(DegenerusAdmin.ProposalState.Active));
         assertTrue(admin.coordinator() != next);
-        assertEq(_denominator(id), snapshot + lateWeight);
+        assertEq(admin.votingDenominator(id), snapshot + lateWeight);
 
         // A holder from before creation brings approvals to 50% of the larger denominator.
         vm.prank(HOLDER); admin.vote(id, true);
@@ -367,7 +359,7 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         (DegenerusAdmin.ProposalState end,) = _proposalState(id);
         assertEq(uint8(end), uint8(DegenerusAdmin.ProposalState.Active));
         assertTrue(admin.coordinator() != next);
-        assertEq(_denominator(id), snapshot + total);
+        assertEq(admin.votingDenominator(id), snapshot + total);
     }
 
     /// @dev Control: with nothing delivered since creation the denominator is the creation

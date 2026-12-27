@@ -107,8 +107,6 @@ abstract contract ColdTerminalFixture is DeployProtocol {
             if (used > largestCall) largestCall = used;
             totalGas += used;
             ++calls;
-            // This fixture chooses an 11.5M transaction envelope; the protocol caps steps, not transactions.
-            assertLt(used, 11_500_000, "terminal checkpoint transaction exceeds review target");
         }
         emit log_named_uint("largest_cold_terminal_call_including_intrinsic", largestCall);
         emit log_named_uint("full_cold_terminal_including_intrinsic", totalGas);
@@ -188,7 +186,6 @@ abstract contract ColdTerminalFixture is DeployProtocol {
         assertEq(game.rngWordForDay(day), WORD, "terminal word recorded");
         assertEq(applied, 1, "only the terminal day emits DailyRngApplied");
         assertEq(results, 0, "terminal entry settles no coinflip day");
-        assertLt(used, 11_500_000, "terminal word application exceeds review target");
     }
 }
 

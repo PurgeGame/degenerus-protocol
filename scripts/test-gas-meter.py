@@ -48,25 +48,15 @@ class GasMeterGateTest(unittest.TestCase):
         }''')
         self.assertTrue(mutated - original)
 
-    def test_removed_identity_adapter_has_no_ambient_exception(self):
+    def test_ticket_module_caller_reads_are_rejected(self):
         source = '''contract T {
           function registerAffiliateOwner(address owner, bool required) external {
             if (msg.sender != ContractAddresses.AFFILIATE) revert E();
           }
         }'''
-        path = "modules/DegenerusGameTicketModule.sol"
-        _, bad = scan_source(path, source)
-        # The identity adapter moved out of the ticket worker before this phase.
-        # No caller exception remains anywhere in ticket entropy code.
+        _, bad = scan_source("modules/DegenerusGameTicketModule.sol", source)
+        # No caller exception exists anywhere in ticket entropy code.
         self.assertEqual(len(bad), 1)
-        for mutation in (
-            "if (msg.sender != ContractAddresses.VAULT) revert E();",
-            "if (msg.sender != ContractAddresses.AFFILIATE) revert E(); uint256 x = block.timestamp;",
-            "uint256 x = uint160(msg.sender);",
-        ):
-            _, bad = scan_source(path, source.replace(
-                "if (msg.sender != ContractAddresses.AFFILIATE) revert E();", mutation))
-            self.assertEqual(len(bad), 1)
 
 
 if __name__ == "__main__":

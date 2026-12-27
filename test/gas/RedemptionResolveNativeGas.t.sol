@@ -13,7 +13,7 @@ import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 /// its real-shaped word, then measure before the first beneficiary is admitted.
 contract RedemptionResolveNativeGasTest is RedemptionFixture, MinerloopGasProbe {
     function _resolution(uint16 roll, bool winningFlip) private {
-        uint32 batch = _openBatchId();
+        uint32 batch = _openBatch();
         _seedFlipBacking(1_000_000);
         _burn(alice, sdgnrs.totalSupply() / 1000);
         _closeAsGame();
@@ -29,7 +29,7 @@ contract RedemptionResolveNativeGasTest is RedemptionFixture, MinerloopGasProbe 
         (uint256 used, MineFlipGas.Result memory result) = this.coldResolution(word);
         assertTrue(result.progressed, "resolution commits");
         assertFalse(result.done, "beneficiary remains queued");
-        assertEq(_rollOf(batch), roll);
+        assertEq(_batchRoll(batch), roll);
         assertEq(_cursor(), 0, "resolution admits no beneficiary");
         assertLe(used, Bounds.REDEMPTION_RESOLVE_GAS, "full cold resolution frame fits");
         emit log_named_uint("redemption_resolution_cold_frame", used);

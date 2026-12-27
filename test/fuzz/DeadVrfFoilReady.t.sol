@@ -3,12 +3,13 @@ pragma solidity 0.8.38;
 
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {DeadVrfFixture} from "./helpers/DeadVrfFixture.sol";
 import {DeadVrfSeeder} from "./helpers/DeadVrfSeeder.sol";
+import {DegenerusGameRngUtils} from "../../contracts/modules/DegenerusGameRngUtils.sol";
 
 /// @dev Etch overlay: the foil state a cohort swap leaves when the read cohort it swaps out was
 ///      only part-drained. Every measured call runs the production Game runtime.
-contract DeadVrfFoilReadySeeder is DeadVrfSeeder {
+contract DeadVrfFoilReadySeeder is DeadVrfSeeder, DegenerusGameRngUtils {
     /// @dev Mark `player`'s pack record of `lvl` ready, as `_resolveFoilBuyer` does.
     function seedReadyRecord(uint24 lvl, address player) external {
         uint32 id = _seedWallet(player);
@@ -26,13 +27,8 @@ contract DeadVrfFoilReadySeeder is DeadVrfSeeder {
         foilCursor = cursor;
     }
 
-    /// @dev The body of `_swapFoilSlot` (DegenerusGameRngUtils).
     function swapFoil() external {
-        foilWriteSlot = !foilWriteSlot;
-        foilCursor = 0;
-        foilGenerationDay = 0;
-        foilFirstDrawDay = 0;
-        (foilWriteCount, foilReadCount) = (foilReadCount, foilWriteCount);
+        _swapFoilSlot();
     }
 
     function foilReadKey() external view returns (uint24) {
@@ -43,13 +39,12 @@ contract DeadVrfFoilReadySeeder is DeadVrfSeeder {
 /// @notice Deterministic ending: a foil pack whose sixteen tickets are already in the trait
 ///         buckets is counted and paid through those tickets only, wherever the cohort cursor
 ///         stands.
-contract DeadVrfFoilReadyTest is DeployProtocol {
+contract DeadVrfFoilReadyTest is DeadVrfFixture {
     uint24 private constant LVL = 5000; // purchase phase: the terminal ticket level is LVL + 1
     uint24 private constant TLVL = LVL + 1;
     uint8 private constant TRAIT = 7;
     uint256 private constant PACK_WEIGHT = 1600; // FOIL_PACK_ENTRIES * QTY_SCALE
 
-    bytes private realCode;
     address private amy = makeAddr("amy");
     address private ben = makeAddr("ben");
     address private cal = makeAddr("cal");
@@ -61,27 +56,9 @@ contract DeadVrfFoilReadyTest is DeployProtocol {
     uint256 private calIdx;
     uint256 private danIdx;
 
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 200 days);
-        vm.deal(address(game), 100 ether);
-        realCode = address(game).code;
-    }
-
     function _seeder() private returns (DeadVrfFoilReadySeeder s) {
         vm.etch(address(game), type(DeadVrfFoilReadySeeder).runtimeCode);
         s = DeadVrfFoilReadySeeder(payable(address(game)));
-    }
-
-    function _restore() private {
-        vm.etch(address(game), realCode);
-        uint256 packed = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(
-            address(coinflip),
-            bytes32(uint256(4)),
-            bytes32((packed & ~(uint256(0xffffff) << 176)) | (uint256(game.currentDayView_g542950()) << 176))
-        );
     }
 
     /// @dev The read cohort holds four packs in order: amy's (terminal level), ben's (terminal
@@ -101,16 +78,6 @@ contract DeadVrfFoilReadyTest is DeployProtocol {
         s.seedReadyRecord(TLVL - 1, dan);
         s.setFoilCursor(1);
         if (swapped) s.swapFoil();
-        _restore();
-    }
-
-    function _endGame() private {
-        for (uint256 i; i < 20 && !game.gameOver(); ++i) game.mineRun(0);
-        assertTrue(game.gameOver(), "dead ending reached game over");
-    }
-
-    function _state() private returns (uint256 pot, uint256 total, uint256 created, uint256 uncreated, uint256 traits, uint256 left) {
-        (pot, total, created, uncreated, traits, left) = _seeder().deadState();
         _restore();
     }
 

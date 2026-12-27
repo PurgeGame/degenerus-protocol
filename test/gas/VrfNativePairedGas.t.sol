@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {MineFlipRequestGasTest, RequestGameSeeder} from "./MineFlipRequestGas.t.sol";
+import {MineFlipRequestFixture, RequestGameSeeder} from "./MineFlipRequestGas.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
@@ -15,7 +15,7 @@ contract NativePairSeeder is RequestGameSeeder {
 /// @dev Funding and swap-reissue fixtures around the VRF request. Kinds: 2 daily, 3 daily refill,
 /// 4 level entry above the funding threshold, 6 level entry below it, 7 swap reissue onto a fresh
 /// subscription, 8 swap reissue onto a subscription already holding the forwarded refund.
-contract VrfNativePairedGasTest is MineFlipRequestGasTest {
+contract VrfNativePairedGasTest is MineFlipRequestFixture {
     uint256 private constant LIVE_REQ_COUNT = uint256(100) << 192;
 
     function _subscription(uint256 nativeBalance) private {
@@ -30,10 +30,8 @@ contract VrfNativePairedGasTest is MineFlipRequestGasTest {
         this.configure(daily ? Scenario.Daily : Scenario.Midday);
         vm.etch(address(host), vm.getDeployedCode("VrfNativePairedGas.t.sol:NativePairSeeder"));
         // The normal daily holds ETH, so it reads the subscription and finds it above low-water.
-        if (kind >= 2) {
-            host.claimableBacking(1 ether);
-            vm.deal(address(host), 3000 ether);
-        }
+        host.claimableBacking(1 ether);
+        vm.deal(address(host), 3000 ether);
         if (kind == 3 || kind == 4) _subscription(0.01 ether);
         // Deficit 0.01 ETH, under a tenth of the 0.2976 ETH refill band.
         if (kind == 6) _subscription(0.48352 ether);

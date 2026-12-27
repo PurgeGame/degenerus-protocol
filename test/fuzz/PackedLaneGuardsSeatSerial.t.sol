@@ -11,22 +11,6 @@ contract SerialGuardGame {
     }
 }
 
-contract SerialGuardVault {
-    function isVaultOwner(address) external pure returns (bool) {
-        return false;
-    }
-}
-
-contract SerialGuardIcons {
-    function data(uint256) external pure returns (string memory) {
-        return "";
-    }
-
-    function symbol(uint256, uint8) external pure returns (string memory) {
-        return "";
-    }
-}
-
 /// @dev Exposes where `nextSerial` and `freeClaims` sit in the token's layout.
 contract SerialSlotToken is AFKingSubscriptionToken {
     function serialSlot() external pure returns (uint256 slot, uint256 offset) {
@@ -59,8 +43,6 @@ contract PackedLaneGuardsSeatSerial is Test {
 
     function setUp() public {
         vm.etch(ContractAddresses.GAME, address(new SerialGuardGame()).code);
-        vm.etch(ContractAddresses.VAULT, address(new SerialGuardVault()).code);
-        vm.etch(ContractAddresses.ICONS_32, address(new SerialGuardIcons()).code);
         token = new SerialSlotToken();
         // The free tranche is out, so the vault path is open.
         (uint256 slot, uint256 offset) = token.freeClaimsSlot();

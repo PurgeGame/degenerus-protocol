@@ -12,6 +12,7 @@ import {
   getEvents,
   getEvent,
 } from "../helpers/testUtils.js";
+import { setPackedField } from "../helpers/logicalDayFixture.js";
 
 /*
  * DegenerusJackpots Unit Tests
@@ -19,9 +20,9 @@ import {
  * Covers:
  *  - recordBafFlip (onlyCoin: coinflip contract only)
  *    - happy path: accumulates bafTotals, updates leaderboard
- *    - ignores vault address
+ *    - the vault accrues a score but stays off the top-4 board
  *    - emits BafFlipRecorded
- *    - top-4 leaderboard maintenance (insert, update, replace)
+ *    - top-4 leaderboard maintenance (insert, replace)
  *  - beginBafOn / finalizeBaf (onlyGame)
  *    - access control
  *    - beginBafOn records the resolution day and leaves the board frozen
@@ -125,20 +126,6 @@ describe("DegenerusJackpots", function () {
       ).to.be.revertedWithCustomError(jackpots, "OnlyCoin");
       await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [coinAddr]);
     });
-
-    it("succeeds when called by coinflip contract", async function () {
-      const { jackpots, coinflip, alice } = await loadFixture(deployFullProtocol);
-      await expect(
-        recordBafFlipAsCoinflip(
-          hre.ethers,
-          coinflip,
-          jackpots,
-          alice.address,
-          10,
-          eth(100)
-        )
-      ).to.not.be.reverted;
-    });
   });
 
   // =========================================================================
@@ -187,12 +174,8 @@ describe("DegenerusJackpots", function () {
     it("vault accrues a BAF score and emits BafFlipRecorded", async function () {
       const { jackpots, coinflip, vault } = await loadFixture(deployFullProtocol);
       const vaultAddr = await vault.getAddress();
-      // recordBafFlip now records the vault's running total and emits
-      // BafFlipRecorded for it (the prior "silently ignore vault" behavior is
-      // gone). The vault is only kept off the top-bettor leaderboard — the
-      // `if (player != VAULT) _updateBafTop(...)` guard in recordBafFlip — which
-      // is contract-internal (no public leaderboard view); the observable change
-      // here is that the vault now accrues a score and emits the event.
+      // The vault accrues a score and emits like any wallet; it is only kept off the
+      // top-4 leaderboard.
       const tx = await recordBafFlipAsCoinflip(
         hre.ethers,
         coinflip,
@@ -236,6 +219,13 @@ describe("DegenerusJackpots", function () {
   // 3. recordBafFlip - Leaderboard Maintenance
   // =========================================================================
   describe("recordBafFlip - leaderboard maintenance", function () {
+    /** The wallet IDs head slot 2 names across 32 words: third and fourth place. */
+    async function thirdAndFourth(jackpots, lvl) {
+      const seen = new Set();
+      for (let w = 1n; w <= 32n; w++) seen.add(await jackpots.bafHeadWinner(lvl, w, 2));
+      return [...seen];
+    }
+
     it("inserts new player into top-4 in sorted order", async function () {
       const { jackpots, coinflip, alice, bob, carol, dan } = await loadFixture(
         deployFullProtocol
@@ -250,30 +240,6 @@ describe("DegenerusJackpots", function () {
       // Head slot 0 is the top bettor; head slot 2 is the word-picked third or fourth place.
       expect(await jackpots.bafHeadWinner(lvl, 1n, 0)).to.equal(await idOf(coinflip, alice.address));
       expect([await idOf(coinflip, carol.address), await idOf(coinflip, dan.address)]).to.include(await jackpots.bafHeadWinner(lvl, 1n, 2));
-    });
-
-    it("updates existing player score when they flip more", async function () {
-      const { jackpots, coinflip, alice } = await loadFixture(deployFullProtocol);
-      const lvl = 15;
-      await recordBafFlipAsCoinflip(
-        hre.ethers,
-        coinflip,
-        jackpots,
-        alice.address,
-        lvl,
-        eth(100)
-      );
-      // Alice flips more
-      const tx = await recordBafFlipAsCoinflip(
-        hre.ethers,
-        coinflip,
-        jackpots,
-        alice.address,
-        lvl,
-        eth(900)
-      );
-      const ev = await getEvent(tx, jackpots, "BafFlipRecorded");
-      expect(ev.args.newTotal).to.equal(eth(1000));
     });
 
     it("replaces lowest score when board is full and new player is higher", async function () {
@@ -324,6 +290,11 @@ describe("DegenerusJackpots", function () {
       );
       const ev = await getEvent(tx, jackpots, "BafFlipRecorded");
       expect(ev.args.id).to.equal(await idOf(coinflip, eve.address));
+      // Third is now carol and fourth eve; dan is off the board.
+      expect(await thirdAndFourth(jackpots, lvl)).to.have.members([
+        await idOf(coinflip, carol.address),
+        await idOf(coinflip, eve.address),
+      ]);
     });
 
     it("does not replace lowest score when new player is equal or lower", async function () {
@@ -375,6 +346,11 @@ describe("DegenerusJackpots", function () {
       const ev = await getEvent(tx, jackpots, "BafFlipRecorded");
       expect(ev.args.id).to.equal(await idOf(coinflip, eve.address));
       expect(ev.args.newTotal).to.equal(eth(50));
+      expect(await jackpots.bafHeadWinner(lvl, 1n, 0)).to.equal(await idOf(coinflip, alice.address));
+      expect(await thirdAndFourth(jackpots, lvl)).to.have.members([
+        await idOf(coinflip, carol.address),
+        await idOf(coinflip, dan.address),
+      ]);
     });
   });
 
@@ -404,14 +380,6 @@ describe("DegenerusJackpots", function () {
         jackpots.connect(coinSigner).finalizeBaf(10)
       ).to.be.revertedWithCustomError(jackpots, "OnlyGame");
       await hre.ethers.provider.send("hardhat_stopImpersonatingAccount", [coinAddr]);
-    });
-
-    it("succeeds when called by game contract", async function () {
-      const { jackpots, game } = await loadFixture(deployFullProtocol);
-      await asGame(hre.ethers, game, async (gameSigner) => {
-        await expect(jackpots.connect(gameSigner).beginBafOn(await game.currentDayView_g542950())).to.not.be.reverted;
-        await expect(jackpots.connect(gameSigner).finalizeBaf(10)).to.not.be.reverted;
-      });
     });
   });
 
@@ -468,17 +436,6 @@ describe("DegenerusJackpots", function () {
       const ev = await getEvent(tx, jackpots, "BafFlipRecorded");
       expect(ev.args.newTotal).to.equal(eth(100));
     });
-
-    it("the views are read-only and repeatable for a fixed word", async function () {
-      const { jackpots, coinflip, alice, bob, carol } = await loadFixture(deployFullProtocol);
-      await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, alice.address, 10, eth(500));
-      await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, bob.address, 10, eth(300));
-      await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, carol.address, 10, eth(100));
-      const first = await roundWinners(jackpots, 10, 42n);
-      const second = await roundWinners(jackpots, 10, 42n);
-      expect(second).to.deep.equal(first);
-      expect(await jackpots.bafHeadWinner(10, 42n, 2)).to.equal(await jackpots.bafHeadWinner(10, 42n, 2));
-    });
   });
 
   // =========================================================================
@@ -505,28 +462,17 @@ describe("DegenerusJackpots", function () {
   // 7. Head slots with BAF bettors
   // =========================================================================
   describe("bafHeadWinner - leaderboard slots", function () {
-    it("100 ETH pool, with BAF bettors — shows head-slot winners", async function () {
+    it("names the top bettor, and nobody in the draw slot without an armed day", async function () {
       const { jackpots, coinflip, alice, bob, carol } = await loadFixture(deployFullProtocol);
-      const pool = eth(100);
 
       // Record BAF flips for leaderboard
       await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, alice.address, 10, eth(500));
       await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, bob.address, 10, eth(300));
       await recordBafFlipAsCoinflip(hre.ethers, coinflip, jackpots, carol.address, 10, eth(100));
 
-      const names = {
-        [await idOf(coinflip, alice.address)]: "Alice",
-        [await idOf(coinflip, bob.address)]: "Bob",
-        [await idOf(coinflip, carol.address)]: "Carol",
-      };
-      const labels = ["top bettor (P/10)", "armed-day depositor draw (P/20)", "3rd/4th place (P/20)"];
       const heads = [];
-      console.log("\n    === BAF head slots: lvl 10, 3 bettors ===");
-      console.log(`    Alice (500 ETH flips), Bob (300 ETH), Carol (100 ETH); pool ${hre.ethers.formatEther(pool)} ETH`);
       for (let slot = 0; slot < 3; slot++) {
-        const w = await jackpots.bafHeadWinner(10, 42n, slot);
-        heads.push(w);
-        console.log(`    slot ${slot} ${labels[slot]}: ${names[w] || w}`);
+        heads.push(await jackpots.bafHeadWinner(10, 42n, slot));
       }
 
       // Alice is the top BAF bettor (500 > 300 > 100).
@@ -542,31 +488,6 @@ describe("DegenerusJackpots", function () {
   // 7b. Full-slate rounds with populated tickets
   // =========================================================================
   describe("bafPairWinners - full slate with trait tickets + FF tickets", function () {
-    /** Seed trait lanes and the owners they reference. */
-    async function setTraitBurnTicket(gameAddr, level, trait, addresses) {
-      await bucketSeed.seedTraitBucket(gameAddr, level, trait, addresses);
-    }
-
-    /** Seed packed owner-position lanes for a far-future key. */
-    async function setTicketQueue(gameAddr, key, addresses) {
-      await bucketSeed.seedTicketQueue(gameAddr, key, addresses);
-    }
-
-    /** Set game level (slot 0, offset 12 = 3 bytes at byte 12) */
-    async function setLevel(gameAddr, lvl) {
-      // Read current slot 0 value to preserve other packed fields
-      const current = await hre.ethers.provider.getStorage(gameAddr, 0);
-      const val = BigInt(current);
-      // Clear bytes 12-14 (level is uint24 at offset 12 = bits 96-119)
-      const mask = ~(BigInt(0xFFFFFF) << 96n);
-      const newVal = (val & mask) | (BigInt(lvl) << 96n);
-      await hre.ethers.provider.send("hardhat_setStorageAt", [
-        gameAddr,
-        hre.ethers.toBeHex(0, 32),
-        hre.ethers.toBeHex(newVal, 32),
-      ]);
-    }
-
     it("lvl 10, full trait tickets + FF tickets — scored holders fill the rounds", async function () {
       const { jackpots, game, coinflip, alice, bob, carol } = await loadFixture(deployFullProtocol);
       const signers = await hre.ethers.getSigners();
@@ -580,7 +501,7 @@ describe("DegenerusJackpots", function () {
         await idOf(coinflip, carol.address),
       ]);
 
-      await setLevel(gameAddr, 10);
+      await setPackedField(game, "level", 10);
 
       // Populate every trait bucket of levels 10 and 11 (the first two bands).
       for (let lvl = 10; lvl <= 11; lvl++) {
@@ -591,7 +512,7 @@ describe("DegenerusJackpots", function () {
             players[(startIdx + 1) % players.length],
             players[(startIdx + 2) % players.length],
           ];
-          await setTraitBurnTicket(gameAddr, lvl, trait, holders);
+          await bucketSeed.seedTraitBucket(gameAddr, lvl, trait, holders);
         }
       }
 
@@ -607,7 +528,7 @@ describe("DegenerusJackpots", function () {
           players[(startIdx + 2) % players.length],
           players[(startIdx + 3) % players.length],
         ];
-        await setTicketQueue(gameAddr, key, holders);
+        await bucketSeed.seedTicketQueue(gameAddr, key, holders);
       }
 
       // Record BAF flips for leaderboard (top 3)

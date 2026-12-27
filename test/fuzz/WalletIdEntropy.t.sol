@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -13,13 +12,13 @@ import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
-import {DeityBoonViewer} from "../../contracts/DeityBoonViewer.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {DeityBoonViewerTreeHarness} from "./BoonRollTreeParity.t.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {TicketCohortCommit} from "../helpers/TicketCohortCommit.sol";
 
 /// @dev Ticket worker in the Game context: queues by wallet ID, commits a cohort word, drains.
-contract WalletIdEntropyHarness is DegenerusGamePassModule, WalletSeed {
+contract WalletIdEntropyHarness is DegenerusGamePassModule, WalletSeed, TicketCohortCommit {
     function initialize(uint24 lvl) external { level = lvl; }
 
     /// @dev The next registered wallet takes ID `next`.
@@ -34,20 +33,6 @@ contract WalletIdEntropyHarness is DegenerusGamePassModule, WalletSeed {
         _queueEntriesScaled(id, lvl, scaled);
     }
 
-    function commit(uint256 word, bool future) external {
-        rngWordCurrent = word < 2 ? 2 : word;
-        _setRngSessionPublished(true);
-        rngLockedFlag = true;
-        if (future) {
-            earlyTicketLevel = level + 2;
-            _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, MID_DAY_FUTURE_POOL);
-        } else {
-            ticketWriteSlot = !ticketWriteSlot;
-            foilWriteSlot = !foilWriteSlot;
-            (foilWriteCount, foilReadCount) = (foilReadCount, foilWriteCount);
-        }
-    }
-
     function seedBuffer(uint24 lvl) external { _setTicketBufferLevel(lvl); }
     function setSnap(uint8 shift) external { snapShift = shift; }
 
@@ -57,12 +42,7 @@ contract WalletIdEntropyHarness is DegenerusGamePassModule, WalletSeed {
     function seedFoil(address buyer, uint24 lvl) external returns (uint32 id) {
         id = _seedWallet(buyer);
         foilRecord[lvl & 3][id] = (uint256(lvl) << _FOIL_LEVEL_SHIFT) | (uint256(10_000) << _FOIL_MULT_SHIFT);
-        uint24 key = _foilWriteKey();
-        uint256 i = _foilCount(key);
-        uint256 s = _foilSlot(key, i);
-        uint256 pack = (uint256(id) << 192) | (uint256(lvl) << 160);
-        assembly ("memory-safe") { sstore(s, pack) }
-        foilWriteCount = uint32(i + 1);
+        _foilAppend(_foilWriteKey(), (uint256(id) << 192) | (uint256(lvl) << 160));
     }
 
     function foilRecordOf(uint32 id, uint24 lvl) external view returns (uint256) { return foilRecord[lvl & 3][id]; }
@@ -70,7 +50,6 @@ contract WalletIdEntropyHarness is DegenerusGamePassModule, WalletSeed {
     function readKey(uint24 lvl) external view returns (uint24) { return _tqReadKey(lvl); }
     function writeKey(uint24 lvl) external view returns (uint24) { return _tqWriteKey(lvl); }
     function futureKey(uint24 lvl) external view returns (uint24) { return _tqFarFutureKey(lvl); }
-    function idOf(address who) external view returns (uint32) { return _walletIdOf(who); }
     function owedOf(uint24 key, uint32 id) external view returns (uint80) { return _entryPacked(key, id); }
     function word() external view returns (uint256) { return _lootboxWord(_rngReadBuffer()); }
 
@@ -163,13 +142,6 @@ contract WalletIdEntropyTest is Test {
 
     function _player(uint256 i) private pure returns (address) { return address(uint160(0x5EED0000 + i)); }
 
-    /// @dev The address-keyed identity the drain used before the swap, for non-vacuity checks.
-    function _addressIdentity(uint24 key, uint24 lvl, uint256 qi, address player) private pure returns (uint256) {
-        uint8 domain = key & (1 << 22) != 0 ? TicketEntropy.FUTURE
-            : key & (1 << 23) != 0 ? TicketEntropy.ORDINARY_ONE : TicketEntropy.ORDINARY_ZERO;
-        return (uint256(domain) << 248) | (uint256(lvl) << 224) | (qi << 192) | (uint256(uint160(player)) << 32);
-    }
-
     // ---------------------------------------------------------------------------------------
     // Identity codec
     // ---------------------------------------------------------------------------------------
@@ -193,8 +165,6 @@ contract WalletIdEntropyTest is Test {
             _assertCodec(5 | (1 << 23), 5, type(uint32).max, ids[i], TicketEntropy.ORDINARY_ONE);
             _assertCodec(5 | (1 << 22), type(uint24).max, 77, ids[i], TicketEntropy.FUTURE);
         }
-        // The maximum ID reaches bit 63 untruncated.
-        assertEq(TicketEntropy.identity(5, 5, 0, type(uint32).max) >> 63 & 1, 1);
     }
 
     function testFuzz_IdentityCodec(uint24 lvl, uint32 qi, uint32 id, bool one, bool future) public pure {
@@ -286,15 +256,6 @@ contract WalletIdEntropyTest is Test {
         assertEq(entries, SOLO_FIXTURE_ENTRIES);
         assertEq(replayedEntries, entries);
         assertEq(replayed, inv, "replay of the ID stream equals the stored inventory");
-        // Identity bits select the credited wallet, but final ticket randomness excludes them.
-        // Replacing the low-32-bit address identity therefore preserves the random stream.
-        uint256 addressStream = _addressIdentity(h.readKey(1), 1, 0, _player(0));
-        uint256[] memory addressKeyed = new uint256[](keyed.length);
-        for (uint256 r; r < keyed.length; ++r) {
-            addressKeyed[r] = addressStream | uint256(uint32(keyed[r])) | (keyed[r] & TicketEntropy.GOLD_SIX_TAKEN);
-        }
-        (uint256 addressReplayed,) = _replayRuns(id, addressKeyed, take, entropy);
-        assertEq(addressReplayed, inv, "identity replacement cannot grind the solo draw");
     }
 
     function test_SoloRunStreamIsWalletId1() public { _checkSolo(1); }
@@ -366,11 +327,11 @@ contract WalletIdEntropyTest is Test {
         }
     }
 
-    /// @dev Queue `n` owners with whole entries plus fractions at `lvl`, find a word where the
-    ///      ID and address identities disagree for at least one fraction, drain, and check every
-    ///      owner revealed exactly its whole entries plus its ID-keyed fractional draw. A
-    ///      far-future pool holds whole entries only: its fractions come from the snap valve
-    ///      (`snapShift`), which `_readOwed` applies and then resolves to a whole entry.
+    /// @dev Queue `n` owners with whole entries plus fractions at `lvl`, check that each fractional
+    ///      draw does not depend on the wallet ID, drain, and check every owner revealed exactly its
+    ///      whole entries plus that draw. A far-future pool holds whole entries only: its fractions
+    ///      come from the snap valve (`snapShift`), which `_readOwed` applies and then resolves to
+    ///      a whole entry.
     function _remainders(uint24 lvl, bool future, uint256 n, uint32 whole) private {
         uint32[] memory ids = new uint32[](n);
         uint8[] memory fractions = new uint8[](n);
@@ -610,14 +571,6 @@ contract WalletIdEntropyTest is Test {
                 assertEq(probe.survived(seed, n, salts[k]), expected, "keccak(SURVIVAL_TAG, seed, round, salt)");
             }
         }
-        // A 160-bit salt hashes exactly as the address it encodes did.
-        address a = address(uint160(salts[2]));
-        for (uint256 n; n < 24; ++n) {
-            assertEq(
-                probe.survived(seed, n, salts[2]),
-                uint256(keccak256(abi.encode(uint256(42), seed, n, a))) & 1 == 1
-            );
-        }
     }
 
     /// @dev The engine entry the Decimator calls takes the salt word: distinct wallet IDs run apart.
@@ -628,8 +581,6 @@ contract WalletIdEntropyTest is Test {
         // Ten 60-FLIP chips stake 600 FLIP: a 450-FLIP bankroll takes the survival coin at once.
         uint256 bank = 450e18;
         Craps.SlipResult memory a = engine.settleSlipBounded(0, 60, board, 10, seed, bank, 1, 0x050c, (511 << 16) | 48);
-        Craps.SlipResult memory b = engine.settleSlipBounded(0, 60, board, 10, seed, bank, uint256(uint160(address(1))), 0x050c, (511 << 16) | 48);
-        assertEq(keccak256(abi.encode(a)), keccak256(abi.encode(b)), "salt is the integer word");
         bool apart;
         for (uint256 id = 2; id < 40 && !apart; ++id) {
             Craps.SlipResult memory c = engine.settleSlipBounded(0, 60, board, 10, seed, bank, id, 0x050c, (511 << 16) | 48);

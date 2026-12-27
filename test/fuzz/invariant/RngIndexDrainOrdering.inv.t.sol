@@ -4,12 +4,13 @@ pragma solidity 0.8.38;
 import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {RngIndexDrainHandler} from "../handlers/RngIndexDrainHandler.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @notice Public-path ordinary ticket drains persist the traits derived from their
 /// committed nonzero word before advancing the index. This campaign deliberately keeps
 /// one ticket buyer and no foil purchases, below the seated-round threshold. Other
 /// trait consumers have separate suites; encountering one here fails rather than skips.
-contract RngIndexDrainOrderingInvariants is DeployProtocol {
+contract RngIndexDrainOrderingInvariants is DeployProtocol, RunTally {
     RngIndexDrainHandler public handler;
     uint256 internal anchorDrains;
     uint256 internal anchorEntries;
@@ -18,7 +19,7 @@ contract RngIndexDrainOrderingInvariants is DeployProtocol {
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-        handler = new RngIndexDrainHandler(game, mockVRF, admin);
+        handler = new RngIndexDrainHandler(game, mockVRF);
 
         // Deterministic public-path anchor: every fuzz run begins with actual generated
         // entries checked by the same oracle as later actions. Acceptance does not depend
@@ -64,11 +65,7 @@ contract RngIndexDrainOrderingInvariants is DeployProtocol {
         _assertBinding();
     }
 
-    function invariant_drainCoverage() public view {
-        _assertCoverage();
-    }
-
-    /// @dev The coverage floor above is already met by the setUp anchor, so on its own it cannot tell a
+    /// @dev The coverage floor is already met by the setUp anchor, so on its own it cannot tell a
     ///      campaign that checked nothing from one that did. The campaign's own drains and checked entries
     ///      (beyond the anchor) are accumulated over the process (unique RD_ prefix) and must be non-zero
     ///      once 16 runs have completed.
@@ -85,11 +82,6 @@ contract RngIndexDrainOrderingInvariants is DeployProtocol {
         assertGt(drains, 0, "vacuous: the campaign never entered the ordinary drain");
         assertGt(entries, 0, "vacuous: the campaign never checked a persisted entry");
         assertGt(buyers, 0, "vacuous: the campaign never checked a paid buyer entry");
-    }
-
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 
     /// @dev Call sequence from the deep campaign that reaches a repeated natural gold six: the independent
@@ -126,11 +118,6 @@ contract RngIndexDrainOrderingInvariants is DeployProtocol {
         uint256 before = handler.ghost_entriesChecked();
         _replayGoldSixCounterexample();
         assertGt(handler.ghost_entriesChecked(), before, "replay must check new persisted entries");
-        _assertCoverage();
-        _assertBinding();
-    }
-
-    function test_anchorChecksPersistedEntries() public view {
         _assertCoverage();
         _assertBinding();
     }

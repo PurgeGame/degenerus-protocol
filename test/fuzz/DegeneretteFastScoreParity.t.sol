@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 import "forge-std/Test.sol";
 import {DegeneretteMathHarness} from "../../contracts/mocks/DegeneretteMathHarness.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {DegeneretteReference} from "../helpers/DegeneretteReference.sol";
 
 /// @notice Differential proof that the straight-line producers and the branch-free score equal
 ///         plain scalar loop forms on every valid board: the player holds exactly one wild, at
@@ -23,37 +24,8 @@ contract DegeneretteFastScoreParityTest is Test {
     // Board builders
     // ---------------------------------------------------------------------
 
-    function _refOrdinary(uint256 rand) private pure returns (uint32 t) {
-        for (uint256 q; q < 4; ++q) {
-            uint256 lane = rand >> (64 * q);
-            t |= uint32(((lane & 7) << 3) | ((lane >> 32) & 7)) << uint32(q * 8);
-        }
-    }
-
-    function _refHouse(uint256 rand) private pure returns (uint32 t) {
-        for (uint256 q; q < 4; ++q) {
-            uint256 lane = rand >> (64 * q);
-            uint256 b = (lane >> 3) & 15 == 0 ? 0x40 | ((lane >> 32) & 7) : ((lane & 7) << 3) | ((lane >> 32) & 7);
-            t |= uint32(b) << uint32(q * 8);
-        }
-    }
-
-    function _refScore(uint32 p, uint32 r) private pure returns (uint8 score, uint8 wilds) {
-        for (uint256 q; q < 4; ++q) {
-            uint8 a = uint8(p >> (q * 8));
-            uint8 b = uint8(r >> (q * 8));
-            bool aw = a & 0x40 != 0;
-            bool bw = b & 0x40 != 0;
-            if (a & 7 == b & 7) ++score;
-            if (aw && bw) score += 2;
-            else if (aw || bw) ++score;
-            else if ((a >> 3) & 7 == (b >> 3) & 7) ++score;
-            if (bw) ++wilds;
-        }
-    }
-
     function _refTicket(uint256 seed, uint8 symbol) private pure returns (uint32 traits) {
-        traits = _refOrdinary(EntropyLib.hash2(PLAYER_TICKET_TAG, seed));
+        traits = DegeneretteReference.ordinary(EntropyLib.hash2(PLAYER_TICKET_TAG, seed));
         uint32 shift = uint32(symbol >> 3) * 8;
         traits = (traits & ~(uint32(0xFF) << shift)) | (uint32(0x40 | (symbol & 7)) << shift);
     }
@@ -77,7 +49,7 @@ contract DegeneretteFastScoreParityTest is Test {
 
     function _assertScore(uint32 p, uint32 r) private view {
         (uint8 s, uint8 w) = h.score(p, r);
-        (uint8 rs, uint8 rw) = _refScore(p, r);
+        (uint8 rs, uint8 rw) = DegeneretteReference.score(p, r);
         assertEq(s, rs, "score");
         assertEq(w, rw, "wilds");
     }
@@ -161,19 +133,19 @@ contract DegeneretteFastScoreParityTest is Test {
                     for (uint256 nib; nib < 16; nib += (v % 4 == 0 ? 1 : 5)) {
                         uint256 rand = (noise & clear) | ((v & 7) << (64 * q)) | (nib << (64 * q + 3))
                             | ((v >> 3) << (64 * q + 32));
-                        assertEq(h.traits(rand), _refHouse(rand), "house");
-                        assertEq(h.ordinaryTraits(rand), _refOrdinary(rand), "ordinary");
+                        assertEq(h.traits(rand), DegeneretteReference.traits(rand), "house");
+                        assertEq(h.ordinaryTraits(rand), DegeneretteReference.ordinary(rand), "ordinary");
                     }
                 }
             }
         }
         assertEq(h.traits(0), 0x40404040, "an all-zero seed is four wild symbol-0 lanes");
-        assertEq(h.traits(type(uint256).max), _refHouse(type(uint256).max));
+        assertEq(h.traits(type(uint256).max), DegeneretteReference.traits(type(uint256).max));
     }
 
     function testFuzzProducersMatchReference(uint256 rand) public view {
-        assertEq(h.traits(rand), _refHouse(rand));
-        assertEq(h.ordinaryTraits(rand), _refOrdinary(rand));
+        assertEq(h.traits(rand), DegeneretteReference.traits(rand));
+        assertEq(h.ordinaryTraits(rand), DegeneretteReference.ordinary(rand));
     }
 
     function testFuzzTicketMatchesReference(uint256 seed, uint8 symbol) public view {
@@ -197,11 +169,11 @@ contract DegeneretteFastScoreParityTest is Test {
 
         uint8 sym = h.hero(seed, symbol);
         uint32 refPt = _refTicket(seed, sym);
-        uint32 refRt = _refHouse(houseSeed);
+        uint32 refRt = DegeneretteReference.traits(houseSeed);
         if (currency == CURRENCY_WWXRP) {
             refRt = h.rig(refPt, refRt, sym >> 3, EntropyLib.hash2(WWXRP_RIG_SALT, seed));
         }
-        (uint8 refS, uint8 refW) = _refScore(refPt, refRt);
+        (uint8 refS, uint8 refW) = DegeneretteReference.score(refPt, refRt);
         assertEq(pt, refPt, "player traits");
         assertEq(rt, refRt, "result traits");
         assertEq(s, refS, "score");

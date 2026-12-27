@@ -201,10 +201,8 @@ contract MineFlipDeterminism is MineFlipHarness {
             revert("the control run reverted");
         }
         assertTrue(vm.revertToState(snap));
-        debugIds = vm.envOr("MFD_DEBUG_IDS", false);
         Outcome memory v = _run(K_INTERLEAVE, entropy, 1);
         assertTrue(vm.revertToState(snap));
-        debugIds = vm.envOr("MFD_DEBUG_IDS", false);
         Outcome memory r = _run(K_REFERENCE, 0, 1);
         _summary("interleaved variant", v);
         _summary("reference", r);
@@ -369,18 +367,14 @@ contract MineFlipCorroborationMore is MineFlipHarness {
 
     function test_corroboratePlayerDoors() public {
         smallDoors = 1;
-        uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 1);
-        emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "random-gas calls diverged from the reference");
         _emitMatched(K_RANDOM, v, r);
     }
 
     function test_corroborateAfkingSubscriptions() public {
         smallDoors = 4;
-        uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
-        emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "random-gas calls diverged from the reference");
         _emitMatched(K_RANDOM, v, r);
     }
@@ -389,9 +383,7 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         smallDoors = 2;
         capacity = 16_384;
         maxRecords = 16_384;
-        uint256 g0 = gasleft();
         (Outcome memory v, Outcome memory r, uint256 diffs) = _differentialAt(K_RANDOM, 0x5eed, 2);
-        emit log_named_uint("corroborate: gas", g0 - gasleft());
         emit log_named_uint("corroborate: level after", game.currentLvl());
         assertEq(diffs, 0, "random-gas calls diverged from the reference");
         _emitMatched(K_RANDOM, v, r);
@@ -404,9 +396,7 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         vm.warp(vm.getBlockTimestamp() + 15 days);
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
-        uint256 g0 = gasleft();
         uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);
-        emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
         emit log_named_uint("rng-chunk-matched", 100 + uint256(K_MIN_GAS));
@@ -417,9 +407,7 @@ contract MineFlipCorroborationMore is MineFlipHarness {
         vm.warp(vm.getBlockTimestamp() + 15 days);
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
-        uint256 g0 = gasleft();
         uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);
-        emit log_named_uint("corroborate: gas", g0 - gasleft());
         assertEq(diffs, 0, "the terminal variant diverged");
         emit log_named_uint("rng-chunk-matched", K_REFERENCE);
         emit log_named_uint("rng-chunk-matched", 100 + uint256(K_MIN_GAS));

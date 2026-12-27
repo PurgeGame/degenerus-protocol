@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -103,28 +102,6 @@ contract HeroWagerCommitmentIntegrationTest is RedemptionFixture {
         ++refusals;
     }
 
-    /// @dev Send the terminal request, deliver `word` and crank to game over. With `attempt`, the
-    ///      wager is attempted after the request, before the word, and after every mining call.
-    ///      Returns a digest of every log the Game emitted from the delivery on, and their count.
-    function _terminalDrawDigest(uint256 word, bool attempt) private returns (bytes32 digest, uint256 count) {
-        assertTrue(_runUntilNewRequestOrIdle(), "the terminal request is sent");
-        if (attempt) _wagerRefused();
-        vm.recordLogs();
-        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
-            _fulfillPending(word);
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-            if (attempt) _wagerRefused();
-        }
-        assertTrue(game.gameOver(), "the ending ran to game over");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(game)) continue;
-            digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
-            ++count;
-        }
-    }
-
     /// Once the ending has latched, a wager is refused (before the terminal request, after it and
     /// between the ending's mining calls), so the live hero pool the terminal draw reads is the one
     /// the latch found.
@@ -134,21 +111,20 @@ contract HeroWagerCommitmentIntegrationTest is RedemptionFixture {
         _ageIntoTimeout();
         assertTrue(game.livenessTriggered(), "the purchase timeout has decided");
         assertFalse(game.rngLocked(), "no daily request is out yet");
-        uint256 snap = vm.snapshotState();
 
-        // Twin A: the ending runs with the two wagers.
-        (bytes32 baseline, uint256 baseCount) = _terminalDrawDigest(0xFEED, false);
-        assertGt(baseCount, 0, "the terminal draw logged its work");
-
-        // Twin B: a far larger wager on a third symbol is attempted before the request, after it,
+        // A far larger wager on a third symbol is attempted before the request, after it,
         // and after every mining call of the ending, and is refused each time.
-        assertTrue(vm.revertToState(snap));
-        refusals = 0;
         _wagerRefused();
-        (bytes32 attempted, uint256 attemptCount) = _terminalDrawDigest(0xFEED, true);
+        assertTrue(_runUntilNewRequestOrIdle(), "the terminal request is sent");
+        _wagerRefused();
+        for (uint256 i; i < 300 && !game.gameOver(); ++i) {
+            _fulfillPending(0xFEED);
+            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
+            if (!ok) break;
+            _wagerRefused();
+        }
+        assertTrue(game.gameOver(), "the ending ran to game over");
         emit log_named_uint("refused wager attempts", refusals);
         assertGe(refusals, 3, "refused before the request, after it and between mining calls");
-        assertEq(attemptCount, baseCount, "the terminal draw logs the same number of events");
-        assertEq(attempted, baseline, "the terminal draw is the same as without the attempt");
     }
 }

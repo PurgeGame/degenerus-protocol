@@ -20,10 +20,6 @@ contract WwxrpBankReuseTail is DeployProtocol {
         _settle();
     }
 
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(0))) >> 24);
-    }
-
     function _fulfill(uint256 word) internal {
         uint256 reqId = mockVRF.lastRequestId();
         if (reqId == 0) return;
@@ -48,13 +44,13 @@ contract WwxrpBankReuseTail is DeployProtocol {
     ///      WITHOUT answering it.
     function _requestDay(uint24 target) internal {
         vm.warp(block.timestamp + 1 days);
-        for (uint256 i; i < 200 && _dailyIdx() != target; ++i) {
+        for (uint256 i; i < 200 && _fixtureGameDay() != target; ++i) {
             try game.mineRun(0) {} catch {}
-            if (_dailyIdx() == target) break;
+            if (_fixtureGameDay() == target) break;
             // Mid-day/maintenance requests before the daily one get answered normally.
             _fulfill(_randWord());
         }
-        assertEq(_dailyIdx(), target, "daily request did not go out");
+        assertEq(_fixtureGameDay(), target, "daily request did not go out");
     }
 
     function _winningWord(uint8 bucket) internal pure returns (uint256 w) {
@@ -73,7 +69,7 @@ contract WwxrpBankReuseTail is DeployProtocol {
     }
 
     function test_ClaimWindowClosesAtDayPlus3RequestBeforeBankReuse() public {
-        uint24 d = _dailyIdx();
+        uint24 d = _fixtureGameDay();
         address alice = makeAddr("wwxrp_alice");
         uint32 aliceId = _giveWalletId(alice);
         uint8 b = wwxrp.bucketOf(d, aliceId);

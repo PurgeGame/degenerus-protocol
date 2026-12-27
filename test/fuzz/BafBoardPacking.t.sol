@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
 import {Test} from "forge-std/Test.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusJackpots} from "../../contracts/DegenerusJackpots.sol";
 import {IDegenerusGame} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -224,15 +223,20 @@ contract BafBoardPackingTest is Test {
         vm.prank(ContractAddresses.COINFLIP);
         jp.recordBafFlip(9, lvl, 1_000);
         (bytes32[] memory reads, bytes32[] memory writes) = vm.accesses(address(jp));
+        // `bafTop` spans eight words from its root: two per bank, four banks.
         for (uint256 i; i < reads.length; ++i) {
             uint256 s = uint256(reads[i]);
-            if (s >= uint256(base) && s - uint256(base) < 8) {
-                assertLt(s - uint256(base), 2, "reads stay within the two words");
+            if (s >= BAF_TOP_ROOT && s - BAF_TOP_ROOT < 8) {
+                assertTrue(s == uint256(base) || s == uint256(base) + 1, "reads stay within the two words");
             }
         }
         uint256 boardWrites;
         for (uint256 i; i < writes.length; ++i) {
-            if (writes[i] == base || writes[i] == bytes32(uint256(base) + 1)) ++boardWrites;
+            uint256 s = uint256(writes[i]);
+            if (s >= BAF_TOP_ROOT && s - BAF_TOP_ROOT < 8) {
+                assertTrue(s == uint256(base) || s == uint256(base) + 1, "writes stay within the two words");
+                ++boardWrites;
+            }
         }
         assertGt(boardWrites, 0);
         assertEq(jp.bafHeadWinner(lvl, 0, 0), 9);
@@ -288,7 +292,6 @@ contract BafBoardPackingTest is Test {
 /// @notice The score is keyed by the owner's Game wallet ID; an address with no ID has nothing to
 ///         claim.
 contract BafConsolationWalletIdsTest is DeployProtocol {
-    bytes32 private constant CONSOLATION_CLAIMED = keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)");
     uint24 private constant BRACKET = 10;
 
     function setUp() public {
@@ -300,38 +303,6 @@ contract BafConsolationWalletIdsTest is DeployProtocol {
         jackpots.recordBafFlip(id, BRACKET, score);
         vm.prank(address(game));
         jackpots.markBafSkippedAt(BRACKET, uint24(uint256(vm.load(address(game), bytes32(0))) >> 24));
-    }
-
-    /// @notice Anyone runs the claim; the WWXRP lands on the score owner's address; a second claim
-    ///         finds nothing.
-    function test_ConsolationClaimedByAnyone_MintsToPlayerAddress() public {
-        address p = makeAddr("consoled_player");
-        uint32 id = _giveWalletId(p);
-        _scoreAndSkip(id, 5_000);
-        assertEq(jackpots.bafConsolationOf(p, BRACKET), 5);
-
-        address runner = makeAddr("consolation_runner");
-        uint256 before = wwxrp.claimable(game.walletIdOf_g3120(p));
-        vm.recordLogs();
-        vm.prank(runner);
-        jackpots.claimBafConsolation(id, BRACKET);
-        assertEq(wwxrp.claimable(game.walletIdOf_g3120(p)) - before, 5 * wwxrp.gameMintScale(), "minted to the player's address");
-        assertEq(wwxrp.claimable(game.walletIdOf_g3120(runner)), 0);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(jackpots) || logs[i].topics[0] != CONSOLATION_CLAIMED) continue;
-            assertEq(uint32(uint256(logs[i].topics[1])), id);
-            assertEq(uint24(uint256(logs[i].topics[2])), BRACKET);
-            (uint256 score, uint256 amount) = abi.decode(logs[i].data, (uint256, uint256));
-            assertEq(score, 5_000);
-            assertEq(amount, 5);
-            seen = true;
-        }
-        assertTrue(seen);
-        assertEq(jackpots.bafConsolationOf(p, BRACKET), 0);
-        vm.expectRevert(DegenerusJackpots.NothingToClaim.selector);
-        jackpots.claimBafConsolation(id, BRACKET);
     }
 
     /// @notice An address with no wallet ID (and a registered one with no score) gets view 0 and

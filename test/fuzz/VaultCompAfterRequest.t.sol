@@ -51,16 +51,15 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         return CrapsBattleStorage.DayNotReservable.selector;
     }
 
-    function _refuse(address caller, uint256 kind, uint256 code) internal returns (uint256) {
+    function _refuse(address caller, uint256 kind, uint256 code) internal {
         (bool ok, bytes4 sel) = _tryComp(caller, code);
         assertFalse(ok, "a sealed target accepted a comp");
         assertEq(sel, _expected(kind), "the refusal is the table's own gate for this kind");
-        return 1;
     }
 
     /// @dev Six kinds for the seat holder, and the kinds that name a day or a window again for a
     ///      recipient with no seat on the requested day, so no refusal can be the one-seat rule.
-    function _sealedCalls(uint24 day, uint32 playerId, uint32 freshId) internal returns (uint256 refused) {
+    function _sealedCalls(uint24 day, uint32 playerId, uint32 freshId) internal {
         uint256[6] memory kinds = [KIND_WINDOW, KIND_DAY, KIND_FUTURE_DAYS, KIND_UPGRADE, KIND_WINDOW_AHEAD, KIND_FUTURE_DAYS];
         uint256[6] memory codes = [
             _code(KIND_WINDOW, playerId, false, 0, 1),
@@ -78,8 +77,8 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         ];
         address[2] memory callers = [ContractAddresses.OWNER_GOVERNANCE, delegate];
         for (uint256 c; c < 2; ++c) {
-            for (uint256 i; i < codes.length; ++i) refused += _refuse(callers[c], kinds[i], codes[i]);
-            for (uint256 i; i < freshCodes.length; ++i) refused += _refuse(callers[c], freshKinds[i], freshCodes[i]);
+            for (uint256 i; i < codes.length; ++i) _refuse(callers[c], kinds[i], codes[i]);
+            for (uint256 i; i < freshCodes.length; ++i) _refuse(callers[c], freshKinds[i], freshCodes[i]);
         }
     }
 
@@ -126,11 +125,12 @@ contract VaultCompAfterRequest is LogicalDaysFixture {
         uint256 snap = vm.snapshotState();
 
         (bytes32 quiet, uint256 quietLogs) = _digest();
+        (bool settled,,) = game.dailySessionState();
+        assertTrue(settled, "the quiet run completed the day");
         assertGt(quietLogs, 0, "the day settled and logged");
 
         assertTrue(vm.revertToState(snap));
-        uint256 refused = _sealedCalls(day, playerId, freshId);
-        assertEq(refused, 18, "nine comps were refused for the owner and for the delegate each");
+        _sealedCalls(day, playerId, freshId);
         assertEq(vault.crapsCompAllowanceOf(delegate), allowance, "the delegate allowance is unchanged");
         (uint256 n1, uint256 h1) = crapsBattle.passCreditsOf(player);
         assertEq(n1, n0, "the recipient's normal passes are unchanged");

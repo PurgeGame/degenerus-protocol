@@ -37,8 +37,4 @@ contract FlipCarryDegenesisInvariant is FlipCarryAccountingInvariant, DegenesisW
     function _required(uint256 k) internal pure virtual override returns (bool) {
         return k == 32 || super._required(k);
     }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
-    }
 }

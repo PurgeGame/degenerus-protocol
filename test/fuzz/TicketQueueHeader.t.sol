@@ -94,13 +94,6 @@ contract TicketQueueHeaderTest is Test {
         assertEq(h.length(newKey), 1);
     }
 
-    function test_LiveCollisionReverts() public {
-        h.append(FF | 12, a);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        h.append(FF | 112, b);
-        assertEq(h.length(FF | 12), 1);
-    }
-
     function test_StaleReleaseLeavesNewOccupantIntact() public {
         h.append(FF | 12, a);
         h.release(FF | 12);

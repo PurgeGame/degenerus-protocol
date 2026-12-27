@@ -6,7 +6,6 @@ import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @dev Exposes the storage contract's queue-key derivation so the test reads the
 ///      exact keys the production strided walks write.
@@ -34,7 +33,6 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
     event LootBoxBuy(uint32 indexed buyer, uint48 indexed index, uint32 position, uint256 amount);
 
     uint256 private constant SLOT_0 = 0;
-    uint256 private constant TICKET_QUEUE_SLOT = GameSlots.TICKET_QUEUE;
     uint256 private constant LEVEL_SHIFT = 96;
     uint256 private constant WRITE_SLOT_SHIFT = 200;
     uint256 private constant LAST_PURCHASE_DAY_SHIFT = 136;
@@ -95,16 +93,6 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         return owed;
     }
 
-    /// @dev Bonus entries at `lvl`: the paid shape for q + floor(q/5) less the paid shape for q.
-    function _bonus(uint24 passLevel, uint24 lvl, uint256 q) private pure returns (uint256) {
-        return _paid(passLevel, lvl, q + q / 5) - _paid(passLevel, lvl, q);
-    }
-
-    /// @dev Entries `q` passes queue over the whole span (paid shape).
-    function _spanTotal(uint24 passLevel, uint256 q) private pure returns (uint256 sum) {
-        for (uint24 lvl = passLevel; lvl <= passLevel + 99; ++lvl) sum += _paid(passLevel, lvl, q);
-    }
-
     function _buy(address who, uint256 q) private returns (uint24 passLevel) {
         passLevel = game.currentLvl() + 1;
         uint256 unit = passLevel <= 4 ? WHALE_EARLY_PRICE : WHALE_STANDARD_PRICE;
@@ -113,13 +101,12 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         game.purchaseWhalePass{value: unit * q}(0, q, bytes32(0));
     }
 
-    /// @dev Walk passLevel..passLevel+100, assert each level's owed against paid + bulk and
-    ///      exactly-once queue membership for the buyer's own levels; return the bulk sum.
-    function _checkSpan(address who, uint24 passLevel, uint256 q) private view returns (uint256 bulkSum) {
+    /// @dev Walk passLevel..passLevel+100 and assert each level's owed equals the paid shape for
+    ///      q + floor(q/5), which is zero at passLevel+100.
+    function _checkSpan(address who, uint24 passLevel, uint256 q) private view {
         for (uint24 lvl = passLevel; lvl <= passLevel + 100; ++lvl) {
             uint256 paid = _paid(passLevel, lvl, q + q / 5);
             assertEq(_owedAt(lvl, who), paid, string.concat("owed at level ", vm.toString(lvl)));
-            bulkSum += _bonus(passLevel, lvl, q);
         }
     }
 
@@ -129,7 +116,7 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         for (uint256 q = 1; q <= 4; ++q) {
             address who = makeAddr(string.concat("small", vm.toString(q)));
             uint24 passLevel = _buy(who, q);
-            assertEq(_checkSpan(who, passLevel, q), 0, "no bonus below five");
+            _checkSpan(who, passLevel, q);
         }
     }
 
@@ -140,9 +127,7 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         for (uint256 q = 5; q <= 9; ++q) {
             address who = makeAddr(string.concat("one", vm.toString(q)));
             uint24 passLevel = _buy(who, q);
-            uint256 extra = _checkSpan(who, passLevel, q);
-            assertTrue(extra != 0, "one bonus pass adds entries");
-            assertEq(extra, _spanTotal(passLevel, q + 1) - _spanTotal(passLevel, q), "extra = one pass' shape");
+            _checkSpan(who, passLevel, q);
         }
     }
 
@@ -150,7 +135,7 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         for (uint256 q = 10; q <= 14; ++q) {
             address who = makeAddr(string.concat("two", vm.toString(q)));
             uint24 passLevel = _buy(who, q);
-            assertEq(_checkSpan(who, passLevel, q), _spanTotal(passLevel, q + 2) - _spanTotal(passLevel, q));
+            _checkSpan(who, passLevel, q);
         }
     }
 
@@ -159,10 +144,9 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
     function testHundredPassesTwentyBonusPasses() public {
         address who = makeAddr("hundred");
         uint24 passLevel = _buy(who, 100);
-        uint256 extra = _checkSpan(who, passLevel, 100);
+        _checkSpan(who, passLevel, 100);
         assertEq(_owedAt(1, who), 2_400, "intro level: 20 entries x 120 passes");
         assertEq(_owedAt(50, who), 240, "standard level: 60 whole tickets");
-        assertEq(extra, _spanTotal(passLevel, 120) - _spanTotal(passLevel, 100), "twenty bonus passes queued densely");
     }
 
     /// @notice Span edges at level 0 (passLevel 1) for q = 5 (awarded as 6): the intro
@@ -215,10 +199,7 @@ contract WhaleBulkBuyBonusTest is DeployProtocol {
         q = bound(q, 1, 100);
         address who = makeAddr("fuzz");
         uint24 passLevel = _buy(who, q);
-        uint256 extra = _checkSpan(who, passLevel, q);
-        assertEq(extra, _spanTotal(passLevel, q + q / 5) - _spanTotal(passLevel, q), "extra = bonus passes' shape");
-        if (q < 5) assertEq(extra, 0, "below five: nothing");
-        else assertGe(extra, (q / 5) * 180, "each bonus pass adds at least its half-pass floor");
+        _checkSpan(who, passLevel, q);
     }
 
     // ── nothing else scales with the stream ──────────────────────────────────

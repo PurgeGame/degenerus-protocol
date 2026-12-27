@@ -24,7 +24,6 @@ import { REALISTIC_ALLOWANCE, mine } from "../helpers/mineFlipChunks.js";
 const { ethers } = hre;
 
 const WORD = BigInt(ethers.keccak256(ethers.toUtf8Bytes("comp-advance-gas-word")));
-const TRAIT_BOARD_TAG = ethers.keccak256(ethers.toUtf8Bytes("degenerus.jackpot.trait-board"));
 const FLIP_WIN_TOPIC = ethers.id("JackpotFlipWin(uint32,uint24,uint8,uint256,uint256)");
 const BATTLE_ENTRY_TOPIC = ethers.id("JackpotBattleEntry(uint64,uint256,uint32,uint256,uint32)");
 const SETTLED_TOPIC = ethers.id("CrapsBetSettled(uint256,uint32,uint256,uint256)");

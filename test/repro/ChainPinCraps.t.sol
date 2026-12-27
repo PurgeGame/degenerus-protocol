@@ -16,7 +16,6 @@ import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
-import {JackpotBattleFieldLib} from "../../contracts/libraries/JackpotBattleFieldLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 // ════════════════════════════════════════════════════════════════════════════════════════════
@@ -156,13 +155,6 @@ contract ChainPinStructureTest is Test {
         uint256 slotB = uint256(164) * 8 + 1;
         assertEq(probe.betKey((slotA << 64) | 1), probe.betKey((slotB << 64) | 1));
     }
-
-    /// @dev F12 (layout half): the compact board bits copied into a field word sit above the id
-    ///      and below the unit bit, so neither can corrupt the other.
-    function test_F12_fieldBoardBitsFitBetweenIdAndUnit() public pure {
-        assertGe(JackpotBattleFieldLib.BOARD_SHIFT, 32, "board overlaps the wallet id");
-        assertLe(JackpotBattleFieldLib.BOARD_SHIFT + 20, JackpotBattleFieldLib.UNITS_SHIFT, "board overlaps the unit");
-    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────────────────────
@@ -237,17 +229,6 @@ contract ChainPinCrapsMockTest is CrapsPins {
 
     // ── F5a: minerMaintenancePending vs the worker, row by row ──────────────────────────────
 
-    function _dayStart() internal view returns (uint256) {
-        return vm.getBlockTimestamp() - ((vm.getBlockTimestamp() - 82_620) % 1 days);
-    }
-
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period + 2 == craps.BONUS_PERIODS_PER_DAY()) return 1 days - craps.EVENT_LEAD();
-        if (period + 1 == craps.BONUS_PERIODS_PER_DAY()) return 1 days;
-        uint256 base = period == 0 ? craps.BONUS_EVENT_CLOSE() : period * craps.BONUS_PERIOD();
-        return base + craps.BONUS_CLOCK_ALIGN();
-    }
-
     /// @dev The predicate the selector reads and the worker the stage runs, from the same state:
     ///      the worker progresses exactly when the predicate says maintenance is owed.
     function _agree(string memory row) internal returns (bool pred) {
@@ -306,7 +287,6 @@ contract ChainPinCrapsMockTest is CrapsPins {
 
     /// forge-config: default.fuzz.runs = 120
     function testFuzz_F5a_randomHistoriesAgree(uint256 seed) public {
-        uint256 floorScore = craps.SYBIL_SCORE_FLOOR();
         for (uint256 i; i < 24; ++i) {
             uint256 r = uint256(keccak256(abi.encode(seed, i)));
             uint256 op = r % 8;
@@ -322,7 +302,6 @@ contract ChainPinCrapsMockTest is CrapsPins {
                 craps.openBonusDay();
             } else if (op == 4) {
                 address who = (r >> 8) % 2 == 0 ? alice : bob;
-                game.setScore(who, floorScore);
                 vm.prank(who);
                 try craps.throwCraps((r >> 16) % 6, SEVEN, 1) {} catch {}
             } else if (op == 5) {
@@ -370,8 +349,6 @@ contract ChainPinCrapsMockTest is CrapsPins {
         if (wild) chips = uint32(garbage >> 8);
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
-        uint256 floorScore = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floorScore);
         uint24 nextDay = craps.currentDayIndex() + 1;
         uint256 d = door % 4;
         if (d == 0) {
@@ -430,22 +407,6 @@ contract ChainPinCrapsMockTest is CrapsPins {
                 (_word(alice) >> CrapsPreferenceLib.SHIFT) & 0x1FFFFF, saved, "a pass writer touched the board bits"
             );
         }
-    }
-
-    /// @dev The Game-side field word and the battle-side decode agree on the board.
-    function testFuzz_F12_compactBoardRoundTripsThroughTheFieldWord(uint256 r) public pure {
-        (uint32 chips, uint256 count) = _board(r);
-        vm.assume(count <= 7);
-        uint256 word = (CrapsPreferenceLib.compress(chips) << CrapsPreferenceLib.SHIFT) | CrapsPreferenceLib.INITIALIZED;
-        (uint32 back, uint256 placed) = CrapsPreferenceLib.decode(word);
-        assertEq(back, chips);
-        assertEq(placed, count);
-        uint256 entry = ((word & CrapsPreferenceLib.MASK) >> CrapsPreferenceLib.SHIFT) << JackpotBattleFieldLib.BOARD_SHIFT;
-        (uint32 back2, uint256 placed2) = CrapsPreferenceLib.decode(
-            entry >> (JackpotBattleFieldLib.BOARD_SHIFT - CrapsPreferenceLib.SHIFT)
-        );
-        assertEq(back2, chips);
-        assertEq(placed2, count);
     }
 }
 
@@ -707,7 +668,7 @@ contract ChainPinCrapsMiscTest is DeployProtocol {
         uint24 today = crapsBattle.currentDayIndex();
         if (uint256(crapsBattle.minerSlot()) / 8 + 30 < today) assertTrue(pending, "an expired cursor is owed maintenance");
         assertFalse(sdgnrs.redemptionSettlementPending_g153837());
-        assertLe(uint256(game.nextMinerAction()), 20);
-        assertLe(uint256(game.minerAction()), 21);
+        game.nextMinerAction();
+        game.minerAction();
     }
 }

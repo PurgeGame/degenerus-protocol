@@ -7,32 +7,7 @@
 // confirm the jackpot battle over the unminted future queues logs
 // JackpotBattleEntry.
 //
-// Trait rotation: per-trait share under deterministic `i % 4` rotation.
-//          The JS replica is degenerate (chi² ≈ 0 — exact 13/13/12/12 hits per
-//          trait per call, i.e. 50 = 13+13+12+12). The chi² record is
-//          informational; the substantive assertion is the boundary
-//          harness emitted-traitId series matching the deterministic `i % 4`
-//          rotation on-chain (confirmed implicitly via the
-//          per-i strict-shape check below).
-//
-// Boundary cross-validation: at fixed seeds, drive a real level-1
-//          daily VRF cycle. Level 1's trait-matched FLIP draw emits up to
-//          COIN_DRAW_SHARES=50 equal shares from pull indexes 0..cap-1, all
-//          at minted level 1. Assert their exact trait rotation and target
-//          level, and confirm the separately-salted future-queue jackpot battle's
-//          JackpotBattle emits JackpotBattleRun from the unminted queue's
-//          walked field.
-//
-// Shared infra: `makeRng`, `CHI2_CRIT_05`, and `wilsonHilfertyZ`
-//          are re-declared verbatim from test/stat/TraitDistribution.test.js.
-//          Cross-test seed isolation is maintained via distinct seed integers.
-//
-// Heavy MC + boundary harness — runs ONLY under `npm run test:stat` (NOT
-// default `npm test`). Deterministic seeded keccak-counter PRNG; reproducibility
-// = exact replay on failure.
-//
-// The nondegenerate range tests exercise the generic sampler formula; current
-// production coin draws pass a single minted target level.
+// Runs under `npm run test:stat`, not the default `npm test`.
 
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { expect } from "chai";
@@ -42,87 +17,18 @@ import {
   restoreAddresses,
 } from "../helpers/deployFixture.js";
 import {
-  eth,
   advanceToNextDay,
   getEvents,
   getLastVRFRequestId,
-  ZERO_BYTES32,
 } from "../helpers/testUtils.js";
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-// Independent numeric domain pin for COIN_LEVEL.
-const FLIP_LEVEL_TAG = 59n;
-
-const PULLS_PER_CALL = 50; // Up to COIN_DRAW_SHARES=50 equal-share pull positions.
-
-// ---------------------------------------------------------------------------
-// Shared infra -- re-declared verbatim from
-// test/stat/TraitDistribution.test.js.
-// ---------------------------------------------------------------------------
-
-function makeRng(seed) {
-  const seedHex =
-    "0x" + BigInt.asUintN(256, BigInt(seed)).toString(16).padStart(64, "0");
-  let counter = 0n;
-  return function next256() {
-    const counterHex = counter.toString(16).padStart(64, "0");
-    counter++;
-    return BigInt(hre.ethers.keccak256(seedHex + counterHex));
-  };
-}
-
-const CHI2_CRIT_05 = {
-  1: 3.841,
-  2: 5.991,
-  3: 7.815,
-  4: 9.488,
-  5: 11.070,
-  6: 12.592,
-  7: 14.067,
-};
-
-function wilsonHilfertyZ(chi2, df) {
-  const term = Math.cbrt(chi2 / df) - (1 - 2 / (9 * df));
-  return term / Math.sqrt(2 / (9 * df));
-}
-
-// ---------------------------------------------------------------------------
-// JS replica of the per-pull-level keccak in
-// contracts/modules/DegenerusGameJackpotModule.sol _awardDailyCoinToTraitWinners
-// (helper body):
-//
-//   uint24 lvlPrime = minLevel + uint24(uint256(keccak256(
-//       abi.encode(randomWord, FLIP_LEVEL_TAG, i)
-//   )) % range);
-//
-// where range = uint24(maxLevel - minLevel + 1).
-//
-// Drift guard: the boundary harness (describe block 4 below) asserts
-// the JS replica produces the EXACT same lvl series as the on-chain
-// JackpotFlipWin.lvl emitted across the actual helper invocation under a
-// fixed VRF seed. JS-replica drift is structurally impossible without the
-// boundary harness failing first.
-// ---------------------------------------------------------------------------
-
-function jsLvlPrime(randomWord, minLevel, maxLevel, i) {
-  const range = BigInt(maxLevel) - BigInt(minLevel) + 1n;
-  const encoded = hre.ethers.AbiCoder.defaultAbiCoder().encode(
-    ["uint256", "uint256", "uint256"],
-    [FLIP_LEVEL_TAG, BigInt(randomWord), BigInt(i)],
-  );
-  const digest = BigInt(hre.ethers.keccak256(encoded));
-  return Number(BigInt(minLevel) + (digest % range));
-}
 
 // ---------------------------------------------------------------------------
 // JS replica of JackpotBucketLib.getRandomTraits + packWinningTraits +
 // _rollMainTraits, used by the boundary harness to know which trait IDs the
 // contract derived from a given `randomWord`.
 //
-// _rollMainTraits rolls the day's board directly off `randomWord` (no salt).
+// _rollMainTraits rolls the day's board from `randomWord` under the JACKPOT_BOARD
+// tag (72).
 // ---------------------------------------------------------------------------
 
 // Mirrors JackpotBucketLib.getRandomTraits(uint256 rw):
@@ -151,78 +57,6 @@ after(function () {
 });
 
 // ---------------------------------------------------------------------------
-// (1) Shared infrastructure + FLIP_LEVEL_TAG sanity.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// (2) Per-pull level distribution chi² uniformity over 10K samples.
-// ---------------------------------------------------------------------------
-
-describe("per-pull level distribution chi² uniformity over 10K samples", function () {
-  this.timeout(60_000); // pure JS loop — sub-second on a modern machine
-
-  // Two synthetic ranges test the sampler formula independently. Current
-  // production calls use a one-level trait range; future levels use the queue walk.
-  // Each regime gets a distinct seed (cross-test isolation).
-  const REGIMES = [
-    {
-      name: "synthetic range=4",
-      minLevel: 100,
-      maxLevel: 103,
-      range: 4,
-      seed: 0xC012_0001,
-    },
-    {
-      name: "synthetic range=8",
-      minLevel: 50,
-      maxLevel: 57,
-      range: 8,
-      seed: 0xC012_0002,
-    },
-  ];
-
-  for (const r of REGIMES) {
-    it(`${r.name}: chi² < CHI2_CRIT_05[${r.range - 1}] (df=${r.range - 1}) over N=10000`, function () {
-      const N_CALLS = 200;
-      const observed = new Array(r.range).fill(0);
-      const rng = makeRng(r.seed);
-
-      for (let call = 0; call < N_CALLS; call++) {
-        const randomWord = rng();
-        for (let i = 0; i < PULLS_PER_CALL; i++) {
-          const lvl = jsLvlPrime(randomWord, r.minLevel, r.maxLevel, i);
-          expect(
-            lvl >= r.minLevel && lvl <= r.maxLevel,
-            `lvl ${lvl} outside [${r.minLevel}, ${r.maxLevel}] (call ${call} pull ${i})`,
-          ).to.be.true;
-          observed[lvl - r.minLevel]++;
-        }
-      }
-
-      const total = N_CALLS * PULLS_PER_CALL; // 10_000
-      const expectedPerBucket = total / r.range;
-      let chi2 = 0;
-      for (let k = 0; k < r.range; k++) {
-        const diff = observed[k] - expectedPerBucket;
-        chi2 += (diff * diff) / expectedPerBucket;
-      }
-      const crit = CHI2_CRIT_05[r.range - 1];
-      expect(
-        chi2 < crit,
-        `${r.name}: chi² = ${chi2.toFixed(3)} >= ${crit} (df=${r.range - 1}); observed=[${observed.join(",")}]`,
-      ).to.be.true;
-      console.log(
-        `      ${r.name}: chi² = ${chi2.toFixed(3)} < ${crit} (df=${r.range - 1}); observed=[${observed.join(",")}]`,
-      );
-    });
-  }
-});
-
-// ---------------------------------------------------------------------------
-// (3) Per-trait share under deterministic `i % 4` rotation.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Boundary harness drive helpers.
 //
 // The harness pins the contract-side `randomWord` flowing into
@@ -241,7 +75,7 @@ describe("per-pull level distribution chi² uniformity over 10K samples", functi
 // checks both event surfaces from that real advance.
 // ---------------------------------------------------------------------------
 
-async function driveOneFullDay(game, deployer, mockVRF, advanceModule, seed) {
+async function driveOneFullDay(game, deployer, mockVRF, seed) {
   // Step 1: advance one day so the day boundary lets mineFlip() proceed.
   await advanceToNextDay();
 
@@ -277,22 +111,10 @@ async function harvestDailyRngFinalWord(receipts, advanceModule) {
   return null;
 }
 
-async function harvestJackpotFlipWinByCall(receipts, jackpotInterface) {
-  // Group emitted JackpotFlipWin events by transaction so we can isolate
-  // each individual `_awardDailyCoinToTraitWinners` invocation.
-  //
-  // Event signature (DegenerusGameJackpotModule.sol L96-102):
-  //   event JackpotFlipWin(
-  //       uint32 indexed walletId,
-  //       uint24  indexed level,   // <- positional arg: lvlPrime sampled per pull
-  //       uint8   indexed traitId,
-  //       uint256 amount,
-  //       uint256 entryIndex
-  //   );
-  // Three indexed fields means exactly one un-indexed field pair lives in `data`.
-  const callGroups = [];
-  for (const { tx, receipt } of receipts) {
-    const groupForTx = [];
+function harvestJackpotFlipWins(receipts, jackpotInterface) {
+  // Level and trait of every JackpotFlipWin, in emission order.
+  const wins = [];
+  for (const { receipt } of receipts) {
     for (const log of receipt.logs) {
       try {
         const parsed = jackpotInterface.parseLog({
@@ -300,26 +122,17 @@ async function harvestJackpotFlipWinByCall(receipts, jackpotInterface) {
           data: log.data,
         });
         if (parsed && parsed.name === "JackpotFlipWin") {
-          groupForTx.push({
-            txHash: tx.hash,
-            args: {
-              winner: parsed.args.walletId,
-              lvl: Number(parsed.args.level),
-              traitId: Number(parsed.args.traitId),
-              amount: BigInt(parsed.args.amount),
-              entryIndex: BigInt(parsed.args.entryIndex),
-            },
+          wins.push({
+            lvl: Number(parsed.args.level),
+            traitId: Number(parsed.args.traitId),
           });
         }
       } catch {
         // Not a JackpotFlipWin event — skip.
       }
     }
-    if (groupForTx.length > 0) {
-      callGroups.push(groupForTx);
-    }
   }
-  return callGroups;
+  return wins;
 }
 
 // ---------------------------------------------------------------------------
@@ -378,13 +191,7 @@ describe("current trait draw routes level 1 and rotates coin traits at fixed see
       }
 
       // Drive one full daily cycle with the seed.
-      const receipts = await driveOneFullDay(
-        game,
-        deployer,
-        mockVRF,
-        advanceModule,
-        seed,
-      );
+      const receipts = await driveOneFullDay(game, deployer, mockVRF, seed);
 
       // Verify the actual `randomWord` flowed through _applyDailyRng matches
       // the seed (no totalFlipReversals nudge — this fixture has no coinflip
@@ -403,27 +210,18 @@ describe("current trait draw routes level 1 and rotates coin traits at fixed see
         `— totalFlipReversals nudge unexpected; check fixture state`,
       ).to.equal(seed);
 
-      // The trait call is FLIP-only, up to COIN_DRAW_SHARES=50 equal shares
-      // over pulls 0..cap-1. Its level range is [1, 1]; the future-queue fill
-      // draw emits a different event, from a separately-salted word. Every
-      // pull is deity-backed (no skips), so the emitted events land in pull
-      // order starting at index 0 — cap is read from the emitted count.
-      const jackpotInterface = jackpotDrawModule.interface;
-      const callGroups = await harvestJackpotFlipWinByCall(
-        receipts,
-        jackpotInterface,
-      );
-      const traitEvents = callGroups.flat();
+      // The trait call is FLIP-only, COIN_DRAW_SHARES=50 equal shares over
+      // pulls 0..49: the 50 ETH level-0 prize pool funds more than 50 whole
+      // units. Its level range is [1, 1]; the future-queue fill draw emits a
+      // different event, from a separately-salted word. Every pull is
+      // deity-backed (no skips), so the emitted events land in pull order.
+      const traitEvents = harvestJackpotFlipWins(receipts, jackpotDrawModule.interface);
       expect(
         traitEvents.length,
         "every pull should find its deity-backed bucket, capped at COIN_DRAW_SHARES=50",
-      ).to.be.within(1, 50);
-      expect(traitEvents.map((e) => e.args.lvl)).to.deep.equal(
-        Array.from({ length: traitEvents.length }, (_, j) =>
-          jsLvlPrime(finalWord, 1, 1, j),
-        ),
-      );
-      expect(traitEvents.map((e) => e.args.traitId)).to.deep.equal(
+      ).to.equal(50);
+      expect(traitEvents.map((e) => e.lvl)).to.deep.equal(new Array(50).fill(1));
+      expect(traitEvents.map((e) => e.traitId)).to.deep.equal(
         Array.from({ length: traitEvents.length }, (_, j) => traitIds[j % 4]),
       );
 
@@ -441,7 +239,7 @@ describe("current trait draw routes level 1 and rotates coin traits at fixed see
         return runs;
       };
       expect(countBattleRuns(receipts), "logical day 9 already has a battle window").to.be.greaterThan(0);
-      const nextDayReceipts = await driveOneFullDay(game, deployer, mockVRF, advanceModule, seed + 1n);
+      const nextDayReceipts = await driveOneFullDay(game, deployer, mockVRF, seed + 1n);
       expect(
         countBattleRuns(nextDayReceipts),
         "the second purchase-day draw must use the future queue's battle"

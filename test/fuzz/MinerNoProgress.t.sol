@@ -8,7 +8,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {GameMiner} from "../../contracts/modules/GameMiner.sol";
 import {MinerHarness} from "../helpers/MinerHarness.sol";
-import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
 import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {IDegenerusGameRngModule, IDegenerusGameMinerModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
@@ -77,6 +76,7 @@ contract MinerProgressHarness is MinerHarness {
         lootboxRngPacked |= uint256(1) << (LR_CRAPS_PENDING_SHIFT + _rngWriteBuffer());
     }
     function uncertify() external { _setRngComplete(false); }
+    function requestTime() external view returns (uint48) { return rngRequestTime; }
     function rngComplete() external view returns (bool) { return _rngComplete(); }
     function rngConsumerStage_g379() external view returns (uint8) { return _rngConsumerStage(); }
     function rngLocked() external view returns (bool) { return rngLockedFlag; }
@@ -572,8 +572,12 @@ contract MinerNoProgressTest is Test {
         vm.recordLogs();
         game.mineRun{gas: 16_700_000}(0);
         _assertWorkUnpaid();
+        uint48 origin = game.requestTime();
+        assertGt(origin, 0, "the first refusal arms the timer");
+        vm.warp(block.timestamp + 1 hours);
         vm.recordLogs();
         game.mineRun{gas: 16_700_000}(0);
         assertEq(vm.getRecordedLogs().length, 0, "refusal with no progress earns no reward");
+        assertEq(game.requestTime(), origin, "a later refusal leaves the timer alone");
     }
 }

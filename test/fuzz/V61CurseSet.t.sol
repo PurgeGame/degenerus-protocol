@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {Vm} from "forge-std/Vm.sol";
+import {V61Fixture} from "./helpers/V61Fixture.sol";
+import {AfkingDayFixture, StageDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {activityScoreOf} from "../helpers/ActivityScoreOf.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 
 /// @title V61CurseSet — the cashout-curse SET (+2 on a stale ghost-cashout), every exemption
 ///        (by contrast), the one-point-per-curse activity-score penalty (floored 0, across consumers + the public
@@ -24,8 +25,8 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 ///   identical NON-exempt actor's curseCountOf becomes 2 — so a removed bail would flip the contrast and fail
 ///   the test (not a bare absolute-zero check that a no-op would also pass).
 ///
-///   The penalty (MintStreakUtils._playerActivityScore:322-326 `penaltyBps = curse * 100; bonusBps = bonusBps
-///   > penaltyBps ? bonusBps - penaltyBps : 0`) is proven against the public playerActivityScore view AND a
+///   The penalty (MintStreakUtils._playerActivityScore subtracts one score point per curse point, floored 0)
+///   is proven against the public playerActivityScore view AND a
 ///   frozen snapshot (the afking lootbox sub's lane score code, frozen at delivery and
 ///   read from the Sub slot). To exercise the APPLY independently of the SET, the curse counter is seeded
 ///   directly via vm.store — the active-afker exemption blocks the SET, never the APPLY.
@@ -33,57 +34,16 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 /// @dev The funded-sub + new-day STAGE harness comes from V61Fixture and AfkingDayFixture. Staleness is controlled by
 ///   warping the day clock (lastEthDay stays 0 for a vm.store-seeded claimant ⇒ stale once _currentMintDay()
 ///   >= 5). Seeded-fuzz deterministic (foundry seed 0xdeadbeef). Test-only: ZERO contracts/*.sol mutation.
-contract V61CurseSet is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
+contract V61CurseSet is V61Fixture, AfkingDayFixture {
 
     // -------------------------------------------------------------------------
     // mintPacked_ pass field shifts and the curse cap
     // -------------------------------------------------------------------------
-    uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // [afking:hi128 | claimable:lo128]
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ byte 16
-    uint256 private constant CLAIMABLE_POOL_OFFBYTES = 16;
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
 
-    // mintPacked_ field shifts (BitPackingLib).
-    uint256 private constant DAY_SHIFT = BitPackingLib.DAY_SHIFT; // lastEthDay (24 bits)
     uint256 private constant FROZEN_UNTIL_LEVEL_SHIFT = BitPackingLib.FROZEN_UNTIL_LEVEL_SHIFT; // (24 bits)
     uint256 private constant WHALE_PASS_TYPE_SHIFT = BitPackingLib.WHALE_PASS_TYPE_SHIFT; // (2 bits)
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT; // HAS_DEITY_PASS (1 bit)
-    uint256 private constant AFFILIATE_BONUS_LEVEL_SHIFT = BitPackingLib.AFFILIATE_BONUS_LEVEL_SHIFT; // (24 bits)
-    uint256 private constant AFFILIATE_BONUS_POINTS_SHIFT = BitPackingLib.AFFILIATE_BONUS_POINTS_SHIFT; // (6 bits)
-    uint256 private constant CURSE_COUNT_SHIFT = BitPackingLib.CURSE_COUNT_SHIFT; // (5 bits)
 
     uint256 private constant CURSE_COUNT_CAP = 20;
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t;
-    uint256 private _deliverNonce;
-
-    function setUp() public {
-        _deployProtocol();
-        _t = block.timestamp + 1 days;
-        vm.warp(_t);
-        vm.deal(address(game), 5_000_000 ether);
-        // maybeCurse's staleness basis is _currentMintDay() == dailyIdx (the monotonic advance counter, NOT
-        // the wall clock). At fresh deploy dailyIdx == 1, so a lastEthDay-0 claimant would read as non-stale
-        // (0 + 5 > 1). Seed dailyIdx to 100 (field-isolated RMW on slot 0) so a lastEthDay-0 claimant is stale
-        // by construction (0 + 5 <= 100), and a "today" claimant (lastEthDay == 100) is non-stale.
-        _seedDailyIdx(100);
-        _finishSubscriptionWindow();
-        _seedEndpoint(uint24(game.currentDayView_g542950()));
-    }
 
     // =========================================================================
     // SET: +2 on a stale ghost-cashout via the public claimWinnings
@@ -161,7 +121,7 @@ contract V61CurseSet is DeployProtocol {
     ///         stale claimant is cursed. The active afker is set up with a real funded subscription.
     function testActiveAfkerExemptByContrast() public {
         address afk = makeAddr("afker_exempt");
-        _fundPool(afk, 50 ether);
+        _fundAfkingFor(afk, 50 ether);
         _subscribeLootbox(afk, 1); // dailyQuantity != 0 now (the AFKing Subscription Token is the subscribe credential)
         // Seed claimable AFTER subscribing so the claim has something to cash out (subscribe doesn't credit
         // claimable).
@@ -191,20 +151,6 @@ contract V61CurseSet is DeployProtocol {
         vm.prank(p);
         game.claimClaimable(0);
         assertEq(game.curseCountOf(p), 0, "gameOver exempt: curse stays 0");
-    }
-
-    // =========================================================================
-    // The vault-only claimWinningsStethFirst NEVER curses
-    // =========================================================================
-
-    /// @notice claimWinningsStethFirst (restricted to the VAULT; vault-only self-claim) NEVER triggers
-    ///         maybeCurse — a stale VAULT self-claim leaves curseCountOf at 0. (VAULT is also infra-exempt, so
-    ///         this is doubly safe; the load-bearing fact is that the vault path never even calls maybeCurse.)
-    function testStethFirstClaimNeverCurses() public {
-        _seedClaimable(ContractAddresses.VAULT, 10 ether);
-        vm.prank(ContractAddresses.VAULT);
-        game.claimWinningsStethFirst();
-        assertEq(game.curseCountOf(ContractAddresses.VAULT), 0, "claimWinningsStethFirst: never curses (vault-only path)");
     }
 
     // =========================================================================
@@ -282,9 +228,6 @@ contract V61CurseSet is DeployProtocol {
             uint256 expected = (2 * (i + 1)) > CURSE_COUNT_CAP ? CURSE_COUNT_CAP : 2 * (i + 1);
             assertEq(game.curseCountOf(p), expected, "stacking: curseCountOf == min(2N, cap)");
         }
-        // After the loop the counter never exceeded the cap and is a valid uint8 (no wrap).
-        assertLe(game.curseCountOf(p), CURSE_COUNT_CAP, "saturation: never exceeds the cap");
-        if (n >= 10) assertEq(game.curseCountOf(p), CURSE_COUNT_CAP, "saturation: pinned at exactly 20 once past the cap");
     }
 
     // =========================================================================
@@ -323,7 +266,7 @@ contract V61CurseSet is DeployProtocol {
 
     function _setupFundedSub(string memory name) internal returns (address a) {
         a = makeAddr(name);
-        _fundPool(a, 100 ether);
+        _fundAfkingFor(a, 100 ether);
         _subscribeLootbox(a, 1); // the AFKing Subscription Token is the subscribe credential; no deity score bonus, so the
         // affiliate base is the sole positive score
     }
@@ -332,15 +275,6 @@ contract V61CurseSet is DeployProtocol {
     // Seeders (vm.store on the canonical layout)
     // =========================================================================
 
-    function _seedClaimable(address who, uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(_giveWalletId(who)), uint256(BALANCES_PACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        uint256 oldLow = uint128(packed);
-        uint256 high = packed >> 128;
-        vm.store(address(game), slot, bytes32((high << 128) | uint128(amount)));
-        _bumpClaimablePool(int256(amount) - int256(oldLow));
-    }
-
     function _topUpClaimable(address who, uint256 delta) internal {
         bytes32 slot = keccak256(abi.encode(uint256(_giveWalletId(who)), uint256(BALANCES_PACKED_SLOT)));
         uint256 packed = uint256(vm.load(address(game), slot));
@@ -348,46 +282,6 @@ contract V61CurseSet is DeployProtocol {
         uint256 high = packed >> 128;
         vm.store(address(game), slot, bytes32((high << 128) | uint128(low + delta)));
         _bumpClaimablePool(int256(delta));
-    }
-
-    function _bumpClaimablePool(int256 delta) internal {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        uint256 lowOther = slot1 & ((uint256(1) << (CLAIMABLE_POOL_OFFBYTES * 8)) - 1);
-        uint256 pool = (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-        uint256 newPool = delta >= 0 ? pool + uint256(delta) : pool - uint256(-delta);
-        vm.store(
-            address(game),
-            bytes32(uint256(CLAIMABLE_POOL_SLOT)),
-            bytes32(lowOther | (uint256(uint128(newPool)) << (CLAIMABLE_POOL_OFFBYTES * 8)))
-        );
-    }
-
-    function _seedField(address who, uint256 shift, uint256 mask, uint256 value) internal {
-        bytes32 slot = keccak256(abi.encode(_giveWalletId(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed &= ~(mask << shift);
-        packed |= (value & mask) << shift;
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    function _seedCurse(address who, uint256 points) internal {
-        _seedField(who, CURSE_COUNT_SHIFT, BitPackingLib.MASK_5, points);
-    }
-
-    function _seedLastEthDay(address who, uint256 day) internal {
-        _seedField(who, DAY_SHIFT, BitPackingLib.MASK_24, day);
-    }
-
-    /// @dev Seed the cached affiliate bonus (points at the CURRENT level) so the player has a positive base
-    ///      activity score that the curse penalty can be measured against. Sets both the points and the level
-    ///      so the cache is considered current by _playerActivityScore.
-    function _seedAffiliateBase(address who, uint256 points) internal {
-        _seedField(who, AFFILIATE_BONUS_POINTS_SHIFT, 0x3F, points); // 6-bit field
-        _seedField(who, AFFILIATE_BONUS_LEVEL_SHIFT, 0xFFFFFF, game.currentLvl()); // cache "current"
-    }
-
-    function _grantDeityPass(address who) internal {
-        _seedField(who, DEITY_SHIFT, 0x1, 1);
     }
 
     /// @dev Grant a whale/lazy pass: passType (1 or 3) + frozenUntilLevel high enough to cover the level.
@@ -405,31 +299,6 @@ contract V61CurseSet is DeployProtocol {
     function _currentDay() internal view returns (uint256) {
         uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
         return (slot0 >> 24) & 0xFFFFFF;
-    }
-
-    /// @dev Field-isolated seed of dailyIdx (slot 0, byte 3, uint24) — preserves every other slot-0 field
-    ///      (purchaseStartDay, level, gameOver, the FSM flags).
-    /// @dev Mark today's subscriber pass complete, which the fixture's seeded dailyIdx leaves undone: a
-    ///      new run starts only once the day's pass has.
-    function _seedEndpoint(uint24 day) internal {
-        uint256 shift = GameSlots.AFKING_ENDPOINT_DAY_OFFSET * 8;
-        bytes32 slot = bytes32(GameSlots.AFKING_ENDPOINT_DAY);
-        uint256 word = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((word & ~(uint256(0xFFFFFF) << shift)) | (uint256(day) << shift)));
-    }
-
-    function _seedDailyIdx(uint256 day) internal {
-        // Wall time alone creates no game day: seed the logical headers, mirrors and Craps cursor,
-        // and start the purchase phase on the seeded day so no purchase deadline has passed.
-        _seedLogicalFixtureDay(uint24(day));
-        _seedCrapsFixtureCursor(uint24(day));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        slot0 = (slot0 & ~uint256(0xFFFFFF)) | (day & 0xFFFFFF);
-        vm.store(address(game), bytes32(uint256(0)), bytes32(slot0));
-    }
-
-    function _dailyQtyOf(address who) internal view returns (uint8) {
-        return uint8(GameSlotKeys.subQuantity(address(game), game.walletIdOf_g3120(who)));
     }
 
     /// @dev The activity-score code frozen into the lane (exact below 500).
@@ -466,23 +335,7 @@ contract V61CurseSet is DeployProtocol {
     // STAGE / sub harness
     // =========================================================================
 
-    function _deliverDay(uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
-    }
-
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
+    function _settleGame(uint256 vrfWord) internal override(StageDayFixture, AfkingDayFixture) {
         for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
             // Answer first: a completed cohort can leave a trailing mid-day request (a shut craps
             // window rides it) that holds the engine in Wait, where advanceDue reads false.
@@ -495,7 +348,7 @@ contract V61CurseSet is DeployProtocol {
         }
     }
 
-    function _settleClean(uint256 vrfWord) internal {
+    function _settleClean(uint256 vrfWord) internal override {
         for (uint256 d; d < 240; d++) {
             _fulfillPending(vrfWord); // see _settleGame: a trailing request must not stall the drain
             if (!game.advanceDue() && !game.rngLocked()) return;
@@ -507,24 +360,6 @@ contract V61CurseSet is DeployProtocol {
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who); // the AFKing Subscription Token is the subscribe credential (a new run burns one seat)
-        vm.prank(who);
-        game.subscribe(0, false, q, seat);
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 }

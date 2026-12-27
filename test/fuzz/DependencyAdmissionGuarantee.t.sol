@@ -38,8 +38,6 @@ contract MeteredBoundedCaller {
         (ok, entryGas) = BoundedCall.staticWordRemaining(meter, target, minimum, reserve,
             abi.encodeWithSignature("peek()"));
     }
-
-    receive() external payable {}
 }
 
 /// @title A dependency is reached only with its declared minimum, whatever gas or calibration the caller picks

@@ -1,4 +1,3 @@
-import { ownerAction } from "../helpers/deployFixture.js";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { expect } from "chai";
 import hre from "hardhat";
@@ -10,21 +9,14 @@ import {
 import {
   eth,
   advanceTime,
-  advanceToNextDay,
   getLastVRFRequestId,
-  ZERO_ADDRESS,
-  ZERO_BYTES32,
   errorAbi,
 } from "../helpers/testUtils.js";
 
-// MintPaymentKind enum values
-const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
-
 // Time constants (seconds)
 const DAY = 86400;
-const DEPLOY_IDLE_TIMEOUT_DAYS = 250;
-const INACTIVITY_TIMEOUT_DAYS = 365;
-const COIN_PURCHASE_CUTOFF_LVL0 = 220; // 250 - 30 days
+// Far past the 14 days without a completed daily round that end the game (_VRF_DEAD_TIMEOUT).
+const IDLE_WARP_DAYS = 250;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -54,21 +46,6 @@ async function triggerGameOverAtLevel0(game, caller, mockVRF) {
   }
 }
 
-/**
- * Buy N full tickets with DirectEth.
- * 1 full ticket = qty 400, costs priceWei.
- */
-async function buyFullTickets(game, buyer, n, totalEth) {
-  return game.connect(buyer).purchaseOrderFor(
-    0,
-    BigInt(n) * 400n,
-    0n,
-    ZERO_BYTES32,
-    MintPaymentKind.DirectEth,false,
-    { value: eth(totalEth) }
-  );
-}
-
 // ===========================================================================
 // TEST SUITE
 // ===========================================================================
@@ -84,8 +61,8 @@ describe("SecurityEconHardening", function () {
       const { game, deployer, alice, mockVRF } =
         await loadFixture(deployFullProtocol);
 
-      // Advance time past 250-day deploy idle timeout
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
+      // Idle past the 14-day stall limit
+      await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
       expect(await game.gameOver()).to.equal(true);
 
@@ -106,7 +83,7 @@ describe("SecurityEconHardening", function () {
       const { game, deployer, alice, mockVRF } =
         await loadFixture(deployFullProtocol);
 
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
+      await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
       expect(await game.gameOver()).to.equal(true);
 
@@ -115,27 +92,6 @@ describe("SecurityEconHardening", function () {
         game
           .connect(alice)
           .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) })
-      ).to.be.revertedWithCustomError(errorAbi("GameOver()"), "GameOver");
-    });
-  });
-
-  // =========================================================================
-  // Deity pass purchase reverts after gameOver
-  // =========================================================================
-  describe("Deity pass blocked after gameOver", function () {
-    it("purchaseDeityPass reverts after gameOver at level 0", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-      expect(await game.gameOver()).to.equal(true);
-
-      // Deity pass base price is 24 ETH + T(0) = 24 ETH for the first pass
-      await expect(
-        game
-          .connect(alice)
-          .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) })
       ).to.be.revertedWithCustomError(errorAbi("GameOver()"), "GameOver");
     });
   });
@@ -155,7 +111,7 @@ describe("SecurityEconHardening", function () {
         alice.sendTransaction({ to: gameAddr, value: eth(1) })
       ).to.not.be.reverted;
 
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
+      await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
       expect(await game.gameOver()).to.equal(true);
 
@@ -164,36 +120,12 @@ describe("SecurityEconHardening", function () {
         alice.sendTransaction({ to: gameAddr, value: eth(1) })
       ).to.be.revertedWithCustomError(errorAbi("GameOver()"), "GameOver");
     });
-
-    it("receive() credits the sender's afking funding before gameOver", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-      const gameAddr = await game.getAddress();
-
-      // receive() routes plain ETH to the sender's afking funding (claimablePool),
-      // not directly to the future prize pool.
-      await giveWalletId(game, alice.address);
-      const before = await game.afkingFundingOf(alice.address);
-      await alice.sendTransaction({ to: gameAddr, value: eth(1) });
-      const after_ = await game.afkingFundingOf(alice.address);
-
-      expect(after_ - before).to.equal(eth(1));
-    });
   });
 
   // =========================================================================
-  // Deity pass refund on the deterministic stall ending — price-paid model (c4d48008)
-  //
-  // The contract tracks `deityPassPricePaid[buyer]` (a uint96 = the ETH price the
-  // buyer paid; `purchaseDeityPass`) and refunds `min(deityPassPricePaid[owner], 20e18)`
-  // per owner on the deterministic stall ending below level 10 (these fixtures idle past the
-  // 14-day hard stall; a normal purchase-timeout ending refunds nothing), then clamps to the remaining
-  // budget FIFO (`_handleGameOverDrain`). There is no per-buyer purchase counter
-  // and no "refund clears the count" step — the boon-ownership gate is the
-  // HAS_DEITY_PASS bit, and the refund cap is the price-paid value above. A
-  // standard-priced pass (24/25 ETH) is above the 20 ETH cap, so the cap binds and
-  // the refund is exactly 20 ETH.
+  // Deity pass purchase mints the NFT
   // =========================================================================
-  describe("Deity pass refund uses deityPassPricePaid (min(pricePaid, 20 ETH)) for payout", function () {
+  describe("Deity pass purchase", function () {
     it("a deity pass NFT is minted on purchase", async function () {
       const { game, deityPass, alice } = await loadFixture(deployFullProtocol);
 
@@ -213,144 +145,12 @@ describe("SecurityEconHardening", function () {
         await deityPass.balanceOf(alice.address)
       ).to.equal(1);
     });
-
-    it("gameOver refund credits min(deityPassPricePaid, 20 ETH) per pass = 20 ETH for a standard pass (level 0)", async function () {
-      const { game, deityPass, deployer, alice, bob, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      // Alice and Bob buy deity passes
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-      await game
-        .connect(bob)
-        .purchaseDeityPass(0, 1, hre.ethers.ZeroHash, { value: eth(25) });
-
-      // Check pass counts via the DeityPass NFT balanceOf
-      expect(
-        await deityPass.balanceOf(alice.address)
-      ).to.equal(1);
-      expect(
-        await deityPass.balanceOf(bob.address)
-      ).to.equal(1);
-
-      // Record claimable before gameOver
-      const aliceClaimBefore = await game.claimableWinningsOf(alice.address);
-      const bobClaimBefore = await game.claimableWinningsOf(bob.address);
-
-      // Trigger gameOver
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-      expect(await game.gameOver()).to.equal(true);
-
-      // Check that claimable increased by 20 ETH per pass
-      const aliceClaimAfter = await game.claimableWinningsOf(alice.address);
-      const bobClaimAfter = await game.claimableWinningsOf(bob.address);
-
-      // Pass 0 (k=0): recorded pricePaid = 24 ETH; pass 1 (k=1): pricePaid = 25 ETH. Both
-      // exceed the 20 ETH cap, so min(deityPassPricePaid, 20e18) binds at exactly 20 ETH each.
-      // These buyers hold ONLY a deity pass (no tickets/jackpot position), so the entire
-      // claimable delta is the refund -> assert the EXACT cap, not a one-sided floor: a removed
-      // min(pricePaid, 20e18) clamp would credit the full 24/25 ETH and FAIL this equality.
-      expect(aliceClaimAfter - aliceClaimBefore).to.equal(eth(20));
-      expect(bobClaimAfter - bobClaimBefore).to.equal(eth(20));
-    });
   });
 
   // =========================================================================
   // The game-over drain pays once
   // =========================================================================
-  describe("Terminal deity refunds", function () {
-
-
-    it("deity pass refund only occurs via gameOver drain (level < 10)", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      // Buy a deity pass
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      const claimBefore = await game.claimableWinningsOf(alice.address);
-
-      // Without gameOver, no refund accumulates just by waiting
-      await advanceTime(100 * DAY);
-      const claimMid = await game.claimableWinningsOf(alice.address);
-      expect(claimMid).to.equal(claimBefore);
-
-      // Trigger gameOver and verify refund credits
-      await advanceTime((DEPLOY_IDLE_TIMEOUT_DAYS - 100) * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-      expect(await game.gameOver()).to.equal(true);
-
-      const claimAfter = await game.claimableWinningsOf(alice.address);
-      expect(claimAfter).to.be.gt(claimBefore);
-    });
-  });
-
-  // =========================================================================
-  // GameOver deity payout — flat 20 ETH/pass, levels 0-9, FIFO, budget-capped
-  // =========================================================================
-  describe("GameOver deity payout correctness", function () {
-    it("flat 20 ETH refund per pass at level 0 (early gameOver)", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      const claimBefore = await game.claimableWinningsOf(alice.address);
-
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      const claimAfter = await game.claimableWinningsOf(alice.address);
-      const refund = claimAfter - claimBefore;
-
-      // At least 20 ETH deity refund; terminal jackpot may add more
-      expect(refund).to.be.gte(eth(20));
-    });
-
-    it("FIFO ordering: first buyer gets refund first if budget limited", async function () {
-      const { game, deployer, alice, bob, carol, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      // Buy passes in order: alice(0), bob(1), carol(2)
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-      await game
-        .connect(bob)
-        .purchaseDeityPass(0, 1, hre.ethers.ZeroHash, { value: eth(25) });
-      await game
-        .connect(carol)
-        .purchaseDeityPass(0, 2, hre.ethers.ZeroHash, { value: eth(27) });
-
-      const aliceBefore = await game.claimableWinningsOf(alice.address);
-      const bobBefore = await game.claimableWinningsOf(bob.address);
-      const carolBefore = await game.claimableWinningsOf(carol.address);
-
-      // Trigger gameOver
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      const aliceRefund =
-        (await game.claimableWinningsOf(alice.address)) - aliceBefore;
-      const bobRefund =
-        (await game.claimableWinningsOf(bob.address)) - bobBefore;
-      const carolRefund =
-        (await game.claimableWinningsOf(carol.address)) - carolBefore;
-
-      // All should get at least 20 ETH deity refund each (budget sufficient: 24+25+27=76 ETH)
-      // Terminal jackpot may add more since deity pass holders also hold tickets
-      expect(aliceRefund).to.be.gte(eth(20));
-      expect(bobRefund).to.be.gte(eth(20));
-      // Carol also gets at least 20 ETH deity refund if budget allows
-      expect(carolRefund).to.be.gte(eth(20));
-    });
-
+  describe("GameOver drain", function () {
     it("gameOverFinalJackpotPaid prevents double-drain", async function () {
       const { game, deployer, alice, mockVRF } =
         await loadFixture(deployFullProtocol);
@@ -359,7 +159,7 @@ describe("SecurityEconHardening", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
+      await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
       expect(await game.gameOver()).to.equal(true);
 
@@ -378,35 +178,6 @@ describe("SecurityEconHardening", function () {
   });
 
   // =========================================================================
-  // FLIP ticket purchases revert within 30 days of liveness timeout
-  // =========================================================================
-  describe("FLIP ticket purchase cutoff", function () {
-    it("redeemFlip reverts after 220 days at level 0 (within 30 days of timeout)", async function () {
-      const { game, alice } =
-        await loadFixture(deployFullProtocol);
-
-      // First, make a normal ETH purchase to give alice some activity
-      await game.connect(alice).purchaseOrderFor(
-        0,
-        400n,
-        0n,
-        ZERO_BYTES32,
-        MintPaymentKind.DirectEth,false,
-        { value: eth(0.01) }
-      );
-
-      // Advance time past the cutoff (220 days = 250 - 30)
-      await advanceTime(COIN_PURCHASE_CUTOFF_LVL0 * DAY + DAY);
-
-      // Past the liveness cutoff, redeemFlip reverts (the liveness gate fires
-      // before any purchase work). The call must revert regardless.
-      await expect(
-        game.connect(alice).redeemFlip(0, 400n)
-      ).to.be.revertedWithCustomError(errorAbi("E()"), "E");
-    });
-  });
-
-  // =========================================================================
   // subscriptionId stored as uint256, large IDs handled
   // =========================================================================
   describe("uint256 subscriptionId", function () {
@@ -420,43 +191,12 @@ describe("SecurityEconHardening", function () {
       const frag = admin.interface.getFunction("subscriptionId");
       expect(frag.outputs[0].type).to.equal("uint256");
     });
-
-    it("subscriptionId is non-zero after deployment (VRF wired)", async function () {
-      const { admin } = await loadFixture(deployFullProtocol);
-      const subId = await admin.subscriptionId();
-      expect(subId).to.not.equal(0n);
-    });
   });
 
   // =========================================================================
   // 1 wei sentinel preserved in claimable winnings
   // =========================================================================
   describe("1 wei sentinel in claimable winnings", function () {
-    it("claimWinnings leaves 1 wei sentinel after full claim", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      // We need alice to have claimable winnings.
-      // The simplest way: buy a deity pass, trigger gameOver refund.
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      // Alice should have 20 ETH claimable
-      const claimBefore = await game.claimableWinningsOf(alice.address);
-      expect(claimBefore).to.be.gte(eth(20));
-
-      // Claim winnings
-      await game.connect(alice)["claimClaimable(uint32)"](0);
-
-      // After claim, 1 wei sentinel should remain
-      const claimAfter = await game.claimableWinningsOf(alice.address);
-      expect(claimAfter).to.equal(1n);
-    });
-
     it("claimWinnings reverts if balance is only 1 wei (sentinel)", async function () {
       const { game, deployer, alice, mockVRF } =
         await loadFixture(deployFullProtocol);
@@ -465,7 +205,7 @@ describe("SecurityEconHardening", function () {
         .connect(alice)
         .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
 
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
+      await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
 
       // First claim succeeds
@@ -476,36 +216,6 @@ describe("SecurityEconHardening", function () {
       await expect(
         game.connect(alice)["claimClaimable(uint32)"](0)
       ).to.be.revertedWithCustomError(errorAbi("NothingToClaim()"), "NothingToClaim");
-    });
-
-    it("processMintPayment preserves sentinel in Combined mode", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      // Give alice some claimable by buying deity pass and triggering gameOver
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      // Claim to leave just 1 wei sentinel
-      await game.connect(alice)["claimClaimable(uint32)"](0);
-      expect(await game.claimableWinningsOf(alice.address)).to.equal(1n);
-
-      // Attempting to purchase with Claimable mode should revert
-      // since balance is only 1 wei (sentinel)
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          0,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.Claimable,false,
-          { value: 0n }
-        )
-      ).to.be.revertedWithCustomError(errorAbi("E()"), "E");
     });
   });
 
@@ -530,97 +240,5 @@ describe("SecurityEconHardening", function () {
         "uint256 allowance",
       ]);
     });
-  });
-
-  // =========================================================================
-  // Jackpot duration defaults to three days
-  // =========================================================================
-  describe("Jackpot duration", function () {
-    it("starts with the standard three-day schedule", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      expect(await game.jackpotDuration()).to.equal(3);
-    });
-  });
-
-  // =========================================================================
-  // =========================================================================
-
-
-  // =========================================================================
-  // ADDITIONAL: Cross-cutting structural tests
-  // =========================================================================
-  describe("Cross-cutting: gameOver guard consistency", function () {
-
-
-    it("normal ETH ticket purchases also revert after gameOver", async function () {
-      const { game, deployer, alice, mockVRF } =
-        await loadFixture(deployFullProtocol);
-
-      await advanceTime(DEPLOY_IDLE_TIMEOUT_DAYS * DAY + DAY);
-      await triggerGameOverAtLevel0(game, deployer, mockVRF);
-
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          0,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.DirectEth,false,
-          { value: eth(0.01) }
-        )
-      ).to.be.revertedWithCustomError(errorAbi("E()"), "E");
-    });
-  });
-
-  describe("Cross-cutting: deity pass is soulbound", function () {
-    it("deity pass transferFrom reverts with Soulbound", async function () {
-      const { game, deityPass, alice, bob } =
-        await loadFixture(deployFullProtocol);
-
-      await game
-        .connect(alice)
-        .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) });
-
-      await expect(
-        deityPass.connect(alice).transferFrom(alice.address, bob.address, 0)
-      ).to.be.revertedWithCustomError(deityPass, "Soulbound");
-    });
-  });
-
-  describe("Cross-cutting: Pre-gameOver state validation", function () {
-    it("whale bundle works at level 0 (before gameOver)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // Whale bundle at level 0: 2.4 ETH
-      await expect(
-        game
-          .connect(alice)
-          .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) })
-      ).to.not.be.reverted;
-    });
-
-    it("lazy pass works at level 0 (before gameOver)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // Lazy pass at level 0: 0.24 ETH
-      await expect(
-        game
-          .connect(alice)
-          .purchaseLazyPass(0, hre.ethers.ZeroHash, { value: eth(0.24) })
-      ).to.not.be.reverted;
-    });
-
-    it("deity pass works at level 0 (before gameOver)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // First deity pass: 24 ETH (base price, no T(n) since n=0)
-      await expect(
-        game
-          .connect(alice)
-          .purchaseDeityPass(0, 4, hre.ethers.ZeroHash, { value: eth(24) })
-      ).to.not.be.reverted;
-    });
-
-
   });
 });

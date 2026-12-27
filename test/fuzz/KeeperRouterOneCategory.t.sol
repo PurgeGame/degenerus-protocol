@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
-
-import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title KeeperRouterOneCategory -- the engine credits its keeper once per call, never stacks bounties,
 ///        and is inert (reverts `NoWork()`) when idle.
@@ -61,23 +56,6 @@ contract KeeperRouterOneCategory is DeployProtocol {
     bytes32 private constant COINFLIP_STAKE_UPDATED_SIG =
         keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
 
-    // -------------------------------------------------------------------------
-    // Game-resident storage slots (from GameSlots, the compiled storage layout)
-    // -------------------------------------------------------------------------
-
-    uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS; // _subscribers address[] (length here)
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED; // mintPacked_ mapping root (deity bit)
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
-
-    /// @dev lootboxRngPacked at slot 34; index = low 48 bits.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    /// @dev lootboxRngWordByIndex mapping root slot.
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-    /// @dev ticketQueue mapping root (uint24 => address[]) + entriesOwedPacked
-    ///      (uint24 => address => uint40) — for forcing advanceDue via a read-slot backlog.
-    uint256 private constant TICKET_QUEUE_SLOT = GameSlots.TICKET_QUEUE;
-    uint24 private constant TICKET_SLOT_BIT = 1 << 23; // mirrors DegenerusGameStorage.TICKET_SLOT_BIT
-
     uint256 private constant FIXED_WORD = uint256(keccak256("keeper_router_one_category_word"));
     uint256 private constant LOOTBOX_WEI = 1 ether; // >= LOOTBOX_MIN; a real first-deposit human box
 
@@ -89,14 +67,12 @@ contract KeeperRouterOneCategory is DeployProtocol {
     /// @dev The single permissionless engine: one dispatcher, one credit site.
     string private constant MINER_SRC = "contracts/modules/GameMiner.sol";
 
-    bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     /// @dev Distinct human-box owners in the rewarded open test: enough opens that the call
     ///      measures past the unpaid first MIN_REWARDED_GAS.
     uint256 private constant PAID_BOX_OWNERS = 24;
 
     address private keeper;
     uint256 private constant DRAIN_MAX_ITERATIONS = 50;
-    uint256 private _lastFulfilledReqId;
 
     function setUp() public {
         _deployProtocol();
@@ -114,19 +90,7 @@ contract KeeperRouterOneCategory is DeployProtocol {
     /// @dev Settle the game to a clean state: drive mineFlip + deliver the mock VRF word until
     ///      `advanceDue()` is false and we are not locked.
     function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != _lastFulfilledReqId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    mockVRF.fulfillRandomWords(reqId, vrfWord);
-                    _lastFulfilledReqId = reqId;
-                }
-            }
-        }
-        _finishReadConsumers();
+        _drainMineFirst(vrfWord, DRAIN_MAX_ITERATIONS);
     }
 
     /// @dev A shut craps window is pending work for the next request, so a quiet table has to be
@@ -142,7 +106,6 @@ contract KeeperRouterOneCategory is DeployProtocol {
             uint256 reqId = mockVRF.lastRequestId();
             (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
             if (!fulfilled) mockVRF.fulfillRandomWords(reqId, vrfWord + i);
-            _lastFulfilledReqId = reqId;
             _settleGame(vrfWord + i);
             _quietCrapsTable();
         }
@@ -190,7 +153,7 @@ contract KeeperRouterOneCategory is DeployProtocol {
         this.paidMine();
         Vm.Log[] memory requestLogs = vm.getRecordedLogs();
         assertTrue(game.rngLocked(), "pre: the day's request took the daily lock");
-        (, , uint256 requestReward) = _minerWork(requestLogs);
+        (, , uint256 requestReward) = _soleMinerWork(requestLogs);
         assertEq(_countFor(requestLogs, keeper), requestReward == 0 ? 0 : 1, "request call: at most one credit");
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 0xADADADAD0002);
         uint24 newDay = game.currentDayView_g542950();
@@ -200,7 +163,7 @@ contract KeeperRouterOneCategory is DeployProtocol {
         this.paidMine();
         Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        (, uint256 measured, uint256 reward) = _minerWork(logs);
+        (, uint256 measured, uint256 reward) = _soleMinerWork(logs);
         emit log_named_uint("advance call measured gas", measured);
         emit log_named_uint("advance call bounty", reward);
         // Non-vacuity: the call really processed the day (publish, tickets, then the day's word
@@ -319,15 +282,14 @@ contract KeeperRouterOneCategory is DeployProtocol {
 
         // Settle so the engine is idle and not locked.
         _settleGame(0x000F_1111);
-        uint48 index = _activeLootboxIndex();
+        uint48 index = RecyclingState.writeBuffer(address(game));
         for (uint256 i; i < PAID_BOX_OWNERS; ++i) {
-            owners[i] = makeAddr(string.concat("mf_human_box_owner_", _u(i)));
+            owners[i] = makeAddr(string.concat("mf_human_box_owner_", vm.toString(i)));
             vm.deal(owners[i], 100_000 ether);
             _buyBox(owners[i], LOOTBOX_WEI);
         }
-        // Finalize the boxes' index + land its word.
-        _advanceLootboxRngIndexByOne();
-        _injectLootboxRngWord(index, FIXED_WORD);
+        // Seal the boxes' buffer and land its word.
+        RecyclingState.seedWord(address(game), index, bytes32(FIXED_WORD));
         for (uint256 i; i < PAID_BOX_OWNERS; ++i) {
             assertGt(_lootboxEthBase(index, owners[i]), 0, "pre: human box queued + un-opened");
         }
@@ -348,7 +310,7 @@ contract KeeperRouterOneCategory is DeployProtocol {
         for (uint256 i; i < PAID_BOX_OWNERS; ++i) {
             assertEq(_lootboxEthBase(index, owners[i]), 0, "non-vacuity: mineFlip's open leg opened the human box");
         }
-        (, uint256 measured, uint256 reward) = _minerWork(logs);
+        (, uint256 measured, uint256 reward) = _soleMinerWork(logs);
         emit log_named_uint("human open call measured gas", measured);
         emit log_named_uint("human open call bounty", reward);
         assertGt(reward, 0, "the measured open work earned a bounty");
@@ -383,18 +345,6 @@ contract KeeperRouterOneCategory is DeployProtocol {
                 logs[i].topics[1] == bytes32(uint256(game.walletIdOf_g3120(who)))
             ) count++;
         }
-    }
-
-    /// @dev The MinerWork(caller, firstAction, executionGas, flipReward) of a single mineFlip.
-    function _minerWork(Vm.Log[] memory logs) internal view returns (uint8 first, uint256 measured, uint256 reward) {
-        uint256 seen;
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length > 0 && logs[i].topics[0] == MINER_WORK_SIG) {
-                (first, measured, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                ++seen;
-            }
-        }
-        assertEq(seen, 1, "one MinerWork per mineFlip");
     }
 
     /// @dev Byte index of the first occurrence of `needle` (reverts if absent).
@@ -539,49 +489,6 @@ contract KeeperRouterOneCategory is DeployProtocol {
         return string(out);
     }
 
-    // =========================================================================
-    // Protocol-driving helpers (mirror AfKingConcurrency / V55SetMutationOpenE)
-    // =========================================================================
-
-    function _today() internal view returns (uint32) {
-        return uint32((block.timestamp - 82620) / 1 days);
-    }
-
-    /// @dev Drive the per-sub buy STAGE for a NEW day warp +1 day,
-    ///      settle so mineFlip's subscription stage stamps the funded set + the day word lands.
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        vm.warp(block.timestamp + 1 days);
-        _settleGame(vrfWord);
-    }
-
-    /// @dev Subscribe `who` as a self-funded LOOTBOX-mode sub (the afking box stamp path).
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat_who = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat_who); // self, lootbox mode, no reinvest
-    }
-
-    /// @dev Credit `who`'s afkingFunding bucket (Δ5: depositAfkingFunding replaces AfKing.depositFor).
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_idOf(who));
-    }
-
-    /// @dev `who`'s wallet ID, registering one through the production hook when it has none.
-    function _idOf(address who) internal returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
-    /// @dev Grant `who` the permanent deity bit (mintPacked_ is slot 9).
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
     // ---- gameover latch ----
 
     /// @dev Latch the terminal gameOver public bool (byte 21 of SLOT 0) as a finished ending: the final
@@ -600,30 +507,13 @@ contract KeeperRouterOneCategory is DeployProtocol {
 
     // ---- human box helpers ----
 
-    /// @dev Buy a real human lootbox-mode deposit via the public mint API. The first deposit for
-    ///      (index, buyer) fires the `lootboxEthBase == 0` signal -> the inlined boxPlayers push.
+    /// @dev Buy a real human lootbox-mode deposit via the public mint API; it appends a box entry to
+    ///      the write buffer's queue.
     function _buyBox(address buyer, uint256 lootboxAmount) internal {
         vm.prank(buyer);
         game.purchaseOrderFor{value: lootboxAmount + 0.01 ether}(
             0, 400, BoxOrderLib.boCustomFloor(lootboxAmount), bytes32(0), MintPaymentKind.DirectEth, false
         );
-    }
-
-    /// @dev Active daily lootbox index (low 48 bits of lootboxRngPacked at slot 34).
-    function _activeLootboxIndex() internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
-    /// @dev Inject a lootbox RNG word for an index (lootboxRngWordByIndex mapping at slot 35).
-    function _injectLootboxRngWord(uint48 index, uint256 rngWord) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(index), uint256(LOOTBOX_RNG_WORD_SLOT)));
-        RecyclingState.seedWord(address(game), uint48(index), bytes32(rngWord));
-    }
-
-    /// @dev Fixture guard: a delivered word is present, so the box queued on the read buffer is
-    ///      the cohort the human-box stage reads.
-    function _advanceLootboxRngIndexByOne() internal {
-        assertGt(RecyclingState.currentWord(address(game)), 1, "fixture delivered word");
     }
 
     /// @dev Nominal wei of `who`'s queue entries in `index`'s buffer that the human-box cursor has not
@@ -639,44 +529,5 @@ contract KeeperRouterOneCategory is DeployProtocol {
             if (BoxOrderLib.boId(word) != id) continue;
             total += BoxOrderLib.boNominal(word);
         }
-    }
-
-    // ---- read-slot ticket seeding (force advanceDue via a non-empty current-level read slot) ----
-
-    /// @dev Read the GAME's live ticketWriteSlot bool (SLOT 0 byte 25).
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((slot0 >> (25 * 8)) & 0x1) != 0;
-    }
-
-    /// @dev The current read key for a level — byte-faithful to DegenerusGameStorage._tqReadKey.
-    function _readKey(uint24 lvl) internal view returns (uint24) {
-        return !_ticketWriteSlot() ? (lvl | TICKET_SLOT_BIT) : lvl;
-    }
-
-    /// @dev Seed `whole` current-level tickets for `who` at the read key (packed: owed=whole*4 << 8 | rem)
-    ///      and append `who` to ticketQueue[_ticketQueueStorageKey(readKey)], so advanceDue() sees a non-empty read slot.
-    function _seedReadSlotTickets(uint24 readKey, address who, uint32 whole) internal {
-        TicketQueueStorage.seed(address(game), readKey, readKey & ~TICKET_SLOT_BIT, who, uint80(whole) * 4 << 8);
-    }
-
-    /// @dev Set the ticketsFullyProcessed bool (SLOT 0 byte 24, golden layout), preserving the rest of slot 0.
-    function _setTicketsFullyProcessed(bool v) internal {
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        uint256 mask = uint256(0xFF) << (24 * 8);
-        slot0 &= ~mask;
-        if (v) slot0 |= (uint256(1) << (24 * 8));
-        vm.store(address(game), bytes32(uint256(0)), bytes32(slot0));
-    }
-
-    /// @dev Minimal uint -> decimal string for makeAddr label uniqueness.
-    function _u(uint256 v) internal pure returns (string memory) {
-        if (v == 0) return "0";
-        bytes memory b;
-        while (v > 0) {
-            b = abi.encodePacked(uint8(48 + (v % 10)), b);
-            v /= 10;
-        }
-        return string(b);
     }
 }

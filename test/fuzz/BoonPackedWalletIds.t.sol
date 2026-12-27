@@ -6,7 +6,6 @@ import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -14,25 +13,16 @@ import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
+import {WalletIdGameExt} from "./helpers/WalletIdHarness.sol";
 
-/// @dev The production Game plus test doors (module delegatecall, boon and window seeders).
-///      Every production function is unchanged.
-contract BoonGameExt is GameDegeneretteBet, DegenerusGame {
-    function x_delegate(address module, bytes calldata data) external payable returns (bytes memory r) {
-        bool ok;
-        (ok, r) = module.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(r, 32), mload(r)) }
-    }
-
-    // Exercise the actual internal consumers after their consolidation into Game.
+/// @dev `WalletIdGameExt` plus boon consumers and boon and window seeders. Every production
+///      function is unchanged.
+contract BoonGameExt is GameDegeneretteBet, WalletIdGameExt {
+    // Expose the internal boon consumers.
     function x_consumeActionBoon(uint32 id) external returns (uint16) { return _consumeActionBoon(id); }
     function x_consumeDecimatorBoost(uint32 id) external returns (uint16) { return _consumeDecimatorBoost(id); }
     function x_consumeDegeneretteBoon(uint32 id, uint8 currency) external returns (uint16) {
         return _consumeDegeneretteBoon(id, currency);
-    }
-
-    function x_seedWallet(address a) external returns (uint32 id) {
-        (id, ) = _registerWallet(a, type(uint256).max);
     }
 
     function x_setBoon(uint32 id, uint256 s0, uint256 s1) external {
@@ -382,7 +372,6 @@ contract BoonPackedWalletIds is DeployProtocol {
     function test_WwxrpEnterConsumesById() public {
         (address player, uint32 id) = _wallet("wwxrp_enter_boon");
         ext.x_setBoon(id, 0, _lane(1) << WWXRP_LANE);
-        vm.prank(ContractAddresses.VAULT);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (player, 1_000)), 0);
 
         // The WWXRP raw read lands on the getter's slot.
@@ -403,10 +392,7 @@ contract BoonPackedWalletIds is DeployProtocol {
     function test_WwxrpTrustedMinterConsumesById() public {
         (address player, uint32 id) = _wallet("wwxrp_minter_boon");
         ext.x_setBoon(id, 0, _lane(2) << WWXRP_LANE);
-        address owner = makeAddr("wwxrp_owner");
         address minter = makeAddr("wwxrp_minter");
-        vm.mockCall(ContractAddresses.VAULT, abi.encodeWithSignature("isVaultOwner(address)", owner), abi.encode(true));
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (minter, true)), 0);
 
         vm.recordLogs();
@@ -681,7 +667,6 @@ contract BoonPackedWalletIds is DeployProtocol {
         }
         assertEq(n, 1, "registered exactly once");
         assertEq(game.walletIdOf_g3120(who), id, "walletIdOf");
-        assertEq(game.walletIdOf_g3120(who), id, "mint word carries the ID");
         assertEq(address(uint160(uint256(vm.load(address(game), GameSlotKeys.walletElement(id))))), who, "element holds the key");
     }
 
@@ -742,7 +727,6 @@ contract BoonPackedWalletIds is DeployProtocol {
 
     function test_BoonPackedSlotPin() public {
         assertEq(ext.x_boonPackedSlot(), BOON_PACKED_SLOT, "boonPacked.slot");
-        assertEq(GameSlots.BOON_PACKED, BOON_PACKED_SLOT, "GameSlots pin");
         (, uint32 id) = _wallet("slot_pin");
         uint256 s0 = (uint256(2) << COINFLIP_TIER) | _today();
         uint256 s1 = (_lane(3) << WWXRP_LANE) | _lane(1);

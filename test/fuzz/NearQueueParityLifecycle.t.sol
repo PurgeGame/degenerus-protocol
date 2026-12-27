@@ -5,7 +5,6 @@ import {Test} from "forge-std/Test.sol";
 import {TicketCheckpointHarness} from "./TicketCheckpointDeterminism.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract NearParityLifecycleHarness is TicketCheckpointHarness {
     function phase(bool jackpot, bool lastDay, bool transition) external {

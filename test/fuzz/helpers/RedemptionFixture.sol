@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./DeployProtocol.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
@@ -9,7 +8,7 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {FlipRoundLib} from "../../../contracts/libraries/FlipRoundLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
-import {RedemptionCloseHarness} from "./RedemptionCloseTools.sol";
+import {RedemptionCloseTools} from "./RedemptionCloseTools.sol";
 
 /// @dev Latches game over directly, for unit checks of the post-game-over doors.
 contract RedemptionGameOverLatch is DegenerusGame {
@@ -19,8 +18,13 @@ contract RedemptionGameOverLatch is DegenerusGame {
 /// @notice Forward-priced redemption batches: one close price per batch, closed by whichever
 ///         live request comes next (daily or mid-day), settled on the word that request returns.
 ///         Burns leave supply at once; the open batch's escrow keeps them in the holder base.
-abstract contract RedemptionFixture is DeployProtocol {
+abstract contract RedemptionFixture is RedemptionCloseTools {
     uint256 internal constant RESOLVE_ONLY_ALLOWANCE = 300_000;
+    /// @dev Admits any single claim. Independent assertion of the protocol limit: a claim's
+    ///      admission bound is base 600k plus one 3.2M human entry and 125k per box, capped at
+    ///      twenty boxes (6.3M); with its 1/63 call retention, 12k call reserve, 100k tail and
+    ///      2k check reserve it needs ~6.514M.
+    uint256 internal constant ONE_CLAIM_ALLOWANCE = 7_000_000;
     uint256 private constant CLAIM_SEARCH_START_GAS = 500_000;
     uint256 private constant CLAIM_SEARCH_LIMIT_GAS = 9_000_000;
     uint256 private constant CLAIM_SEARCH_STEP_GAS = 25_000;
@@ -32,7 +36,6 @@ abstract contract RedemptionFixture is DeployProtocol {
     bytes32 internal constant CLAIMED_TOPIC =
         keccak256("RedemptionClaimed(uint32,uint32,uint16,uint256,uint256,uint256)");
     bytes32 internal constant TRANSFER_TOPIC = keccak256("Transfer(address,address,uint256)");
-    bytes32 internal constant SYNTH_FLIP_TAG = keccak256("sdgnrs.redemption.synthetic-flip");
 
     uint256 internal fulfilled;
 
@@ -133,7 +136,7 @@ abstract contract RedemptionFixture is DeployProtocol {
         return (numerator + money - 1) / money;
     }
 
-    /// @dev ETH plus stETH a holder receives from `run`, measured around the call.
+    /// @dev ETH plus stETH `who` holds.
     function _received(address who) internal view returns (uint256) {
         return who.balance + mockStETH.balanceOf(who);
     }
@@ -179,10 +182,7 @@ abstract contract RedemptionFixture is DeployProtocol {
     /// @dev The Game's production close: release the old reserve, price the batch, and move the
     ///      whole pull from sDGNRS's claimable into the Game reserve. Returns the reserve.
     function _closeAsGame() internal returns (uint256 pull) {
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
-        RedemptionCloseHarness(address(game)).close();
-        vm.etch(address(game), code);
+        _closeFunded();
         pull = game.redemptionReserve();
     }
 
@@ -215,12 +215,6 @@ abstract contract RedemptionFixture is DeployProtocol {
 
     uint256 internal settlementWord;
 
-    function _openBatchId() internal view returns (uint32 id) { (id,,,) = sdgnrs.redemptionBatchState(); }
-    function _rollOf(uint32 id) internal view returns (uint16 roll) { (,,,,roll,) = sdgnrs.redemptionBatches(id); }
-    function _claimBase(address player, uint32 id) internal view returns (uint256) {
-        (uint128 tokens,,uint96 ethBase,,,) = sdgnrs.redemptionBatches(id);
-        return tokens == 0 ? 0 : uint256(ethBase) * _claimTokens(player, id) / tokens;
-    }
     function _wordForRoll(uint16 roll) internal pure returns (uint256) {
         require(roll >= 21 && roll <= 175, "roll range");
         return _wordForRollFrom(roll, 2);
@@ -235,13 +229,13 @@ abstract contract RedemptionFixture is DeployProtocol {
     /// @dev Isolated worker fixture. Uses production close and resolution; only the Game's
     /// stage view is mocked. Engine integration tests use real requests instead.
     function _resolveLive(uint16 roll) internal returns (uint32 id) {
-        id = _openBatchId();
+        id = _openBatch();
         _closeAsGame();
         settlementWord = _wordForRoll(roll);
         _mockSettlingStage();
         vm.prank(address(game));
         sdgnrs.runRedemptionWork(settlementWord, RESOLVE_ONLY_ALLOWANCE);
-        assertEq(_rollOf(id), roll);
+        assertEq(_batchRoll(id), roll);
     }
     /// @dev The Game reports the RNG consumer stage that lets the redemption worker run.
     function _mockSettlingStage() internal {

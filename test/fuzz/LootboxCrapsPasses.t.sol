@@ -4,7 +4,7 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {CompleteDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title The lootbox's craps day-pass lane, end to end
@@ -12,29 +12,15 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         through the shipped module, and everything asserted here is read back out of the live
 ///         craps table. Nothing about the conversion is mirrored or restated — a mirror could agree
 ///         with itself while the shipped arithmetic drifted underneath it.
-contract LootboxCrapsPasses is DeployProtocol {
+contract LootboxCrapsPasses is CompleteDayFixture {
     bytes32 constant PASS_EVENT = keccak256("LootBoxCrapsPasses(uint32,uint32,uint32,uint24)");
-
-    uint256 private _lastFulfilledReqId;
+    bytes32 constant SPIN_EVENT = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
+    uint64 constant WWXRP_SPIN = 0;
+    uint64 constant ETH_SPIN = 2;
 
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
-    }
-
-    function _completeDay(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-        _finishReadConsumers();
     }
 
     /// @dev mineFlip's human-box stage only ever finds a box by walking `boxQueue[read]`, so this
@@ -61,24 +47,42 @@ contract LootboxCrapsPasses is DeployProtocol {
         internal
         returns (bool found, uint32 normal, uint32 high, uint24 day)
     {
+        return _passEventIn(_openLogs(player, index, word, size));
+    }
+
+    /// @dev `_open`, returning every log of the box call.
+    function _openLogs(address player, uint48 index, uint256 word, uint256 size)
+        internal
+        returns (Vm.Log[] memory)
+    {
         _setupLootbox(player, index, size, word);
         vm.recordLogs();
         vm.prank(player);
         game.mineRun(0);
-        return _passEventIn(vm.getRecordedLogs());
+        return vm.getRecordedLogs();
     }
 
-    /// @dev Walk fresh words until one lands in the pass lane, and report the word that did it.
+    /// @dev Box spins of one type credited to `id`: BoxSpin's betId carries the type in bits 60..62.
+    function _spinsIn(Vm.Log[] memory logs, uint32 id, uint64 spinType) internal view returns (uint256 spins) {
+        for (uint256 i = 0; i < logs.length; ++i) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length != 2) continue;
+            if (logs[i].topics[0] != SPIN_EVENT || uint32(uint256(logs[i].topics[1])) != id) continue;
+            (uint64 betId,,,) = abi.decode(logs[i].data, (uint64, uint256, uint256, uint256));
+            if ((betId >> 60) & 7 == spinType) ++spins;
+        }
+    }
+
+    /// @dev Walk fresh words until one lands in the pass lane, and report the word and buffer that did it.
     ///      About one box in ten qualifies, so this finds one quickly; a sweep that never does is
     ///      itself the failure.
     function _findPassWord(address player, uint48 base, uint256 size)
         internal
-        returns (uint256 word, uint32 normal, uint32 high)
+        returns (uint256 word, uint48 index, uint32 normal, uint32 high)
     {
         for (uint256 i = 1; i < 60; ++i) {
             uint256 w = uint256(keccak256(abi.encode("pass", base, i)));
             (bool found, uint32 n, uint32 h,) = _open(player, uint48(i & 1), w, size);
-            if (found) return (w, n, h);
+            if (found) return (w, uint48(i & 1), n, h);
         }
         revert("no box in this sweep reached the pass lane");
     }
@@ -113,7 +117,7 @@ contract LootboxCrapsPasses is DeployProtocol {
     ///      banked, and the two adding up to the award.
     function test_aPassBoxDeliversToTheCrapsTable() public {
         address player = _ready();
-        (, uint32 normal, uint32 high) = _findPassWord(player, 4000, 10 ether);
+        (,, uint32 normal, uint32 high) = _findPassWord(player, 4000, 10 ether);
         assertGt(uint256(normal) + high, 0, "the award was empty, so nothing was measured");
 
         (uint256 bankedN, uint256 bankedH) = crapsBattle.passCreditsOf(player);
@@ -151,15 +155,7 @@ contract LootboxCrapsPasses is DeployProtocol {
     function test_theAwardIsAFunctionOfTheCommittedWordAlone() public {
         address player = _ready();
         uint256 snap = vm.snapshotState();
-        (uint256 word, uint32 n1, uint32 h1) = _findPassWord(player, 6000, 40 ether);
-        uint48 index = 0;
-        // Re-find the exact index the winning word used by replaying the search deterministically.
-        for (uint256 i = 1; i < 60; ++i) {
-            if (uint256(keccak256(abi.encode("pass", uint48(6000), i))) == word) {
-                index = uint48(i & 1);
-                break;
-            }
-        }
+        (uint256 word, uint48 index, uint32 n1, uint32 h1) = _findPassWord(player, 6000, 40 ether);
 
         vm.revertToState(snap);
         vm.warp(block.timestamp + 7 days);
@@ -181,17 +177,27 @@ contract LootboxCrapsPasses is DeployProtocol {
     ///      the spin can recirculate into a child box whose size depends on the parent's.
     function test_thePassLaneIsTwoBucketsAndSmallBoxesFallBack() public {
         address player = _ready();
+        uint32 id = game.walletIdOf_g3120(player);
         uint256 n = 200;
         uint256 big;
-        uint256 small;
+        uint256 fellBack;
         for (uint48 i = 1; i <= n; ++i) {
-            (bool f1,,,) = _open(player, uint48(i & 1), uint256(keccak256(abi.encode("big-c", i))), 200 ether);
+            uint256 word = uint256(keccak256(abi.encode("big-c", i)));
+            Vm.Log[] memory logs = _openLogs(player, uint48(i & 1), word, 200 ether);
+            (bool f1,,,) = _passEventIn(logs);
             if (f1) ++big;
-            (bool f2,,,) = _open(player, uint48(i & 1), uint256(keccak256(abi.encode("small-c", i))), 3 ether);
-            if (f2) ++small;
+            if (_spinsIn(logs, id, ETH_SPIN) != 0) continue;
+            logs = _openLogs(player, uint48(i & 1), word, 0.1 ether);
+            (bool f2,,,) = _passEventIn(logs);
+            if (f2) {
+                assertTrue(f1, "the small box reached the pass lane on a word the large box did not");
+            } else if (f1) {
+                assertEq(_spinsIn(logs, id, WWXRP_SPIN), 1, "a zero-pass box takes one WWXRP spin");
+                ++fellBack;
+            }
         }
         emit log_named_uint("announced, large boxes", big);
-        emit log_named_uint("announced, small boxes", small);
+        emit log_named_uint("zero-pass fallbacks, small boxes", fellBack);
 
         // A MIX CHECK, NOT A CHI-SQUARED. Two buckets of twenty put the mean at 20 of these 200
         // with a standard deviation near 4.2, so the band is set to separate bucket COUNTS —
@@ -199,7 +205,7 @@ contract LootboxCrapsPasses is DeployProtocol {
         // to chase sampling noise. The words are fixed, so the figure is stable run to run.
         assertApproxEqAbs(big, n / 10, 8, "the pass lane is not two buckets of twenty");
         assertLt(big, n, "every box reached the pass lane, so the other lanes are gone");
-        assertLt(small, big, "small boxes announced as often as large ones: the zero-pass fallback is not firing");
+        assertGt(fellBack, 0, "no small box rounded to zero passes: the fallback was not measured");
     }
 
     /// @dev A PASS IS NEVER LOST. When the table is unreachable the delivery falls back to its
@@ -209,14 +215,7 @@ contract LootboxCrapsPasses is DeployProtocol {
     function test_anUnreachableTableRevertsTheBoxRetryably() public {
         address player = _ready();
         uint256 snap = vm.snapshotState();
-        (uint256 word,,) = _findPassWord(player, 8000, 10 ether);
-        uint48 index = 0;
-        for (uint256 i = 1; i < 60; ++i) {
-            if (uint256(keccak256(abi.encode("pass", uint48(8000), i))) == word) {
-                index = uint48(i & 1);
-                break;
-            }
-        }
+        (uint256 word, uint48 index,,) = _findPassWord(player, 8000, 10 ether);
 
         // Back to before any of it happened, then break the table.
         vm.revertToState(snap);
@@ -228,9 +227,8 @@ contract LootboxCrapsPasses is DeployProtocol {
 
         // The table comes back; the SAME box settles and the award lands whole.
         vm.etch(address(crapsBattle), live);
-        (bool found,,, uint24 day) = _open(player, index, word, 10 ether);
+        (bool found,,,) = _open(player, index, word, 10 ether);
         assertTrue(found, "the retried box went unannounced once the table answered");
-        day; // the reservation outcome is the delivery test's business, not this one's
     }
 
     /// @dev `_open` behind an external boundary, so `expectRevert` can grade the whole box call.

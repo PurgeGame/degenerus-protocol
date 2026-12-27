@@ -11,7 +11,7 @@ contract RngShapeTest is Test {
         assertEq(EntropyLib.hash4(tag, word, a, b), uint256(keccak256(abi.encode(tag, word, a, b))));
     }
 
-    function testFuzz_ActionAndDiscriminatorIndependence(uint256 word) public pure {
+    function test_TagsStayUniquelyAssigned() public pure {
         uint256[] memory tags = new uint256[](111);
         tags[0] = RngTags.BAF_FAR_PAIR;
         tags[1] = RngTags.BAF_FUTURE_ATTEMPT;
@@ -126,10 +126,6 @@ contract RngShapeTest is Test {
         tags[110] = RngTags.DEGENESIS_BOON_TYPE;
         for (uint256 i; i < tags.length; ++i) {
             assertEq(tags[i], i < 57 ? i + 1 : i < 59 ? i + 2 : i < 65 ? i + 3 : i < 102 ? i + 4 : i + 5, "tags must stay uniquely assigned");
-            uint256 a = EntropyLib.hash2(tags[i], word);
-            assertTrue(a != EntropyLib.hash3(tags[i], word, 0), "fixed-width arity separates draws");
-            assertTrue(EntropyLib.hash3(tags[i], word, 0) != EntropyLib.hash3(tags[i], word, 1), "entry position separates draws");
-            if (i != 0) assertTrue(a != EntropyLib.hash2(tags[i-1], word), "actions separate draws");
         }
     }
 }

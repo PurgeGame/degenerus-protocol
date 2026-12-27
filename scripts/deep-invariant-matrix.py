@@ -64,7 +64,7 @@ def matrix(root):
         source = path.relative_to(root).as_posix()
         common = {"file": source, "profile": "deep", "seed_partition": ""}
         if path.name == ADVANCE_FILE:
-            text = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+            text = _strip(path.read_text())
             if not re.search(r"\bfunction\s+" + ADVANCE_PROPERTY + r"\s*\(", text):
                 raise ValueError(f"Missing partitioned property in {source}")
             target = "^" + ADVANCE_PROPERTY + r"(?:\(|$)"

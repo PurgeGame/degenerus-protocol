@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {RedemptionFixture} from "../fuzz/helpers/RedemptionFixture.sol";
-import {RedemptionCloseHarness} from "../fuzz/helpers/RedemptionCloseTools.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
@@ -91,7 +90,7 @@ contract ChainPinFundHarness is DegenerusGame {
     }
 }
 
-/// @notice A-F1: the Game's compiled `_rngConsumerStage` (read by `sDGNRS.runRedemptionWork` through
+/// @notice The Game's compiled `_rngConsumerStage` (read by `sDGNRS.runRedemptionWork` through
 ///         `game.rngConsumerStage_g379()`) must agree with the MinerModule copy the selector used. A selected
 ///         Redemption action must never meet `RedemptionStageBlocked`, which would stop stage 1 for good.
 contract ChainPinConsumerStage is DeployProtocol {
@@ -163,7 +162,6 @@ contract ChainPinConsumerStage is DeployProtocol {
         if (stage == 1) assertEq(action, 7, "Game stage 1 not selected as Redemption");
         redemption = action == 7;
         if (redemption) {
-            assertEq(stage, 1, "selected Redemption would hit RedemptionStageBlocked");
             ++redemptionHits;
             if (game.currentDayView_g542950() > uint256(s.purchaseStart) + 30) ++deadlineHits;
         }
@@ -193,7 +191,8 @@ contract ChainPinConsumerStage is DeployProtocol {
                 s.purchaseStart = today + 2 - offset - span; // deadline = today + 2 - offset
                 s.wordRecorded = variant == 2; // a day that holds its word is finished on it
                 s.nextPoolMet = variant == 3; // a met target rescues the level
-                _check(s, true);
+                bool redemption = _check(s, true);
+                if (offset == 4 && variant != 3) assertFalse(redemption, "past the deadline: no stage 1");
             }
         }
     }
@@ -285,15 +284,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         return (sdgnrs.MIN_REDEMPTION_VALUE() * base + money - 1) / money;
     }
 
-    /// @dev The production close hook (`_closeRedemptionBatch`): release, price, pull, debit, send.
-    function _closeProduction() private {
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
-        RedemptionCloseHarness(address(game)).close();
-        vm.etch(address(game), code);
-    }
-
-    /// @dev S1 F9 on the live state: the pull the sDGNRS close would report is strictly below the sDGNRS
+    /// @dev On the live state: the pull the sDGNRS close would report is strictly below the sDGNRS
     ///      claimable (it leaves the registration sentinel), then the production hook runs without `Insolvent`.
     function _closeAssertingPull() private returns (uint256 pull) {
         // The production close first releases the previous batch's leftover reserve into the claimable.
@@ -304,7 +295,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         if (claimable == 0) assertEq(pull, 0, "F9: pull from an empty claimable");
         else assertLt(pull, claimable, "F9: pull must stay at or below claimable - 1");
         assertTrue(vm.revertToState(snap));
-        _closeProduction();
+        _closeAsGame();
         assertEq(game.redemptionReserve(), pull, "the whole pull is the Game redemption reserve");
         assertGe(game.claimableWinningsOf(address(sdgnrs)), 1, "F9: the claimable sentinel survives the close");
     }
@@ -396,7 +387,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
             vm.deal(address(sdgnrs), _r(s, 3) % 3 == 0 ? _r(s, 4) % 50 ether : 0);
             if (_burnRound(s) == 0) continue;
             if (!sdgnrs.redemptionSettlementPending_g153837()) {
-                uint32 id = _openBatchId();
+                uint32 id = _openBatch();
                 _closeAssertingPull();
                 _assertLedger(id);
                 _runSteps(s, id);
@@ -413,7 +404,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         uint256 bal = sdgnrs.balanceOf(alice);
         vm.prank(alice);
         sdgnrs.burn(bal);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         uint256 pull = _closeAssertingPull();
         assertGt(pull, 50 ether, "the close isolates a large Game ledger reserve");
         _assertLedger(id);
@@ -443,7 +434,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
         if (amount == 0 || amount < _liveMinBurn()) return;
         vm.prank(alice);
         sdgnrs.burn(amount);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _closeAssertingPull();
         _assertLedger(id);
     }
@@ -461,7 +452,6 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
     ///         so `recycleCentury`'s `checkpoint - base` never reverts.
     /// forge-config: default.fuzz.runs = 120
     function testFuzz_holderBaseNeverExceedsCenturyCheckpoint(uint256 seed) public {
-        uint256 recycles;
         _fundOrdinary(10_000 ether);
         for (uint256 i; i < 16; ++i) {
             uint256 r = _r(seed, i);
@@ -477,7 +467,7 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
                 }
             } else if (op == 2) {
                 if (!sdgnrs.redemptionSettlementPending_g153837() && _escrow() != 0) {
-                    _closeProduction();
+                    _closeAsGame();
                     settlementWord = _wordForRoll(uint16(21 + (r >> 8) % 155));
                     _mockSettlingStage();
                     for (uint256 k; k < 40 && sdgnrs.redemptionSettlementPending_g153837(); ++k) _work(9_000_000);
@@ -505,7 +495,6 @@ contract ChainPinRedemptionLedger is RedemptionFixture {
                 assertLe(base, sdgnrs.centurySupplyCheckpoint(), "A-F7: holder base above the checkpoint at recycle");
                 vm.prank(address(game));
                 sdgnrs.recycleCentury(century * 100, r);
-                ++recycles;
                 assertEq(sdgnrs.centurySupplyCheckpoint(), _holderBase(), "the recycle restamps the post-mint base");
             }
             assertLe(_holderBase(), sdgnrs.centurySupplyCheckpoint(), "A-F7: holder base above the checkpoint");

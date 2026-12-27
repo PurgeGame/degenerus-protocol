@@ -14,21 +14,17 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
-/// @dev Initial state only. All requests, callbacks, field chunks and settlement use the
-///      production entry points after the Game's runtime is restored.
-contract JackpotCommitmentSeeder is DegenerusGame, WalletSeed {
-    function seed(address attacker) external returns (uint256 salvagePosition) {
-        TQ.retireCompleted(address(this), 7);
-        uint24 day = _wallDay();
+/// @dev The idle level-6 state the jackpot chain seeders start from: yesterday's day complete,
+///      no request in flight.
+abstract contract IdleLevelSixSeeder is DegenerusGame, WalletSeed {
+    function _seedIdleLevelSix() internal returns (uint24 day) {
+        day = _wallDay();
         level = 6;
         purchaseStartDay = day - 2;
         dailyIdx = day - 1;
         dailyComplete = true;
         lastDailyCompletedAt = uint48(block.timestamp - 1 days);
         lastDailyRequestWallDay = _wallDay() - 1;
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        gameOver = false;
         ticketsFullyProcessed = true;
         subsFullyProcessed = true;
         _afkingResetDay = day;
@@ -37,11 +33,22 @@ contract JackpotCommitmentSeeder is DegenerusGame, WalletSeed {
         rngWordCurrent = RNG_WORD_WAITING;
         vrfRequestId = 0;
         dailyTicketBudgetsPacked = 0;
-        _setLevelPrizePool(6, 30_000 ether); // 500 awards, requiring four real draw calls.
+    }
+}
+
+/// @dev Initial state only. All requests, callbacks, field chunks and settlement use the
+///      production entry points after the Game's runtime is restored.
+contract JackpotCommitmentSeeder is IdleLevelSixSeeder {
+    function seed(address attacker) external {
+        TQ.retireCompleted(address(this), 7);
+        uint24 day = _seedIdleLevelSix();
+        jackpotPhaseFlag = false;
+        lastPurchaseDay = false;
+        gameOver = false;
+        _setLevelPrizePool(6, 30_000 ether); // 500 awards, drawn in ten 50-entry groups.
         _setPrizePools(uint128(50 ether), uint128(300 ether));
         currentPrizePool = 200 ether;
         _recordDailyRng(day - 1, 123456);
-        salvagePosition = _ticketQueueLength(_tqFarFutureKey(9));
         for (uint24 target = 9; target <= 106; target += 97) {
             _queueEntries(_seedWallet(attacker), target, 400, false);
             for (uint256 i; i < 180; ++i) {
@@ -83,7 +90,6 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
     JackpotBattle private reader;
     uint64 private slot;
     uint256 private paidBet;
-    uint256 private salvagePosition;
     uint24 private paidDay;
     /// @dev Admits one 50-entry field group (JACKPOT_BATTLE_DRAW + tails) but not a second, and one
     ///      atomic seat after the keeper prelude (seat admission bound CRAPS_SEAT_GAS_MAX).
@@ -109,7 +115,7 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
         vm.deal(ATTACKER, 100 ether);
         bytes memory runtime = address(game).code;
         vm.etch(address(game), type(JackpotCommitmentSeeder).runtimeCode);
-        salvagePosition = JackpotCommitmentSeeder(payable(address(game))).seed(ATTACKER);
+        JackpotCommitmentSeeder(payable(address(game))).seed(ATTACKER);
         vm.etch(address(game), runtime);
 
         vm.warp(start - 1 days);
@@ -146,12 +152,6 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
         game.purchaseWhalePass{value: 20 ether}(0, 1, bytes32(0));
         vm.expectRevert(RNG_LOCKED);
         game.claimWhalePass(0);
-        uint32[] memory levels = new uint32[](1);
-        levels[0] = 9;
-        uint256[] memory quantities = new uint256[](1);
-        quantities[0] = 4;
-        uint256[] memory positions = new uint256[](1);
-        positions[0] = salvagePosition;
         // Borrowing is deliberately not gated by the request lock: it reads no battle state and
         // moves no battle money. The fixture's lenders hold nothing, so the quote reaches lender
         // resolution and stops there.
@@ -280,6 +280,6 @@ contract JackpotCommitmentFreezeTest is DeployProtocol {
         assertEq(CrapsLensReader.highRollerDrawOf(address(reader), slot).won, reserveWin);
     }
 
-    function test_RequestThroughFourChunksFreezesFieldAndReserveWin() public { _compare(true); }
-    function test_RequestThroughFourChunksFreezesFieldAndReserveMiss() public { _compare(false); }
+    function test_RequestThroughTenChunksFreezesFieldAndReserveWin() public { _compare(true); }
+    function test_RequestThroughTenChunksFreezesFieldAndReserveMiss() public { _compare(false); }
 }

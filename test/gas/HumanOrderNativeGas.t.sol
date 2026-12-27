@@ -9,44 +9,28 @@ import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {ActivityCurveLib} from "../../contracts/libraries/ActivityCurveLib.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
+import {TicketChunkRepricer} from "./RoundDrainChunkGas.t.sol";
 
-/// @dev Each repricing replay gets fresh memory; the large scratch tables must not accumulate
-///      across a many-word sweep inside the test contract's single call frame.
-contract HumanOrderRepricer {
-    function quote(uint256 measured, VmSafe.AccountAccess[] calldata accesses, address target)
-        external pure returns (GlamsterdamReprice.Result memory)
-    {
-        return GlamsterdamReprice.reprice(measured, accesses, target);
-    }
+/// @dev Makes every account a human box open touches cold.
+function coolBoxOpenAccounts(Vm vm) {
+    vm.cool(ContractAddresses.GAME); vm.cool(ContractAddresses.COIN); vm.cool(ContractAddresses.COINFLIP);
+    vm.cool(ContractAddresses.SDGNRS); vm.cool(ContractAddresses.WWXRP); vm.cool(ContractAddresses.CRAPS);
+    vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_AFKING_MODULE);
+    vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE); vm.cool(ContractAddresses.GAME_BOON_MODULE);
+    vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE); vm.cool(ContractAddresses.GAME_WHALE_MODULE);
+    vm.cool(ContractAddresses.GAME_FOILPACK_MODULE);
 }
 
-contract HumanOrderGasSeed is DegenerusGame {
+contract HumanOrderGasSeed is DegenerusGame, GameStateSeeds {
     /// @dev Seed the sealed read buffer with ONE entry for `player`: the `input` purchase priced at
     ///      level 100 (none when zero).
     function seedOrder(address player, uint256 input, uint256 entropy) external {
-        _registerWallet(player, type(uint256).max);
-        level = 99;
-        dailyIdx = _wallDay();
-        purchaseStartDay = dailyIdx;
-        _afkingResetDay = dailyIdx;
-        subsFullyProcessed = true;
-        _clearRngRequest();
-        _setRngComplete(false);
-        _setRngSessionPublished(true);
-        rngLockedFlag = false;
-        rngWordCurrent = entropy;
-        ticketsFullyProcessed = true;
-        humanReadComplete = false;
-        _pendingBoxCount = 0;
-        _lrWrite(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK, 0);
-        _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 0);
-        _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        uint48 idx = _rngReadBuffer();
+        uint48 idx = _seedSealedBoxRead(player, entropy);
         uint256 word;
         if (input != 0) (word,) = _decodeBoxOrder(input, 100);
         word |= uint256(_walletIdOf(player))
@@ -123,15 +107,6 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         vm.etch(address(game), type(HumanOrderGasSeed).runtimeCode);
     }
 
-    function _cool() private {
-        vm.cool(address(game)); vm.cool(address(coin)); vm.cool(address(coinflip));
-        vm.cool(address(sdgnrs)); vm.cool(address(wwxrp)); vm.cool(address(crapsBattle));
-        vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_AFKING_MODULE);
-        vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE); vm.cool(ContractAddresses.GAME_BOON_MODULE);
-        vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE); vm.cool(ContractAddresses.GAME_WHALE_MODULE);
-        vm.cool(ContractAddresses.GAME_FOILPACK_MODULE);
-    }
-
     function test_RepricedFreshCapEntryBounds() public {
         require(vm.envOr("FOUNDRY_ISOLATE", false), "requires isolated transactions");
         uint256[5] memory orders = [BoxOrderLib.boSmalls(1), BoxOrderLib.boSmalls(100),
@@ -172,7 +147,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         require(msg.sender == address(this), "fresh-cap self-call");
         HumanOrderGasSeed host = HumanOrderGasSeed(payable(address(game)));
         host.seedOrder(PLAYER, input, word);
-        _cool();
+        coolBoxOpenAccounts(vm);
         host.rawAtomic();
         measured = vm.lastCallGas().gasTotalUsed;
     }
@@ -184,7 +159,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
     {
         require(msg.sender == address(this), "fresh-cap self-call");
         HumanOrderGasSeed host = HumanOrderGasSeed(payable(address(game)));
-        HumanOrderRepricer repricer = new HumanOrderRepricer();
+        TicketChunkRepricer repricer = new TicketChunkRepricer();
         host.seedOrder(PLAYER, input, word);
         uint256 bound = _entryBound(BoxOrderLib.boCount(host.entry()));
         vm.startStateDiffRecording();
@@ -206,7 +181,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         uint256 snapshot = vm.snapshotState();
         uint256 count = BoxOrderLib.boCount(host.entry());
         uint256 bound = GasBounds.HUMAN_ENTRY_GAS + count * GasBounds.HUMAN_BOX_GAS;
-        _cool();
+        coolBoxOpenAccounts(vm);
         uint256 beforeGas = gasleft();
         uint256 resolved = host.rawAtomic{gas: 25_000_000}();
         uint256 atomicGas = beforeGas - gasleft();
@@ -224,7 +199,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         snapshot = vm.snapshotState();
         bytes32 full = _mineAndReadOutcome();
         assertTrue(vm.revertToState(snapshot));
-        _cool();
+        coolBoxOpenAccounts(vm);
         // An allowance below the indivisible order's own cost cannot admit it: it makes no progress,
         // and the engine rejects a zero-progress call outright instead of returning without work.
         vm.prank(MINER);
@@ -237,7 +212,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
     }
 
     function _mineAndReadOutcome() private returns (bytes32 digest) {
-        _cool();
+        coolBoxOpenAccounts(vm);
         vm.recordLogs();
         vm.prank(MINER);
         uint256 start = gasleft();
@@ -272,7 +247,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         require(msg.sender == address(this), "cold-atomic self-call");
         HumanOrderGasSeed host = HumanOrderGasSeed(payable(address(game)));
         host.seedOrder(PLAYER, input, word);
-        _cool();
+        coolBoxOpenAccounts(vm);
         vm.recordLogs();
         uint256 beforeGas = gasleft();
         host.rawAtomic{gas: 25_000_000}();
@@ -363,7 +338,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
             (uint256 atomic,) = this.coldAtomic(BoxOrderLib.boCustoms(100, 10 ether), word);
             assertTrue(vm.revertToState(base));
             host.seedOrder(PLAYER, BoxOrderLib.boCustoms(100, 10 ether), word);
-            _cool();
+            coolBoxOpenAccounts(vm);
             (bool done, uint256 worker) = host.measuredWork{gas: 25_000_000}(20_000_000);
             assertTrue(done, "single-entry queue completes");
             assertLe(worker, _entryBound(100) + GasBounds.HUMAN_TAIL_GAS, "worker exceeds entry plus tail");
@@ -405,7 +380,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         host.seedOrder(PLAYER, input, word);
         vm.etch(address(game), gameCode);
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.HumanBoxes), "engine selects the order");
-        _cool();
+        coolBoxOpenAccounts(vm);
         vm.prank(MINER);
         uint256 start = gasleft();
         game.mineRun{gas: NO_RESERVOIR_GAS_LIMIT - MINE_RUN_INTRINSIC}(0);

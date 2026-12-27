@@ -3,35 +3,24 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
+import {LoanDoors} from "../helpers/LoanDoors.sol";
+import {WalletIdGameExt} from "./helpers/WalletIdHarness.sol";
 
-/// @dev The production Game plus test doors: a delegatecall into any module in the Game's
-///      context, and storage seeders. Every production function is unchanged.
-contract AccountGameHarness is DegenerusGame {
-    function x_delegate(address module, bytes calldata data) external payable returns (bytes memory r) {
-        bool ok;
-        (ok, r) = module.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(r, 32), mload(r)) }
-    }
-
-    function x_bucketAppend(uint24 lvl, uint8 trait, uint32 id, uint256 n) external {
-        _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, id, n, lvl);
-    }
-
+/// @dev `WalletIdGameExt` plus the loan doors and further storage seeders. Every production
+///      function is unchanged.
+contract AccountGameHarness is WalletIdGameExt, LoanDoors {
     function x_bucketLength(uint24 lvl, uint8 trait) external view returns (uint256) {
         return _bucketLength(lvl, trait);
     }
 
     function x_setLevel(uint24 lvl) external { level = lvl; }
-    function x_setLevelDgnrs(uint24, uint256 allocation) external { _setLevelDgnrsAllocation(allocation); }
+    function x_setLevelDgnrs(uint256 allocation) external { _setLevelDgnrsAllocation(allocation); }
     function x_setFoilRecord(uint24 lvl, uint32 id, uint256 w) external { foilRecord[lvl & 3][id] = w; }
     function x_setFoilDraw(uint24 day, uint256 w) external { dailyFoilDraw[day & 1] = w; }
 
@@ -40,39 +29,12 @@ contract AccountGameHarness is DegenerusGame {
         claimablePool += uint128(amount);
     }
 
-    /// @dev Set both balance halves, keeping claimablePool equal to the backed sum.
-    function x_setBalances(uint32 id, uint128 claimable, uint128 afking) external {
-        uint256 old = balancesPacked[id];
-        uint128 oldBacked = uint128(old) > 1 ? uint128(old) - 1 : 0;
-        uint128 newBacked = claimable > 1 ? claimable - 1 : 0;
-        claimablePool = claimablePool - oldBacked - uint128(old >> 128) + newBacked + afking;
-        balancesPacked[id] = (uint256(afking) << 128) | claimable;
-    }
-
     /// @dev Queue loan collateral: `entries` raw entries for `id` at `lvl`.
     function x_seedLevel(uint32 id, uint24 lvl, uint32 entries) external { _queueEntries(id, lvl, entries, false); }
-
-    /// @dev Jump to `due` and arm its seizure exactly as the transition request does.
-    function x_enterDue(uint24 due) external {
-        level = due;
-        if (_loansDueCount[due] != 0) {
-            _setLoansDuePending(true);
-            loanSeizeCursor = 0;
-        }
-    }
-
-    /// @dev Run the production seizure worker for the armed due list.
-    function x_runSeizure() external {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runLoanSeizureWork(uint256)", gasleft())
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-    }
 
     function x_deityCount() external view returns (uint256) { return _deityCount(); }
     function x_deityIdAt(uint256 i) external view returns (uint32) { return _deityIdAt(i); }
     function x_deityPricePaid(uint32 id) external view returns (uint256) { return deityPassPricePaid[id]; }
-    function x_walletElement(uint32 id) external view returns (uint256) { return _walletElement(id); }
 }
 
 /// @title AccountFixture -- shared Game harness, wallets, balance seeding, event decoding, and
@@ -127,9 +89,8 @@ abstract contract AccountFixture is DeployProtocol {
         uint256 lenderSdgnrs = _fixtureClaimable(SDGNRS_ID);
         if (lender == VAULT_ID) {
             // sDGNRS is preferred while it covers the principal; take it below that for the borrow.
-            ext.x_setBalances(SDGNRS_ID, 1 ether, uint128(_fixtureAfking(SDGNRS_ID)));
+            ext.setBalances(SDGNRS_ID, 1 ether, uint128(_fixtureAfking(SDGNRS_ID)));
             ext.x_creditClaimable(VAULT_ID, 100 ether);
-            vm.prank(ContractAddresses.CREATOR);
             OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 1 ether)), 0);
         } else {
             ext.x_creditClaimable(SDGNRS_ID, 500 ether);
@@ -142,13 +103,13 @@ abstract contract AccountFixture is DeployProtocol {
         vm.prank(seller);
         game.borrow(id, 1, type(uint256).max, principal);
         if (lender == VAULT_ID) {
-            ext.x_setBalances(SDGNRS_ID, uint128(lenderSdgnrs), uint128(_fixtureAfking(SDGNRS_ID)));
+            ext.setBalances(SDGNRS_ID, uint128(lenderSdgnrs), uint128(_fixtureAfking(SDGNRS_ID)));
         }
         // Drop what the borrow routed into the account so it defaults; earlier balances stay.
-        ext.x_setBalances(id, uint128(keep), uint128(keep >> 128));
-        ext.x_enterDue(1);
+        ext.setBalances(id, uint128(keep), uint128(keep >> 128));
+        ext.enterDue(1);
         vm.recordLogs();
-        ext.x_runSeizure();
+        ext.seize();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bool seized;
         for (uint256 i; i < logs.length; ++i) {
@@ -200,9 +161,7 @@ abstract contract AccountFixture is DeployProtocol {
     /// @dev Make BET_INDEX the write buffer with its word unset, so placement is open, and give
     ///      the future pool depth for ETH wins.
     function _openBetBuffer() internal {
-        uint256 lrPacked = uint256(vm.load(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED)));
         RecyclingState.seedWriteBuffer(address(game), BET_INDEX);
-        vm.store(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED), bytes32(lrPacked));
         uint256 pools = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
         pools = (pools & ~(((uint256(1) << 128) - 1) << 128)) | (uint256(1_000_000 ether) << 128);
         vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32(pools));
@@ -220,10 +179,7 @@ abstract contract AccountFixture is DeployProtocol {
 
     /// @dev Publish `word` on BET_INDEX and crank until bet `betId` resolves; returns the logs.
     function _resolveBet(uint256 word, uint64 betId) internal returns (Vm.Log[] memory logs) {
-        RecyclingState.seedWord(address(game), BET_INDEX, bytes32(word));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(0)));
-        slot0 = (slot0 & ~(uint256(0xFFFFFF) << 24)) | (uint256(game.currentDayView_g542950()) << 24) | (uint256(1) << 192);
-        vm.store(address(game), bytes32(0), bytes32(slot0));
+        _landSealedDayWord(BET_INDEX, word);
         RecyclingState.seedWriteBuffer(address(game), BET_INDEX ^ 1);
         vm.recordLogs();
         for (uint256 calls; calls < 16; ++calls) {

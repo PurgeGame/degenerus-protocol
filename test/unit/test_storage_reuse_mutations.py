@@ -46,7 +46,6 @@ class StorageReuseMutationTest(unittest.TestCase):
             runner.mutation_configuration('unexpected configuration')
 
     def test_every_current_mutation_targets_a_unique_production_anchor(self):
-        self.assertEqual(runner.SOURCE, 'contracts/modules/CoinflipCore.sol')
         runner.validate_anchors((ROOT / runner.SOURCE).read_text(), runner.mutations())
         self.assertEqual(len(runner.mutations()), 8)
 

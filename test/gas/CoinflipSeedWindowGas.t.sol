@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {DegenesisDeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @title CoinflipSeedWindowGas — cost of the VAULT / sDGNRS seed program
@@ -32,12 +30,8 @@ contract CoinflipSeedWindowGas is DegenesisDeployProtocol {
         }
     }
 
-    function _warpToDay(uint24 d) internal {
-        vm.warp((uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 1);
-    }
-
     function _resolve(uint24 d, bool win) internal {
-        _warpToDay(d);
+        _warpPastReset(d, 1);
         uint256 word = uint256(keccak256(abi.encodePacked("seed_window_gas", d)));
         word = win ? word | 1 : word & ~uint256(1);
         vm.prank(GAME);
@@ -62,22 +56,10 @@ contract CoinflipSeedWindowGas is DegenesisDeployProtocol {
 
     /// @dev A seeded day's resolution, which walks sDGNRS across that day.
     function test_SeededDayResolutionCold() public {
-        _warpToDay(21);
+        _warpPastReset(21, 1);
         uint256 used = this.measureSeedCall(GAME, abi.encodeCall(coinflip.processCoinflipPayouts,
             (0, uint256(keccak256("seed_window_gas_day21")) | 1, 21)));
         emit log_named_uint("seeded_day_resolution_cold_gas", used);
         assertLt(used, SEEDED_DAY_RESOLVE_GAS_CEIL, "sDGNRS's seeded day costs no lane clear");
-    }
-
-    /// @dev Deploying Coinflip, constructor included.
-    function test_DeployGas() public {
-        // Where the affiliate shares Coinflip's address its constructor registers GNRUS, which the Game
-        // accepts only from the pinned address; this measuring copy gets the ID already registered.
-        vm.mockCall(GAME, abi.encodeWithSignature("registerWallet_g9539(address,bool)", ContractAddresses.GNRUS, true),
-            abi.encode(game.walletIdOf_g3120(ContractAddresses.GNRUS)));
-        uint256 g0 = gasleft();
-        deployCode("Coinflip.sol:Coinflip", abi.encode(new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0)));
-        uint256 used = g0 - gasleft();
-        emit log_named_uint("coinflip_deploy_gas", used);
     }
 }

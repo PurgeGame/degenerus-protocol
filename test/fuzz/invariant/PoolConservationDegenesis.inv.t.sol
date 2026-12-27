@@ -22,14 +22,9 @@ contract PoolConservationDegenesis is PoolConservation, DegenesisWeekOpening {
         _degenesisWeek(true);
         // The week leaves the engine idle on its last day: the next wall day makes a daily request due.
         vm.warp(block.timestamp + 1 days);
-        vm.deal(address(game), address(game).balance + 5_000_000 ether);
         mockVRF.fundSubscription(1, 100e18);
         startingBacking = address(game).balance + mockStETH.balanceOf(address(game));
         handler = new PoolFlowHandler(game, mockVRF, 5);
         targetContract(address(handler));
-    }
-
-    function test_degenesisWeekHappened() public view {
-        _assertDegenesisWeekHappened();
     }
 }

@@ -63,8 +63,6 @@ export async function deployGNRUSFixture() {
   const recipient3 = others[0];
 
   const gameAddress = await game.getAddress();
-  const sdgnrsAddress = await sdgnrs.getAddress();
-  const vaultAddress = await vault.getAddress();
   const stethAddress = await mockSteth.getAddress();
   const charityAddress = await charity.getAddress();
 
@@ -105,8 +103,6 @@ export async function deployGNRUSFixture() {
     others: [recipient3, ...extraOthers],
     // expose addresses for tests that impersonate contract addresses
     gameAddress,
-    sdgnrsAddress,
-    vaultAddress,
     stethAddress,
   };
 }

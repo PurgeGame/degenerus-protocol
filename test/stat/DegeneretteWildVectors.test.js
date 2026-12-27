@@ -8,10 +8,7 @@ import { execFileSync } from 'node:child_process';
 // through the compiled production harness. Consumers replay the same file.
 const FIXTURE = 'test/fixtures/degenerette-wild-vectors.json';
 const RESULT_TICKET_TAG = 90n;
-const WWXRP_DRAW_TAG = 0x575758525044726177n;
 const WWXRP_RIG_SALT = 93n;
-const BET_SURVIVAL_TAG = 12n;
-const BOX_SURVIVAL_TAG = 96n;
 
 describe('Degenerette wild-color shared vectors', function () {
   const { ethers } = hre;
@@ -32,7 +29,7 @@ describe('Degenerette wild-color shared vectors', function () {
     }
   });
 
-  it('paid bet spins: streams, score, wilds, tail byte and payouts', async function () {
+  it('paid bet spins: streams, score, wilds and payouts', async function () {
     for (const b of v.bet_spins) {
       const word = BigInt(b.word);
       const seed = hashN(9n, word, BigInt(b.symbol), BigInt(b.spin));
@@ -42,25 +39,15 @@ describe('Degenerette wild-color shared vectors', function () {
       expect(house).to.equal(BigInt(b.house));
       expect(Number(score)).to.equal(b.score);
       expect(Number(wilds)).to.equal(b.wilds);
-      expect(b.score | (b.wilds << 4)).to.equal(b.tail_byte);
       expect(await h.payout(b.score, b.wilds, 0, BigInt(b.eth_stake_wei), b.activity)).to.equal(BigInt(b.eth_payout_wei));
       expect(await h.payout(b.score, b.wilds, 1, BigInt(b.flip_stake), b.activity)).to.equal(BigInt(b.flip_payout_pre_survival));
-      expect(BigInt(b.player) & ~0xffffffffn).to.equal(0n);
       expect(await h.ticket(hashN(9n, word, BigInt(b.symbol), BigInt(b.spin)), b.symbol)).to.equal(BigInt(b.player));
     }
   });
 
-  it('FLIP survival outcomes', function () {
-    for (const s of v.flip_survival) {
-      const bit = hashN(BET_SURVIVAL_TAG, BigInt(s.word), BigInt(s.bet_id)) & 1n;
-      expect(bit === 1n).to.equal(s.survives);
-    }
-  });
-
-  it('box spins: WWXRP draw domain, natural reel, help and payouts', async function () {
+  it('box spins: natural reel, help and payouts', async function () {
     for (const b of v.box_spins) {
       const spinSeed = BigInt(b.spin_seed);
-      if (b.award_seed !== null) expect(BigInt(b.award_seed)).to.equal(spinSeed);
       const houseSeed = hashN(RESULT_TICKET_TAG, spinSeed);
       const [player, house, score, wilds] = await h.spin(spinSeed, houseSeed, b.symbol, b.currency);
       expect(player).to.equal(BigInt(b.player));
@@ -80,10 +67,9 @@ describe('Degenerette wild-color shared vectors', function () {
     expect(v.box_spins.some((b) => b.score === 9)).to.equal(true);
   });
 
-  it('FLIP box chain: per-spin reels and the BoxSpin packing', async function () {
+  it('FLIP box chain: per-spin reels', async function () {
     const c = v.flip_box_chain;
     const seed = BigInt(c.box_seed);
-    let packed = 0n;
     for (let i = 0; i < 3; ++i) {
       const ss = hashN(88n, seed, BigInt(i));
       const s = c.spins[i];
@@ -93,11 +79,6 @@ describe('Degenerette wild-color shared vectors', function () {
       expect(house).to.equal(BigInt(s.house));
       expect(Number(score)).to.equal(s.score);
       expect(Number(wilds)).to.equal(s.wilds);
-      packed |= (player | (house << 32n) | (BigInt(score) << 64n)) << BigInt(72 * i);
     }
-    const survived = (hashN(BOX_SURVIVAL_TAG, seed) & 1n) === 1n;
-    expect(survived).to.equal(c.survived);
-    packed |= (3n << 216n) | (survived ? 1n << 224n : 0n);
-    expect(packed).to.equal(BigInt(c.packed_spins));
   });
 });

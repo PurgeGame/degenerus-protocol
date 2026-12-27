@@ -6,10 +6,9 @@ import hre from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { deployFullProtocol, restoreAddresses } from "../helpers/deployFixture.js";
 import { eth, advanceToNextDay, getLastVRFRequestId, ZERO_BYTES32 } from "../helpers/testUtils.js";
-import { decodeCheckpointKey, ticketCheckpointTraits } from "../helpers/ticketTraitsRef.mjs";
+import { decodeCheckpointKey, ticketCheckpointTraits, seatedTicketReveals } from "../helpers/ticketTraitsRef.mjs";
 
 const WORD = 0x2f023456789abcdef0123456789abcdef0123456789abcdef0123456789abcden;
-const WALLET_ID_MASK = (1n << 32n) - 1n;
 
 function parseInventory(receipt, iface) {
   const streams = [], revealed = [];
@@ -20,23 +19,8 @@ function parseInventory(receipt, iface) {
       const key = BigInt(parsed.args.baseKey);
       const decoded = decodeCheckpointKey(key);
       streams.push({ ...decoded, baseKey: key, count: Number(parsed.args.take), walletId: Number(parsed.args.walletId) });
-    } else if (log.topics.length === 4 && log.data.length === 66) {
-      // EntryTraitsRevealed is anonymous: four level/walletId topics and one
-      // packed trait/mask word. Reject ordinary event signature topics.
-      const topics = log.topics.map(BigInt);
-      if (topics.some((v) => v >> 184n !== 0n)) continue;
-      const bits = BigInt(log.data), mask = bits >> 128n;
-      for (let p = 0; p < 4; ++p) {
-        if (!topics[p]) continue;
-        for (let q = 0; q < 4; ++q) {
-          if ((mask >> BigInt(p * 4 + q) & 1n) === 0n) continue;
-          revealed.push({
-            level: Number(topics[p] >> 160n),
-            walletId: Number(topics[p] & WALLET_ID_MASK),
-            trait: Number(bits >> BigInt(p * 32 + q * 8) & 255n),
-          });
-        }
-      }
+    } else {
+      revealed.push(...seatedTicketReveals(log));
     }
   }
   return { streams, revealed };
@@ -91,8 +75,8 @@ describe("Ticket checkpoints — self-contained event replay", function () {
         add(run.level, trait);
       }
     }
-    for (const run of revealed) add(run.level, run.trait);
-    const levels = new Set([...streams, ...revealed].map((v) => v.level));
+    for (const run of revealed) add(run.lvl, run.trait);
+    const levels = new Set([...streams.map((v) => v.level), ...revealed.map((v) => v.lvl)]);
     for (const lvl of levels) {
       for (let trait = 0; trait < 256; ++trait) {
         const [count] = await game.getEntries(trait, lvl, 0, 20_000, alice.address);
@@ -106,6 +90,7 @@ describe("Ticket checkpoints — self-contained event replay", function () {
     const ends = new Map();
     for (const run of streams) {
       const id = run.identity.toString();
+      expect(run.count).to.be.greaterThan(0);
       expect(run.startIndex % 16).to.equal(0);
       expect(run.startIndex).to.equal(ends.get(id) || 0);
       ends.set(id, run.startIndex + run.count);

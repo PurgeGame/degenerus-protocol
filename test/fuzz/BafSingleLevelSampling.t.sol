@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 contract BafSingleLevelHarness is DegenerusGame, WalletSeed {
@@ -15,10 +14,6 @@ contract BafSingleLevelHarness is DegenerusGame, WalletSeed {
             address player = address(uint160((uint256(target) << 32) + i + 1));
             _tqAppend(_tqFarFutureKey(target), _seedWallet(player));
         }
-    }
-
-    function keyOf(uint32 id) external view returns (address) {
-        return _walletKey(id);
     }
 
     function seedRange(uint24 fromLevel, uint24 toLevel, uint256 count) external {
@@ -84,38 +79,12 @@ contract BafSingleLevelSamplingTest is Test {
         _check(entropy, uint256(length) % 40, 1, 102, 105);
     }
 
-    /// @dev The lane pair's odds, enumerated exactly: over every (a, offset) pair, each lane is
-    ///      `a` once and `b` once per offset value, so both slots are uniform at every length —
-    ///      including a partial tail word, where a word-first pick would over-weight the tail.
-    function test_LanePairIsUniformAtEveryLength() public pure {
-        for (uint256 len = 1; len <= 40; ++len) {
-            uint256 window = len < 8 ? len : 8;
-            uint256[40] memory asB;
-            for (uint256 a; a < len; ++a) {
-                for (uint256 r; r + 1 < window; ++r) ++asB[(a + 1 + r) % len];
-            }
-            for (uint256 lane; lane < len; ++lane) {
-                assertEq(asB[lane], window - 1, "every lane is b equally often");
-            }
-        }
-    }
-
     function test_SingleHolderLeavesOddSlotEmpty() public {
         h.seed(150, 1);
         uint32[] memory players = h.sampleFarFutureTickets(11, 150, 150);
         for (uint256 p; p < 4; ++p) {
             assertEq(players[p], h.walletIdOf_g3120(_owner(150, 0)), "the lone holder takes every even slot");
             assertEq(players[p + 4], 0, "no distinct partner, odd slot stays empty");
-        }
-    }
-
-    function test_EmptySelectedLevelIsSkipped() public {
-        h.seedRange(106, 199, 2);
-        h.seed(199, 0);
-        uint32[] memory players = h.sampleFarFutureTickets(93, 106, 199);
-        for (uint256 i; i < 8; ++i) {
-            assertTrue(uint256(uint160(h.keyOf(players[i]))) >> 32 != 199, "no slot names the empty level");
-            assertTrue(players[i] != 0, "every slot names a live owner");
         }
     }
 

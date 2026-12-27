@@ -5,7 +5,6 @@ import {DecimatorBattleHarness} from "../fuzz/helpers/DecimatorBattleHarness.sol
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {DecimatorSamplingLib as Sampling} from "../../contracts/libraries/DecimatorSamplingLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {VmSafe} from "forge-std/Vm.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -43,10 +42,14 @@ contract BoundedHeapGasTest is BoundedGasProbe {
         host.seal(5, 100 ether, 0xCAFE);
         assertEq(host.roundOf(5).capacity, 200);
     }
+    /// @dev The measured call's projected Glamsterdam total.
+    function _total(string memory label, bytes memory data) private returns (uint256) {
+        (uint256 exec, uint256 state) = _measureBounded(label, address(host), address(this), 0, data, false);
+        return exec + state;
+    }
     function _run(string memory label, uint8 count, bool reject, bool rankOnly) private {
         host.seedHeap(count, reject, rankOnly);
-        (uint256 exec, uint256 state) = _measureBounded(label, address(host), address(this), 0,
-            abi.encodeCall(host.runDecimatorWork, (uint256(14_000_000))), false);
+        uint256 total = _total(label, abi.encodeCall(host.runDecimatorWork, (uint256(14_000_000))));
         assertEq(host.queue(), 0, "same complete final-entry/rank/payout work in both replays");
         uint256 winners = host.roundOf(5).winners;
         emit log_named_uint("completed_winners", winners);
@@ -55,7 +58,7 @@ contract BoundedHeapGasTest is BoundedGasProbe {
             + winners * GasBounds.DECIMATOR_PAYMENT_GAS_MAX + GasBounds.DECIMATOR_FINAL_GAS_MAX
             + GasBounds.DECIMATOR_WORK_TAIL_GAS;
         emit log_named_uint("composed_admission", admitted);
-        assertLe(exec + state, admitted, "Glamsterdam total fits the composed admission of the units it ran");
+        assertLe(total, admitted, "Glamsterdam total fits the composed admission of the units it ran");
         assertLe(lastOsakaPessimal, admitted, "pessimal Osaka figure fits the composed admission");
         assertLe(lastGlamsterdamPessimal, admitted, "pessimal Glamsterdam figure fits the composed admission");
     }

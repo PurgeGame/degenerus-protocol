@@ -80,24 +80,6 @@ contract PurchaseQuestStreakReturnTest is DeployProtocol {
         (,,,, price) = game.purchaseInfo_g1027();
     }
 
-    /// @dev Switch the level quest type and bump its version, as a roll does.
-    function _setLevelQuest(uint8 qt) private {
-        uint256 w = uint256(vm.load(address(quests), bytes32(QaSlots.ACTIVE)));
-        uint256 version = uint24(w >> 136) + 1;
-        w = (w & ~(uint256(0xffffffff) << 128)) | (uint256(qt) << 128) | ((version & 0xffffff) << 136);
-        vm.store(address(quests), bytes32(QaSlots.ACTIVE), bytes32(w));
-    }
-
-    /// @dev Publish `day` with slot 0 MINT_ETH and slot 1 `slot1Type`, and move the logical day.
-    function _setDaily(uint24 day, uint8 slot1Type) private {
-        uint256 w = uint256(vm.load(address(quests), bytes32(QaSlots.ACTIVE)));
-        uint256 rec0 = uint256(day) | (uint256(QT_MINT_ETH) << 24);
-        uint256 rec1 = uint256(day) | (uint256(slot1Type) << 24);
-        w = (w & ~uint256(type(uint128).max)) | rec0 | (rec1 << 64);
-        vm.store(address(quests), bytes32(QaSlots.ACTIVE), bytes32(w));
-        _setRequestedFixtureDay(day);
-    }
-
     /// @dev A mint word passing the level-quest gates: 400 units at level + 1, a live streak of
     ///      `streak` through level + 1.
     function _eligible(address key, uint24 streak) private {

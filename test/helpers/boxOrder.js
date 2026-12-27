@@ -9,12 +9,11 @@
 const SCALE = 10n ** 15n; // LB_VALUE_UNIT (0.001 ETH)
 const UNITS_MIN = 10n;
 const UNITS_MAX = 2_000_000n;
-const KIND = { small: 0n, med: 1n, large: 2n, custom: 3n };
+const KIND = { small: 0n, custom: 3n };
 const ENTRY_BITS = 85n;
 const ENTRY_MASK = (1n << 85n) - 1n;
 const SCORE_CODE_EXACT = 2042n;
 const SCORE_CODE_STEP = 14n;
-const SCORE_CAP = 30_000n;
 
 function boInput(kind, qty, units = 0n) {
   return BigInt(qty) | (BigInt(kind) << 7n) | (BigInt(units) << 9n);
@@ -46,33 +45,6 @@ function boCustomFloor(wei) {
 
 function boSmalls(n) {
   return boInput(KIND.small, _count(n, "boSmalls"));
-}
-
-function boMeds(n) {
-  return boInput(KIND.med, _count(n, "boMeds"));
-}
-
-function boLarges(n) {
-  return boInput(KIND.large, _count(n, "boLarges"));
-}
-
-// Count-shaped encoder for ONE box type: exactly one count is nonzero.
-function boOrder({ small = 0n, med = 0n, large = 0n, customCount = 0n, customSizeWei = 0n }) {
-  const counts = [small, med, large, customCount].map(BigInt);
-  if (counts.filter((c) => c !== 0n).length !== 1) throw new Error("boOrder: one box type per purchase");
-  if (BigInt(customCount) !== 0n) return boCustoms(customCount, customSizeWei);
-  if (BigInt(customSizeWei) !== 0n) throw new Error("boOrder: preset with size");
-  if (BigInt(small) !== 0n) return boSmalls(small);
-  if (BigInt(med) !== 0n) return boMeds(med);
-  return boLarges(large);
-}
-
-// ---- activity score code (mirrors the Lootbox module) ----
-
-function scoreCode(score) {
-  let s = BigInt(score);
-  if (s > SCORE_CAP) s = SCORE_CAP;
-  return s <= SCORE_CODE_EXACT ? s : SCORE_CODE_EXACT + (s - SCORE_CODE_EXACT) / SCORE_CODE_STEP;
 }
 
 function scoreFromCode(code) {
@@ -111,34 +83,16 @@ function boNominal(entry) {
 
 // ---- queue addressing ----
 
-function boWordIndex(position) {
-  return BigInt(position) / 3n;
-}
-
 function boLane(physicalWord, position) {
   return (BigInt(physicalWord) >> ((BigInt(position) % 3n) * ENTRY_BITS)) & ENTRY_MASK;
 }
 
-// ESM named export — this file lives under the project's "type": "module" scope,
-// so `module.exports` (CommonJS) throws ReferenceError here.
 export {
-  SCALE,
-  UNITS_MIN,
-  UNITS_MAX,
-  KIND,
-  boInput,
   boCustom,
   boCustomFloor,
-  boCustoms,
   boSmalls,
-  boMeds,
-  boLarges,
-  boOrder,
-  scoreCode,
-  scoreFromCode,
-  boDecode,
   boCount,
-  boNominal,
-  boWordIndex,
   boLane,
+  boNominal,
+  boDecode,
 };

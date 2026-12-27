@@ -16,22 +16,17 @@ abstract contract BucketSeed is WalletSeed {
         _setEntryOwed(key, id, packed);
     }
 
-    /// @dev Register `player` (idempotent; admission bypassed) and return its wallet ID, the
-    ///      value a bucket lane holds.
-    function _ownerIdxFor(uint24, address player) internal returns (uint256) {
-        return _seedWallet(player);
-    }
-
-    /// @dev Append `n` occurrences of `player` to lvlTraitEntry[lvl][trait].
+    /// @dev Append `n` occurrences of `player` to lvlTraitEntry[lvl][trait]; the lanes hold its
+    ///      wallet ID (registered if new, admission bypassed).
     function _seedBucket(uint24 lvl, uint8 trait, address player, uint256 n) internal {
         _setTicketBufferLevel(lvl);
-        _bucketAppendRun(_traitBufferBase(lvl), trait, _ownerIdxFor(lvl, player), n, lvl);
+        _bucketAppendRun(_traitBufferBase(lvl), trait, _seedWallet(player), n, lvl);
     }
 
-    /// @dev Queue `player` on key `rk` for level `lvl` owing `packedOwedRem` (owed << 8 | rem),
-    ///      registered the way every production sink registers.
-    function _seedQueued(uint24 rk, uint24 lvl, address player, uint80 packedOwedRem) internal {
-        uint32 id = uint32(_ownerIdxFor(lvl, player));
+    /// @dev Queue `player` on key `rk` owing `packedOwedRem` (owed << 8 | rem), registered the
+    ///      way every production sink registers.
+    function _seedQueued(uint24 rk, uint24, address player, uint80 packedOwedRem) internal {
+        uint32 id = _seedWallet(player);
         _tqAppend(rk, id);
         _seedOwedAt(rk, player, (uint80(id) << OWNER_IDX_SHIFT) | packedOwedRem);
     }

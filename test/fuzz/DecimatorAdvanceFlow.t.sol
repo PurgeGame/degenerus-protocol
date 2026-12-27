@@ -133,7 +133,7 @@ contract DecimatorAdvanceFlowTest is DeployProtocol {
         uint256 field = uint256(round.count) + plan.generatedEntries;
         uint16 survivors = Sample.count(field);
         for (uint256 i; i < survivors; ++i) {
-            if (Sample.at(sealedWord, 5, field, i) > round.count) ++expectedReceipts;
+            if (Sample.at(sealedWord, field, i) > round.count) ++expectedReceipts;
         }
         assertEq(generatedReceipts, expectedReceipts);
         assertEq(plan.cursor, survivors);

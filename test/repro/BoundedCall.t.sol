@@ -24,10 +24,6 @@ contract BoundedCallTarget {
                 mstore(0, calldataload(32))
                 revert(0, 4)
             }
-            case 6 {
-                mstore(0, 2)
-                return(0, 32)
-            }
             case 7 {
                 sstore(0, 1)
                 return(0, 0)
@@ -39,10 +35,6 @@ contract BoundedCallTarget {
             case 9 { return(0, 0) }
             case 10 {
                 mstore(0, gas())
-                return(0, 32)
-            }
-            case 11 {
-                mstore(0, 1)
                 return(0, 32)
             }
             case 12 {

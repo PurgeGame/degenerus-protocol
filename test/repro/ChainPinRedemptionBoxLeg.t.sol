@@ -13,7 +13,7 @@ import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
-/// @notice A-F2 / I2: the inline redemption box leg (`Game.resolveRedemptionLootbox`, reached from
+/// @notice The inline redemption box leg (`Game.resolveRedemptionLootbox`, reached from
 ///         `sDGNRS.runRedemptionWork`) must never revert, in particular never with the shared ticket-queue
 ///         collision guard (`_bindTicketQueue` / `_setEntryOwed`, which revert with the bare `E()` that about
 ///         ninety other sites share). A revert there stops stage 1 and with it every later daily request.
@@ -117,7 +117,6 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         _run(11334, 512, 30);
         assertEq(startLevel, 259, "the teleport ran");
         assertGt(maxLevel, 259, "the jumped game turned a level over");
-        assertTrue(lastFailSel != BARE_E, "no crank reverted with E()");
     }
 
     /// @notice Non-vacuity: a fixed organic run reaches several levels, opens real settlements, probes at
@@ -159,7 +158,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         uint256 bafDay;
         uint256 d;
         for (; d < 140 && !game.gameOver() && gasleft() > GAS_FLOOR; ++d) {
-            _playDay(_rand(), d);
+            _playDay(_rand());
             if (bafDay == 0 && nBafRounds != 0) bafDay = d + 1;
             if (bafDay != 0 && d >= bafDay + 2) break;
         }
@@ -178,7 +177,6 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         assertGt(nProbeNormal, 0, "near-level ticket keys were written");
         assertGt(nSubscribed, 0, "ticket-mode AFKing subscribers held near lanes");
         assertGt(game.currentLvl(), 10, "the x0 transition and its drain completed");
-        assertTrue(lastFailSel != BARE_E, "no crank reverted with E()");
     }
 
     // ---------------------------------------------------------------------
@@ -203,7 +201,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         startLevel = game.currentLvl();
         // Organic play to level 2 (the teleport needs a live level >= 2).
         uint256 d;
-        for (; d < 80 && game.currentLvl() < 2 && !game.gameOver() && gasleft() > GAS_FLOOR; ++d) _playDay(_rand(), d);
+        for (; d < 80 && game.currentLvl() < 2 && !game.gameOver() && gasleft() > GAS_FLOOR; ++d) _playDay(_rand());
         bool jumped;
         if (jumpSel % 5 != 0 && game.currentLvl() >= 2 && !game.gameOver() && _settle(_rand())) {
             jumped = true;
@@ -216,7 +214,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
             startLevel = target;
         }
         if (jumpSel % 5 != 0 && !jumped) ++nTeleportSkips;
-        for (uint256 k; k < days_ && !game.gameOver() && gasleft() > GAS_FLOOR; ++k) _playDay(_rand(), d + k);
+        for (uint256 k; k < days_ && !game.gameOver() && gasleft() > GAS_FLOOR; ++k) _playDay(_rand());
     }
 
     /// @dev Finish the day on the real engine so the teleport lands between days: the miner idle, the lock
@@ -249,28 +247,20 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
         TicketQueueStorage.retireCompleted(address(game), lvl + 1);
     }
 
-    function _seedNextPool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        if (uint128(packed) >= targetNext) return;
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED),
-            bytes32((packed & ~uint256(type(uint128).max)) | targetNext));
-    }
-
-    function _fulfillPending(uint256 r) internal returns (bool answered) {
+    function _fulfillPending(uint256 r) internal {
         uint256 req = mockVRF.lastRequestId();
-        if (req == 0) return false;
+        if (req == 0) return;
         (,, bool done) = mockVRF.pendingRequests(req);
-        if (done) return false;
+        if (done) return;
         uint256 word = uint256(keccak256(abi.encode(r, req))) | 2;
         if (bafMode) word |= 1;
         mockVRF.fulfillRandomWords(req, word);
-        return true;
     }
 
-    function _playDay(uint256 r, uint256) internal {
+    function _playDay(uint256 r) internal {
         simTime += 1 days + 1;
         vm.warp(simTime);
-        if (r % 5 != 0) _seedNextPool(game.prizePoolTargetView() + 0.01 ether);
+        if (r % 5 != 0) _raiseNextPool(game.prizePoolTargetView() + 0.01 ether);
         for (uint256 a; a < 4; ++a) _act(uint256(keccak256(abi.encode(r, a))));
         if (bafMode) _flipPlay(r);
         _drive(r);

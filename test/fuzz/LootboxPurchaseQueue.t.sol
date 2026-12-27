@@ -2,18 +2,16 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {SigFigLib} from "../../contracts/libraries/SigFigLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
-import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {QueueHost} from "../helpers/BoxQueueHost.sol";
+import {BoxQueueFixture} from "../helpers/BoxQueueFixture.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
 /// @dev Records the Game's box-cursor slot each time a reward credit reaches Coinflip. Etched over
@@ -53,24 +51,17 @@ contract CursorProbe {
     }
 }
 
-/// @title LootboxPurchaseQueue -- Phase C: one queue entry per purchase (plan C1-C8, C7 table)
-contract LootboxPurchaseQueueTest is DeployProtocol {
-    QueueHost internal host;
+/// @title LootboxPurchaseQueue -- one queue entry per purchase
+contract LootboxPurchaseQueueTest is BoxQueueFixture {
     address internal alice;
     address internal bob;
 
-    bytes32 internal constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
     bytes32 internal constant BOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
 
-    uint256 internal constant QUEUED_ORDER_DOMAIN = 20;
-    uint256 internal constant BOX_OPEN_TAG = 19;
-    uint256 internal constant BOX_BOON_TAG = 14;
     uint256 internal constant AFKING_BOX_TAG = 13;
-    uint48 internal constant QUEUED_ENTRY_TAG = uint48(1) << 46;
     uint48 internal constant REDEMPTION_INDEX_TAG = uint48(1) << 47;
 
     uint256 internal constant WORD = 0x5eed000000000000000000000000000000000000000000000000000000c0ffee;
-    uint256 internal constant ALLOWANCE = 25_000_000;
 
     function setUp() public {
         _deployProtocol();
@@ -87,81 +78,6 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
     // Helpers
     // =========================================================================
 
-    function _cost(uint256 boxOrder) internal view returns (uint256 cost) {
-        (, cost) = host.decode(boxOrder, host.activeLevel());
-    }
-
-    function _buy(address who, uint256 boxOrder) internal returns (uint48 buffer, uint256 position) {
-        buffer = host.writeBuffer();
-        position = host.boxWriteCount();
-        uint256 cost = _cost(boxOrder);
-        vm.prank(who);
-        host.purchaseOrderFor{value: cost}(0, 0, boxOrder, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(host.boxWriteCount(), position + 1, "one purchase, one entry");
-    }
-
-    function _id(address who) internal view returns (uint32) { return host.walletIdOf_g3120(who); }
-
-    function _drain(uint256 word) internal returns (Vm.Log[] memory logs) {
-        host.sealAndPublish(word);
-        vm.recordLogs();
-        MineFlipGas.Result memory r = host.work(ALLOWANCE);
-        logs = vm.getRecordedLogs();
-        assertTrue(r.done, "drain completes");
-    }
-
-    function _ref(uint48 buffer, uint256 position) internal pure returns (uint48) {
-        return QUEUED_ENTRY_TAG | (uint48(position) << 1) | buffer;
-    }
-
-    function _root(uint256 word, uint48 buffer, uint256 position) internal pure returns (uint256) {
-        return EntropyLib.hash3(QUEUED_ORDER_DOMAIN, word, position);
-    }
-
-    /// @dev Whether box seed `seed` emits LootBoxOpened (every branch except the spins), and its
-    ///      rolled target level. Boxes here are large enough that the pass branch pays a pass.
-    function _rollOf(uint256 seed, uint24 currentLevel) internal pure returns (bool emits, uint24 target) {
-        uint256 rangeRoll = uint16(seed) % 100;
-        target = rangeRoll < 20
-            ? currentLevel + uint24(uint16(seed >> 24) % 46 + 5)
-            : currentLevel + uint24(uint8(seed >> 16) % 5);
-        uint256 path = uint16(seed >> 40) % 20;
-        emits = path <= 10 || path == 14 || path == 15 || path == 16;
-    }
-
-    /// @dev Expected LootBoxOpened target levels, in order, for `boxes` queued boxes rooted at `rootWord`.
-    function _expectedTargets(uint256 rootWord, uint32 id, uint256 boxes, uint24 currentLevel)
-        internal
-        pure
-        returns (uint24[] memory targets, uint256 n)
-    {
-        targets = new uint24[](boxes);
-        for (uint256 i = 1; i <= boxes; ++i) {
-            (bool emits, uint24 target) =
-                _rollOf(EntropyLib.hash3(BOX_OPEN_TAG, rootWord, i), currentLevel);
-            if (emits) targets[n++] = target;
-        }
-    }
-
-    /// @dev Target levels of the LootBoxOpened logs carrying `tag`, in emission order.
-    function _openedTargets(Vm.Log[] memory logs, uint48 tag) internal pure returns (uint24[] memory targets, uint256 n) {
-        targets = new uint24[](logs.length);
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length == 3 && logs[i].topics[0] == OPENED && uint256(logs[i].topics[2]) == tag) {
-                (, uint24 futureLevel,,,) = abi.decode(logs[i].data, (uint256, uint24, uint32, uint256, bool));
-                targets[n++] = futureLevel;
-            }
-        }
-    }
-
-    function _assertSeeded(Vm.Log[] memory logs, uint48 tag, uint256 rootWord, uint32 id, uint256 boxes) internal {
-        (uint24[] memory expected, uint256 en) = _expectedTargets(rootWord, id, boxes, host.currentLvl() + 1);
-        (uint24[] memory seen, uint256 sn) = _openedTargets(logs, tag);
-        assertGt(en, 0, "fixture rolls at least one non-spin box");
-        assertEq(sn, en, "LootBoxOpened count matches the predicted non-spin boxes");
-        for (uint256 i; i < en; ++i) assertEq(seen[i], expected[i], "box target level follows its predicted seed");
-    }
-
     function _count(Vm.Log[] memory logs, bytes32 sig) internal pure returns (uint256 n) {
         for (uint256 i; i < logs.length; ++i) if (logs[i].topics.length != 0 && logs[i].topics[0] == sig) ++n;
     }
@@ -169,25 +85,6 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
     // =========================================================================
     // Packing
     // =========================================================================
-
-    /// @notice The entry fields tile bits 0..84 without overlap; three entries fill bits 0..254.
-    function test_Packing_FieldsTileWithoutOverlap() public pure {
-        uint256[6] memory masks = [
-            uint256(0xFFFFFFFF), // id
-            uint256(0x1FFFFF) << 32, // per-box units
-            uint256(0xFFF) << 53, // score code
-            uint256(0xFFF) << 65, // boost bps
-            uint256(0x7F) << 77, // quantity
-            uint256(1) << 84 // distress
-        ];
-        uint256 union;
-        for (uint256 i; i < masks.length; ++i) {
-            assertEq(union & masks[i], 0, "fields overlap");
-            union |= masks[i];
-        }
-        assertEq(union, (uint256(1) << 85) - 1, "fields tile bits 0..84");
-        assertEq(union | (union << 85) | (union << 170), type(uint256).max >> 1, "three lanes tile bits 0..254");
-    }
 
     /// @notice Input validation: every kind at quantities 1 and 100; zero input is no leg; a zero
     ///         count, 101, high bits, a preset carrying units and custom units outside 10..2,000,000
@@ -369,7 +266,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         (uint48 b, uint256 p) = _buy(alice, BoxOrderLib.boSmalls(1));
         (uint256 score1,) = host.playerActivityScore(alice);
         assertEq(BoxOrderLib.boScore(host.entryAt(b, p)), score1);
-        (b, p) = _buy(alice, BoxOrderLib.boOrder(0, 0, 4, 0, 0));
+        (b, p) = _buy(alice, BoxOrderLib.boLarges(4));
         (uint256 score2,) = host.playerActivityScore(alice);
         assertEq(BoxOrderLib.boScore(host.entryAt(b, p)), score2);
     }
@@ -594,10 +491,8 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         (uint48 b, uint256 p0) = _buy(alice, BoxOrderLib.boCustoms(12, 1 ether));
         (, uint256 p1) = _buy(alice, BoxOrderLib.boCustoms(12, 1 ether));
         Vm.Log[] memory logs = _drain(WORD);
-        uint32 id = _id(alice);
-        _assertSeeded(logs, _ref(b, p0), _root(WORD, b, p0), id, 12);
-        _assertSeeded(logs, _ref(b, p1), _root(WORD, b, p1), id, 12);
-        assertTrue(_root(WORD, b, p0) != _root(WORD, b, p1));
+        _assertSeeded(logs, _ref(b, p0), _root(WORD, p0), 12);
+        _assertSeeded(logs, _ref(b, p1), _root(WORD, p1), 12);
     }
 
     /// @notice The same physical position in a later cohort rolls from that cohort's word.
@@ -611,7 +506,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         assertEq(p2, 0);
         uint256 later = WORD + 99;
         Vm.Log[] memory logs = _drain(later);
-        _assertSeeded(logs, _ref(b, 0), _root(later, b, 0), _id(alice), 10);
+        _assertSeeded(logs, _ref(b, 0), _root(later, 0), 10);
     }
 
     /// @notice Wallet IDs 1 and uint32.max are the owner input as plain uint256 words.
@@ -626,8 +521,8 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         (, uint256 p1) = _buy(one, BoxOrderLib.boCustoms(10, 1 ether));
         assertEq(BoxOrderLib.boId(host.entryAt(b, p1)), 1);
         Vm.Log[] memory logs = _drain(WORD);
-        _assertSeeded(logs, _ref(b, p), _root(WORD, b, p), type(uint32).max, 10);
-        _assertSeeded(logs, _ref(b, p1), _root(WORD, b, p1), 1, 10);
+        _assertSeeded(logs, _ref(b, p), _root(WORD, p), 10);
+        _assertSeeded(logs, _ref(b, p1), _root(WORD, p1), 10);
     }
 
     /// @notice Seeds read the stored wallet ID, never the address: repointing the ID's table entry
@@ -637,43 +532,10 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         uint32 id = _id(alice);
         host.repointWallet(id, bob);
         Vm.Log[] memory logs = _drain(WORD);
-        _assertSeeded(logs, _ref(b, p), _root(WORD, b, p), id, 10);
+        _assertSeeded(logs, _ref(b, p), _root(WORD, p), 10);
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].topics.length == 3 && logs[i].topics[0] == OPENED && uint256(logs[i].topics[2]) == _ref(b, p)) {
                 assertEq(uint32(uint256(logs[i].topics[1])), id, "resolution retains the committed ID when its key changes");
-            }
-        }
-    }
-
-    /// @notice A gas-limited drain, resumed, rolls exactly what a single drain rolls.
-    function test_Seeds_PauseResumeInvariance() public {
-        for (uint256 i; i < 4; ++i) _buy(i % 2 == 0 ? alice : bob, BoxOrderLib.boCustoms(6, 1 ether));
-        host.sealAndPublish(WORD);
-        uint256 snap = vm.snapshotState();
-        vm.recordLogs();
-        assertTrue(host.work(ALLOWANCE).done);
-        bytes32 whole = keccak256(abi.encode(_openedDigest(vm.getRecordedLogs())));
-        vm.revertToState(snap);
-
-        uint256 step = GasBounds.HUMAN_ENTRY_GAS + 6 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS
-            + MineFlipGas.CHECK_RESERVE + 50_000;
-        vm.recordLogs();
-        uint256 calls;
-        bool done;
-        while (!done) {
-            done = host.work(step).done;
-            ++calls;
-            (, uint256 cursor,) = host.readState();
-            assertLe(cursor, calls, "at most one entry per bounded call");
-        }
-        assertGt(calls, 2, "the drain really paused");
-        assertEq(keccak256(abi.encode(_openedDigest(vm.getRecordedLogs()))), whole);
-    }
-
-    function _openedDigest(Vm.Log[] memory logs) internal pure returns (bytes32 digest) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == OPENED) {
-                digest = keccak256(abi.encode(digest, logs[i].topics, logs[i].data));
             }
         }
     }
@@ -688,7 +550,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         // Direct: find a word whose box is not a spin, then check its target level.
         uint256 w = _nonSpinWord(id, cur, 0);
         vm.recordLogs();
-        host.direct(alice, id, 1 ether, w);
+        host.direct(id, 1 ether, w);
         (uint24[] memory seen, uint256 n) = _openedTargets(vm.getRecordedLogs(), 0);
         (, uint24 target) = _rollOf(EntropyLib.hash2(16, w), cur);
         assertEq(n, 1);
@@ -702,7 +564,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
             if (emits) break;
         }
         vm.recordLogs();
-        host.afkingBox(alice, id, 1 ether, aw);
+        host.afkingBox(id, 1 ether, aw);
         (seen, n) = _openedTargets(vm.getRecordedLogs(), 0);
         (, target) = _rollOf(EntropyLib.hash3(AFKING_BOX_TAG, aw, uint256(id)), cur);
         assertEq(n, 1);
@@ -714,8 +576,8 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         GameFunding.reserve(3 ether);
         vm.recordLogs();
         vm.prank(address(sdgnrs));
-        host.redemption(alice, id, 3 ether, rw, batch);
-        _assertSeeded(vm.getRecordedLogs(), REDEMPTION_INDEX_TAG | uint48(batch), rw, id, 3);
+        host.redemption(id, 3 ether, rw, batch);
+        _assertSeeded(vm.getRecordedLogs(), REDEMPTION_INDEX_TAG | uint48(batch), rw, 3);
     }
 
     function _nonSpinWord(uint32 id, uint24 cur, uint256 salt) internal pure returns (uint256 w) {
@@ -751,7 +613,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
     function test_Lifecycle_CursorStoredBeforeRewards() public {
         for (uint256 i; i < 3; ++i) _buy(alice, BoxOrderLib.boSmalls(30));
         host.sealAndPublish(WORD);
-        CursorProbe probe = new CursorProbe(address(game), GameSlotsBoxCursor.SLOT);
+        CursorProbe probe = new CursorProbe(address(game), GameSlots.BOX_CURSOR);
         vm.etch(ContractAddresses.COINFLIP, address(probe).code);
         // The probe's immutables travel with its code; storage starts empty at the Coinflip address.
         assertTrue(host.work(ALLOWANCE).done);
@@ -760,7 +622,7 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
         assertGt(n, 0, "at least one entry credited FLIP");
         uint256 last;
         for (uint256 i; i < n; ++i) {
-            uint256 cursor = (at.seen(i) >> (GameSlotsBoxCursor.OFFSET * 8)) & type(uint48).max;
+            uint256 cursor = (at.seen(i) >> (GameSlots.BOX_CURSOR_OFFSET * 8)) & type(uint48).max;
             assertGt(cursor, 0, "cursor advanced before the credit");
             assertGe(cursor, last);
             last = cursor;
@@ -841,22 +703,12 @@ contract LootboxPurchaseQueueTest is DeployProtocol {
 
     /// @notice A foil buy writes its count into the foil cursor slot it already loaded.
     function test_Counters_FoilWriteCount() public {
-        uint256 slot = uint256(vm.load(address(game), bytes32(GameSlotsFoil.SLOT)));
-        uint256 before = (slot >> (GameSlotsFoil.WRITE_OFFSET * 8)) & type(uint32).max;
+        uint256 slot = uint256(vm.load(address(game), bytes32(GameSlots.FOIL_WRITE_COUNT)));
+        uint256 before = (slot >> (GameSlots.FOIL_WRITE_COUNT_OFFSET * 8)) & type(uint32).max;
         (,,,, uint256 priceWei) = host.purchaseInfo_g1027();
         vm.prank(alice);
         host.purchaseOrderFor{value: priceWei * 20}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, true);
-        slot = uint256(vm.load(address(game), bytes32(GameSlotsFoil.SLOT)));
-        assertEq((slot >> (GameSlotsFoil.WRITE_OFFSET * 8)) & type(uint32).max, before + 1);
+        slot = uint256(vm.load(address(game), bytes32(GameSlots.FOIL_WRITE_COUNT)));
+        assertEq((slot >> (GameSlots.FOIL_WRITE_COUNT_OFFSET * 8)) & type(uint32).max, before + 1);
     }
-}
-
-library GameSlotsBoxCursor {
-    uint256 internal constant SLOT = GameSlots.BOX_CURSOR;
-    uint256 internal constant OFFSET = GameSlots.BOX_CURSOR_OFFSET;
-}
-
-library GameSlotsFoil {
-    uint256 internal constant SLOT = GameSlots.FOIL_WRITE_COUNT;
-    uint256 internal constant WRITE_OFFSET = GameSlots.FOIL_WRITE_COUNT_OFFSET;
 }

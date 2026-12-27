@@ -3,7 +3,7 @@ pragma solidity 0.8.38;
 
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {CompleteDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -12,7 +12,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @notice A lootbox boon lifts ONE purchase's spend. Every purchase is its own queue entry, so
 ///         the entry that consumed the boon carries its lift as a fraction of its own spend, and
 ///         a later purchase neither inherits that lift nor erases it.
-contract LootboxBoostBlendPin is DeployProtocol {
+contract LootboxBoostBlendPin is CompleteDayFixture {
     using BoxOrderLib for uint256;
 
     uint256 constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED;
@@ -21,28 +21,12 @@ contract LootboxBoostBlendPin is DeployProtocol {
     uint256 constant TIER1_BOOST_BPS = 500;
 
     address internal player = makeAddr("blendPlayer");
-    uint256 private _lastFulfilledReqId;
 
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
         _completeDay(0xB1E4D001);
         vm.deal(player, 100 ether);
-    }
-
-    function _completeDay(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-        _finishReadConsumers();
     }
 
     function _lrIndex() internal view returns (uint48) {

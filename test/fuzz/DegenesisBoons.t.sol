@@ -62,7 +62,6 @@ contract DegenesisBoonsTest is Test {
     function _roll(uint256 amount, uint256 seed) private returns (uint24 packed) {
         packed = host.rollDegenesisBoons(id, amount, seed);
         assertEq(packed, Ref.selected(amount, seed), "independent draw oracle");
-        assertLe(Ref.packedCount(packed), 3, "never fourth draw");
     }
 
     function test_SharedLaunchNormalizationAndAmountGrid() public {

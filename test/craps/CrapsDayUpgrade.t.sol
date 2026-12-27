@@ -5,11 +5,26 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {CrapsPins} from "./CrapsPins.sol";
+import {CrapsPins, highDrawWord} from "./CrapsPins.sol";
+
+/// @dev The `won` and `paid` a `CrapsBetSettled` log reported for one bet.
+function settledRunOf(Vm.Log[] memory logs, uint256 betId) pure returns (uint256 won, uint256 paid) {
+    bytes32 sig = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
+    for (uint256 i = 0; i < logs.length; ++i) {
+        if (logs[i].topics.length == 3 && logs[i].topics[0] == sig && uint256(logs[i].topics[1]) == betId) {
+            return abi.decode(logs[i].data, (uint256, uint256));
+        }
+    }
+    revert("bet never settled");
+}
+
+/// @dev `settledRunOf`, the payment alone.
+function settledPaidOf(Vm.Log[] memory logs, uint256 betId) pure returns (uint256 paid) {
+    (, paid) = settledRunOf(logs, betId);
+}
 
 /// @dev The one internal the suite needs beyond the shared views: a DAY ticket's unscaled run at
 ///      a named window. `_slotWindow` refuses a day ticket's own remainder-zero slot, so the
@@ -59,16 +74,12 @@ contract CrapsDayUpgradeTest is CrapsPins {
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
-        game.setScore(dave, floor_);
     }
 
     // ── fixtures ────────────────────────────────────────────────────────────
 
     function test_newcomerPaysPremiumOnTheDayAndCashUpgradeOnly() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         game.setMintHistory(alice, 0);
         _buyNormalDay(alice);
         uint256 dayCost = flip.burned(alice);
@@ -86,31 +97,6 @@ contract CrapsDayUpgradeTest is CrapsPins {
         assertEq(craps.dayHighTicketsOf(day, 3), 2, "premium bought extra high entries");
     }
 
-    /// @dev To the top of a protocol day, where period zero — the whole-day lane — is live.
-    function _warpToDayStart() internal {
-        uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
-        if (elapsed != 0) vm.warp(vm.getBlockTimestamp() + (1 days - elapsed));
-    }
-
-    /// @dev A day word whose high draw lands on `want`. Searched rather than named: the
-    ///      derivation is a hash, so a literal would be a magic number nobody could check.
-    function _wordFor(uint256 want) internal view returns (uint256) {
-        for (uint256 i = 1; i < 500; ++i) {
-            uint256 w = uint256(keccak256(abi.encode("up", i)));
-            if (craps.highMultOfWord(w) == want) return w;
-        }
-        revert("no word draws that multiple");
-    }
-
-    /// @dev Open today at multiple `mult`, standing at the day's own start.
-    function _openDay(uint256 mult) internal returns (uint24 day) {
-        _warpToDayStart();
-        day = craps.currentDayIndex();
-        _setDailyWord(day, _wordFor(mult));
-        vm.prank(ContractAddresses.GAME);
-        craps.openBonusDay();
-    }
-
     /// @dev One NORMAL whole-day ticket for `who`, blank board, bought in period zero.
     function _buyNormalDay(address who) internal {
         Craps.Bets memory blank;
@@ -118,13 +104,9 @@ contract CrapsDayUpgradeTest is CrapsPins {
         craps.playCraps(blank, 1);
     }
 
-    function _slotAt(uint24 day, uint256 period) internal view returns (uint64) {
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
     /// @dev What one window's upgrade must cost at multiple `mult`.
     function _deltaOf(uint24 day, uint256 period, uint256 mult) internal view returns (uint256) {
-        (uint128 bank,,, uint256 bounty,,) = craps.bonusTermsFor(day, period);
+        (uint128 bank,,, uint256 bounty,) = craps.bonusTermsFor(day, period);
         return (uint256(bank) + bounty) * (mult - 1);
     }
 
@@ -140,24 +122,31 @@ contract CrapsDayUpgradeTest is CrapsPins {
         internal
         returns (Vm.Log[] memory logs)
     {
-        uint64 slot = _slotAt(day, period);
+        uint64 slot = _slotAt(craps, day, period);
         uint48 index = craps.armWindow(slot);
         _setWord(index, word);
         vm.recordLogs();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         logs = vm.getRecordedLogs();
     }
 
-    /// @dev The `paid` a `CrapsBetSettled` log reported for one bet.
-    function _settledPaid(Vm.Log[] memory logs, uint256 betId) internal pure returns (uint256) {
-        bytes32 sig = keccak256("CrapsBetSettled(uint256,uint32,uint256,uint256)");
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics.length == 3 && logs[i].topics[0] == sig && uint256(logs[i].topics[1]) == betId) {
-                (, uint256 paid) = abi.decode(logs[i].data, (uint256, uint256));
-                return paid;
+    /// @dev A table word on which `betId`'s run in `period` pays, starting from `word`, so a
+    ///      payment comparison is never made between two busts. The clock must already stand past
+    ///      the window's close.
+    function _payingWord(uint24 day, uint256 period, uint256 betId, uint256 word) internal returns (uint256) {
+        uint64 slot = _slotAt(craps, day, period);
+        uint256 snap = vm.snapshotState();
+        uint48 index = craps.armWindow(slot);
+        for (uint256 i; i < 512; ++i) {
+            _setWord(index, word);
+            (, uint256 paid) = craps.dayRunAt(betId, slot);
+            if (paid != 0) {
+                vm.revertToStateAndDelete(snap);
+                return word;
             }
+            word = uint256(keccak256(abi.encode(word)));
         }
-        revert("bet never settled");
+        revert("no table word pays this seat");
     }
 
     // ── Pricing and the packed state ────────────────────────────────────────
@@ -165,7 +154,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev ONE selected period charges exactly `(bankroll + bounty) * (H - 1)` — the ticket
     ///      already supplies the missing 1x — and marks exactly that period's flag and counter.
     function test_anUpgradeChargesExactlyTheMissingCopies() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         uint256 want = _deltaOf(day, 3, 10);
 
@@ -186,7 +175,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev A HUNDRED-times day prices AND settles the same way: 99 missing copies bought, one
     ///      hundred copies of the one run paid.
     function test_aHundredTimesDayChargesAndPaysNinetyNineMoreCopies() public {
-        uint24 day = _openDay(100);
+        uint24 day = _openDay(craps, "up", 100);
         _buyNormalDay(alice);
         uint256 want = _deltaOf(day, 2, 100);
 
@@ -198,18 +187,19 @@ contract CrapsDayUpgradeTest is CrapsPins {
         uint256 betId = _dayBetId(day, alice);
         // Past period 2's close (12h03m).
         vm.warp(vm.getBlockTimestamp() + 13 hours);
-        Vm.Log[] memory logs = _armAndSettle(day, 2, uint256(keccak256("tail")));
+        Vm.Log[] memory logs = _armAndSettle(day, 2, _payingWord(day, 2, betId, uint256(keccak256("tail"))));
         (bytes32 key,,,) = craps.bonusWindowOf(2);
         (uint32 heads,,,,) = craps.highFieldOf(key);
         assertEq(heads, 1, "the upgraded seat did not ride the tail day's lane");
-        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(day, 2));
-        assertGe(_settledPaid(logs, betId), basePaid * 100, "the tail day did not pay all hundred copies");
+        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(craps, day, 2));
+        assertGt(basePaid, 0, "the fixture's run paid nothing");
+        assertGe(settledPaidOf(logs, betId), basePaid * 100, "the tail day did not pay all hundred copies");
     }
 
     /// @dev A multi-period mask charges the exact sum of each selected window's own delta, and
     ///      one call announces exactly the new bits and the exact total.
     function test_aMultiPeriodMaskChargesTheExactSum() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         uint256 want = _deltaOf(day, 1, 10) + _deltaOf(day, 4, 10) + _deltaOf(day, 5, 10);
 
@@ -224,7 +214,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev Repeating an upgrade can neither burn nor count twice: an all-old mask reverts, and
     ///      a mixed mask charges only its fresh bits.
     function test_aRepeatCannotChargeOrCountTwice() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 2));
@@ -244,7 +234,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     /// @dev A zero mask, and a mask with bits past the sixth period, buy nothing anywhere.
     function test_anEmptyOrOverwideMaskReverts() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
 
         vm.prank(alice);
@@ -253,7 +243,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
-        craps.upgradeDayWindows(0, day, 0x80);
+        craps.upgradeDayWindows(0, day, 0x40);
     }
 
     // ── The doors that stay shut ────────────────────────────────────────────
@@ -262,11 +252,11 @@ contract CrapsDayUpgradeTest is CrapsPins {
     ///      Period 1 here is closed by the CLOCK and nobody has armed it — the lock is the entry
     ///      close itself, not the arm that follows it.
     function test_aMaskNamingAClockClosedWindowRevertsAtomically() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         // Past period 1's close (03:00, elapsed 4h03m) but before period 2's.
         vm.warp(vm.getBlockTimestamp() + 7 hours);
-        assertEq(craps.slotIndexOf(_slotAt(day, 1)), 0, "the fixture armed what it meant to leave");
+        assertEq(craps.slotIndexOf(_slotAt(craps, day, 1)), 0, "the fixture armed what it meant to leave");
 
         uint256 before = flip.burned(alice);
         vm.prank(alice);
@@ -285,10 +275,10 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     /// @dev An ARMED window is locked the same way, whatever the clock still says elsewhere.
     function test_anArmedWindowCannotBeUpgraded() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.warp(vm.getBlockTimestamp() + 7 hours);
-        craps.armWindow(_slotAt(day, 1));
+        craps.armWindow(_slotAt(craps, day, 1));
 
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
@@ -298,7 +288,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev No ticket, no upgrade — and no way to reach anyone else's. The seat lookup is keyed
     ///      to the caller, so bob naming alice's day still finds only his own missing ticket.
     function test_onlyTheTicketsOwnHolderCanUpgradeIt() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
 
         vm.prank(bob);
@@ -320,7 +310,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
         craps.upgradeDayWindows(0, target, uint8(1 << 3));
 
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setDailyWord(target, _wordFor(10));
+        _setDailyWord(target, highDrawWord(craps, "up", 10));
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
 
@@ -331,7 +321,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     /// @dev A banked pass is not a ticket: credits alone hold no seat to upgrade.
     function test_aBankedPassCannotBeUpgraded() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         vm.prank(ContractAddresses.GAME);
         craps.creditPasses(_idFor(alice), 3, 0);
 
@@ -342,7 +332,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     /// @dev Upgrading is not a quest: the streak was credited when the day was taken, once.
     function test_anUpgradeAwardsNoQuestStreak() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         uint256 calls = quests.streakCalls(alice);
         uint256 amount = quests.streakAwarded(alice);
@@ -357,8 +347,8 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
     /// @dev A native whole-day high entry is high in ALL SIX periods: every flag, every
     ///      counter — and it has nothing left to upgrade.
-    function test_aWholeDayHighTicketIsHighInAllSevenPeriods() public {
-        uint24 day = _openDay(10);
+    function test_aWholeDayHighTicketIsHighInAllSixPeriods() public {
+        uint24 day = _openDay(craps, "up", 10);
         Craps.Bets memory blank;
         vm.prank(alice);
         craps.playCraps(blank, 10);
@@ -373,8 +363,8 @@ contract CrapsDayUpgradeTest is CrapsPins {
     }
 
     /// @dev A HIGH future reservation carries the whole-day shape too, priced only when its day
-    ///      draws: all seven flags, all seven counters, at whatever multiple the day lands on.
-    function test_aHighFutureReservationSetsAllSevenPeriods() public {
+    ///      draws: all six flags, all six counters, at whatever multiple the day lands on.
+    function test_aHighFutureReservationSetsAllSixPeriods() public {
         _warpToDayStart();
         uint24 target = craps.currentDayIndex() + 1;
         vm.prank(alice);
@@ -382,7 +372,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
         assertEq(craps.daySeatHighMaskOf(target, alice), 0x3F, "the reservation is not whole-day high");
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setDailyWord(target, _wordFor(100));
+        _setDailyWord(target, highDrawWord(craps, "up", 100));
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
         for (uint256 p = 0; p < 6; ++p) {
@@ -398,7 +388,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     ///      native whole-day high — the upgraded window's settlement, its lane payment and both
     ///      action books match to the wei.
     function test_anUpgradedWindowSettlesExactlyAsANativeHighSeat() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         uint256 word = uint256(keccak256("equivalence"));
         uint256 dayStart = vm.getBlockTimestamp();
         uint256 snap = vm.snapshotState();
@@ -408,8 +398,10 @@ contract CrapsDayUpgradeTest is CrapsPins {
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 1));
         vm.warp(dayStart + 7 hours);
+        word = _payingWord(day, 1, _dayBetId(day, alice), word);
         _armAndSettle(day, 1, word);
         uint256 paidA = coinflip.staked(alice);
+        assertGt(paidA, 0, "the upgraded seat was paid nothing");
         uint256 stakedA = craps.dayStaked(day);
         uint256 highA = craps.highStakedOf(day);
 
@@ -432,7 +424,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev The unselected window of an upgraded ticket stays an ordinary 1x seat outside the
     ///      lane: no high head, and paid exactly the unscaled run.
     function test_theOtherWindowsStayOrdinary() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 1));
@@ -440,40 +432,42 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
         // Past period 2's close (12h03m).
         vm.warp(vm.getBlockTimestamp() + 13 hours);
-        Vm.Log[] memory logs = _armAndSettle(day, 2, uint256(keccak256("plain")));
+        Vm.Log[] memory logs = _armAndSettle(day, 2, _payingWord(day, 2, betId, uint256(keccak256("plain"))));
 
         (bytes32 key,,,) = craps.bonusWindowOf(2);
         (uint32 heads,,,,) = craps.highFieldOf(key);
         assertEq(heads, 0, "an unselected window grew a lane");
-        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(day, 2));
-        assertEq(_settledPaid(logs, betId), basePaid, "the unselected window did not pay plain 1x");
+        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(craps, day, 2));
+        assertGt(basePaid, 0, "the fixture's run paid nothing");
+        assertEq(settledPaidOf(logs, betId), basePaid, "the unselected window did not pay plain 1x");
     }
 
     /// @dev The upgraded window pays H times the unscaled run, and the upgrade adds NO main
     ///      entrant: the field is still the three day seats it always was.
     function test_theUpgradedWindowPaysTheMultipleAndAddsNoMainHead() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 1));
         uint256 betId = _dayBetId(day, alice);
 
         vm.warp(vm.getBlockTimestamp() + 7 hours);
-        Vm.Log[] memory logs = _armAndSettle(day, 1, uint256(keccak256("scaled")));
+        Vm.Log[] memory logs = _armAndSettle(day, 1, _payingWord(day, 1, betId, uint256(keccak256("scaled"))));
 
         (bytes32 key,,,) = craps.bonusWindowOf(1);
         assertEq(craps.battleOf(key).entrants, 3, "the upgrade changed the main head count");
         (uint32 heads,,,,) = craps.highFieldOf(key);
         assertEq(heads, 1, "the upgraded seat did not join its window's lane once");
-        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(day, 1));
+        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(craps, day, 1));
+        assertGt(basePaid, 0, "the fixture's run paid nothing");
         // The settled figure carries the sole rider's extra-bounty return on top of H copies.
-        assertGe(_settledPaid(logs, betId), basePaid * 10, "the upgraded window did not pay all ten copies");
+        assertGe(settledPaidOf(logs, betId), basePaid * 10, "the upgraded window did not pay all ten copies");
     }
 
     /// @dev A lane of ONE — the upgraded seat alone — settles as the sole rider: its extra
     ///      bounties ride its own run, and the lane closes with it.
     function test_anUpgradedSeatAloneRidesItsExtraBounties() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 1));
@@ -491,8 +485,8 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
         // The ride is the run's return on the H - 1 extra bounties, pro rata — exactly what the
         // shared settlement math says it is.
-        (uint128 bank,,, uint256 bounty,,) = craps.bonusTermsFor(day, 1);
-        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(day, 1));
+        (uint128 bank,,, uint256 bounty,) = craps.bonusTermsFor(day, 1);
+        (, uint256 basePaid) = craps.dayRunAt(betId, _slotAt(craps, day, 1));
         uint256 extra = 9 * bounty;
         uint256 want = (basePaid / uint256(bank)) * extra + ((basePaid % uint256(bank)) * extra) / uint256(bank);
         assertEq(rides[0].amount, want, "the ride is not the pro-rata return on the extra bounties");
@@ -501,7 +495,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
     /// @dev CONTESTED: an upgraded ticket races a direct high entry for every extra bounty in
     ///      the lane — two heads, one lane pot of `heads * (H - 1)` bounties.
     function test_anUpgradedSeatContestsTheLaneWithADirectHighEntry() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "up", 10);
         _buyNormalDay(alice);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, uint8(1 << 1));
@@ -518,7 +512,7 @@ contract CrapsDayUpgradeTest is CrapsPins {
 
         PaidOut[] memory pays = _lanePaymentsIn(logs, false);
         assertEq(pays.length, 1, "a contested lane pays exactly once");
-        (,,, uint256 bounty,,) = craps.bonusTermsFor(day, 1);
+        (,,, uint256 bounty,) = craps.bonusTermsFor(day, 1);
         assertEq(pays[0].amount, 2 * 9 * bounty, "the lane pot is not both seats' extra bounties");
         assertTrue(
             pays[0].player == alice || pays[0].player == dave,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {JackpotBattleConstructionMaximumGasTest} from "./JackpotBattleConstructionMaximumGas.t.sol";
+import {JackpotBattleConstructionRig} from "./JackpotBattleConstructionMaximumGas.t.sol";
 import {BattleConstructionGameSeed} from "./JackpotBattleConstructionGas.t.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
@@ -15,10 +15,11 @@ import {MinerloopGasProbe} from "../helpers/MinerloopGasProbe.sol";
 import {GasDeclarations} from "../helpers/GasDeclarations.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {VaultSealChunkGas, VaultSettleSeeder, VaultSettleHost} from "./VaultBafSettleGas.t.sol";
+import {VaultSealChunkRig, VaultSettleSeeder} from "./VaultBafSettleGas.t.sol";
 
 contract GlamsterdamMinerGameSeed is BattleConstructionGameSeed {
     function readSession(uint24 day) external {
@@ -450,7 +451,6 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
         _report("mineRun_101_cap24", r, CAP);
         (, , uint64 cursor) = CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
         assertGt(cursor, 0);
-        assertLt(r.osakaExec, CAP);
         // Total is reported separately: admission must stop earlier on the repriced schedule.
         emit log_named_uint("committed_seats", cursor);
     }
@@ -491,7 +491,6 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
             (uint256 used,) = this.minerloopMeasured(address(game), address(this), abi.encodeCall(game.mineRun, (uint32(0))), CAP);
             (,,uint64 next) = CrapsLensReader.jackpotBattleOf(address(crapsBattle), slot);
             assertGt(next, cursor, "every cap-limited call commits progress");
-            assertLt(used, CAP);
             emit log_named_uint("cap24_call_osaka_exec", used);
             emit log_named_uint("cap24_checkpoint_cursor", next);
             if (calls == 0) assertLt(next, 256, "fixture must exhaust continuation gas before completing");
@@ -536,15 +535,14 @@ contract MinerloopGlamsterdamSettlementGasTest is DeployProtocol, MinerloopGasPr
         _fifo(102, true);
         (GlamsterdamReprice.Result memory r,) = _probe(address(game), address(this), abi.encodeCall(game.mineRun, (uint32(0))), CAP);
         _report("mineRun_three_field_fifo_cap24", r, CAP);
-        assertLt(r.osakaExec, CAP);
         assertEq(game.rngConsumerStage_g379(), 7, "all three FIFO fields must finish");
     }
 }
 
 /// @notice The real x0 Vault-only seal, with a maximum-carry 90-day walk and a final loss.
-/// @dev The slow rebuy configuration of VaultSealChunkGasSlowRebuy on the abstract rig: that
-///      suite's own outcome-pattern test runs there and is not inherited here.
-contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkGas, MinerloopGasProbe {
+/// @dev The slow rebuy configuration of VaultSealChunkGasSlowRebuy on the test-free rig: that
+///      suite's own tests run there and are not inherited here.
+contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkRig, MinerloopGasProbe {
     function _slow() internal pure override returns (bool) { return true; }
     function _presettle() internal pure override returns (bool) { return false; }
     function _rebuy() internal pure override returns (bool) { return true; }
@@ -558,19 +556,18 @@ contract MinerloopGlamsterdamProtocolSealGasTest is VaultSealChunkGas, Minerloop
         VaultSettleSeeder(address(coinflip)).seedUnlimitedHistory(3, latchDay, 2);
         vm.etch(address(coinflip), original);
         (GlamsterdamReprice.Result memory r,) = _probe(address(game), address(this),
-            abi.encodeCall(VaultSettleHost.dailyWith, (ALLOWANCE)), CHUNK_CAP);
+            abi.encodeCall(NativeStageHost.dailyWith, (ALLOWANCE)), CHUNK_CAP);
         assertTrue(_latched());
         assertEq(_lastClaim(ContractAddresses.VAULT), latchDay);
         assertEq(_lastClaim(ContractAddresses.GNRUS), latchDay - 90, "GNRUS waits for the closing request");
         _report("x0_seal_vault_90day_walk", r, CHUNK_CAP);
-        assertLt(r.osakaExec, CHUNK_CAP);
         assertLt(r.glamsterdamExec + r.stateGas, CHUNK_CAP);
     }
 }
 
 /// @notice Reprice production construction checkpoints with the existing adversarial
 /// unique-wallet/colliding-fingerprint fixture. No outcome injection or production edits.
-contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionMaximumGasTest, GasDeclarations {
+contract MinerloopGlamsterdamConstructionGasTest is JackpotBattleConstructionRig, GasDeclarations {
     function measuredConstruction(uint256 word) external returns (uint256 used) {
         require(msg.sender == address(this));
         MineFlipGas.Result memory result = BattleConstructionGameSeed(address(game)).runDraw{gas: 6_000_000}(

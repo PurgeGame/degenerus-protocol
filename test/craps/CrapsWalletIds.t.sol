@@ -10,7 +10,6 @@ import {CrapsPins, MockGame, MockFlip, MockQuests, MockCoinflip} from "./CrapsPi
 import {CrapsViews} from "./CrapsViews.sol";
 import {GameSlotKeys} from "../helpers/GameSlots.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {LegacyCrapsEngine} from "../helpers/LegacyCrapsEngine.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol";
@@ -33,10 +32,6 @@ contract WalletIdTable is CrapsViews {
 
     function windowOf(uint64 slot) external view returns (Window memory) {
         return _slotWindow(slot);
-    }
-
-    function daySeatOfId(uint24 day, uint32 id) external view returns (uint256) {
-        return _loadDaySeat(uint256(day) * _BONUS_SLOTS_PER_DAY, id) & _MASK32;
     }
 
     function bonusSeatedOf(bytes32 key, uint32 id) external view returns (bool) {
@@ -79,18 +74,13 @@ contract WalletIdTable is CrapsViews {
 ///         ID-keyed word, and every payout credits by ID.
 contract CrapsWalletIdsTest is CrapsPins {
     WalletIdTable internal c;
-    LegacyCrapsEngine private legacyEngine;
     uint256 internal dayStart;
     uint24 internal day;
 
     uint256 internal constant PLAIN_WORD = 40 << 8;
     uint32 internal constant BOARD = 5 << 27;
     uint32 internal constant BOARD_B = 2 | (1 << 3);
-    uint256 internal constant ADDRESS_SLOT = 14;
-    uint256 internal constant ID_SLOT = 14;
     uint256 internal constant INIT = CrapsPreferenceLib.INITIALIZED;
-    uint256 internal constant ID_SHIFT = CrapsPreferenceLib.ID_SHIFT;
-    uint256 internal constant HIGH_BIT = 1 << 65;
     uint256 internal constant DAY_HIGH_MASK = 0x3F << 65;
     uint256 internal constant AWARD_UNIT_BIT = 1 << 72;
     uint256 internal constant MID_MASK = ~((uint256(1) << 73) - 1);
@@ -104,7 +94,6 @@ contract CrapsWalletIdsTest is CrapsPins {
     function setUp() public {
         _installPins();
         _warpToAwardGenesis();
-        legacyEngine = new LegacyCrapsEngine();
         c = WalletIdTable(deployCode("CrapsWalletIds.t.sol:WalletIdTable"));
         flip.setCompLane(1e30);
         uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
@@ -145,10 +134,6 @@ contract CrapsWalletIdsTest is CrapsPins {
 
 
 
-
-    function _idSlot(uint32 id) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(id), ID_SLOT));
-    }
 
     function _daySlot(uint24 d) internal pure returns (uint256) {
         return uint256(d) * 8;
@@ -288,7 +273,7 @@ contract CrapsWalletIdsTest is CrapsPins {
 
 
 
-    function test_convertAndUpgradeReservedDayLeaveTheAddressWordUntouched() public {
+    function test_convertAndUpgradeReservedDayMovePassesInTheIdWord() public {
         uint32 id = _register(alice);
         vm.startPrank(ContractAddresses.GAME);
         uint24 reserved = c.deliverPasses(id, 1, 0);
@@ -308,7 +293,7 @@ contract CrapsWalletIdsTest is CrapsPins {
         w = c.idWord(id);
         assertEq(_high(w), 0, "the high pass was debited from the ID word");
         assertEq(_normal(w), 1, "the normal pass was banked back into the ID word");
-        assertEq(c.betWordOf(_dayBet(reserved, c.daySeatOfId(reserved, id))) & DAY_HIGH_MASK, DAY_HIGH_MASK);
+        assertEq(c.betWordOf(_dayBet(reserved, c.daySeatNumberOfId(reserved, id))) & DAY_HIGH_MASK, DAY_HIGH_MASK);
     }
 
     // ── 5. vaultComp ─────────────────────────────────────────────────────────
@@ -339,10 +324,10 @@ contract CrapsWalletIdsTest is CrapsPins {
         uint256 k0 = (uint256(_daySlot(day) + 2) << 64) | 1;
         _assertOwnerWord(k0, ids[0]);
         assertEq(_chipsOf(k0), 0, "kind 0 on board zero");
-        uint256 k1 = _dayBet(day, c.daySeatOfId(day, ids[1]));
+        uint256 k1 = _dayBet(day, c.daySeatNumberOfId(day, ids[1]));
         _assertOwnerWord(k1, ids[1]);
         assertEq(_chipsOf(k1), 0, "kind 1 on board zero");
-        uint256 k2 = _dayBet(day + 1, c.daySeatOfId(day + 1, ids[2]));
+        uint256 k2 = _dayBet(day + 1, c.daySeatNumberOfId(day + 1, ids[2]));
         _assertOwnerWord(k2, ids[2]);
         assertEq(_chipsOf(k2), 0, "kind 2 on board zero");
         assertEq(_normal(c.idWord(ids[3])), 2, "kind 4 banks into the ID word");
@@ -435,8 +420,8 @@ contract CrapsWalletIdsTest is CrapsPins {
         _open();
         assertEq(_normal(c.idWord(2)), house - 1, "sDGNRS spent one ID-word pass");
         assertEq(_normal(c.idWord(1)), vaultPasses - 1, "the Vault spent one ID-word pass");
-        uint256 hSeat = c.daySeatOfId(day, 2);
-        uint256 vSeat = c.daySeatOfId(day, 1);
+        uint256 hSeat = c.daySeatNumberOfId(day, 2);
+        uint256 vSeat = c.daySeatNumberOfId(day, 1);
         assertEq(hSeat, 1, "sDGNRS takes the first day seat");
         assertEq(vSeat, 2, "the Vault takes the second");
         _assertOwnerWord(_dayBet(day, hSeat), 2);
@@ -451,10 +436,10 @@ contract CrapsWalletIdsTest is CrapsPins {
         flip.setBurnRefused(ContractAddresses.SDGNRS, true);
         flip.setBurnRefused(ContractAddresses.VAULT, true);
         _open();
-        uint256 hSeat = c.daySeatOfId(day, 2);
+        uint256 hSeat = c.daySeatNumberOfId(day, 2);
         assertEq(hSeat, 1, "the house sat anyway");
         _assertOwnerWord(_dayBet(day, hSeat), 2);
-        assertEq(c.daySeatOfId(day, 1), 0, "the unfunded Vault sat out");
+        assertEq(c.daySeatNumberOfId(day, 1), 0, "the unfunded Vault sat out");
         assertEq(c.dayTicketsOf(day), 1);
     }
 
@@ -654,7 +639,7 @@ contract CrapsWalletIdsTest is CrapsPins {
         _setWord(index, word);
         vm.recordLogs();
         vm.startStateDiffRecording();
-        c.settleSlot(slot, WHOLE_FIELD);
+        c.settleSlot(slot);
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         return _gradePayouts(logs, acc, ids, before);
@@ -762,7 +747,7 @@ contract CrapsWalletIdsTest is CrapsPins {
         for (uint256 i; i < 50; ++i) {
             (,,, bool complete) = JackpotBattle(address(c)).jackpotProgress();
             if (complete) return;
-            c.settleSlot(slot, WHOLE_FIELD);
+            c.settleSlot(slot);
         }
         revert("jackpot settlement stalled");
     }
@@ -937,7 +922,7 @@ contract CrapsWalletIdsTest is CrapsPins {
     }
 
     /// @dev A comp that reverts part-way: its partial slip echoes are not state.
-    function test_f6CounterexampleWithARevertedMultiDayComp() public {
+    function test_revertedMultiDayCompLeavesNoOwnerZero() public {
         testFuzz_noStoredBetOrSlipEchoHasOwnerZero(7685620880822199466244301129381330);
     }
 
@@ -952,9 +937,6 @@ contract CrapsWalletIdsTest is CrapsPins {
         view
         returns (Craps.SlipResult memory)
     {
-        if (owner > type(uint32).max) return legacyEngine.settleBattle(
-            betId, owner | (uint256(GOLDEN_BOARD) << 160), w.played / 10, w.bankroll, w.goal, w.bound,
-            (uint256(1) << 64) | 1, word);
         return CrapsEngine(ContractAddresses.CRAPS_ENGINE).settleBattle(
             betId, owner | (uint256(GOLDEN_BOARD) << 32), w.played / 10, w.bankroll, w.goal, w.bound, (uint256(1) << 64) | 1, word
         );
@@ -974,7 +956,7 @@ contract CrapsWalletIdsTest is CrapsPins {
         uint256 word = uint256(keccak256(abi.encode("wallet-id-golden", GOLDEN_NONCE)));
         _closeOn(c, slot, 0, word);
         vm.recordLogs();
-        c.settleSlot(slot, WHOLE_FIELD);
+        c.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 won;
         uint256 paid;

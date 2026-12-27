@@ -27,11 +27,8 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
     bytes32 internal constant STAKE_SIG = keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
     bytes32 internal constant ARMED_SIG = keccak256("SeedWindowArmed(uint24,uint24,uint256)");
 
-    address internal stranger;
-
     function setUp() public {
         _deployProtocol();
-        stranger = makeAddr("seed_window_stranger");
     }
 
     // =====================================================================
@@ -154,9 +151,9 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         assertEq(_rawStake(3, VAULT) + _rawStake(10, VAULT) + _rawStake(22, VAULT), 3 * 12_345, "retained lanes cannot be claimed twice");
 
         (bool enabled, uint256 stop, uint256 carry,) = coinflip.coinflipAutoRebuyInfo(SDGNRS);
-        assertTrue(enabled, "sDGNRS auto-rebuy armed at epoch 20");
+        assertTrue(enabled, "sDGNRS auto-rebuy armed at epoch 21");
         assertEq(stop, 0);
-        assertEq(carry, sdgnrsCarry, "carry rolls lane + carry (and its ride bonus) from day 21");
+        assertEq(carry, sdgnrsCarry, "carry rolls lane + carry (and its ride bonus) from day 22");
         uint256 sdgnrsStored = uint128(uint256(vm.load(address(coinflip), _stateSlot(SDGNRS))));
         assertEq(sdgnrsStored, sdgnrsClaimable, "seed-window wins fold into claimableStored");
     }
@@ -220,7 +217,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         }
         _setFlipsClaimableDay(55);
         _warpToDay(55);
-        assertEq(coinflip.previewClaimCoinflips(VAULT), 0, "no seed after day 20");
+        assertEq(coinflip.previewClaimCoinflips(VAULT), 0, "no seed after day 21");
         assertEq(coinflip.previewClaimCoinflips(SDGNRS), expected, "sDGNRS adds nothing to its settled backing");
         assertEq(coinflip.previewClaimCoinflips(alice), 0);
         assertEq(_vaultClaim(type(uint256).max), 0);
@@ -230,7 +227,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
     //                    the deploy window
     // =====================================================================
 
-    function test_DeployOpensWindowOneThroughTwentyWithoutLaneWrites() public {
+    function test_DeployOpensWindowTwoThroughTwentyOneWithoutLaneWrites() public {
         for (uint24 d; d <= 24; ++d) {
             assertEq(_rawStake(d, VAULT), 0, "no vault lane written at deploy");
             assertEq(_rawStake(d, SDGNRS), 0, "no sDGNRS lane written at deploy");
@@ -258,7 +255,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         uint256 wwxrp0 = wwxrp.claimable(game.walletIdOf_g3120(VAULT));
         _warpToDay(2);
         _resolve(2, true);
-        assertEq(coinflip.previewClaimCoinflips(VAULT), _payout(SEED, 2), "day 1 is seeded");
+        assertEq(coinflip.previewClaimCoinflips(VAULT), _payout(SEED, 2), "day 2 is seeded");
         for (uint24 d = 3; d <= 22; ++d) {
             _warpToDay(d);
             _resolve(d, false);
@@ -268,7 +265,7 @@ contract CoinflipSeedWindowTest is DegenesisDeployProtocol {
         _warpToDay(22);
         _resolve(22, true);
         _resolve(23, true);
-        assertEq(coinflip.previewClaimCoinflips(VAULT), 0, "day 21 onward carries no seed");
-        assertEq(wwxrp.claimable(game.walletIdOf_g3120(VAULT)) - wwxrp0, 19, "days 2..20 lost a seed each; day 21 had no stake");
+        assertEq(coinflip.previewClaimCoinflips(VAULT), 0, "day 22 onward carries no seed");
+        assertEq(wwxrp.claimable(game.walletIdOf_g3120(VAULT)) - wwxrp0, 19, "days 3..21 lost a seed each; day 22 had no stake");
     }
 }

@@ -7,7 +7,6 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DecimatorBattleHarness} from "../fuzz/helpers/DecimatorBattleHarness.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {IDegenerusGameDegeneretteModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -62,7 +61,6 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
 
     BudgetReadFixture private host;
     address private constant BUYER = address(0xA11CE);
-    uint256 private constant PACKED = uint256(1) << 255;
     function setUp() public {
         _deployProtocol();
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -124,11 +122,17 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
         for (uint8 stage; stage <= 2; ++stage) {
             host.priorWork(stage);
             vm.mockCall(ContractAddresses.SDGNRS, abi.encodeWithSignature("redemptionSettlementPending_g153837()"), abi.encode(stage == 1));
-            MineFlipGas.Result memory result = host.workHuman(9_000_000);
+            MineFlipGas.Result memory result = host.workHuman{gas: HUMAN_CALL_GAS}(HUMAN_WORK_ALLOWANCE);
             assertFalse(result.progressed);
             assertEq(host.order(), beforeOrder);
             assertEq(host.cursor(), 0);
         }
+        // Control: with no earlier consumer the same allowance settles the box.
+        host.priorWork(3);
+        MineFlipGas.Result memory opened = host.workHuman{gas: HUMAN_CALL_GAS}(HUMAN_WORK_ALLOWANCE);
+        assertTrue(opened.progressed);
+        assertEq(opened.rewardBasis, 100);
+        assertEq(host.order(), 0);
     }
     function test_ExtremeCalibrationAttemptsOneWholeBet() public {
         vm.prank(BUYER);
@@ -235,7 +239,7 @@ contract MineFlipDecimatorBudgetTest is Test {
         vm.prank(ContractAddresses.COIN); host.recordFor(address(0xA11CE), LVL, 2000, 10_000, 0);
         vm.prank(ContractAddresses.COIN); host.recordFor(address(0xB0B), LVL, 2000, 10_000, 0);
         uint256 word = 2;
-        while (Sample.at(word, LVL, 2, 0) != 1) ++word;
+        while (Sample.at(word, 2, 0) != 1) ++word;
         host.seal(LVL, 30 ether, word);
     }
     function test_ExtremeCalibrationFinishesSimulationRankingAndPayment() public {

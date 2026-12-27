@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {ChainCallJudge} from "../helpers/ChainCallJudge.sol";
-import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 import {RecyclingState} from "../../helpers/RecyclingState.sol";
 
 import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
-import {DegenerusDeityPass} from "../../../contracts/DegenerusDeityPass.sol";
+import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 
 /// @title BoxCreationHandler — drives every box-creating entrypoint for the box-queue invariant
 /// @notice Every box purchase appends ONE complete entry to the write buffer's box queue, which
@@ -39,11 +38,7 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     using BoxOrderLib for uint256;
 
     DegenerusGame public game;
-    DegenerusDeityPass public deityPass;
     MockVRFCoordinator public vrf;
-
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT; // HAS_DEITY_PASS score bit (subscribe/pass gate)
 
     bytes32 private constant LOOTBOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
     bytes32 private constant LOOTBOX_OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
@@ -80,13 +75,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     uint256 public boxesCreated_whale;
     uint256 public boxesCreated_lazy;
     uint256 public boxesCreated_deity;
-
-    // --- Call counters (coverage visibility) ---
-    uint256 public calls_mintLootbox;
-    uint256 public calls_whale;
-    uint256 public calls_lazy;
-    uint256 public calls_deity;
-    uint256 public calls_openSome;
 
     // --- Actors (disjoint 0x70000 base) ---
     address[] public actors;
@@ -125,12 +113,10 @@ contract BoxCreationHandler is Test, ChainCallJudge {
 
     constructor(
         DegenerusGame game_,
-        DegenerusDeityPass deityPass_,
         MockVRFCoordinator vrf_,
         uint256 numActors
     ) {
         game = game_;
-        deityPass = deityPass_;
         vrf = vrf_;
 
         for (uint256 i = 0; i < numActors; i++) {
@@ -141,7 +127,10 @@ contract BoxCreationHandler is Test, ChainCallJudge {
             // Seed the HAS_DEITY_PASS score bit on EVEN actors only — a deity-pass HOLDER cannot buy a
             // lazy pass NOR a fresh deity pass (both revert), so the un-seeded ODD actors keep those
             // surfaces reachable. The whale pass works for either band.
-            if (i % 2 == 0) _grantDeityScoreBit(actor);
+            if (i % 2 == 0) {
+                vm.prank(ContractAddresses.AFFILIATE);
+                GameSlotKeys.grantDeityBit(address(game), game.registerWallet_g9539(actor, true));
+            }
         }
     }
 
@@ -197,7 +186,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     // =========================================================================
 
     function mintWithLootbox(uint256 actorSeed, uint256 lbSeed, uint8 kindSeed) external useActor(actorSeed) {
-        calls_mintLootbox++;
         if (game.gameOver()) return;
 
         uint256 lootboxAmt = bound(lbSeed, 0.01 ether, 2 ether);
@@ -225,7 +213,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     // =========================================================================
 
     function buyWhalePass(uint256 actorSeed, uint256 qtySeed) external useActor(actorSeed) {
-        calls_whale++;
         if (game.gameOver()) return;
 
         uint256 qty = bound(qtySeed, 1, 5);
@@ -246,7 +233,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     }
 
     function buyLazyPass(uint256 actorSeed) external useActor(actorSeed) {
-        calls_lazy++;
         if (game.gameOver()) return;
 
         uint256 cost = 0.24 ether;
@@ -266,7 +252,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     /// @notice Deity pass: base 24 ETH (first pass; subsequent passes cost more and revert on the
     ///         fixed price, which the try/catch swallows).
     function buyDeityPass(uint256 actorSeed, uint256 symbolSeed) external useActor(actorSeed) {
-        calls_deity++;
         if (game.gameOver()) return;
 
         uint8 symbolId = uint8(bound(symbolSeed, 0, 31));
@@ -292,8 +277,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
     ///         answer any pending VRF so sealed cohorts publish and settle. Every engine call is
     ///         observed for the FIFO properties.
     function openSome(uint256 actorSeed, uint256 crankSeed, uint256 wordSeed) external useActor(actorSeed) {
-        calls_openSome++;
-
         uint256 cranks = bound(crankSeed, 1, 3);
         _crank(cranks);
 
@@ -338,8 +321,7 @@ contract BoxCreationHandler is Test, ChainCallJudge {
         ReadState memory pre = readState();
         vm.recordLogs();
         vm.prank(currentActor);
-        (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
-        if (mrOk) { ok = true; }
+        (ok,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         if (ok) _checkFifo(pre, readState(), logs);
     }
@@ -414,7 +396,7 @@ contract BoxCreationHandler is Test, ChainCallJudge {
         return "";
     }
 
-    /// @dev The buyer's purchase event of `topic` naming (pre.wb, pre.count); returns its amount.
+    /// @dev The buyer's LootBoxBuy event naming (pre.wb, pre.count); returns its amount.
     function _purchaseEvent(Vm.Log[] memory logs, Pre memory pre)
         internal
         view
@@ -460,18 +442,6 @@ contract BoxCreationHandler is Test, ChainCallJudge {
                 _fifoViolation("an entry resolved to a wallet other than its buyer");
             }
         }
-    }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    /// @dev Field-isolated HAS_DEITY_PASS score-bit seed in mintPacked_. No balance touched.
-    function _grantDeityScoreBit(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
     }
 
     // =========================================================================

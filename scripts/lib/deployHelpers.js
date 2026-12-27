@@ -78,20 +78,13 @@ export async function settledNonce({ provider, from, waiting, ...options }) {
  * ## ⛔ The ordering trap
  *
  * `_paths[i]` is indexed by tokenId (`quadrant*8 + symbolIdx`) and `_symQ3[idx]`
- * by symbolIdx, so slot 16+s must hold the icon for cards symbolIdx s. The
- * legacy fixture `data/icons32Data.json` is ordered by badge FILE index
- * instead: the two coincide for crypto and zodiac and DIVERGE for cards.
- * Wiring the raw fixture gives every cards pass the wrong name AND glyph.
- *
- * `data/icons32Data.symbolOrder.json` has `CARD_IDX=[3,4,5,6,0,2,1,7]` already
- * applied to `paths[16..23]` and `symQ3`, matching the order every consumer
- * encodes (database `src/api/routes/player.ts`, `app/app/dgn-traits.js`,
- * `beta/app/constants.js`). Quick tell: `symQ3[0]` must be `Club`.
+ * by symbolIdx, so slot 16+s must hold the icon for cards symbolIdx s, or cards
+ * passes show the wrong name and glyph. `data/icons32Data.symbolOrder.json` is
+ * in that order. Quick tell: `symQ3[0]` must be `Club`.
  *
  * @param {import("ethers").Contract} icons32 - Icons32Data connected as CREATOR
  * @param {{paths: string[], symQ1: string[], symQ2: string[], symQ3: string[]}} iconsData
- *   Parsed scripts/data/icons32Data.symbolOrder.json (its legacy `diamond` key
- *   is unused — the current contract folds that icon into the 33-slot array)
+ *   Parsed scripts/data/icons32Data.symbolOrder.json
  * @param {{finalize?: boolean}} [opts] - finalize() is IRREVERSIBLE and opt-in;
  *   must match the immutable constructor option; completion finalizes automatically.
  * @param {(label: string, tx: object) => Promise<any>} [opts.send] - sends a transaction and

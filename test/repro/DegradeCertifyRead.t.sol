@@ -37,9 +37,8 @@ contract CertifyReadSeeder is DegenerusGame {
 
 /// @title DegradeCertifyRead — CertifyRead certifies from the selector's own stage-7 read
 /// @notice The selector picks CertifyRead only when `_rngConsumerStage() == 7` with no
-///         certificate. The miner now writes the certificate from that read instead of asking
-///         `_tryCompleteRng` and reverting on a decline, so the action can never be reselected
-///         in an unchanged state. A decline cannot be seeded: `_rngConsumerStage` and
+///         certificate. The miner writes the certificate from that read, so the action can never
+///         be reselected in an unchanged state. A decline cannot be seeded: `_rngConsumerStage` and
 ///         `_rngConsumersComplete` read the same ten fields, and every early-out of
 ///         `_tryCompleteRng` forces stage 0. This test therefore pins the pairing itself:
 ///         selection implies certification, with no ETH moving.

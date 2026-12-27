@@ -108,10 +108,6 @@ contract IdAuthorizationReviewTest is DeployProtocol {
         ));
     }
 
-    function _award(uint32 id, uint256 amount) private {
-        GameFunding.credit(id, amount);
-    }
-
     function test_SeizureLeavesNoOldOwnershipOrOperatorApprovals() public {
         IdReviewOperator operator = new IdReviewOperator();
         vm.startPrank(owner);
@@ -121,8 +117,8 @@ contract IdAuthorizationReviewTest is DeployProtocol {
         vm.stopPrank();
         // Successful control: the ID genuinely authorizes the operator before the sale.
         operator.configure(coinflip, root);
-        _award(root, 0.1 ether);
-        _award(2, 100 ether);
+        GameFunding.credit(root, 0.1 ether);
+        GameFunding.credit(2, 100 ether);
         DegenerusGameLens.LoanQuote memory q = new DegenerusGameLens().previewBorrow(address(game), root, 1, type(uint256).max);
         assertTrue(q.eligible);
         assertGt(q.principal, 0);
@@ -192,6 +188,10 @@ contract IdAuthorizationReviewTest is DeployProtocol {
         vm.prank(owner);
         game.setOperatorApproval(root, address(this), true);
         coinflip.setCoinflipAutoRebuy(root, true, 0);
+        // Claimable and AFKing balances, so each Game withdrawal has something to move.
+        GameFunding.credit(root, 0.1 ether);
+        vm.prank(owner);
+        game.depositAfkingFunding{value: 0.1 ether}(root);
         uint256 dirty = (uint256(highBits) << 32) | root;
         bytes32 before_ = _accountDigest(root);
         (bool ok,) = address(game).call(abi.encodeWithSignature("claimWinnings(uint32,uint256)", dirty, 1));
@@ -201,6 +201,11 @@ contract IdAuthorizationReviewTest is DeployProtocol {
         (ok,) = address(game).call(abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", dirty, 1));
         assertFalse(ok);
         assertEq(_accountDigest(root), before_);
+        // Controls: the same Game calls succeed with the clean ID.
+        (ok,) = address(game).call(abi.encodeWithSignature("claimWinnings(uint32,uint256)", root, 1));
+        assertTrue(ok, "clean claim succeeds");
+        (ok,) = address(game).call(abi.encodeWithSignature("withdrawAfkingFunding(uint32,uint256)", root, 1));
+        assertTrue(ok, "clean AFKing withdrawal succeeds");
     }
 
     function test_InternalModuleAndTrustedCreditDoorsCannotBeForged() public {

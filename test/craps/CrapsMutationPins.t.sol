@@ -6,7 +6,6 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 import {CrapsViews} from "./CrapsViews.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {CrapsPins} from "./CrapsPins.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 
 contract PinHarness is CrapsViews {
     function isHighOf(uint256 betId) external view returns (bool) {
@@ -41,7 +40,6 @@ contract CrapsMutationPins is CrapsPins {
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        game.setScore(alice, craps.SYBIL_SCORE_FLOOR());
     }
 
     function _boardA() internal pure returns (Craps.Bets memory b) {
@@ -79,7 +77,7 @@ contract CrapsMutationPins is CrapsPins {
     ///         never the day-ticket rule that keys on `slot % 8 == 0` for scheduled slots.
     function test_eighthCustomBattleAmendsUnderTheCustomClose() public {
         uint40 close = uint40(vm.getBlockTimestamp() + 1 hours);
-        uint32 played = uint32(LW / 1);
+        uint32 played = uint32(LW);
         uint64 slot;
         for (uint256 i; i < 8; ++i) {
             vm.prank(vaultOwner);
@@ -110,7 +108,7 @@ contract CrapsMutationPins is CrapsPins {
     ///         at two is then a high seat, one is the ordinary seat, and anything else is refused.
     function test_customBattleHighLaneOfTwoIsAHighSeat() public {
         uint40 close = uint40(vm.getBlockTimestamp() + 1 hours);
-        uint32 played = uint32(LW / 1);
+        uint32 played = uint32(LW);
         vm.prank(vaultOwner);
         uint64 slot = craps.createBattle(played, 2, 5, SU, close, true, 2);
 

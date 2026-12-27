@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DegenesisDeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
 contract LogicalDayHeaders is DegenerusGameStorage {
     function setPurchase(uint24 day, uint24 baseline, bool complete, uint48 completedAt) external {
@@ -40,12 +38,7 @@ contract LogicalDayHeaders is DegenerusGameStorage {
     }
 }
 
-contract LogicalGameDaysTest is DegenesisDeployProtocol {
-    function setUp() public {
-        _deployProtocol();
-        mockVRF.fundSubscription(1, 1_000 ether);
-    }
-
+contract LogicalGameDaysTest is LogicalDaysFixture {
     function _fixture(bytes memory callData) internal {
         bytes memory code = address(game).code;
         vm.etch(address(game), type(LogicalDayHeaders).runtimeCode);
@@ -54,27 +47,10 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         if (!ok) assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
     }
 
-    function _request() internal returns (uint256) {
-        for (uint256 i; i < 100; ++i) {
-            if (game.rngLocked()) return mockVRF.lastRequestId();
-            game.mineRun(0);
-        }
-        revert("daily request did not commit");
-    }
-
-    function _finishDaily() internal {
-        for (uint256 i; i < 500; ++i) {
-            (bool complete,,) = game.dailySessionState();
-            if (complete) return;
-            game.mineRun(0);
-        }
-        revert("daily consumers did not complete");
-    }
-
     function test_LevelOneDailySealCompletesAtMaximumMultiplier() public {
         for (uint24 day = 2; day <= 9; ++day) {
             vm.warp(vm.getBlockTimestamp() + 1 days);
-            mockVRF.fulfillRandomWords(_request(), 777);
+            mockVRF.fulfillRandomWords(_requestLogical(), 777);
             for (uint256 call; call < 200; ++call) {
                 (bool complete,,) = game.dailySessionState();
                 if (complete) break;
@@ -93,7 +69,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         assertEq(first, 0, "opening day has no phantom flip");
         vm.warp(block.timestamp + 8 days);
         assertEq(game.currentDayView_g542950(), 1, "calendar creates no rounds");
-        uint256 request = _request();
+        uint256 request = _requestLogical();
         assertEq(game.currentDayView_g542950(), 2);
         assertEq(coinflip.requestedDailyIdx(), 2);
         (bool complete, uint24 wall, uint48 completedAt) = game.dailySessionState();
@@ -102,7 +78,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         assertLt(completedAt, block.timestamp);
         mockVRF.fulfillRandomWords(request, 777);
         assertEq(game.currentDayView_g542950(), 2, "callback cannot increment");
-        _finishDaily();
+        _finishLogical();
         (complete,, completedAt) = game.dailySessionState();
         assertTrue(complete);
         assertEq(completedAt, block.timestamp);
@@ -115,9 +91,10 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
 
     function test_CompletionCertificateExactlyOnce() public {
         vm.warp(block.timestamp + 1 days);
-        mockVRF.fulfillRandomWords(_request(), 777);
-        _finishDaily();
-        (,,uint48 completed) = game.dailySessionState();
+        mockVRF.fulfillRandomWords(_requestLogical(), 777);
+        _finishLogical();
+        (bool complete,, uint48 completed) = game.dailySessionState();
+        assertTrue(complete);
         vm.warp(block.timestamp + 1 hours);
         _fixture(abi.encodeCall(LogicalDayHeaders.certify, ()));
         (,,uint48 repeated) = game.dailySessionState();
@@ -128,7 +105,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         vm.warp(block.timestamp + 1 days);
         _fixture(abi.encodeCall(LogicalDayHeaders.latchPreparation, ()));
         vm.warp(block.timestamp + 3 days);
-        _request();
+        _requestLogical();
         assertEq(game.currentDayView_g542950(), 2);
         (,uint24 wall,) = game.dailySessionState();
         assertEq(wall, game.currentWallDayView());
@@ -162,7 +139,7 @@ contract LogicalGameDaysTest is DegenesisDeployProtocol {
         _dgnrsFromVault(wrappedHolder, shares);
         if (stuck > 0 && stuck < 5) {
             vm.warp(block.timestamp + 1 days);
-            uint256 request = _request();
+            uint256 request = _requestLogical();
             if (stuck >= 2) mockVRF.fulfillRandomWords(request, 777);
             if (stuck == 3) _fixture(abi.encodeCall(LogicalDayHeaders.publish, ()));
             if (stuck == 4) _fixture(abi.encodeCall(LogicalDayHeaders.blockLaterConsumers, ()));

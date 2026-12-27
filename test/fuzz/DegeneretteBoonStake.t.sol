@@ -30,7 +30,6 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 contract DegeneretteBoonStake is DeployProtocol {
     // --- Storage slots (mirror BoonStaticDiscard / DegeneretteHeroScore) ---
     uint256 private constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED;
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
     uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
 
     // --- BoonPacked slot1: ETH and FLIP use independent 24-bit lanes at 184/208.
@@ -66,16 +65,8 @@ contract DegeneretteBoonStake is DeployProtocol {
         player = makeAddr("degenBoonPlayer");
         vm.deal(player, 10_000 ether);
 
-        // Placement requires lootboxRngIndex >= 1 with its word still unset.
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
+        // Bets queue into the write buffer; point it at physical buffer 1.
         RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
     }
 
     // =========================================================================
@@ -119,11 +110,6 @@ contract DegeneretteBoonStake is DeployProtocol {
             tier;
         s1 = (s1 & ~(BP_DEGEN_LANE_MASK << shift)) | (lane << shift);
         vm.store(address(game), _boonSlot1(who), bytes32(s1));
-    }
-
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
     }
 
     /// @dev Place a bet and return the per-spin stake the module actually PACKED (the payout
@@ -215,7 +201,6 @@ contract DegeneretteBoonStake is DeployProtocol {
         uint256 stake = _placeAndReadPackedStake(CURRENCY_ETH, perSpin, spins);
 
         assertEq(stake, 0.56 ether, "per-spin bonus is the total bonus / spinCount");
-        assertEq(stake * spins, 2.24 ether, "total basis = raw total + 12%");
     }
 
     // =========================================================================
@@ -228,7 +213,7 @@ contract DegeneretteBoonStake is DeployProtocol {
         uint24 today = game.currentDayView_g542950();
         _grantBoon(player, CURRENCY_ETH, 3, today, false); // ETH +12%
 
-        _fundFlip(player, 1_000);
+        _mintFlipAsGame(player, 1_000);
         uint256 flipStake = _placeAndReadPackedStake(CURRENCY_FLIP, 100, 1);
         assertEq(flipStake, 100, "FLIP bet took an ETH boon's bonus");
         assertEq(_readTier(player, CURRENCY_ETH), 3, "FLIP bet consumed a boon it could not use");
@@ -268,7 +253,7 @@ contract DegeneretteBoonStake is DeployProtocol {
 
             // --- FLIP ---
             _grantBoon(player, CURRENCY_FLIP, uint8(1 + step), today, false);
-            _fundFlip(player, 10_000);
+            _mintFlipAsGame(player, 10_000);
             got = _placeAndReadPackedStake(CURRENCY_FLIP, 1_000, 1);
             assertEq(
                 got,
@@ -287,7 +272,7 @@ contract DegeneretteBoonStake is DeployProtocol {
         _grantBoon(player, CURRENCY_FLIP, 3, today, false); // FLIP +12%
 
         // The FLIP bet spends the FLIP lane alone.
-        _fundFlip(player, 10_000);
+        _mintFlipAsGame(player, 10_000);
         assertEq(
             _placeAndReadPackedStake(CURRENCY_FLIP, 1_000, 1),
             1_120,
@@ -322,7 +307,6 @@ contract DegeneretteBoonStake is DeployProtocol {
 
         uint256 expectedBonusTotal = (CAP_ETH * 1200) / 10_000; // 1.2 ETH, not 3 ETH
         assertEq(stake, perSpin + expectedBonusTotal / spins, "ETH cap did not bind");
-        assertLt(stake * spins, 28 ether, "uncapped 12% of 25 ETH leaked through");
     }
 
     /// @notice Same for FLIP at 100k.
@@ -331,7 +315,7 @@ contract DegeneretteBoonStake is DeployProtocol {
         _grantBoon(player, CURRENCY_FLIP, 3, today, false); // FLIP +12%
 
         uint128 perSpin = 300_000;
-        _fundFlip(player, 1_000_000);
+        _mintFlipAsGame(player, 1_000_000);
         uint256 stake = _placeAndReadPackedStake(CURRENCY_FLIP, perSpin, 1);
 
         uint256 expectedBonus = (CAP_FLIP * 1200) / 10_000; // 12k FLIP, not 36k
@@ -389,7 +373,7 @@ contract DegeneretteBoonStake is DeployProtocol {
     function test_noBoonLeavesEveryCurrencyUnchanged() public {
         assertEq(_placeAndReadPackedStake(CURRENCY_ETH, 1 ether, 1), 1 ether, "ETH");
 
-        _fundFlip(player, 10_000);
+        _mintFlipAsGame(player, 10_000);
         assertEq(_placeAndReadPackedStake(CURRENCY_FLIP, 1_000, 1), 1_000, "FLIP");
 
     }

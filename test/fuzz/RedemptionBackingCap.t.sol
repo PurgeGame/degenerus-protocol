@@ -8,13 +8,8 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
 contract RedemptionBackingCapTest is RedemptionFixture {
-    /// @dev Independent assertion of the protocol limit: a claim's admission bound is base 600k plus
-    ///      one 3.2M human entry and 125k per box, capped at twenty boxes (6.3M); with its 1/63
-    ///      call retention, 12k call reserve, 100k tail and 2k check reserve it needs ~6.514M.
-    uint256 private constant TWENTY_BOX_CLAIM_ALLOWANCE = 7_000_000;
-
     function test_TwoClaimsShareOneStorageWord() public {
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         assertEq(id, 1);
         _burn(alice, 1e18 + 1);
         _burn(bob, 2e18 + 3);
@@ -66,7 +61,7 @@ contract RedemptionBackingCapTest is RedemptionFixture {
         _burn(alice, sdgnrs.totalSupply() * 60 / 100);
         uint32 id = _resolveLive(175);
         uint256 before = gasleft();
-        assertTrue(_work(TWENTY_BOX_CLAIM_ALLOWANCE));
+        assertTrue(_work(ONE_CLAIM_ALLOWANCE));
         uint256 used = before - gasleft();
         assertEq(_claimTokens(alice, id), 0, "large claim paid, not parked");
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
@@ -85,7 +80,7 @@ contract RedemptionBackingCapTest is RedemptionFixture {
     function test_EveryRawUnitRedeemsAndRepeatedBurnPreservesScore() public {
         uint256 balance = sdgnrs.balanceOf(alice);
         uint256 supply = sdgnrs.totalSupply();
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         uint32 walletId = game.walletIdOf_g3120(alice);
         vm.mockCall(address(game), abi.encodeWithSelector(game.playerActivityScore.selector, alice),
             abi.encode(uint256(123), walletId));
@@ -143,7 +138,7 @@ contract RedemptionBackingCapTest is RedemptionFixture {
         uint256 b = supply * 2 / 100;
         uint256 backing = _money();
         _burn(alice, a); _burn(bob, b);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _closeAsGame();
         (,uint96 maximum,,,,) = sdgnrs.redemptionBatches(id);
         assertEq(maximum, backing);

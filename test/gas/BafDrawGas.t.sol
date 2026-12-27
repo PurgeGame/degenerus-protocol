@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
 
 contract BafDrawSlotProbe is CoinflipStakeSetter {
     function roots() external pure returns (uint256 header, uint256 entry) {
@@ -201,6 +200,12 @@ contract BafDrawGas is DeployProtocol {
         emit log_named_uint("armed_appended_entry_deposit", armedNextEntry);
         emit log_named_uint("armed_first_entry_overhead", armedFirstEntry - baseFirst);
         emit log_named_uint("armed_appended_entry_overhead", armedNextEntry - baseRepeat);
+
+        // Both measured armed deposits entered the draw.
+        (uint24 armedDay, uint96 weight, uint32 count) = coinflip.bafDrawInfo();
+        assertEq(armedDay, _round(2), "armed day");
+        assertEq(count, 2, "both armed deposits appended an entry");
+        assertEq(weight, 200, "entry weights are the two principals");
     }
 
     // ---------------------------------------------------------------------

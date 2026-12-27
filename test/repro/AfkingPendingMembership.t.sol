@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {GameAfkingModule} from "../../contracts/modules/GameAfkingModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
@@ -52,7 +51,6 @@ contract AfkingMembershipHarness is DegenerusGameBoxModule, WalletSeed {
         subsFullyProcessed = false;
         _setRngComplete(true);
     }
-    function complete() external view returns (bool) { return _rngComplete(); }
     function protocolFlags() external view returns (uint8) { return _afkingProtocolFlags; }
     function state(address player) external view returns (uint256 count, uint256 members, uint256 position1, bool boxPending, uint256 quantity) {
         uint256 lane;

@@ -4,7 +4,6 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {Craps} from "../../contracts/Craps.sol";
 import {SelectedCrapsEngine} from "../../contracts/profiles/Selected.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {LegacyCrapsEngine} from "../helpers/LegacyCrapsEngine.sol";
 import {CrapsOracle} from "./CrapsOracle.sol";
@@ -70,10 +69,6 @@ contract CrapsEngineParity is Test {
             }
         }
     }
-    // Generated from the duration-rule Solidity engine; independent oracle parity is
-    // covered by CrapsHotDuration and CrapsShooterBoost, including bounded runs.
-    bytes32 internal constant INLINE_ENGINE_DIGEST =
-        0x9f1d8924e3c2482c6be7f34b7ce0dd9ae2497ddb2feaaddcce01730ad777aff2;
 
     function testFuzz_CompactHeaderPreservesEveryOutcome(
         uint32 owner, uint256 word, uint8 chipsRaw, bool awarded, bool custom

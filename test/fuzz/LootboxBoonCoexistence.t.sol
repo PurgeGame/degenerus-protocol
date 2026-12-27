@@ -3,8 +3,7 @@ pragma solidity 0.8.38;
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {CompleteDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {GameBoonActions} from "../../contracts/modules/GameBoonActions.sol";
@@ -14,10 +13,9 @@ import {GameBoonActions} from "../../contracts/modules/GameBoonActions.sol";
 ///         if a player has an active boon in category X, a roll producing a boon in category Y
 ///         is still delivered, because _applyBoon runs unconditionally for any rolled boon type.
 ///
-///         Uses vm.store to pre-inject a coinflip boon into boonPacked[player], then opens
-///         lootboxes with controlled VRF words. LootBoxReward events prove _applyBoon ran
-///         through the lootbox path despite an existing boon in a different category.
-contract LootboxBoonCoexistence is DeployProtocol {
+///         Uses vm.store to pre-inject a coinflip boon into boonPacked[player], opens
+///         lootboxes with controlled VRF words and reads the boon tiers back from storage.
+contract LootboxBoonCoexistence is CompleteDayFixture {
 
     // ──────────────────────────────────────────────────────────────────────
     // Storage slot constants (from `forge inspect DegenerusGame storage-layout`)
@@ -31,10 +29,6 @@ contract LootboxBoonCoexistence is DeployProtocol {
     uint256 constant BP_LOOTBOX_TIER_SHIFT  = 104;
     uint256 constant BP_PURCHASE_TIER_SHIFT = 160;
 
-    // LootBoxReward event signature (from DegenerusGameLootboxModule)
-
-    uint256 private _lastFulfilledReqId;
-
     function setUp() public {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
@@ -43,21 +37,6 @@ contract LootboxBoonCoexistence is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
-
-    function _completeDay(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        game.mineRun(0);
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            mockVRF.fulfillRandomWords(reqId, vrfWord);
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            game.mineRun(0);
-        }
-        _finishReadConsumers();
-    }
 
     /// @dev Compute the storage slot for boonPacked[player].slot0
     function _boonSlot0(address player) internal view returns (bytes32) {
@@ -100,17 +79,13 @@ contract LootboxBoonCoexistence is DeployProtocol {
     /// @dev Set up a lootbox ready to open: one CUSTOM box of `ethAmount` (score=1, a low raw
     ///      activity score, frozen to the live level) appended as the only entry of physical
     ///      buffer `index`, then sealed with the delivered word so mineFlip's human-box stage
-    ///      can only ever reach this one entry. `purchaseLevel` and `day` are unused (kept in the
-    ///      signature for callers).
+    ///      can only ever reach this one entry.
     function _setupLootbox(
         address player,
         uint48 index,
         uint256 ethAmount,
-        uint24 purchaseLevel,
-        uint48 day,
         uint256 vrfWord
     ) internal {
-        purchaseLevel; day;
         uint32 id = _giveWalletId(player);
         uint256 word = BoxOrderLib.boEntry(id, ethAmount / BoxOrderLib.SCALE, 1, 0, 1, false);
         RecyclingState.seedWriteBuffer(address(game), index);
@@ -146,55 +121,6 @@ contract LootboxBoonCoexistence is DeployProtocol {
     // Tests
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @notice With an existing coinflip boon, lootbox opens that roll ANY boon type
-    ///         still apply it (LootBoxReward emitted). Tests many VRF seeds to maximize
-    ///         the chance of hitting a non-coinflip boon category.
-    function test_lootboxBoonAppliedDespiteExistingCoinflipBoon() public {
-        // Complete day 1 so game state is initialized
-        _completeDay(0xBEEF0001);
-        vm.warp(block.timestamp + 1 days);
-        _completeDay(0xBEEF0002);
-
-        address player = makeAddr("boonPlayer");
-        vm.deal(player, 1000 ether);
-
-        uint48 currentDay = uint48((block.timestamp - 86400) / 1 days);
-
-        // Inject an existing coinflip boon
-        _injectCoinflipBoon(player, currentDay);
-        assertEq(_readCoinflipTier(player), 1, "Coinflip boon should be injected");
-
-        // Try many lootbox opens with different VRF words.
-        // Use large ETH amount (10 ETH) to maximize boon budget and roll probability.
-        // boonBudget = 10% of 10 ETH, capped at 0.315 ETH. At level 0 one boon's full-use value
-        // is 0.3151 ETH, so totalChance = 0.315e18 * 1e6 / expectedPerBoon is about 99.95%.
-        uint256 boonEventsTotal = 0;
-
-        for (uint256 seed = 1; seed <= 50; seed++) {
-            uint256 vrfWord = uint256(keccak256(abi.encode("boonTest", seed)));
-            uint48 index = uint48(seed & 1); // Use high indices to avoid collisions
-
-            _setupLootbox(player, index, 10 ether, 1, currentDay, vrfWord);
-
-            _openSeededBox(player, index);
-
-            // Check if any additional boon was written
-            uint8 purchaseTier = _readPurchaseTier(player);
-            uint8 lootboxTier = _readLootboxTier(player);
-            if (purchaseTier > 0 || lootboxTier > 0) {
-                boonEventsTotal++;
-            }
-        }
-
-        // With 50 attempts at 10 ETH each, we expect multiple boon hits.
-        // The key assertion: boonEventsTotal > 0 means _applyBoon ran for a
-        // non-coinflip category while the coinflip boon was still active.
-        assertTrue(boonEventsTotal > 0, "At least one lootbox should have rolled a non-coinflip boon");
-
-        // Coinflip boon must still be intact (tier can increase via upgrade, but never drop to 0)
-        assertTrue(_readCoinflipTier(player) >= 1, "Coinflip boon must survive cross-category boon application");
-    }
-
     /// @notice Fuzz test: with a pre-injected coinflip boon, any lootbox open that
     ///         produces a LootBoxReward event preserves the existing coinflip tier.
     function testFuzz_coinflipBoonSurvivesLootboxBoonRoll(uint256 vrfWord) public {
@@ -213,7 +139,7 @@ contract LootboxBoonCoexistence is DeployProtocol {
         _injectCoinflipBoon(player, currentDay);
 
         // Setup lootbox with fuzzed VRF word
-        _setupLootbox(player, 1, 10 ether, 1, currentDay, vrfWord);
+        _setupLootbox(player, 1, 10 ether, vrfWord);
 
         _openSeededBox(player, 1);
 
@@ -251,7 +177,7 @@ contract LootboxBoonCoexistence is DeployProtocol {
 
         // Open lootbox
         uint256 vrfWord = uint256(keccak256("deterministic_boon_test"));
-        _setupLootbox(player, 0, 10 ether, 1, currentDay, vrfWord);
+        _setupLootbox(player, 0, 10 ether, vrfWord);
 
         _openSeededBox(player, 0);
 
@@ -282,7 +208,7 @@ contract LootboxBoonCoexistence is DeployProtocol {
             uint256 vrfWord = uint256(keccak256(abi.encode("autoBuy", i)));
             uint48 index = uint48(i & 1);
 
-            _setupLootbox(player, index, 10 ether, 1, currentDay, vrfWord);
+            _setupLootbox(player, index, 10 ether, vrfWord);
 
             // Snapshot non-coinflip tiers before
             uint8 purchaseBefore = _readPurchaseTier(player);

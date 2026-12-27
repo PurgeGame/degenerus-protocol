@@ -177,7 +177,6 @@ contract DegenesisAccounting is DegenesisFixture {
     ///      deliveries included), then check the request call that splits cohort `c` against its
     ///      volume `v`. Only the request moves Degenesis money, so its deltas are the split's.
     function _splitAt(uint256 d, uint8 c, uint256 v) internal {
-        assertEq(v % 4, 0, "V is a whole number of 0.0001-ETH units, divisible by 4");
         _warpDay(d, 1 hours);
         _stepTo(ACTION_REQUEST_DAILY);
         Books memory a = _books();

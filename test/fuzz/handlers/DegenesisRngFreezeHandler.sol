@@ -14,82 +14,12 @@ import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {Craps} from "../../../contracts/Craps.sol";
 import {JackpotBattle} from "../../../contracts/JackpotBattle.sol";
 import {CrapsBattleStorage} from "../../../contracts/storage/CrapsBattleStorage.sol";
-import {EntropyLib} from "../../../contracts/libraries/EntropyLib.sol";
-import {FlipRoundLib} from "../../../contracts/libraries/FlipRoundLib.sol";
-import {CrapsPriceLib} from "../../../contracts/libraries/CrapsPriceLib.sol";
-import {PriceLookupLib} from "../../../contracts/libraries/PriceLookupLib.sol";
 import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {CrapsViews} from "../../craps/CrapsViews.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
-
-/// @dev Reference resolution of one Degenesis order from the inputs fixed at its cohort's request
-///      (spec §3-§5; the same per-order formula DegenesisHarness models).
-library DegenesisOrderRef {
-    uint256 internal constant UNIT = 0.0001 ether;
-    uint256 internal constant K_UNITS = 460_000;
-    uint256 internal constant BONUS_WINDOW = 6 hours;
-    uint256 internal constant MAX_UNITS = (uint256(1) << 38) - 1;
-
-    struct Out {
-        uint32 id;
-        uint256 amount;
-        uint256 flip;
-        uint256 dgnrs;
-        uint256 wwxrp;
-        uint32 normalPasses;
-        uint32 highPasses;
-    }
-
-    function outcome(uint256 word, uint256 day, uint256 index, uint256 lane, uint256 volumeUnits, uint256 q)
-        internal
-        pure
-        returns (Out memory o)
-    {
-        o.id = uint32(lane);
-        uint256 units = (lane >> 32) & MAX_UNITS;
-        uint256 secs = lane >> 70;
-        if (secs > BONUS_WINDOW) secs = BONUS_WINDOW;
-        o.amount = units * UNIT;
-        uint256 seed = EntropyLib.hash3(52, word, index);
-        uint256 cat = EntropyLib.hash2(51, seed) % 100;
-        uint256 size = EntropyLib.hash2(56, seed);
-        if (cat < 50) {
-            uint256 roll = size % 20;
-            uint256 bps = roll < 16 ? 14_098 + roll * 1158 : 74_534 + (roll - 16) * 22_890;
-            uint256 flipOut = (units * UNIT * 1000 * bps * (21 - day) * (453_600 - secs) * K_UNITS)
-                / (uint256(10_000) * 16 * 432_000 * (K_UNITS + volumeUnits) * PriceLookupLib.priceForLevel(1));
-            if (flipOut > FlipRoundLib.FLIP_ROUND_THRESHOLD) {
-                flipOut = FlipRoundLib.roundFlipToHundreds(flipOut, EntropyLib.hash2(55, seed));
-            }
-            if (flipOut == 0) {
-                o.wwxrp = 1;
-            } else if (EntropyLib.hash2(53, seed) & 1 == 1) {
-                bool highPass = flipOut > CrapsPriceLib.HIGH_SWITCH;
-                uint256 passUnit = highPass ? CrapsPriceLib.HIGH_VALUE : CrapsPriceLib.NORMAL_VALUE;
-                uint256 passCount = flipOut / passUnit;
-                uint256 rest;
-                if (highPass && passCount >= 12) {
-                    passCount = 12;
-                    rest = flipOut - 12 * CrapsPriceLib.HIGH_VALUE;
-                } else {
-                    uint256 rem = flipOut % passUnit;
-                    if (rem != 0 && EntropyLib.hash2(54, seed) % passUnit < rem) ++passCount;
-                }
-                flipOut = rest;
-                if (passCount == 0) o.wwxrp = 1;
-                else if (highPass) o.highPasses = uint32(passCount);
-                else o.normalPasses = uint32(passCount);
-            }
-            o.flip = flipOut;
-        } else if (cat < 90) {
-            o.dgnrs = (units * q * (5000 + size % 10_001)) / (volumeUnits * 10_000);
-            if (o.dgnrs == 0) o.wwxrp = 1;
-        } else {
-            o.wwxrp = 1;
-        }
-    }
-}
+import {RecyclingState} from "../../helpers/RecyclingState.sol";
+import {DegenesisReference} from "../helpers/DegenesisReference.sol";
 
 /// @title DegenesisRngFreezeHandler -- the Degenesis timeline's lane of the RNG-freeze net
 /// @notice Interleaves Degenesis buys, ordinary lootbox buys, Craps day entries, nudge attempts,
@@ -156,7 +86,6 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
     uint256 public ghost_fulfilments;
     uint256 public ghost_buys;
     uint256 public ghost_buysWhileRequestOpen;
-    uint256 public ghost_boxBuys;
     uint256 public ghost_boxBuysWhileRequestOpen;
     uint256 public ghost_delaysWhileRequestOpen;
     uint256 public ghost_retries;
@@ -201,10 +130,6 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
         epochRequest = type(uint256).max;
     }
 
-    function actorCount() external view returns (uint256) {
-        return actors.length;
-    }
-
     // =====================================================================
     // Actions
     // =====================================================================
@@ -243,7 +168,6 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
         bool ok;
         try game.purchaseOrderFor{value: amount}(0, 0, BoxOrderLib.boCustom(amount), bytes32(0), MintPaymentKind.DirectEth, false) {
             ok = true;
-            ++ghost_boxBuys;
             if (open) ++ghost_boxBuysWhileRequestOpen;
         } catch {}
         _afterAction(_logsOf(ok), vrf.lastRequestId());
@@ -326,9 +250,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
             if (answer) _answerOpen(uint256(keccak256(abi.encode(nSeed, i))));
             uint256 req0 = vrf.lastRequestId();
             vm.recordLogs();
-            bool ok;
-            (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 2);
-            if (mrOk) { ok = true; }
+            (bool ok,) = _mine(address(game), 0, OK_IDLE_WAIT, 2);
             _afterAction(_logsOf(ok), req0);
             if (!ok && !(answer && _requestOpen())) return;
         }
@@ -358,8 +280,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
     function delay(uint256 secsSeed) external {
         if (_requestOpen()) ++ghost_delaysWhileRequestOpen;
         vm.warp(block.timestamp + 1 hours + secsSeed % 4 hours);
-        vm.recordLogs();
-        _afterAction(vm.getRecordedLogs(), vrf.lastRequestId());
+        _afterAction(new Vm.Log[](0), vrf.lastRequestId());
     }
 
     /// @notice Move to the next day, 0-3 hours in, once today's daily word has been applied
@@ -373,8 +294,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
         uint256 nowTs = vm.getBlockTimestamp();
         uint256 nextReset = nowTs - (nowTs - GameTimeLib.JACKPOT_RESET_TIME) % 1 days + 1 days;
         vm.warp(nextReset + secsSeed % 3 hours);
-        vm.recordLogs();
-        _afterAction(vm.getRecordedLogs(), vrf.lastRequestId());
+        _afterAction(new Vm.Log[](0), vrf.lastRequestId());
     }
 
     /// @notice Stall the open request past the retry timeout and re-issue it through the admin.
@@ -401,9 +321,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
             _answerOpen(uint256(keccak256(abi.encode("deg-rng-drain", i))));
             uint256 req0 = vrf.lastRequestId();
             vm.recordLogs();
-            bool ok;
-            (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 3);
-            if (mrOk) { ok = true; }
+            (bool ok,) = _mine(address(game), 0, OK_IDLE_WAIT, 3);
             _afterAction(_logsOf(ok), req0);
             if (!ok && !_requestOpen()) return;
         }
@@ -441,7 +359,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
                         companion.topics[1] != l.topics[1]) { ++ghost_outcomeMismatches; continue; }
                     (uint8 c, uint32 index, uint24 types_) = abi.decode(companion.data,(uint8,uint32,uint24));
                     (uint8 day, uint32 orderIndex, uint256 amount) = abi.decode(l.data,(uint8,uint32,uint256));
-                    if (c != day || index != orderIndex || types_ != BoonRef.selected(amount,BoonRef.root(snapWord,c,index)))
+                    if (c != day || index != orderIndex || types_ != BoonRef.selected(amount,BoonRef.root(snapWord,index)))
                         ++ghost_outcomeMismatches;
                 }
                 else if (t == SIG_CLOSED) _onClosed(l);
@@ -502,7 +420,7 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
         if (resolvedKey[key]) ++ghost_doubleResolutions;
         resolvedKey[key] = true;
         ++snapResolvedCount;
-        DegenesisOrderRef.Out memory o = DegenesisOrderRef.outcome(
+        DegenesisReference.Outcome memory o = DegenesisReference.outcome(
             snapWord, day, index, snapLanes[index], uint48(snapHeader), snapQ
         );
         if (o.id != id || o.amount != amount || o.flip != flip || o.dgnrs != dgnrs || o.wwxrp != wwxrp
@@ -571,8 +489,8 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
     function _checkBoxEpoch() internal {
         if (game.gameOver() || game.livenessTriggered()) return;
         uint256 req = vrf.lastRequestId();
-        uint48 buf = _readBuffer();
-        uint256 count = _readCount();
+        uint48 buf = RecyclingState.readBuffer(address(game));
+        uint256 count = RecyclingState.boxCount(address(game), buf);
         if (req != epochRequest) {
             epochRequest = req;
             epochBuffer = buf;
@@ -652,15 +570,6 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
         for (uint256 s; s < (count + 2) / 3; ++s) h = keccak256(abi.encode(h, _orderSlot(c, s)));
     }
 
-    function _readBuffer() internal view returns (uint48) {
-        uint256 flags = uint16(_load(0) >> (GameSlots.RNG_FLAGS_AND_NUDGES_OFFSET * 8));
-        return uint48(((flags >> 12) & 1) ^ 1);
-    }
-
-    function _readCount() internal view returns (uint256) {
-        return uint32(_load(GameSlots.BOX_READ_COUNT) >> (GameSlots.BOX_READ_COUNT_OFFSET * 8));
-    }
-
     function _bufferDigest(uint48 buf, uint256 count) internal view returns (bytes32 h) {
         bytes32 base = keccak256(abi.encode(bytes32(GameSlots.BOX_QUEUE + uint256(buf))));
         for (uint256 i; i < (count + 2) / 3; ++i) {
@@ -713,8 +622,8 @@ contract DegenesisRngFreezeHandler is Test, ChainCallJudge {
     ///         restores the counters and the resolved mark.
     function debugSeedOutcomeMismatchAndCheck() external returns (bool detected) {
         if (!snapLive || snapLanes.length == 0 || !snapWordSeen) return false;
-        DegenesisOrderRef.Out memory o =
-            DegenesisOrderRef.outcome(snapWord, snapCohort, 0, snapLanes[0], uint48(snapHeader), snapQ);
+        DegenesisReference.Outcome memory o =
+            DegenesisReference.outcome(snapWord, snapCohort, 0, snapLanes[0], uint48(snapHeader), snapQ);
         Vm.Log memory l;
         l.emitter = address(game);
         l.topics = new bytes32[](2);

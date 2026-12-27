@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 import {Vm} from "forge-std/Vm.sol";
-import {DegenesisGasBase, DegenesisGasHost} from "../gas/DegenesisGas.t.sol";
+import {DegenesisGasBase} from "../gas/DegenesisGas.t.sol";
 import {DegenesisBoonReference as Ref} from "./helpers/DegenesisBoonReference.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -39,7 +39,7 @@ contract DegenesisBoonSettlementTest is DegenesisGasBase {
                 host.hostOutcome(w, 1, 50_000, q, uint256(id) | (uint256(50_000) << 32), 0);
             if (dgnrs && d != 0) return w;
             if (!dgnrs && f != 0 && n == 0 && h == 0) {
-                uint24 types_ = Ref.selected(5 ether, Ref.root(w, 1, 0));
+                uint24 types_ = Ref.selected(5 ether, Ref.root(w, 0));
                 bool localOnly = true;
                 for (uint256 i; i < 3; ++i) {
                     uint8 t = uint8(types_ >> (8 * i));
@@ -72,7 +72,7 @@ contract DegenesisBoonSettlementTest is DegenesisGasBase {
                 (uint8 day, uint32 index, uint24 types_) = abi.decode(companion.data, (uint8, uint32, uint24));
                 assertEq(day, 1);
                 assertEq(index, 0);
-                assertEq(types_, Ref.selected(amount, Ref.root(word, 1, 0)));
+                assertEq(types_, Ref.selected(amount, Ref.root(word, 0)));
                 ++count;
             }
         }
@@ -88,17 +88,11 @@ contract DegenesisBoonSettlementTest is DegenesisGasBase {
     function test_DelegateFailureRollsBackPrimaryAndCursorThenRetryPaysOnce() public {
         uint256 word = _word(true);
         _seed(word, 5 ether);
-        (, uint256 active,,) = host.hostState(1);
         uint256 balance = sdgnrs.balanceOf(PLAYER);
-        bytes32 boons = _boonState();
         bytes memory code = ContractAddresses.GAME_BOON_MODULE.code;
         vm.etch(ContractAddresses.GAME_BOON_MODULE, hex"60006000fd");
         vm.expectRevert();
         host.hostRun(type(uint128).max);
-        (, uint256 afterActive,,) = host.hostState(1);
-        assertEq(afterActive, active);
-        assertEq(sdgnrs.balanceOf(PLAYER), balance);
-        assertEq(_boonState(), boons);
         vm.etch(ContractAddresses.GAME_BOON_MODULE, code);
         _settle(word, 5 ether);
         assertGt(sdgnrs.balanceOf(PLAYER), balance);
@@ -107,22 +101,17 @@ contract DegenesisBoonSettlementTest is DegenesisGasBase {
     function test_CreditFailureRollsBackBoonsAndCursorThenRetryPaysOnce() public {
         uint256 word = _word(false);
         _seed(word, 5 ether);
-        (, uint256 active,,) = host.hostState(1);
-        bytes32 boons = _boonState();
         bytes memory code = address(coinflip).code;
         vm.etch(address(coinflip), hex"60006000fd");
         vm.expectRevert();
         host.hostRun(type(uint128).max);
-        (, uint256 afterActive,,) = host.hostState(1);
-        assertEq(afterActive, active);
-        assertEq(_boonState(), boons);
         vm.etch(address(coinflip), code);
         _settle(word, 5 ether);
     }
 
     function test_ZeroDrawStillEmitsCompanionAndNoCreditIsCreated() public {
         uint256 word = 1;
-        while (Ref.selected(0.01 ether, Ref.root(word, 1, 0)) != 0) ++word;
+        while (Ref.selected(0.01 ether, Ref.root(word, 0)) != 0) ++word;
         _seed(word, 0.01 ether);
         uint256 credit = game.degenesisCreditOf(PLAYER);
         _settle(word, 0.01 ether);

@@ -19,7 +19,6 @@ library TicketQueueStorage {
         uint24 slots = key & 0x400000 != 0 ? 100 : 2;
         return (key & 0xc00000) | (lvl == 0 ? 0 : (lvl - 1) % slots + 1);
     }
-    function ownerKey(uint24 lvl) internal pure returns (uint24) { return lvl; }
     function _id(address host, address player) private view returns (uint32) {
         return uint32(uint256(vm.load(host, keccak256(abi.encode(player, MINT)))));
     }

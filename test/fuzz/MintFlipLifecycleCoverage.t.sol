@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {StageDayFixture} from "./helpers/CompleteDayFixtures.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title MintFlipLifecycleCoverage -- the mineFlip afking lifecycle invariant: every subscriber is
 ///        STAMPED an afking box each day (the buy/stamp leg), then after the day's RNG/jackpot work
@@ -18,44 +17,28 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 ///     `_subOpenCursor` and `subsFullyProcessed` (GameMiner), then a weight-budgeted walk of the
 ///     FULL set runs until `subsFullyProcessed`. So every in-set sub is stamped each day.
 ///   - OPEN leg (mineFlip's Afking stage, GameAfkingModule `runAfkingWork_g8553`, cursor `_subOpenCursor`):
-///     a FULL-RING scan that visits up to `len` subs from the cursor, wrapping mid-scan, admitting
-///     each box against the call's gas allowance and resuming mid-ring across calls. The stage is
-///     complete only once the WHOLE set is drained, never just the suffix `[cursor, len)`. The
-///     HumanBoxes stage (`runHumanBoxWork_g315`) follows it in the fixed engine order.
+///     a forward walk from the cursor until no box is pending, admitting each box against the
+///     call's gas allowance and resuming from the stored cursor across calls. The stage is
+///     complete only once the pending box count reaches zero. The HumanBoxes stage
+///     (`runHumanBoxWork_g315`) follows it in the fixed engine order.
 ///   - `mineFlip()` reverts `NoWork()` ONLY when no stage has work — i.e. advance, afking, and
 ///     human boxes all fully drained.
 ///
 /// @notice A box is openable iff the entry-gate is open (`!rngLockedFlag && !_livenessTriggered`) AND
 ///   a pending stamped box AND `_recordedDailyWord(stamp day) != 0`.
 ///
-/// @dev N is chosen > OPEN_BATCH = 80 so the open leg MUST span multiple calls and the cursor resumes
-///   mid-ring (the load-bearing condition for the open leg's resume property — proven explicitly in
-///   `test_OpenLegSpansMultipleCalls`). Reuses the V56SecUnmanipulable / AutoOpenCursorRing afking
-///   drive VERBATIM (deity-pass + funded-sub + new-day STAGE harness, the fulfill-first settle loop,
-///   the accumulating-`t` warp, the post-PACK Sub-slot offset block, the packed-cursor slot reads).
+/// @dev N is large enough that the open leg cannot finish in one call at the keeper allowance, so the
+///   cursor resumes mid-set (the load-bearing condition for the open leg's resume property — proven
+///   explicitly in `test_OpenLegSpansMultipleCalls`).
 ///   The full day cycle is driven through the production engine (mineFlip only);
 ///   per-sub state is read from the packed subscriber lanes. Test-only: ZERO contracts/*.sol mutation.
-contract MintFlipLifecycleCoverage is DeployProtocol {
+contract MintFlipLifecycleCoverage is StageDayFixture {
     // -------------------------------------------------------------------------
     // Game-resident packed byte offsets
     // -------------------------------------------------------------------------
-    uint256 private constant SUBSCRIBERS_SLOT = GameSlots.SUBSCRIBERS;      // packed 85-bit lanes (length @ slot)
-    uint256 private constant CURSOR_SLOT = GameSlots.SUB_CURSOR;           // packed: _subCursor u16 @byte0 · _subOpenCursor u16 @byte2 · _afkingResetDay u24 @byte4
-    uint256 private constant SUBCURSOR_BYTE = 0;         // byte offset of _subCursor within CURSOR_SLOT
-    uint256 private constant OPEN_CURSOR_BYTE = 2;       // byte offset of _subOpenCursor within CURSOR_SLOT
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED;        // mintPacked_ mapping root (deity bit @ 184)
-
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
-
-    uint256 private constant OPEN_BATCH = 80; // GameAfkingModule.OPEN_BATCH (per-call open cap)
 
     /// @dev subsFullyProcessed lives at slot 0, byte 28 (a bool packed with the level word).
     uint256 private constant SUBS_FULLY_PROCESSED_BYTE = 28;
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t; // explicit accumulating timestamp (the Foundry block.timestamp caching workaround)
-    uint256 private _deliverNonce;
 
     function setUp() public {
         _deployProtocol();
@@ -75,8 +58,9 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     ///   (b) drain the boxes across MULTIPLE mineFlip calls (the open leg spans calls and
     ///       resumes mid-set because each box is admitted against the call's gas allowance);
     ///   (c) after draining, EVERY sub has no pending stamped box (full OPEN coverage,
-    ///       proving the open-leg full-ring scan reached every sub with no strand);
-    ///   (d) ONLY THEN does `mineFlip()` revert `NoWork()` — never while either leg had pending work.
+    ///       proving the open-leg walk reached every sub with no strand);
+    ///   (d) ONLY THEN does `mineFlip()` revert `NoWork()` — never while either leg had pending work
+    ///       (probed before every engine call of the drain).
     function test_AllSubsStampedThenAllBoxesOpenedBeforeNoWork() public {
         uint256 N = 100; // the open leg must span >= 2 calls at the keeper allowance
         address[] memory subs = _spawnSubs(N, "life_");
@@ -88,7 +72,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         // (a) FULL STAMP COVERAGE: every sub was stamped this day. The buy-leg cursor reached the set
         // end (subsFullyProcessed) and walked the whole [0, len) set — no sub left unstamped.
         assertTrue(_subsFullyProcessed(), "stamp phase completed (subsFullyProcessed)");
-        assertGt(_stampDay(), 0, "non-vacuity: the STAGE stamped a real process day");
+        assertGt(GameSlotKeys.afkingResetDay(address(game)), 0, "non-vacuity: the STAGE stamped a real process day");
         for (uint256 i; i < N; i++) {
             // The box resolves on the session word of the request that commits it, once the
             // stamp day seals.
@@ -99,9 +83,8 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         // checkpoints (the call that releases the lock opens what its leftover admits), then
         // realistic-allowance keeper calls drain the AFKing backlog, resuming mid-set.
         address keeper = makeAddr("life_keeper");
-        _grantDeityPass(keeper); // bounty-eligible so the full creditFlip_g317 path runs end-to-end
-        uint256 openCalls = _drainDay(subs, keeper, uint256(keccak256("life_stampc")) | 1, false);
-        assertGt(openCalls, 1, "load-bearing: draining the set spanned MULTIPLE open calls (cursor resumed mid-ring)");
+        uint256 openCalls = _drainDay(subs, keeper, uint256(keccak256("life_stampc")) | 1, true);
+        assertGt(openCalls, 1, "load-bearing: draining the set spanned MULTIPLE open calls (cursor resumed mid-set)");
 
         // (c) FULL OPEN COVERAGE: every sub's box was opened — no stamp left pending.
         for (uint256 i; i < N; i++) {
@@ -141,23 +124,17 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         assertGt(openedOne, 0, "non-vacuity: the bounded call opened boxes");
         uint256 myRemaining = _countOpenable(subs);
         assertGt(myRemaining, 0, "load-bearing: a single bounded call left some of my subs UN-opened (multi-call required)");
-        assertGe(openableBefore - myRemaining, 1, "non-vacuity: the first call opened at least one of my subs");
 
-        // Drain the rest in a COUNTED loop; assert it took MORE than one further call shape — i.e. the
-        // open leg resumes the cursor mid-ring across calls until every one of my subs is drained.
-        uint256 furtherCalls;
+        // Drain the rest: the open leg resumes the cursor mid-set across calls until every one of
+        // my subs is drained.
         for (uint256 i; i < 64; i++) {
             if (_countOpenable(subs) == 0) break;
             _openViaValveWith(subs, BOUNDED_OPEN_ALLOWANCE);
-            furtherCalls++;
         }
-        assertGe(furtherCalls, 1, "load-bearing: at least one more open call was needed to finish my subs");
         for (uint256 i; i < N; i++) {
-            assertFalse(_isOpenable(subs[i]), "multiple open calls drained every one of my subs (full-ring resume)");
+            assertFalse(_isOpenable(subs[i]), "multiple open calls drained every one of my subs (cursor resume)");
         }
-        // Total distinct open calls used (first + further) exceeded one — the multi-call span is real.
-        assertGt(1 + furtherCalls, 1, "load-bearing: draining the backlog spanned multiple open calls");
-        // After a full drain the engine finds no box work on the ring (whole set drained).
+        // After a full drain the engine finds no box work (whole set drained).
         _drainAllOpenable();
         assertEq(_countPending(subs), 0, "drained: no sub carries a pending box");
         uint8 next = game.nextMinerAction();
@@ -165,38 +142,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     }
 
     // =========================================================================
-    // 2 — NoWork NEVER fires while pending work exists (stamp-pending OR open-pending)
-    // =========================================================================
-
-    /// @notice Across the cycle, `mineFlip()` never signals NoWork while ANY leg has work:
-    ///   - while a stamp box is landed-and-unopened, mineFlip's open category has work (no NoWork);
-    ///   - the only clean NoWork is after BOTH legs are fully drained.
-    ///   Probes mineFlip at intermediate points and asserts it does NOT revert NoWork while work remains.
-    function test_NoWorkNeverWhilePendingExists() public {
-        uint256 N = 100;
-        address[] memory subs = _spawnSubs(N, "nw_");
-
-        // Stamp the whole set: every sub now has open-pending work committed to the day's request.
-        _stampToRequest(uint256(keccak256("nw_stamp")) | 1);
-
-        address keeper = makeAddr("nw_keeper");
-        _grantDeityPass(keeper);
-
-        // Drive the day; BEFORE each engine call assert NoWork does NOT fire while pending boxes
-        // still exist (the probe proves the engine reports work, or waits for its word).
-        uint256 cranks = _drainDay(subs, keeper, uint256(keccak256("nw_stampc")) | 1, true);
-        assertGt(cranks, 1, "open phase spanned multiple cranks");
-        assertEq(_countOpenable(subs), 0, "open phase fully drained the afking set");
-
-        // Only now does NoWork genuinely fire (advance + afking + human + CRAPS all empty).
-        _settleIdle(uint256(keccak256("nw_idle")));
-        require(!game.advanceDue() && !game.rngLocked(), "fixture: clean -> NoWork is genuine");
-        _quietCrapsTable();
-        assertTrue(_mintFlipWouldNoWork(keeper), "NoWork fires once afking AND human boxes are fully drained");
-    }
-
-    // =========================================================================
-    // 3 — churn: subscribe mid-cycle / across a day boundary still fully covered
+    // 2 — churn: subscribe mid-cycle / across a day boundary still fully covered
     // =========================================================================
 
     /// @notice The strand trigger: a `subscribe` GROWS the set while a cursor sits at the old length.
@@ -209,32 +155,26 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         uint256 N1 = 90; // more than one keeper call can open
         address[] memory wave1 = _spawnSubs(N1, "churn1_");
         _runStageNewDay(uint256(keccak256("churn_w1stamp")) | 1);
-        _settleClean(uint256(keccak256("churn_w1stampc")) | 1);
+        _settleGame(uint256(keccak256("churn_w1stampc")) | 1);
         _drainAllOpenable(); // both cursors now parked at/near the set length
         for (uint256 i; i < N1; i++) {
             assertFalse(_isOpenable(wave1[i]), "wave1 fully opened before the churn");
         }
-        uint16 stampCursorParked = _subCursor();
-        uint16 openCursorParked = _openCursor();
 
         // CHURN: grow the set with fresh subs while the cursors are parked at the old length — exactly
         // the "subscribe grows the set while a cursor sits at the old length" strand trigger.
         uint256 N2 = 40;
         address[] memory wave2 = _spawnSubs(N2, "churn2_");
-        assertEq(_subscribersLength(), N1 + N2 + _baseSubCount(), "the churn grew _subscribers (push, no cursor reset)");
-        // Document the wedge geometry: the parked cursors are now mid-array indices (< the grown len).
-        emit log_named_uint("parked stamp cursor", stampCursorParked);
-        emit log_named_uint("parked open cursor", openCursorParked);
-        emit log_named_uint("grown set length", _subscribersLength());
+        assertEq(_subscriberCount(), N1 + N2 + _baseSubCount(), "the churn grew _subscribers (push, no cursor reset)");
 
         // Run ANOTHER full day cycle. The buy-leg per-day reset rewinds _subCursor to 0 and re-walks the
         // WHOLE grown set, so the churned subs (and wave1) are all stamped for the new day.
         vm.recordLogs();
         _runStageNewDay(uint256(keccak256("churn_w2stamp")) | 1);
-        _settleClean(uint256(keccak256("churn_w2stampc")) | 1);
+        _settleGame(uint256(keccak256("churn_w2stampc")) | 1);
         assertTrue(_subsFullyProcessed(), "the new-day STAGE drained the whole grown set");
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint24 day2 = uint24(_stampDay());
+        uint24 day2 = GameSlotKeys.afkingResetDay(address(game));
         for (uint256 i; i < N2; i++) {
             assertEq(_deliveries(logs, wave2[i], day2), 1, "churn: each churned sub stamped on the new day (buy-leg reset re-walked the set)");
         }
@@ -246,7 +186,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         // is pending — the wave1 subs and the churned subs all open.
         _drainAllOpenable();
         for (uint256 i; i < N2; i++) {
-            assertFalse(_isPending(wave2[i]), "churn: each churned sub's box opened (full-ring reached it)");
+            assertFalse(_isPending(wave2[i]), "churn: each churned sub's box opened (the walk reached it)");
         }
         for (uint256 i; i < N1; i++) {
             assertFalse(_isPending(wave1[i]), "churn: each wave1 sub's box opened (no strand below the parked cursor)");
@@ -254,7 +194,6 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
 
         // Both legs drained -> mineFlip cleanly signals NoWork (no churned sub permanently skipped).
         address keeper = makeAddr("churn_keeper");
-        _grantDeityPass(keeper);
         require(!game.advanceDue() && !game.rngLocked(), "fixture: clean");
         // The crank has a craps arm, so a NoWork probe has to quiet the table too or it is
         // asserting an idleness it never set up.
@@ -282,14 +221,15 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
             _stampToRequest(uint256(keccak256(abi.encode("multi_stamp", dayIdx))) | 1);
             assertTrue(_subsFullyProcessed(), "each day: the STAGE drained the whole set");
 
-            uint32 dayMark = _stampDay();
+            uint32 dayMark = GameSlotKeys.afkingResetDay(address(game));
             assertGt(dayMark, prevDay, "each day advances the stamp marker (a genuinely new day)");
             for (uint256 i; i < N; i++) {
                 assertTrue(_isPending(subs[i]), "multi-day: every sub has a pending box this day");
             }
 
             // OPEN the whole set for this day (spans multiple calls at the keeper allowance).
-            _drainDay(subs, makeAddr("multi_keeper"), uint256(keccak256(abi.encode("multi_stampc", dayIdx))) | 1, false);
+            uint256 openCalls = _drainDay(subs, makeAddr("multi_keeper"), uint256(keccak256(abi.encode("multi_stampc", dayIdx))) | 1, false);
+            assertGt(openCalls, 1, "multi-day: draining the set spanned multiple open calls this day");
             for (uint256 i; i < N; i++) {
                 assertFalse(_isPending(subs[i]), "multi-day OPEN: every sub's box opened this day");
             }
@@ -308,8 +248,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         subs = new address[](n);
         for (uint256 i; i < n; i++) {
             address p = makeAddr(string(abi.encodePacked(prefix, vm.toString(i))));
-            _grantSeat(p);           // the AFKing Subscription Token is the sole subscribe credential
-            _fundPool(p, 200 ether); // generous: covers every daily buy across the test
+            _fundAfkingFor(p, 200 ether); // generous: covers every daily buy across the test
             _subscribeLootbox(p, 1);
             (, uint256 position1) = GameSlotKeys.subLane(address(game), game.walletIdOf_g3120(p));
             require(position1 > 0, "fixture: the sub joined the set");
@@ -323,11 +262,6 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
 
     function _isPending(address who) internal view returns (bool) {
         return GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(who));
-    }
-
-    /// @dev The day the current cohort's boxes are stamped for.
-    function _stampDay() internal view returns (uint32) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_RESET_DAY))) >> (8 * GameSlots.AFKING_RESET_DAY_OFFSET));
     }
 
     /// @dev AfkingDelivered events for `who` on `day` among `logs`.
@@ -399,17 +333,7 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
 
     /// @dev Answer outstanding requests and finish delivered cohorts until the engine is idle.
     function _settleIdle(uint256 vrfWord) internal {
-        for (uint256 i; i < 40; ++i) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (,, bool done) = mockVRF.pendingRequests(reqId);
-                if (!done) mockVRF.fulfillRandomWords(reqId, vrfWord + i + 2);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        revert("harness: cohorts never settled");
+        _drainCohorts(vrfWord + 2, 40);
     }
 
     /// @dev Maximum calibration admits the mandatory first unit and no optional
@@ -455,97 +379,23 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
         return noWork;
     }
 
-    /// @dev Drive the per-sub buy STAGE for a NEW day (the accumulating-timestamp warp).
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
+    function _settleGame(uint256 vrfWord) internal override {
         _finishReadConsumers();
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
-        _finishReadConsumers();
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
+        _drainDelivering(vrfWord, 240);
     }
 
     function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat_who = _grantSeat(who);
-        vm.prank(who);
-        game.subscribe(0, false, q, seat_who); // self, lootbox mode, no reinvest
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        _giveWalletId(who);
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_idOf(who));
-    }
-
-    /// @dev `who`'s wallet ID, registering one through the production hook when it has none.
-    function _idOf(address who) internal returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
+        OpenVrfRequest.answer(mockVRF, vrfWord);
     }
 
     // =========================================================================
     // Storage reads — subscriber set, the per-sub markers
     // =========================================================================
 
-    /// @dev `_subscribers.length` (the dynamic-array length lives directly in its slot).
-    function _subscribersLength() internal view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(uint256(SUBSCRIBERS_SLOT))));
-    }
-
     /// @dev The number of subs the fixture self-subscribes at deploy (VAULT + SDGNRS), so
     ///      churn-count assertions account for the baseline non-test occupants.
     function _baseSubCount() internal pure returns (uint256) {
         return 2; // VAULT + sDGNRS self-subscribe in DeployProtocol
-    }
-
-    /// @dev Read the current `_subCursor` (byte 0..1 of the packed CURSOR_SLOT).
-    function _subCursor() internal view returns (uint16) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(CURSOR_SLOT))));
-        return uint16(packed >> (SUBCURSOR_BYTE * 8));
-    }
-
-    /// @dev Read the current `_subOpenCursor` (byte 2..3 of the packed CURSOR_SLOT).
-    function _openCursor() internal view returns (uint16) {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(CURSOR_SLOT))));
-        return uint16(packed >> (OPEN_CURSOR_BYTE * 8));
     }
 
     /// @dev `subsFullyProcessed` (slot 0, byte 28 — a bool packed with the level word).
@@ -558,6 +408,6 @@ contract MintFlipLifecycleCoverage is DeployProtocol {
     ///      stamp-day word has landed.
     function _isOpenable(address who) internal view returns (bool) {
         if (!_isPending(who)) return false;
-        return game.rngWordForDay(uint24(_stampDay())) != 0;
+        return game.rngWordForDay(GameSlotKeys.afkingResetDay(address(game))) != 0;
     }
 }

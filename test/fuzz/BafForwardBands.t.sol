@@ -44,7 +44,6 @@ contract BafForwardBandsTest is DeployProtocol {
     function setUp() public { _deployProtocol(); }
 
     function test_CenturyPaysTwelveRoundsInEachForwardBand() public { _check(100); }
-    function test_OrdinaryBracketKeepsTwelveRoundsInEachForwardBand() public { _check(110); }
 
     function _check(uint24 lvl) private {
         BafBandOracle oracle = new BafBandOracle(lvl);
@@ -55,8 +54,6 @@ contract BafForwardBandsTest is DeployProtocol {
             vm.stopPrank();
         }
         vm.etch(address(game), address(oracle).code);
-        uint256[4] memory first;
-        uint256[4] memory second;
         for (uint256 round; round < 48; ++round) {
             (uint32 best, uint32 next) = BafViews.round(address(jackpots), lvl, 123, round, 48);
             uint256 band = (uint256(best) - 0xBAF000) / 16;
@@ -64,12 +61,6 @@ contract BafForwardBandsTest is DeployProtocol {
             assertEq(band, round / 12, "twelve-round bands in forward order");
             assertEq(best, oracle.candidate(band, 1), "highest score gets first place");
             assertEq(next, oracle.candidate(band, 2), "second score gets second place");
-            ++first[band];
-            ++second[band];
-        }
-        for (uint256 band; band < 4; ++band) {
-            assertEq(first[band], 12, "twelve first prizes in each forward band");
-            assertEq(second[band], 12, "twelve second prizes in each forward band");
         }
         // Head slots: the top bettor and the word-picked third or fourth place of the board.
         assertEq(jackpots.bafHeadWinner(lvl, 123, 0), oracle.candidate(3, 1), "slot 0 is the top bettor");

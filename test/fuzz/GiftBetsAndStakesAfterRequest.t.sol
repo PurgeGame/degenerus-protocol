@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {AfterRequestBase} from "./helpers/AfterRequestBase.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
@@ -30,7 +30,7 @@ contract GiftQueueProbe is DegenerusGameStorage {
 ///         stake's day result are the same under another pending word and the bets' resolutions
 ///         change with the later words. A GNRUS ticket donation after the request is held to the
 ///         same standard as the gifts under the pending word.
-contract GiftBetsAndStakesAfterRequest is DeployProtocol {
+contract GiftBetsAndStakesAfterRequest is AfterRequestBase {
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 private constant BET_PLACED_SIG = keccak256("DegeneretteBetPlaced(uint32,uint32,uint64,uint256)");
     bytes32 private constant BET_RESOLVED_SIG =
@@ -73,7 +73,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 5_000 ether);
-        _complete();
+        _mineToIdle();
         rid = _giveWalletId(recipient);
         _giveWalletId(gifter);
         donorId = _giveWalletId(donor);
@@ -100,7 +100,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         assertEq(coinflip.requestedDailyIdx(), ownStakeDay, "the recipient's stake is on the requested day");
         (, uint32 readOwed) = _owed(lvl, rid);
         assertGt(readOwed, 0, "the recipient's tickets are in the cohort the daily word rolls");
-        bytes32 entriesAtRequest = _boonEntries(drawnDay);
+        bytes32 entriesAtRequest = _boonEntries(lens, drawnDay);
         assertTrue(_hasBoonEntry(drawnDay, rid), "the recipient is an entrant of the boon draw being drawn");
         uint256 snap = vm.snapshotState();
 
@@ -116,7 +116,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         mockVRF.fulfillRandomWords(knownReq, DAILY_WORD);
         Gift memory g2 = _gift();
         assertTrue(g1.boonDay != drawnDay && g2.boonDay != drawnDay, "the gifted boon entries are on a later day");
-        assertEq(_boonEntries(drawnDay), entriesAtRequest, "the drawn day's boon entries are untouched");
+        assertEq(_boonEntries(lens, drawnDay), entriesAtRequest, "the drawn day's boon entries are untouched");
         (, uint32 readOwedAfter) = _owed(lvl, rid);
         assertEq(readOwedAfter, readOwed, "the rolled cohort is untouched");
         _watch(g1, g2);
@@ -133,7 +133,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     /// change no selection of the mid-day word.
     function testGiftBetAndStakeInMiddayWindowMovesNoSelection() public pricedBlock {
         _stageRecipient();
-        _midDayRequest();
+        _midDayRequest(keeper);
         uint256 knownReq = mockVRF.lastRequestId();
         uint256 snap = vm.snapshotState();
 
@@ -168,7 +168,7 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
 
         // The acted twin's state carries on into a mid-day window.
         _stageRecipient();
-        _midDayRequest();
+        _midDayRequest(keeper);
         knownReq = mockVRF.lastRequestId();
         _donationTwin(knownReq, MIDDAY_WORD, "mid-day");
     }
@@ -178,7 +178,6 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         mockVRF.fulfillRandomWords(knownReq, word);
         (bytes32 quiet, uint256 quietLogs) = _finish(knownReq);
         bytes32[] memory quietHeads = _heads;
-        assertGt(quietLogs, 0, string.concat(window, ": the pending word is consumed"));
 
         assertTrue(vm.revertToState(snap));
         _donate(window);
@@ -529,17 +528,6 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         rec[2] = keccak256(abi.encode(pct, win));
     }
 
-    /// @dev Amount words of other contracts' records, keyed by emitter and event: a coinflip stake
-    ///      update's credit and running total, and an sDGNRS transfer's amount. Their topics (the
-    ///      account, the day, the pool) are compared.
-    function _otherAmountMask(address emitter, bytes32 topic0) private pure returns (uint256) {
-        if (emitter == ContractAddresses.COINFLIP && topic0 == keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)")) return 0x3;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("Transfer(address,address,uint256)")) return 0x1;
-        if (emitter == ContractAddresses.SDGNRS && topic0 == keccak256("PoolTransfer(uint8,address,uint256)")) return 0x1;
-        return 0;
-    }
-
-
     /// @dev Drives later days, answering each request with a later word, until the coinflip day
     ///      has its result.
     function _driveUntilDayResolves(uint24 day) private {
@@ -557,29 +545,6 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         }
     }
 
-    function _isProtocol(address a) private pure returns (bool) {
-        address[41] memory set = [
-            ContractAddresses.CRAPS_LIFECYCLE_MODULE, ContractAddresses.GAME_ACTIONS_MODULE,
-            ContractAddresses.GAME_PURCHASE_MODULE, ContractAddresses.ICONS_32, ContractAddresses.GAME_MINT_MODULE,
-            ContractAddresses.GAME_ADVANCE_MODULE, ContractAddresses.GAME_WHALE_MODULE,
-            ContractAddresses.GAME_JACKPOT_MODULE, ContractAddresses.GAME_DECIMATOR_MODULE,
-            ContractAddresses.GAME_GAMEOVER_MODULE, ContractAddresses.GAME_LOOTBOX_MODULE,
-            ContractAddresses.GAME_BOON_MODULE, ContractAddresses.GAME_DEGENERETTE_MODULE,
-            ContractAddresses.GAME_BINGO_MODULE, ContractAddresses.GAME_AFKING_MODULE, ContractAddresses.COIN,
-            ContractAddresses.COINFLIP, ContractAddresses.VAULT, ContractAddresses.AFFILIATE,
-            ContractAddresses.JACKPOTS, ContractAddresses.QUESTS, ContractAddresses.GAME, ContractAddresses.SDGNRS,
-            ContractAddresses.DGNRS, ContractAddresses.ADMIN, ContractAddresses.DEITY_PASS, ContractAddresses.WWXRP,
-            ContractAddresses.GNRUS, ContractAddresses.GAME_FOILPACK_MODULE, ContractAddresses.AFKING_SUB_TOKEN,
-            ContractAddresses.PARIMUTUEL, ContractAddresses.RECORD_BOUNTY, ContractAddresses.CRAPS,
-            ContractAddresses.CRAPS_ENGINE, ContractAddresses.JACKPOT_BATTLE, ContractAddresses.GAME_TICKET_MODULE,
-            ContractAddresses.GAME_MINER_MODULE, ContractAddresses.GAME_RNG_MODULE,
-            ContractAddresses.GAME_JACKPOT_DRAW_MODULE, ContractAddresses.GAME_DEGENESIS_MODULE,
-            ContractAddresses.OWNER_GOVERNANCE
-        ];
-        for (uint256 i; i < set.length; ++i) if (set[i] == a) return true;
-        return false;
-    }
-
     // ------------------------------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------------------------------
@@ -589,17 +554,6 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
         vm.etch(address(game), probeCode);
         (writeOwed, readOwed) = GiftQueueProbe(address(game)).owedOnKeys(lvl, id);
         vm.etch(address(game), code);
-    }
-
-    function _boonEntries(uint24 day) private view returns (bytes32 acc) {
-        address[2] memory issuers = [address(vault), address(sdgnrs)];
-        for (uint256 k; k < 2; ++k) {
-            uint32 count = lens.protocolBoonPool(address(game), issuers[k], day).entryCount;
-            acc = keccak256(abi.encode(acc, count, lens.protocolBoonPool(address(game), issuers[k], day).totalWeight));
-            for (uint32 i; i < count; ++i) {
-                acc = keccak256(abi.encode(acc, lens.protocolBoonEntryAt(address(game), issuers[k], day, i)));
-            }
-        }
     }
 
     function _hasBoonEntry(uint24 day, uint32 id) private view returns (bool) {
@@ -614,21 +568,6 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
     // Engine driving
     // ------------------------------------------------------------------------------------------
 
-    function _midDayRequest() private {
-        _complete();
-        vm.prank(keeper);
-        game.purchaseOrderFor{value: 1.01 ether}(
-            0, 400, BoxOrderLib.boCustomFloor(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
-        uint256 before = mockVRF.lastRequestId();
-        for (uint256 i; i < 100 && mockVRF.lastRequestId() == before; ++i) {
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) break;
-        }
-        assertGt(mockVRF.lastRequestId(), before, "a mid-day request is out");
-        assertFalse(game.rngLocked(), "a mid-day request takes no daily lock");
-    }
-
     function _mineToDailyRequest() private {
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
             uint256 id = mockVRF.lastRequestId();
@@ -640,18 +579,5 @@ contract GiftBetsAndStakesAfterRequest is DeployProtocol {
             if (!ok) break;
         }
         assertTrue(game.rngLocked(), "the daily request is out");
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

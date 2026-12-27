@@ -8,7 +8,7 @@ import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
-import {GameSlots} from "../../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 
 /// @title RngWindowFreezeHandler — the RNG-FREEZE durable-invariant action handler.
 ///
@@ -20,30 +20,17 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 ///
 /// @dev THE FREEZE WINDOW. `mineFlip()` at the day boundary fires the daily VRF request and
 ///      latches `rngLockedFlag = true` / `rngRequestTime = block.timestamp` (AdvanceModule). From
-///      that moment until `mockVRF.fulfillRandomWords` delivers the word (which clears the latch),
-///      `rngLocked() == true` — that interval IS the open window. The daily consumption that runs
-///      when the word lands reads the enumerated slot set below; a player must not be able to
-///      steer any of them while the outcome is still unknown.
+///      that moment until a later `mineFlip()` processes the delivered word and clears the latch,
+///      `rngLocked() == true` — that interval IS the open window. A player must not be able to
+///      steer any slot the daily consumption reads while the outcome is still unknown.
 ///
 ///      ISOLATION. mineFlip is the exempt mutator that progresses the window, so every in-window
 ///      player action snapshots the enumerated set immediately before the call and re-reads it
 ///      immediately after, with no advance in between. The invariant requires
 ///      ghost_frozenSlotMutations == 0 and floors the window and action counts against vacuity.
 ///
-///      ISOLATING THE EXEMPT MUTATOR. mineFlip is the heartbeat that LEGITIMATELY progresses the
-///      window (it is the exempt mutator). To attribute a change to a PLAYER action rather than
-///      the heartbeat, every in-window player action snapshots the enumerated set immediately
-///      BEFORE the call and immediately AFTER the call alone (no advance in between) — a frozen
-///      slot must be byte-equal across the player action in isolation. ghost_frozenSlotMutations
-///      counts only player-attributable changes; mineFlip's own progression is never measured.
-///
-///      NON-VACUITY. ghost_windowsOpened / ghost_inWindowActions must both be > 0 after a run, else
-///      the freeze assertion is vacuous (the window never opened or no in-window action fired). The
-///      invariant test gates acceptance on both being positive.
-///
-///      Test-only: NO contracts/*.sol is mutated. The only vm.store is the standard slot-33
-///      lootbox-index seed (mirroring RngFreezeAndRemovalProofs.setUp) so an active lootbox index
-///      exists to snapshot. Slot reads are vm.load against the authoritative layout.
+///      Test-only. The only vm.store calls are the seeded violations in the two falsifiability
+///      hooks, each restored before returning. Slot reads are vm.load against GameSlots.
 contract RngWindowFreezeHandler is Test, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
@@ -51,17 +38,14 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // -------------------------------------------------------------------------
     // Storage layout (GameSlots)
     // -------------------------------------------------------------------------
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // mapping(uint24 => uint256) day word
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED; // lootboxRngPacked (post Stage B pack: was 35); low 48 bits = index cursor
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT; // reusable uint256 lootbox payload; ready bit 249 in lootboxRngPacked
-    uint256 private constant LR_INDEX_MASK = 0xFFFFFFFFFFFF; // low 48 bits of lootboxRngPacked
+    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY; // uint256[2] day-word ring, day & 1
+    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED; // lootboxRngPacked
+    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT; // reusable uint256 lootbox payload
     uint256 private constant DAILY_IDX_BYTE_OFF = 3; // dailyIdx uint24 @ slot 0 byte 3
     uint256 private constant DAILY_IDX_MASK = 0xFFFFFF; // uint24
 
     // Mid-day lootbox window fields (slot-0 roots are the
     // StorageFoundation-canaried offsets).
-    uint256 private constant RNG_REQUEST_TIME_BYTE_OFF = 6; // rngRequestTime uint48 @ slot 0 bytes 6-11
-    uint256 private constant RNG_REQUEST_TIME_MASK = 0xFFFFFFFFFFFF; // uint48
     uint256 private constant RNG_LOCKED_FLAG_BYTE_OFF = 19; // bool rngLockedFlag @ slot 0 byte 19
     uint256 private constant TICKET_WRITE_SLOT_BYTE_OFF = 25; // bool ticketWriteSlot @ slot 0 byte 25
     uint256 private constant LR_MID_DAY_SHIFT = 224; // LR_MID_DAY flag bits of lootboxRngPacked
@@ -69,8 +53,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 private constant LR_THRESHOLD_SHIFT = 88; // lootboxRngThreshold (milli-ETH) bits 88..119
     uint256 private constant LR_THRESHOLD_MASK = 0xFFFFFFFF;
     uint256 private constant LR_ETH_SCALE = 1e15; // milli-ETH packing scale
-
-    bytes1 private constant QUICK_PLAY_SALT = 0x51; // 'Q' — degenerette first-spin salt
 
     // -------------------------------------------------------------------------
     // Ghost surface (the invariant reads these)
@@ -111,17 +93,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 public ghost_inWindowSuccesses;
     uint256 public ghost_midDaySuccesses;
 
-    uint256 public calls_openWindow;
-    uint256 public calls_inWindowPlacement;
-    uint256 public calls_inWindowPurchase;
-    uint256 public calls_inWindowOpenBoxes;
-    uint256 public calls_closeWindow;
-    uint256 public calls_openMidDayWindow;
-    uint256 public calls_midDayPlacement;
-    uint256 public calls_midDayPurchase;
-    uint256 public calls_midDayOpenBoxes;
-    uint256 public calls_closeMidDayWindow;
-
     // -------------------------------------------------------------------------
     // Actors — disjoint base 0x60000 (unoccupied by every existing handler)
     // -------------------------------------------------------------------------
@@ -147,10 +118,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
 
     }
 
-    function actorCount() external view returns (uint256) {
-        return actors.length;
-    }
-
     // =========================================================================
     // Action: openWindow — drive the daily VRF request so rngLocked() latches true
     // =========================================================================
@@ -160,7 +127,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         NOT fulfill the request (that is closeWindow's job), so the window stays open for the
     ///         in-window action handlers. Idempotent: if the window is already open it just records.
     function openWindow(uint256 actorSeed) external useActor(actorSeed) {
-        calls_openWindow++;
         _driveWindowOpen(actorSeed);
     }
 
@@ -183,10 +149,10 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
 
         // Small daily-gate buy so mineFlip has a reason to request the daily word.
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 oneTicket = priceWei; // 400 entries == 1 price (project_ticket_entry_price_units)
-        if (oneTicket != 0 && oneTicket <= currentActor.balance) {
+        // 400 entries == 1 price
+        if (priceWei != 0 && priceWei <= currentActor.balance) {
             vm.prank(currentActor);
-            try game.purchaseOrderFor{value: oneTicket}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
+            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
         }
 
         // Advance until a daily request is in flight (rngLocked latches). The daily request only fires at a
@@ -220,6 +186,43 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     }
 
     // =========================================================================
+    // Player calls and VRF delivery shared by the daily and mid-day actions
+    // =========================================================================
+
+    /// @dev One Degenerette bet by the current actor; true when the contract accepted it.
+    function _attemptBet(uint128 amtSeed, uint32 ticketSeed) private returns (bool accepted) {
+        uint128 amt = uint128(bound(uint256(amtSeed), 0.001 ether, 0.05 ether));
+        if (amt > currentActor.balance) return false;
+        vm.prank(currentActor);
+        try game.betDegenerette{value: amt}(0, 0, amt, 1, uint8(ticketSeed & 7)) {
+            accepted = true;
+        } catch {}
+    }
+
+    /// @dev One ticket + box purchase by the current actor; true when the contract accepted it.
+    function _attemptPurchase(uint256 qtySeed, uint256 boxSeed) private returns (bool accepted) {
+        uint256 qty = bound(qtySeed, 400, 2000); // whole-ticket multiples
+        uint256 boxAmt = bound(boxSeed, 0, 1 ether);
+        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
+        uint256 cost = (priceWei * qty) / 400 + boxAmt + 0.01 ether;
+        if (cost > currentActor.balance) return false;
+        vm.prank(currentActor);
+        try game.purchaseOrderFor{value: cost}(0, qty, BoxOrderLib.boCustomFloor(boxAmt), bytes32(0), MintPaymentKind.DirectEth, false) {
+            accepted = true;
+        } catch {}
+    }
+
+    /// @dev Deliver the word for `reqId` if it is still pending. The callback accepts entropy; it cannot
+    ///      move the logical day.
+    function _fulfillPending(uint256 reqId, string memory tag, uint256 wordSeed) private {
+        (, , bool fulfilled) = vrf.pendingRequests(reqId);
+        if (fulfilled) return;
+        uint24 requestDayBefore = _rngRequestDay();
+        try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(tag, wordSeed))) | 1) {} catch {}
+        _checkRequestDay(requestDayBefore);
+    }
+
+    // =========================================================================
     // In-window action: degenerette placement (the placement-guard surface)
     // =========================================================================
 
@@ -228,7 +231,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         is a valid freeze outcome. Either way the action was attempted; the isolation check
     ///         asserts it did not move any enumerated consumed slot in isolation.
     function tryInWindowPlacement(uint256 actorSeed, uint128 amtSeed, uint32 ticketSeed) external useActor(actorSeed) {
-        calls_inWindowPlacement++;
         // Self-prime: open the window if the fuzzer did not just open one, so this action always runs
         // INSIDE an open window (else the freeze property would be vacuous). _driveWindowOpen snapshots
         // the enumerated set at request time on a fresh latch.
@@ -236,15 +238,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         ghost_inWindowActions++;
 
         _snapshotEnumeratedSet();
-        uint128 amt = uint128(bound(uint256(amtSeed), 0.001 ether, 0.05 ether));
-        if (amt > currentActor.balance) {
-            _checkFrozenAfterIsolatedAction();
-            return;
-        }
-        vm.prank(currentActor);
-        try game.betDegenerette{value: amt}(0, 0, amt, 1, uint8(ticketSeed & 7)) {
-            ghost_inWindowSuccesses++;
-        } catch {}
+        if (_attemptBet(amtSeed, ticketSeed)) ghost_inWindowSuccesses++;
         _checkFrozenAfterIsolatedAction();
     }
 
@@ -255,25 +249,12 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     /// @notice Attempt a purchase WHILE the window is open. mineFlip is the only exempt mutator;
     ///         a plain purchase must not touch the frozen word/cursor set. Isolation-checked.
     function tryInWindowPurchase(uint256 actorSeed, uint256 qtySeed, uint256 boxSeed) external useActor(actorSeed) {
-        calls_inWindowPurchase++;
-        if (game.gameOver()) return;
         // Self-prime the window so the purchase always runs inside an open window (non-vacuity).
         if (!_driveWindowOpen(actorSeed)) return;
         ghost_inWindowActions++;
 
         _snapshotEnumeratedSet();
-        uint256 qty = bound(qtySeed, 400, 2000); // whole-ticket multiples
-        uint256 boxAmt = bound(boxSeed, 0, 1 ether);
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 cost = (priceWei * qty) / 400 + boxAmt + 0.01 ether;
-        if (cost > currentActor.balance) {
-            _checkFrozenAfterIsolatedAction();
-            return;
-        }
-        vm.prank(currentActor);
-        try game.purchaseOrderFor{value: cost}(0, qty, BoxOrderLib.boCustomFloor(boxAmt), bytes32(0), MintPaymentKind.DirectEth, false) {
-            ghost_inWindowSuccesses++;
-        } catch {}
+        if (_attemptPurchase(qtySeed, boxSeed)) ghost_inWindowSuccesses++;
         _checkFrozenAfterIsolatedAction();
     }
 
@@ -286,7 +267,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         still pending the engine can only wait. The isolation check asserts the call did not
     ///         move the frozen word/cursor set.
     function tryInWindowOpenBoxes(uint256 actorSeed, uint256) external useActor(actorSeed) {
-        calls_inWindowOpenBoxes++;
         // Self-prime the window so the attempt always runs inside an open window (non-vacuity).
         if (!_driveWindowOpen(actorSeed)) return;
         // Once the word has landed, mineFlip is the exempt heartbeat consuming it, not a player
@@ -314,7 +294,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         freeze property; it simply re-opens the fuzzer to drive a fresh window next round. The
     ///         player-attributable freeze check already ran in isolation at each in-window action above.
     function closeWindow(uint256 wordSeed) external {
-        calls_closeWindow++;
         _closeDailyWindow(wordSeed);
     }
 
@@ -325,12 +304,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         if (!game.rngLocked()) return;
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return;
-        (, , bool fulfilled) = vrf.pendingRequests(reqId);
-        if (!fulfilled) {
-            uint24 requestDayBefore = _rngRequestDay();
-            try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("closew", wordSeed))) | 1) {} catch {}
-            _checkRequestDay(requestDayBefore); // Callback accepts entropy; it cannot move the logical day.
-        }
+        _fulfillPending(reqId, "closew", wordSeed);
         // Fulfillment only buffers the daily word; the lock clears when a subsequent mineFlip processes
         // the day (the EXEMPT heartbeat). Drive it until rngLocked() falls (capped).
         for (uint256 i; i < 8 && game.rngLocked(); i++) {
@@ -399,7 +373,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
 
     /// @notice Drive a mid-day lootbox VRF window open so the fuzzer can act inside it.
     function openMidDayWindow(uint256 actorSeed) external useActor(actorSeed) {
-        calls_openMidDayWindow++;
         _driveMidDayOpen(actorSeed);
     }
 
@@ -463,20 +436,11 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     /// @notice Attempt a degenerette placement WHILE the mid-day window is open. Isolation-checked
     ///         against the enumerated mid-day set.
     function tryMidDayPlacement(uint256 actorSeed, uint128 amtSeed, uint32 ticketSeed) external useActor(actorSeed) {
-        calls_midDayPlacement++;
         if (!_driveMidDayOpen(actorSeed)) return;
         ghost_midDayInWindowActions++;
 
         _snapshotMidDaySet();
-        uint128 amt = uint128(bound(uint256(amtSeed), 0.001 ether, 0.05 ether));
-        if (amt > currentActor.balance) {
-            _checkMidDayFrozenAfterIsolatedAction();
-            return;
-        }
-        vm.prank(currentActor);
-        try game.betDegenerette{value: amt}(0, 0, amt, 1, uint8(ticketSeed & 7)) {
-            ghost_midDaySuccesses++;
-        } catch {}
+        if (_attemptBet(amtSeed, ticketSeed)) ghost_midDaySuccesses++;
         _checkMidDayFrozenAfterIsolatedAction();
     }
 
@@ -484,23 +448,11 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         must accrue to the NEXT lootbox index / the WRITE ticket buffer — never move the
     ///         reserved leaf, the landing cursor, or the frozen buffer selector. Isolation-checked.
     function tryMidDayPurchase(uint256 actorSeed, uint256 qtySeed, uint256 boxSeed) external useActor(actorSeed) {
-        calls_midDayPurchase++;
         if (!_driveMidDayOpen(actorSeed)) return;
         ghost_midDayInWindowActions++;
 
         _snapshotMidDaySet();
-        uint256 qty = bound(qtySeed, 400, 2000); // whole-ticket multiples
-        uint256 boxAmt = bound(boxSeed, 0, 1 ether);
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        uint256 cost = (priceWei * qty) / 400 + boxAmt + 0.01 ether;
-        if (cost > currentActor.balance) {
-            _checkMidDayFrozenAfterIsolatedAction();
-            return;
-        }
-        vm.prank(currentActor);
-        try game.purchaseOrderFor{value: cost}(0, qty, BoxOrderLib.boCustomFloor(boxAmt), bytes32(0), MintPaymentKind.DirectEth, false) {
-            ghost_midDaySuccesses++;
-        } catch {}
+        if (_attemptPurchase(qtySeed, boxSeed)) ghost_midDaySuccesses++;
         _checkMidDayFrozenAfterIsolatedAction();
     }
 
@@ -508,7 +460,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         only box door. With the reserved index still word-less the engine can only wait;
     ///         either way the call must not move the enumerated mid-day set. Isolation-checked.
     function tryMidDayOpenBoxes(uint256 actorSeed, uint256) external useActor(actorSeed) {
-        calls_midDayOpenBoxes++;
         if (!_driveMidDayOpen(actorSeed)) return;
         ghost_midDayInWindowActions++;
 
@@ -522,16 +473,10 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     ///         callback stores the accepted word while preserving request metadata and logical day;
     ///         mineFlip publishes it before read consumers. Callback machinery is exempt from payload freeze.
     function closeMidDayWindow(uint256 wordSeed) external {
-        calls_closeMidDayWindow++;
         if (!_midDayWindowOpen()) return;
         uint256 reqId = vrf.lastRequestId();
         if (reqId == 0) return;
-        (, , bool fulfilled) = vrf.pendingRequests(reqId);
-        if (!fulfilled) {
-            uint24 requestDayBefore = _rngRequestDay();
-            try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("closemid", wordSeed))) | 1) {} catch {}
-            _checkRequestDay(requestDayBefore);
-        }
+        _fulfillPending(reqId, "closemid", wordSeed);
     }
 
     // =========================================================================
@@ -543,22 +488,26 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // dailyFoilDraw: both reusable physical slots, including their day tags.
     uint256[2] private _snapFoilDraws;
 
+    /// @dev Count a change to an enumerated slot and record which one.
+    function _flag(bool changed, uint256 tag) private {
+        if (changed) {
+            ghost_frozenSlotMutations++;
+            ghost_lastMutatedSlotTag = tag;
+        }
+    }
+
     function _snapshotFoilDraws() private {
         for (uint256 i; i < 2; ++i) {
-            _snapFoilDraws[i] = uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + (uint256(i) & 1))));
+            _snapFoilDraws[i] = uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + i)));
         }
     }
 
     function _checkFoilDraws() private {
         for (uint256 i; i < 2; ++i) {
-            if (uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + (uint256(i) & 1)))) != _snapFoilDraws[i]) {
-                ghost_frozenSlotMutations++;
-                ghost_lastMutatedSlotTag = 13;
-            }
+            _flag(uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + i))) != _snapFoilDraws[i], 13);
         }
     }
 
-    uint256 private _snapDayWord;
     uint256 private _snapDayPayload0;
     uint256 private _snapDayPayload1;
     uint256 private _snapDayTags; // rngDayTags
@@ -568,8 +517,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 private _snapLootboxWord; // rngWordCurrent
     uint256 private _snapLootboxCursor; // write-buffer selector
     uint256 private _snapDailyIdx; // dailyIdx (the non-VRF day cursor)
-    uint24 private _snapDay; // the day key the word snapshot was taken at
-    uint48 private _snapIndex; // the lootbox index the word snapshot was taken at
+    uint24 private _snapDay; // the day the snapshot was taken on
 
     /// @dev Snapshot every enumerated in-window SLOAD.
     function _snapshotEnumeratedSet() internal {
@@ -577,12 +525,10 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         _snapDay = game.currentDayView_g542950();
         _snapNudges = _nudgeCount();
         _snapRequestDay = _rngRequestDay();
-        _snapIndex = _activeLootboxIndex() ^ 1;
-        _snapDayWord = _rngWordByDay(_snapDay);
         _snapDayTags = uint256(vm.load(address(game), bytes32(GameSlots.RNG_DAY_TAGS))); // rngDayTags
-        _snapDayPayload0 = uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + (uint256(0) & 1))));
-        _snapDayPayload1 = uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + (uint256(1) & 1))));
-        _snapLootboxWord = _lootboxRngWord(_snapIndex);
+        _snapDayPayload0 = uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT)));
+        _snapDayPayload1 = uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + 1)));
+        _snapLootboxWord = _lootboxRngWord();
         _snapLootboxReadiness = uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253);
         _snapLootboxCursor = _lootboxRngIndexCursor();
         _snapDailyIdx = _dailyIdx();
@@ -595,24 +541,15 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     function _checkFrozenAfterIsolatedAction() internal {
         _checkFoilDraws();
         _checkRequestDay(_snapRequestDay);
-        if (_nudgeCount() != _snapNudges) { ghost_frozenSlotMutations++; ghost_lastMutatedSlotTag = 12; }
-        if (_dailyRingChanged()) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 1;
-        }
-        if (_lootboxRngWord(_snapIndex) != _snapLootboxWord
-            || (uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253)) != _snapLootboxReadiness) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 2;
-        }
-        if (_lootboxRngIndexCursor() != _snapLootboxCursor) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 3;
-        }
-        if (_dailyIdx() != _snapDailyIdx) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 4;
-        }
+        _flag(_nudgeCount() != _snapNudges, 12);
+        _flag(_dailyRingChanged(), 1);
+        _flag(
+            _lootboxRngWord() != _snapLootboxWord
+                || (uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253)) != _snapLootboxReadiness,
+            2
+        );
+        _flag(_lootboxRngIndexCursor() != _snapLootboxCursor, 3);
+        _flag(_dailyIdx() != _snapDailyIdx, 4);
     }
 
     // =========================================================================
@@ -628,20 +565,18 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     uint256 private _snapMidVrfRequestId; // vrfRequestId
     uint256 private _snapMidRngRequestTime; // rngRequestTime (uint48)
     uint256 private _snapMidRngLockedFlag; // rngLockedFlag byte
-    uint48 private _snapMidLeafIndex; // the reserved landing index the leaf snapshot keyed
 
     /// @dev Snapshot every enumerated mid-day SLOAD.
     function _snapshotMidDaySet() internal {
         _snapshotFoilDraws();
         _snapMidRequestDay = _rngRequestDay();
         _snapMidCursor = _lootboxRngIndexCursor();
-        _snapMidLeafIndex = uint48(_snapMidCursor) ^ 1;
-        _snapMidLeafWord = _lootboxRngWord(_snapMidLeafIndex);
+        _snapMidLeafWord = _lootboxRngWord();
         _snapMidReadiness = uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253);
         _snapMidMidDayFlag = _lrMidDayFlag();
         _snapMidTicketWriteSlot = _ticketWriteSlotRaw();
-        _snapMidVrfRequestId = _vrfRequestId();
-        _snapMidRngRequestTime = _rngRequestTime();
+        _snapMidVrfRequestId = GameSlotKeys.vrfRequestId(address(game));
+        _snapMidRngRequestTime = GameSlotKeys.rngRequestTime(address(game));
         _snapMidRngLockedFlag = _rngLockedFlagRaw();
     }
 
@@ -651,35 +586,17 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     function _checkMidDayFrozenAfterIsolatedAction() internal {
         _checkFoilDraws();
         _checkRequestDay(_snapMidRequestDay);
-        if (_lootboxRngIndexCursor() != _snapMidCursor) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 5;
-        }
-        if (_lootboxRngWord(_snapMidLeafIndex) != _snapMidLeafWord
-            || (uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253)) != _snapMidReadiness) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 6;
-        }
-        if (_lrMidDayFlag() != _snapMidMidDayFlag) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 7;
-        }
-        if (_ticketWriteSlotRaw() != _snapMidTicketWriteSlot) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 8;
-        }
-        if (_vrfRequestId() != _snapMidVrfRequestId) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 9;
-        }
-        if (_rngRequestTime() != _snapMidRngRequestTime) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 10;
-        }
-        if (_rngLockedFlagRaw() != _snapMidRngLockedFlag) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 11;
-        }
+        _flag(_lootboxRngIndexCursor() != _snapMidCursor, 5);
+        _flag(
+            _lootboxRngWord() != _snapMidLeafWord
+                || (uint256(vm.load(address(game), bytes32(0))) & (uint256(7) << 253)) != _snapMidReadiness,
+            6
+        );
+        _flag(_lrMidDayFlag() != _snapMidMidDayFlag, 7);
+        _flag(_ticketWriteSlotRaw() != _snapMidTicketWriteSlot, 8);
+        _flag(GameSlotKeys.vrfRequestId(address(game)) != _snapMidVrfRequestId, 9);
+        _flag(GameSlotKeys.rngRequestTime(address(game)) != _snapMidRngRequestTime, 10);
+        _flag(_rngLockedFlagRaw() != _snapMidRngLockedFlag, 11);
     }
 
     // =========================================================================
@@ -688,16 +605,16 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
 
     function _dailyRingChanged() private view returns (bool) {
         return uint256(vm.load(address(game), bytes32(GameSlots.RNG_DAY_TAGS))) != _snapDayTags
-            || uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + (uint256(0) & 1)))) != _snapDayPayload0
-            || uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + (uint256(1) & 1)))) != _snapDayPayload1;
+            || uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT))) != _snapDayPayload0
+            || uint256(vm.load(address(game), bytes32(RNG_WORD_BY_DAY_SLOT + 1))) != _snapDayPayload1;
     }
 
     function _rngWordByDay(uint24 day) internal view returns (uint256) {
-        return RecyclingState.dailyWord(address(game), uint24(day));
+        return RecyclingState.dailyWord(address(game), day);
     }
 
     /// @dev Check the retained rngWordCurrent payload even while readiness makes it unusable.
-    function _lootboxRngWord(uint48) internal view returns (uint256) {
+    function _lootboxRngWord() internal view returns (uint256) {
         return uint256(vm.load(address(game), bytes32(LOOTBOX_RNG_WORD_SLOT)));
     }
 
@@ -706,10 +623,7 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     }
 
     function _checkRequestDay(uint24 expected) private {
-        if (_rngRequestDay() != expected) {
-            ghost_frozenSlotMutations++;
-            ghost_lastMutatedSlotTag = 14;
-        }
+        _flag(_rngRequestDay() != expected, 14);
     }
 
     function _nudgeCount() private view returns (uint256) {
@@ -721,18 +635,9 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         return RecyclingState.writeBuffer(address(game));
     }
 
-    function _activeLootboxIndex() internal view returns (uint48) {
-        return uint48(_lootboxRngIndexCursor());
-    }
-
     function _dailyIdx() internal view returns (uint256) {
         uint256 raw = uint256(vm.load(address(game), bytes32(uint256(0))));
         return (raw >> (DAILY_IDX_BYTE_OFF * 8)) & DAILY_IDX_MASK;
-    }
-
-    function _rngRequestTime() internal view returns (uint256) {
-        uint256 raw = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return (raw >> (RNG_REQUEST_TIME_BYTE_OFF * 8)) & RNG_REQUEST_TIME_MASK;
     }
 
     function _rngLockedFlagRaw() internal view returns (uint256) {
@@ -745,10 +650,6 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
         return (raw >> (TICKET_WRITE_SLOT_BYTE_OFF * 8)) & 0xFF;
     }
 
-    function _vrfRequestId() internal view returns (uint256) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
-    }
-
     function _lrMidDayFlag() internal view returns (uint256) {
         return
             (uint256(vm.load(address(game), bytes32(LOOTBOX_RNG_PACKED_SLOT))) >> LR_MID_DAY_SHIFT) & LR_MID_DAY_MASK;
@@ -758,43 +659,41 @@ contract RngWindowFreezeHandler is Test, ChainCallJudge {
     // Falsifiability seam (test-only) — proves the freeze detector is not vacuous
     // =========================================================================
 
-    /// @notice FALSIFIABILITY HOOK. Seeds an in-window mutation of an enumerated consumed slot against the
-    ///         LAST snapshot (taken at openWindow), runs the isolation freeze-check, then RESTORES the slot
-    ///         so the seeded break never leaks into the campaign's real invariant. Used only by
-    ///         RngWindowFreeze.inv.t.sol::test_invariantCatchesSeededInWindowMutation to prove
-    ///         _checkFrozenAfterIsolatedAction actually registers a delta on a snapshotted slot — i.e. the
-    ///         freeze invariant genuinely catches a violation rather than being unfalsifiably green.
-    /// @dev Mutates _recordedDailyWord(_snapDay) (the VRF-derived day word the snapshot keyed at request time) by
-    ///      a non-zero delta — exactly the in-window seed-steering the freeze property forbids — then runs
-    ///      the SAME isolation comparison the real in-window actions use, RETURNING whether a delta was
-    ///      observed. It deliberately does NOT touch the campaign's ghost_frozenSlotMutations (that counter
-    ///      is the live property; a seeded falsification must never pollute it — the fuzzer can also call
-    ///      this selector, so it is excluded from the campaign in the invariant setUp AND made
-    ///      counter-neutral here as defence-in-depth). The contract slot is restored immediately. A `true`
-    ///      return proves the detector registers a known in-window violation — the falsifiability guarantee.
+    /// @notice FALSIFIABILITY HOOK. Flips the snapshotted day's ring word, runs
+    ///         _checkFrozenAfterIsolatedAction against the last daily snapshot, and returns true only if
+    ///         it counted exactly that one change under tag 1. The slot and both ghosts are restored, so
+    ///         the seeded break never reaches the campaign's invariant (which also excludes this
+    ///         selector).
     function debugSeedInWindowMutationAndCheck() external returns (bool detected) {
-        bytes32 dayWordSlot = bytes32(RNG_WORD_BY_DAY_SLOT + uint256(_snapDay & 1));
-        uint256 original = uint256(vm.load(address(game), dayWordSlot));
+        bytes32 slot = bytes32(RNG_WORD_BY_DAY_SLOT + uint256(_snapDay & 1));
+        bytes32 original = vm.load(address(game), slot);
+        uint256 count = ghost_frozenSlotMutations;
+        uint256 tag = ghost_lastMutatedSlotTag;
 
-        // Seed the in-window mutation: flip the snapshotted day word to a different value.
-        vm.store(address(game), dayWordSlot, bytes32(original ^ uint256(keccak256("rngfreeze_falsify"))));
+        vm.store(address(game), slot, original ^ keccak256("rngfreeze_falsify"));
+        _checkFrozenAfterIsolatedAction();
+        detected = ghost_frozenSlotMutations == count + 1 && ghost_lastMutatedSlotTag == 1;
 
-        // Run the identical isolation comparison the live in-window actions use, but score it locally so the
-        // campaign's property counter is never moved by a deliberately-seeded break.
-        detected = _dailyRingChanged();
-
-        // Restore — the seeded break exists only for the duration of the detection.
-        vm.store(address(game), dayWordSlot, bytes32(original));
+        ghost_frozenSlotMutations = count;
+        ghost_lastMutatedSlotTag = tag;
+        vm.store(address(game), slot, original);
     }
 
     /// @notice FALSIFIABILITY HOOK (mid-day counterpart). Flips the rngWordCurrent payload, runs
     ///         _checkMidDayFrozenAfterIsolatedAction against the last mid-day snapshot, and returns true
     ///         only if it counted exactly that one change under tag 6. State is restored likewise.
     function debugSeedMidDayMutationAndCheck() external returns (bool detected) {
-        bytes32 payloadSlot = bytes32(LOOTBOX_RNG_WORD_SLOT);
-        bytes32 original = vm.load(address(game), payloadSlot);
-        vm.store(address(game), payloadSlot, original ^ keccak256("midday_falsify"));
-        detected = (_lootboxRngWord(_snapMidLeafIndex) != _snapMidLeafWord);
-        vm.store(address(game), payloadSlot, original);
+        bytes32 slot = bytes32(LOOTBOX_RNG_WORD_SLOT);
+        bytes32 original = vm.load(address(game), slot);
+        uint256 count = ghost_frozenSlotMutations;
+        uint256 tag = ghost_lastMutatedSlotTag;
+
+        vm.store(address(game), slot, original ^ keccak256("midday_falsify"));
+        _checkMidDayFrozenAfterIsolatedAction();
+        detected = ghost_frozenSlotMutations == count + 1 && ghost_lastMutatedSlotTag == 6;
+
+        ghost_frozenSlotMutations = count;
+        ghost_lastMutatedSlotTag = tag;
+        vm.store(address(game), slot, original);
     }
 }

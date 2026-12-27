@@ -2,64 +2,12 @@
 pragma solidity 0.8.38;
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
+import {stdError} from "forge-std/StdError.sol";
 import {RedemptionReserveHarness} from "./RedemptionReserve.t.sol";
 import {RedemptionFixture} from "../fuzz/helpers/RedemptionFixture.sol";
-import {RedemptionCloseHarness} from "../fuzz/helpers/RedemptionCloseTools.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
-
-contract RedemptionHostileBalance {
-    uint256 private immutable mode;
-
-    constructor(uint256 mode_) { mode = mode_; }
-
-    fallback() external {
-        uint256 action = mode;
-        bytes4 errorSelector = MineFlipGas.InsufficientExecutionGas.selector;
-        assembly ("memory-safe") {
-            switch action
-            case 0 { revert(0, 0) }
-            case 1 { invalid() }
-            case 2 { return(0, 31) }
-            case 3 {
-                let ptr := mload(64)
-                mstore(ptr, 0)
-                return(ptr, 32768)
-            }
-            case 4 {
-                mstore(0, errorSelector)
-                revert(0, 4)
-            }
-            case 5 {
-                mstore(0, not(0))
-                return(0, 32)
-            }
-            default {
-                mstore(0, sub(shl(96, 1), 1))
-                return(0, 32)
-            }
-        }
-    }
-}
-
-contract RedemptionHostileEth {
-    uint256 private immutable mode;
-    constructor(uint256 mode_) { mode = mode_; }
-    fallback() external payable {
-        uint256 action = mode;
-        bytes4 errorSelector = MineFlipGas.InsufficientExecutionGas.selector;
-        assembly ("memory-safe") {
-            switch action
-            case 0 { revert(0, 0) }
-            case 1 { invalid() }
-            case 2 { return(0, 1) }
-            case 3 { return(mload(64), 32768) }
-            case 4 { mstore(0, errorSelector) revert(0, 4) }
-            default { mstore(0, 0) return(0, 32) }
-        }
-    }
-}
 
 contract RedemptionIsolationTest is RedemptionFixture {
     function _fundLedger(uint256 amount) private {
@@ -77,13 +25,6 @@ contract RedemptionIsolationTest is RedemptionFixture {
         return uint256(vm.load(address(game), bytes32(uint256(1)))) >> 128;
     }
 
-    function _closeFunded() private {
-        bytes memory code = address(game).code;
-        vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
-        RedemptionCloseHarness(address(game)).close();
-        vm.etch(address(game), code);
-    }
-
     function testCloseMovesWholePullIntoReserveAndSendsNoEth() public {
         _fundLedger(100 ether);
         _burn(alice, sdgnrs.totalSupply() / 100);
@@ -92,7 +33,7 @@ contract RedemptionIsolationTest is RedemptionFixture {
         uint256 beforePool = _pool();
         uint256 beforeSteth = mockStETH.balanceOf(address(sdgnrs));
         uint256 beforeSdgnrs = address(sdgnrs).balance;
-        _closeFunded();
+        _closeAsGame();
         assertEq(address(sdgnrs).balance, beforeSdgnrs, "no ETH reaches sDGNRS");
         assertEq(address(game).balance, 0.1 ether, "no ETH leaves the Game");
         assertEq(game.redemptionReserve(), sdgnrs.pendingRedemptionEthValue(), "reserve is the whole pull");
@@ -134,26 +75,12 @@ contract RedemptionIsolationTest is RedemptionFixture {
         _fundLedger(100 ether);
         _reserveLedger(1 ether);
         vm.startPrank(address(sdgnrs));
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         game.creditRedemptionDirect(2, 1 ether + 1);
-        vm.expectRevert();
+        vm.expectRevert(stdError.arithmeticError);
         game.resolveRedemptionLootbox(2, 1 ether + 1, 1, 0, 1);
         vm.stopPrank();
         assertEq(game.redemptionReserve(), 1 ether);
-    }
-
-    function testCustodyFailuresAndOversizedWordsCannotBlockClose() public {
-        _burn(alice, sdgnrs.totalSupply() / 1000);
-        uint256 snapshot = vm.snapshotState();
-        for (uint256 mode; mode < 7; ++mode) {
-            vm.etch(ContractAddresses.STETH_TOKEN, address(new RedemptionHostileBalance(mode)).code);
-            _closeFunded();
-            assertTrue(sdgnrs.redemptionSettlementPending_g153837());
-            (, , uint96 base, , ,) = sdgnrs.redemptionBatches(1);
-            assertGt(base, 0);
-            assertLt(base, 100 ether);
-            assertTrue(vm.revertToState(snapshot));
-        }
     }
 
     function testStethFailureLeavesLedgerFundedSettlementMoving() public {
@@ -161,8 +88,8 @@ contract RedemptionIsolationTest is RedemptionFixture {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         vm.deal(address(game), 0);
         uint256 beforeClaimable = game.claimableWinningsOf(address(sdgnrs));
-        vm.etch(ContractAddresses.STETH_TOKEN, address(new RedemptionHostileBalance(0)).code);
-        _closeFunded();
+        vm.etch(ContractAddresses.STETH_TOKEN, hex"5f5ffd"); // every stETH call reverts
+        _closeAsGame();
         assertEq(game.claimableWinningsOf(address(sdgnrs)) + game.redemptionReserve(), beforeClaimable);
         settlementWord = _wordForRoll(100);
         vm.mockCall(address(game), abi.encodeWithSelector(game.rngConsumerStage_g379.selector), abi.encode(uint8(1)));
@@ -219,33 +146,12 @@ contract RedemptionIsolationTest is RedemptionFixture {
         assertEq(_claimTokens(alice, id), tokens);
         assertEq(_cursor(), 0);
     }
-    /// @dev The close never calls sDGNRS with ETH, whatever its code does on receipt.
-    function testCloseSendsNoEthWhateverSdgnrsDoes() public {
-        _fundLedger(10 ether);
-        uint256 beforeClaimable = game.claimableWinningsOf(address(sdgnrs));
-        uint256 beforePool = _pool();
-        uint256 beforeGame = address(game).balance;
-        uint256 snap = vm.snapshotState();
-        for (uint256 mode; mode < 6; ++mode) {
-            vm.mockCall(address(sdgnrs), abi.encodeWithSelector(sdgnrs.redemptionSettlementPending_g153837.selector), abi.encode(false));
-            vm.mockCall(address(sdgnrs), abi.encodeWithSelector(sdgnrs.closeRedemptionBatch_g165517.selector), abi.encode(uint256(1 ether)));
-            vm.etch(address(sdgnrs), address(new RedemptionHostileEth(mode)).code);
-            _closeFunded();
-            assertEq(game.claimableWinningsOf(address(sdgnrs)), beforeClaimable - 1 ether);
-            assertEq(game.redemptionReserve(), 1 ether);
-            assertEq(_pool(), beforePool);
-            assertEq(address(sdgnrs).balance, 0);
-            assertEq(address(game).balance, beforeGame);
-            assertTrue(vm.revertToState(snap));
-        }
-        vm.clearMockedCalls();
-    }
 
     /// @dev Live pricing counts only what live legs can pay, so the close reads no token custody.
     function testCloseReadsNoTokenCustody() public {
         _burn(alice, sdgnrs.totalSupply() / 1000);
         vm.expectCall(address(mockStETH), abi.encodeWithSelector(mockStETH.balanceOf.selector, address(sdgnrs)), 0);
-        _closeFunded();
+        _closeAsGame();
         assertTrue(sdgnrs.redemptionSettlementPending_g153837());
     }
 

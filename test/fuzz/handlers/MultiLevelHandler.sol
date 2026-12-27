@@ -7,6 +7,7 @@ import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 
 /// @title MultiLevelHandler -- Handler for deep multi-level game progression
 /// @notice Drives the game through purchase -> VRF -> advance -> next level cycles.
@@ -23,7 +24,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     uint256 public ghost_maxLevel;
     uint256 public ghost_totalDeposited;
     uint256 public ghost_levelTransitions;
-    uint256 public ghost_vrfFulfillments;
     uint256 public ghost_advances;
     uint256 public ghost_successfulPurchases;
 
@@ -33,9 +33,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     uint256 internal constant OPENING_BOX = 60 ether;
     bool public opened;
     address public immutable driver = address(0xD21FE);
-    uint256 public openingDays;
-    uint256 public openingPurchases;
-    uint256 public openingAdvances;
 
     // Required activity belongs to each fuzz trace, after the scripted opening.
     // A failed prefix remains observable even when fail_on_revert is false.
@@ -43,26 +40,8 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     bool public walkPrefixComplete;
     bool public walkFailed;
     bytes public walkFailure;
-    uint256 public walkPrefixPurchases;
     uint256 public walkPrefixWork;
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
-
-    // Pool snapshots at level transitions
-    uint256 public ghost_lastCurrentPool;
-    uint256 public ghost_lastNextPool;
-    uint256 public ghost_lastFuturePool;
-    uint256 public ghost_lastClaimablePool;
-
-    // Price tracking
-    uint256 public ghost_minPrice;
-    uint256 public ghost_maxPrice;
-    bool public ghost_priceInitialized;
-
-    // --- Call counters ---
-    uint256 public calls_purchase;
-    uint256 public calls_advanceGame;
-    uint256 public calls_fulfillVrf;
-    uint256 public calls_heavyPurchase;
 
     // --- Actor management ---
     address[] public actors;
@@ -99,7 +78,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
         for (uint256 day; day < OPENING_MAX_DAYS && game.currentLvl() < OPENING_LEVEL; ++day) {
             t += 1 days + 1;
             vm.warp(t);
-            ++openingDays;
 
             (, , , bool locked, uint256 priceWei) = game.purchaseInfo_g1027();
             if (!locked && !game.gameOver()) {
@@ -122,8 +100,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
                 _checkLevelTransition(levelBefore);
             }
         }
-        openingPurchases = ghost_successfulPurchases;
-        openingAdvances = ghost_advances;
     }
 
     /// @notice One fuzzed step, preceded once by useful, fuzz-dependent activity.
@@ -174,23 +150,15 @@ contract MultiLevelHandler is Test, ChainCallJudge {
             require(game.mintPackedFor(buyer) != mintBefore, "MultiLevel: required purchase did not record activity");
             ghost_totalDeposited += cost;
             ++ghost_successfulPurchases;
-            ++walkPrefixPurchases;
             _checkLevelTransition(levelBefore);
         }
 
         // A fresh day makes work due if the opening left an idle engine. Fulfil only the
         // request already outstanding here; later fuzz actions receive no automatic help.
         if (game.nextMinerAction() == 0) vm.warp(vm.getBlockTimestamp() + 1 days + 1);
-        uint256 reqId = vrf.lastRequestId();
-        if (reqId != 0) {
-            (, , bool fulfilled) = vrf.pendingRequests(reqId);
-            if (!fulfilled) {
-                // Required progress uses an admissible word. The unrestricted fulfillVrf
-                // action still exercises reserved words 0 and 1 later in the trace.
-                vrf.fulfillRandomWords(reqId, wordSeed < 2 ? wordSeed + 2 : wordSeed);
-                ++ghost_vrfFulfillments;
-            }
-        }
+        // Required progress uses an admissible word. The unrestricted fulfillVrf
+        // action still exercises reserved words 0 and 1 later in the trace.
+        OpenVrfRequest.answer(vrf, wordSeed < 2 ? wordSeed + 2 : wordSeed);
         uint256 levelBefore = game.currentLvl();
         address miner = actors[start];
         vm.recordLogs();
@@ -219,8 +187,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_heavyPurchase++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 1000, 4000);
@@ -241,16 +207,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
         ) {
             ghost_totalDeposited += cost;
             ghost_successfulPurchases++;
-
-            // Track price
-            if (!ghost_priceInitialized) {
-                ghost_minPrice = priceWei;
-                ghost_maxPrice = priceWei;
-                ghost_priceInitialized = true;
-            } else {
-                if (priceWei < ghost_minPrice) ghost_minPrice = priceWei;
-                if (priceWei > ghost_maxPrice) ghost_maxPrice = priceWei;
-            }
         } catch {}
 
         _checkLevelTransition(levelBefore);
@@ -263,8 +219,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useActor(actorSeed) {
-        calls_purchase++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 1000);
@@ -293,8 +247,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     /// @notice Advance game (crucial for level transitions)
     /// @param actorSeed Seed for actor selection
     function mineFlip(uint256 actorSeed) external useActor(actorSeed) {
-        calls_advanceGame++;
-
         if (game.gameOver()) return;
 
         uint256 levelBefore = game.currentLvl();
@@ -309,19 +261,9 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     /// @notice Fulfill VRF to unblock level transitions
     /// @param randomWord Random word for VRF fulfillment
     function fulfillVrf(uint256 randomWord) external {
-        calls_fulfillVrf++;
-
-        uint256 reqId = vrf.lastRequestId();
-        if (reqId == 0) return;
-
-        (, , bool fulfilled) = vrf.pendingRequests(reqId);
-        if (fulfilled) return;
-
         uint256 levelBefore = game.currentLvl();
 
-        try vrf.fulfillRandomWords(reqId, randomWord) {
-            ghost_vrfFulfillments++;
-        } catch {}
+        OpenVrfRequest.tryAnswer(vrf, randomWord);
 
         _checkLevelTransition(levelBefore);
     }
@@ -333,7 +275,7 @@ contract MultiLevelHandler is Test, ChainCallJudge {
 
     /// @notice Warp past VRF timeout
     function warpPastVrfTimeout() external {
-        vm.warp(block.timestamp + 18 hours + 1);
+        vm.warp(block.timestamp + 20 hours + 1);
     }
 
     /// @notice Small time warp
@@ -345,13 +287,7 @@ contract MultiLevelHandler is Test, ChainCallJudge {
     // --- Internal helpers ---
 
     function _fulfillPendingVrf() private {
-        uint256 reqId = vrf.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = vrf.pendingRequests(reqId);
-        if (fulfilled) return;
-        try vrf.fulfillRandomWords(reqId, uint256(keccak256(abi.encode(block.timestamp, reqId)))) {
-            ghost_vrfFulfillments++;
-        } catch {}
+        OpenVrfRequest.tryAnswer(vrf, uint256(keccak256(abi.encode(block.timestamp, vrf.lastRequestId()))));
     }
 
     function _checkLevelTransition(uint256 levelBefore) private {
@@ -361,11 +297,6 @@ contract MultiLevelHandler is Test, ChainCallJudge {
             if (levelAfter > ghost_maxLevel) {
                 ghost_maxLevel = levelAfter;
             }
-            // Snapshot pool state at transition
-            ghost_lastCurrentPool = game.currentPrizePoolView();
-            ghost_lastNextPool = game.nextPrizePoolView();
-            ghost_lastFuturePool = game.futurePrizePoolView();
-            ghost_lastClaimablePool = game.claimablePoolView();
         }
     }
 }

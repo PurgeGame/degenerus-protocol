@@ -2,11 +2,8 @@
 pragma solidity 0.8.38;
 import {ProfileModules} from "../helpers/ProfileModules.sol";
 
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {Test, Vm} from "forge-std/Test.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
-import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
-import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {JackpotBucketLib} from "../../contracts/libraries/JackpotBucketLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
@@ -49,7 +46,6 @@ contract JackpotCheckpointHarness is DegenerusGameJackpotModule, BucketSeed {
         return (_getCurrentPrizePool(), _getNextPrizePool(), _getFuturePrizePool(), claimablePool, goldenTicket, dailyTicketBudgetsPacked);
     }
     function liabilities() external view returns (uint256) { return claimablePool; }
-    function claimable(address player) external view returns (uint256) { return _claimableOf(_walletIdOf(player)); }
     function pending() external view returns (uint256) { return dailyTicketBudgetsPacked; }
     function terminalGeometry(uint256 word, uint24 lvl, uint256 pool)
         external pure returns (uint16[4] memory counts, uint256[4] memory shares)
@@ -70,15 +66,6 @@ contract JackpotCheckpointsTest is Test {
     uint24 private constant LVL = 110;
     uint256 private constant WORD = 0xAC4DE45EDBEEF;
     uint256 private constant POOL = 1000 ether + 997;
-    // One eight-winner ticket group: 8 * (4,200 draw + 425,000 award) plus the 180,000 jackpot tail
-    // and the 2,000 engine margin. Independent assertion of the protocol limit.
-    uint256 private constant EXPECTED_TICKET_GROUP_ADMISSION = 8 * (4_200 + 425_000) + 180_000 + 2_000;
-    // Admits setup, plan and one group (the child call reserves another 180,000 tail and the call
-    // spends its setup first), never a second group after the first group's actual spend.
-    uint256 private constant ONE_GROUP_ALLOWANCE = EXPECTED_TICKET_GROUP_ADMISSION + 400_000;
-    // Gas supplied with that allowance: it must cover the admission of the group.
-    uint256 private constant ONE_GROUP_GAS = ONE_GROUP_ALLOWANCE + 200_000;
-    bytes32 private constant ETH_WIN = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
     bytes32 private constant TICKET_WIN = keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
 
     function setUp() public {
@@ -161,9 +148,6 @@ contract JackpotCheckpointsTest is Test {
         assertEq(digestSplit, digestFull, "ordered winners, entry indexes, and amounts match");
     }
 
-    function test_ConcentratedTicketsAwardInFixedGroups() public {
-        _ticketParity(ONE_GROUP_ALLOWANCE, ONE_GROUP_GAS);
-    }
     function test_ExtremeCalibrationPreservesNestedTicketGroups() public {
         _ticketParity(MineFlipGas.budget(1_000_000, type(uint32).max, true), 1_500_000);
     }

@@ -133,8 +133,8 @@ nonzero low-64-bit request ID; there is no active-flag check.
   - `test/fuzz/VRFCore.t.sol::test_lateSupersededFulfillmentIgnored` ("superseded answer ignored
     while the retry waits", "superseded answer never fills a later request")
   - `test/fuzz/RngTransportCommitmentModel.t.sol::test_InactiveRetainedIdentityCannotAcceptCallback`
-    ("retained id alone grants no callback authority"; ID 0 after `_clearRngRequest`, against a test
-    mirror of the facade callback)
+    ("retained id alone grants no callback authority"; ID 0 after `_clearRngRequest`, against the
+    Game's deployed callback over seeded harness storage)
   - `test/fuzz/VRFCore.t.sol::test_coordinatorAnswersEachRequestOnce` ("the delivered word stands";
     the mock coordinator refuses a second delivery)
   - `test/fuzz/VRFCore.t.sol::test_secondAnswerToConsumedRequestOverwritesOnlyTheSessionWord`
@@ -219,7 +219,7 @@ daily words.
     `::test_reservedWordAfterCoordinatorSwapIsRetriedAfterTheSwapClock`;
     `test/fuzz/VrfRotationLiveness.t.sol::test_dailyAlreadyDelivered_shortCircuit` ("no re-issue when
     rngWordCurrent!=0 (short-circuit)");
-    `test/repro/VrfRotationMidDayReRoll.t.sol::test_C1_rotationAfterMidDayWordLands_doesNotReRoll`
+    `test/fuzz/VrfRotationLiveness.t.sol::test_C1_rotationAfterMidDayWordLands_doesNotReRoll`
   - `test/fuzz/VrfRotationLiveness.t.sol::test_retryRescuesStalledReissueAfterRotation` ("the retry
     issued a replacement request on the new coordinator", after a mid-day re-issue)
 
@@ -245,7 +245,7 @@ same. Mining rewards depend on gas spent per call.
     `::testFuzz_AllowanceLadderMatchesOneCall`;
     `test/fuzz/BafStagedTranscript.t.sol::test_OneGroupPerCallMatchesOneCall`
   - `test/fuzz/MintModuleDivergenceAcrossSplit.t.sol::testMintDivCrossPathEquality_OwedSplitsAcrossSlices`
-  - Cursors: `test/fuzz/DegeneretteResolveRepeg.t.sol::testResolutionDeltasIndependentOfBatchPartitioning`;
+  - Cursors: `test/repro/ChainPinWorkers.t.sol::test_DegeneretteQueueResolvesToIdenticalStateInOneCallAndInMany`;
     `test/fuzz/GoldenTicketFoilPack.t.sol::test_gas_FoilChunk_LowGasCheckpointsPreserveOrderedEntries`
     ("checkpoint partitions preserve exact ordered entries"; foil module harness);
     `test/fuzz/DecimatorBattle.t.sol::test_SuppliedGasPartitionsPreserveRealDiceTranscriptAndPayouts`
@@ -450,7 +450,7 @@ The equations and per-phase transitions are in [Accounting](ACCOUNTING.md).
   `test/fuzz/invariant/DegenesisSolvency.inv.t.sol::invariant_backingCoversObligations`,
   `::invariant_claimablePoolIdentity`;
   `test/fuzz/invariant/MultiLevel.inv.t.sol::invariant_solvencyAcrossLevels`;
-  `test/fuzz/invariant/WhaleSybil.inv.t.sol::invariant_gameOverTerminal`. Full list in
+  `test/fuzz/invariant/WhaleSybil.inv.t.sol::invariant_solvencyUnderPressure`. Full list in
   [Accounting](ACCOUNTING.md#obligation-equation). The conservation oracles beside them fail on one
   missing wei (`EthSolvency.inv.t.sol::test_reconciliationDetectsMissingWei`,
   `AnyInputSafety.inv.t.sol::test_conservationDetectsMissingWei`).
@@ -590,8 +590,6 @@ before a day-`(d+3)` entry can reuse day `d`'s storage bank.
   - `test/repro/WwxrpBankReuseTail.t.sol::test_ClaimWindowClosesAtDayPlus3RequestBeforeBankReuse`
     ("control claim paid on day d+2", "finder closed at the d+3 request", "preview closed at the d+3
     request")
-  - `test/fuzz/WWXRPRecycling.t.sol::test_ClaimClosesAtDayPlusThreeRequestBeforeBankReuse`
-    ("control: open on day d+2", "preview closed at the d+3 request"; WWXRP against a Game mock)
   - `test/fuzz/WWXRPRecycling.t.sol::test_VrfStallCannotPayExpiredDrawOrNewDrawWithOldWord` (WWXRP
     against a Game mock)
 

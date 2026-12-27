@@ -6,6 +6,7 @@ import {ForkDeployProtocol} from "./ForkDeployProtocol.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {DegenerusGameRngUtils} from "../../contracts/modules/DegenerusGameRngUtils.sol";
+import {sDGNRS} from "../../contracts/sDGNRS.sol";
 
 /// @dev Seed backed ledger entries and the terminal latch without simulating a full game.
 ///      The actual Game claim/withdrawal, batch close and holder payout paths execute unchanged.
@@ -198,7 +199,7 @@ contract ForkStethRedemptionsTest is ForkDeployProtocol {
         sdgnrs.claimRedemption(0, batch);
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "reserve released exactly once");
         _assertPaid(claimant, beforeBalance, reserve, 2);
-        vm.expectRevert();
+        vm.expectRevert(sDGNRS.NoClaim.selector);
         vm.prank(claimant);
         sdgnrs.claimRedemption(0, batch);
     }

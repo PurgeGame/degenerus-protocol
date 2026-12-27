@@ -22,12 +22,10 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
     uint256 private constant LARGE_WORKER_ALLOWANCE = 16_000_000;
     uint256 private constant MINER_CALL_GAS = 9_000_000;
 
-    bytes4 private constant GROWTH_STATE = bytes4(keccak256("getGrowth(uint24)"));
     bytes4 private constant MARKET_GATES = bytes4(keccak256("marketBetGates(uint32,uint24)"));
     bytes32 private constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant STAKE = 1_000;
     uint256 private constant SETTLEMENT_SLOT = 4; // DegenerusParimutuel.growthSettlement
-    uint256 private constant STAKE_ROOT = 0; // Coinflip.coinflipStakeRing
     uint256 private constant PENDING_BIT = GameSlots.RNG_FLAGS_AND_NUDGES_OFFSET * 8 + 11;
     uint256 private constant CHUNK = 100; // workload spans multiple 32-recipient flushes
     uint256 private constant ALLOWANCE = 8_500_000;
@@ -46,14 +44,6 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
 
     // ---------------------------------------------------------------- helpers
 
-    function _open(uint24 round) private {
-        vm.mockCall(
-            address(game),
-            abi.encodeWithSelector(GROWTH_STATE, uint24(0)),
-            abi.encode(uint256(0), uint256(0), uint256(0), round, true, uint8(0))
-        );
-    }
-
     function _newBettor() private returns (address who, uint32 id) {
         who = address(uint160(0xBE70_0000 + ++nonce));
         id = _giveWalletId(who);
@@ -69,7 +59,7 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
 
     /// @dev `n` new winners on OVER plus one UNDER loser, sealed OVER.
     function _round(uint24 round, uint256 n) private returns (address[] memory who, uint32[] memory ids) {
-        _open(round);
+        _openMarket(round);
         who = new address[](n);
         ids = new uint32[](n);
         for (uint256 i; i < n; ++i) {
@@ -85,7 +75,7 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
     /// @dev The same wallets win again on `round` (their stake lanes for the target day are
     ///      already nonzero), plus one new loser.
     function _repeatRound(uint24 round, address[] memory who, uint32[] memory ids) private {
-        _open(round);
+        _openMarket(round);
         for (uint256 i; i < who.length; ++i) _bet(who[i], ids[i], true);
         (address loser, uint32 loserId) = _newBettor();
         _bet(loser, loserId, false);
@@ -279,6 +269,7 @@ contract ParimutuelSettlementGasTest is DeployProtocol, MinerloopGasProbe {
         (uint24 r, uint256 paid) = _cursor();
         assertEq(r, 2, "completed round cursor is released in the same call");
         assertEq(paid, 0);
+        assertGt(executionGas, 0, "no MinerWork event from the Game");
         assertLe(executionGas, FRESH_CHUNK_BOUND + MineFlipGasBounds.ENGINE_BOUNDARY);
     }
 }

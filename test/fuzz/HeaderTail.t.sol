@@ -6,7 +6,6 @@ import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage
 contract HeaderTailHarness is DegenerusGameStorage {
     mapping(uint24 => uint256[256]) internal legacy;
     function prepare(uint24 lvl) external { _setTicketBufferLevel(lvl); }
-    function stamp(uint24 lvl) external view returns(uint24) { return _ticketBufferLevel(lvl); }
     /// @dev The validity bitmap readers see: zero while the parity's retained bitmap is stale.
     function bits(uint24 lvl) external view returns(uint256) { return _traitBitmap(lvl); }
     function physicalBits(uint24 lvl) external view returns(uint256) { return traitBucketLive[lvl & 1]; }
@@ -26,13 +25,13 @@ contract HeaderTailHarness is DegenerusGameStorage {
         uint256 elem=_legacyBase(lvl)+trait;
         assembly ("memory-safe") { mstore(0,elem) b:=sload(add(keccak256(0,32),i)) }
     }
-    function run(uint24 lvl,uint8 trait,uint32 owner,uint256 n) external returns(uint256 f,uint256 d,uint256 rf,uint256 rd) {
+    function run(uint24 lvl,uint8 trait,uint32 owner,uint256 n) external returns(uint256 f,uint256 d) {
         (f,d)=_bucketAppendRun(_traitBufferBase(lvl),trait,owner,n,lvl);
-        (rf,rd)=_legacyRun(_legacyBase(lvl),trait,owner,n,lvl);
+        _legacyRun(_legacyBase(lvl),trait,owner,n,lvl);
     }
-    function lanes(uint24 lvl,uint8 trait,uint256 word,uint256 n) external returns(uint256 f,uint256 d,uint256 rf,uint256 rd) {
+    function lanes(uint24 lvl,uint8 trait,uint256 word,uint256 n) external returns(uint256 f,uint256 d) {
         (f,d)=_bucketAppendLanes(_traitBufferBase(lvl),trait,word,n,lvl);
-        (rf,rd)=_legacyLanes(_legacyBase(lvl),trait,word,n,lvl);
+        _legacyLanes(_legacyBase(lvl),trait,word,n,lvl);
     }
     function _legacyBase(uint24 lvl) private pure returns(uint256 base) {
         assembly ("memory-safe") { mstore(0,and(lvl,1)) mstore(32,legacy.slot) base:=keccak256(0,64) }
@@ -43,20 +42,13 @@ contract HeaderTailHarness is DegenerusGameStorage {
         uint256 ownerIdx,
         uint256 occurrences,
         uint24 lvl
-    ) internal returns (uint256 fresh, uint256 dirty) {
+    ) internal {
         assembly ("memory-safe") {
             let elem := add(levelSlot, traitId)
             let header := sload(elem)
             let len := 0
             if eq(shr(232, header), lvl) { len := shr(24, shl(24, header)) }
             sstore(elem, or(shl(232, lvl), add(len, occurrences)))
-            switch len
-            case 0 {
-                fresh := 1
-            }
-            default {
-                dirty := 1
-            }
             mstore(0x00, elem)
             let w := add(keccak256(0x00, 0x20), shr(3, len))
             let lane := and(len, 7)
@@ -67,21 +59,18 @@ contract HeaderTailHarness is DegenerusGameStorage {
                 if lt(occurrences, take) { take := occurrences }
                 let prefix := and(full, sub(shl(shl(5, take), 1), 1))
                 sstore(w, or(and(sload(w), sub(shl(shl(5, lane), 1), 1)), shl(shl(5, lane), prefix)))
-                dirty := add(dirty, 1)
                 occurrences := sub(occurrences, take)
                 w := add(w, 1)
             }
             // Whole words: the lane replicated eight times.
             for {} gt(occurrences, 7) {} {
                 sstore(w, full)
-                fresh := add(fresh, 1)
                 w := add(w, 1)
                 occurrences := sub(occurrences, 8)
             }
             // Leading lanes of a fresh final word.
             if occurrences {
                 sstore(w, and(full, sub(shl(shl(5, occurrences), 1), 1)))
-                fresh := add(fresh, 1)
             }
         }
     }
@@ -96,37 +85,27 @@ contract HeaderTailHarness is DegenerusGameStorage {
         uint256 lanesWord,
         uint256 count,
         uint24 lvl
-    ) internal returns (uint256 fresh, uint256 dirty) {
+    ) internal {
         assembly ("memory-safe") {
             let elem := add(levelSlot, traitId)
             let header := sload(elem)
             let len := 0
             if eq(shr(232, header), lvl) { len := shr(24, shl(24, header)) }
             sstore(elem, or(shl(232, lvl), add(len, count)))
-            switch len
-            case 0 {
-                fresh := 1
-            }
-            default {
-                dirty := 1
-            }
             mstore(0x00, elem)
             let w := add(keccak256(0x00, 0x20), shr(3, len))
             let fill := and(len, 7)
             switch fill
             case 0 {
                 sstore(w, lanesWord)
-                fresh := add(fresh, 1)
             }
             default {
                 // Lanes past the tail's free room shift out of the word and land in
                 // the next one.
                 sstore(w, or(and(sload(w), sub(shl(shl(5, fill), 1), 1)), shl(shl(5, fill), lanesWord)))
-                dirty := add(dirty, 1)
                 let room := sub(8, fill)
                 if gt(count, room) {
                     sstore(add(w, 1), shr(shl(5, room), lanesWord))
-                    fresh := add(fresh, 1)
                 }
             }
         }
@@ -154,12 +133,12 @@ contract HeaderTailTest is Test {
     }
     function _run(uint24 lvl,uint8 trait,uint32 owner,uint256 n) private {
         (uint256 ef,uint256 ed)=_prices(lvl,trait,n);
-        (uint256 f,uint256 d,,)=h.run(lvl,trait,owner,n);
+        (uint256 f,uint256 d)=h.run(lvl,trait,owner,n);
         assertEq(f,ef,"zero-valued slots"); assertEq(d,ed,"nonzero-valued slots"); _check(lvl,trait);
     }
     function _lanes(uint24 lvl,uint8 trait,uint256 word,uint256 n) private {
         (uint256 ef,uint256 ed)=_prices(lvl,trait,n);
-        (uint256 f,uint256 d,,)=h.lanes(lvl,trait,word,n);
+        (uint256 f,uint256 d)=h.lanes(lvl,trait,word,n);
         assertEq(f,ef,"zero-valued slots"); assertEq(d,ed,"nonzero-valued slots"); _check(lvl,trait);
     }
     function _check(uint24 lvl,uint8 trait) private {

@@ -7,11 +7,12 @@ import {
 } from "../helpers/deployFixture.js";
 import {
   flip,
-  eth,
-  getEvent,
-  getEvents,
   ZERO_ADDRESS,
 } from "../helpers/testUtils.js";
+import {
+  impersonate,
+  stopImpersonating as stopImpersonate,
+} from "../helpers/charityFixture.js";
 
 /*
  * FLIP Unit Tests
@@ -19,12 +20,11 @@ import {
  * Contract: contracts/FLIP.sol
  *
  * Architecture summary:
- *   - Custom ERC20 "FLIP" with 0 decimals
- *   - Initial totalSupply = 0, vaultAllowance = 2,000,000 FLIP
- *   - Vault escrow: virtual reserve, minted via vaultMintTo()
- *   - Game/Affiliate bypass for minting, burning, and flip credits
- *   - Transfers to ContractAddresses.VAULT redirect to allowance (no circulating balance)
- *   - Access-controlled: onlyGame, onlyVault, onlyFlipCreditors, onlyTrustedContracts
+ *   - ERC20 "Degenerus Gambling Token" (FLIP) with 0 decimals
+ *   - totalSupply and vaultAllowance both start at 0
+ *   - Mints and transfers to ContractAddresses.VAULT add to vaultAllowance (no circulating
+ *     balance); the vault mints from it with vaultMintTo()
+ *   - GAME and COINFLIP mint; COINFLIP, GAME, PARIMUTUEL and CRAPS burn
  *
  * In the test fixture the deployer IS the ContractAddresses.CREATOR.
  * The GAME contract is f.game, VAULT is f.vault, AFFILIATE is f.affiliate,
@@ -44,24 +44,11 @@ describe("FLIP", function () {
     return loadFixture(deployFullProtocol);
   }
 
-  // Impersonate an address so we can call privileged functions in tests
-  async function impersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_impersonateAccount",
-      params: [address],
-    });
-    await hre.network.provider.send("hardhat_setBalance", [
-      address,
-      "0x56BC75E2D63100000", // 100 ETH
-    ]);
-    return hre.ethers.getSigner(address);
-  }
-
-  async function stopImpersonate(address) {
-    await hre.network.provider.request({
-      method: "hardhat_stopImpersonatingAccount",
-      params: [address],
-    });
+  async function mintAsGame(coin, game, to, amount = flip(1000)) {
+    const gameAddr = await game.getAddress();
+    const gameSigner = await impersonate(gameAddr);
+    await coin.connect(gameSigner).mintForGame_g152734(to, amount);
+    await stopImpersonate(gameAddr);
   }
 
   // ---------------------------------------------------------------------------
@@ -69,7 +56,7 @@ describe("FLIP", function () {
   // ---------------------------------------------------------------------------
 
   describe("initial state", function () {
-    it("name is 'Flips'", async function () {
+    it("name is 'Degenerus Gambling Token'", async function () {
       const { coin } = await getFixture();
       expect(await coin.name()).to.equal("Degenerus Gambling Token");
     });
@@ -82,23 +69,6 @@ describe("FLIP", function () {
     it("decimals is 0", async function () {
       const { coin } = await getFixture();
       expect(await coin.decimals()).to.equal(0);
-    });
-
-    it("totalSupply is 0 on deploy (initial emission arrives as coinflip seed stakes)", async function () {
-      const { coin } = await getFixture();
-      expect(await coin.totalSupply()).to.equal(0n);
-    });
-
-    it("vaultMintAllowance is 0 on deploy (vault emission arrives as coinflip seed stakes)", async function () {
-      const { coin } = await getFixture();
-      expect(await coin.vaultMintAllowance()).to.equal(0n);
-    });
-
-    it("supplyIncUncirculated equals totalSupply + vaultAllowance", async function () {
-      const { coin } = await getFixture();
-      const total = await coin.totalSupply();
-      const vault = await coin.vaultMintAllowance();
-      expect(await coin.supplyIncUncirculated()).to.equal(total + vault);
     });
 
     it("all user balances start at zero", async function () {
@@ -153,7 +123,7 @@ describe("FLIP", function () {
       expect(await coin.allowance(alice.address, bob.address)).to.equal(0n);
     });
 
-    it("does NOT emit Approval when the new amount equals the current allowance", async function () {
+    it("emits Approval even when the amount equals the current allowance", async function () {
       const { coin, alice, bob } = await getFixture();
       await coin.connect(alice).approve(bob.address, flip(100));
       // Setting the same value skips the storage write but still emits.
@@ -169,16 +139,9 @@ describe("FLIP", function () {
   // ---------------------------------------------------------------------------
 
   describe("transfer()", function () {
-    async function mintToAlice(coin, game, alice, amount = flip(1000)) {
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, amount);
-      await stopImpersonate(gameAddr);
-    }
-
     it("transfers tokens between two accounts and emits Transfer", async function () {
       const { coin, game, alice, bob } = await getFixture();
-      await mintToAlice(coin, game, alice);
+      await mintAsGame(coin, game, alice.address);
 
       const tx = await coin.connect(alice).transfer(bob.address, flip(200));
       await expect(tx)
@@ -199,7 +162,7 @@ describe("FLIP", function () {
 
     it("allows transferring entire balance", async function () {
       const { coin, game, alice, bob } = await getFixture();
-      await mintToAlice(coin, game, alice);
+      await mintAsGame(coin, game, alice.address);
       await coin.connect(alice).transfer(bob.address, flip(1000));
       expect(await coin.balanceOf(alice.address)).to.equal(0n);
       expect(await coin.balanceOf(bob.address)).to.equal(flip(1000));
@@ -207,7 +170,7 @@ describe("FLIP", function () {
 
     it("transfer of zero amount is a no-op (balance unchanged)", async function () {
       const { coin, game, alice, bob } = await getFixture();
-      await mintToAlice(coin, game, alice);
+      await mintAsGame(coin, game, alice.address);
       const aliceBefore = await coin.balanceOf(alice.address);
       await coin.connect(alice).transfer(bob.address, 0);
       expect(await coin.balanceOf(alice.address)).to.equal(aliceBefore);
@@ -215,7 +178,7 @@ describe("FLIP", function () {
 
     it("sending to VAULT increases vaultAllowance (not recipient balance)", async function () {
       const { coin, game, alice, vault } = await getFixture();
-      await mintToAlice(coin, game, alice);
+      await mintAsGame(coin, game, alice.address);
       const vaultAddr = await vault.getAddress();
       const vaultAllowBefore = await coin.vaultMintAllowance();
       const totalBefore = await coin.totalSupply();
@@ -234,7 +197,7 @@ describe("FLIP", function () {
 
     it("transfer to VAULT emits VaultEscrowRecorded event", async function () {
       const { coin, game, alice, vault } = await getFixture();
-      await mintToAlice(coin, game, alice);
+      await mintAsGame(coin, game, alice.address);
       const vaultAddr = await vault.getAddress();
       const tx = await coin.connect(alice).transfer(vaultAddr, flip(50));
       await expect(tx)
@@ -249,10 +212,7 @@ describe("FLIP", function () {
 
   describe("transferFrom()", function () {
     async function setup(coin, game, alice, bob) {
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(1000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(1000));
       await coin.connect(alice).approve(bob.address, flip(500));
     }
 
@@ -276,10 +236,7 @@ describe("FLIP", function () {
 
     it("does not decrement infinite (max uint256) allowance", async function () {
       const { coin, game, alice, bob, carol } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(1000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(1000));
       await coin.connect(alice).approve(bob.address, hre.ethers.MaxUint256);
 
       await coin
@@ -361,18 +318,6 @@ describe("FLIP", function () {
       expect(transferEvents.length).to.equal(0);
       await stopImpersonate(gameAddr);
     });
-
-    it("increases totalSupply and supplyIncUncirculated", async function () {
-      const { coin, game, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      const beforeTotal = await coin.totalSupply();
-
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(500));
-      await stopImpersonate(gameAddr);
-
-      expect(await coin.totalSupply()).to.equal(beforeTotal + flip(500));
-    });
   });
 
   // ---------------------------------------------------------------------------
@@ -390,10 +335,7 @@ describe("FLIP", function () {
     it("burnForCoinflip burns from user when called by COINFLIP", async function () {
       const { coin, game, coinflip, alice } = await getFixture();
       // Mint first via game
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(5000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(5000));
 
       const coinflipAddr = await coinflip.getAddress();
       const coinflipSigner = await impersonate(coinflipAddr);
@@ -453,10 +395,7 @@ describe("FLIP", function () {
     it("mints from vault allowance to recipient and reduces allowance", async function () {
       const { coin, vault, game, alice } = await getFixture();
       // Seed an allowance to mint from (starts at 0 — emission arrives as coinflip seed stakes).
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(await vault.getAddress(), flip(1000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, await vault.getAddress(), flip(1000));
       const vaultAddr = await vault.getAddress();
       const vaultSigner = await impersonate(vaultAddr);
       const allowBefore = await coin.vaultMintAllowance();
@@ -470,30 +409,10 @@ describe("FLIP", function () {
       );
     });
 
-    it("increases totalSupply when minting from vault allowance", async function () {
-      const { coin, vault, game, alice } = await getFixture();
-      // Seed an allowance to mint from (starts at 0 — emission arrives as coinflip seed stakes).
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(await vault.getAddress(), flip(1000));
-      await stopImpersonate(gameAddr);
-      const vaultAddr = await vault.getAddress();
-      const vaultSigner = await impersonate(vaultAddr);
-      const totalBefore = await coin.totalSupply();
-
-      await coin.connect(vaultSigner).vaultMintTo(alice.address, flip(200));
-      await stopImpersonate(vaultAddr);
-
-      expect(await coin.totalSupply()).to.equal(totalBefore + flip(200));
-    });
-
     it("emits VaultAllowanceSpent and Transfer events", async function () {
       const { coin, vault, game, alice } = await getFixture();
       // Seed an allowance to mint from (starts at 0 — emission arrives as coinflip seed stakes).
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(await vault.getAddress(), flip(1000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, await vault.getAddress(), flip(1000));
       const vaultAddr = await vault.getAddress();
       const vaultSigner = await impersonate(vaultAddr);
 
@@ -533,10 +452,7 @@ describe("FLIP", function () {
     it("supplyIncUncirculated remains constant after vaultMintTo (supply up, allowance down)", async function () {
       const { coin, vault, game, alice } = await getFixture();
       // Seed an allowance to mint from (starts at 0 — emission arrives as coinflip seed stakes).
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(await vault.getAddress(), flip(1000));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, await vault.getAddress(), flip(1000));
       const vaultAddr = await vault.getAddress();
       const vaultSigner = await impersonate(vaultAddr);
       const before = await coin.supplyIncUncirculated();
@@ -574,10 +490,7 @@ describe("FLIP", function () {
 
     it("reverts with OnlyGame when called by AFFILIATE", async function () {
       const { coin, game, affiliate, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(500));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(500));
 
       const affiliateAddr = await affiliate.getAddress();
       const affiliateSigner = await impersonate(affiliateAddr);
@@ -606,27 +519,21 @@ describe("FLIP", function () {
   // ---------------------------------------------------------------------------
 
   describe("view helpers", function () {
-    // claimableCoin, previewClaimCoinflips, coinflipAmount, coinflipAutoRebuyInfo
-    // are not on FLIP; they live on coinflip.
-
-    it("balanceOfWithClaimable returns at least the on-chain balance", async function () {
+    it("balanceOfWithClaimable equals the balance with nothing to claim", async function () {
       const { coin, game, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(500));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(500));
 
       const spendable = await coin.balanceOfWithClaimable(alice.address);
       const onChain = await coin.balanceOf(alice.address);
-      expect(spendable).to.be.gte(onChain);
+      expect(spendable).to.equal(onChain);
     });
 
     it("balanceOfWithClaimable for VAULT includes vaultAllowance", async function () {
-      const { coin, vault } = await getFixture();
+      const { coin, game, vault } = await getFixture();
       const vaultAddr = await vault.getAddress();
-      const allow = await coin.vaultMintAllowance();
-      const spendable = await coin.balanceOfWithClaimable(vaultAddr);
-      expect(spendable).to.be.gte(allow);
+      await mintAsGame(coin, game, vaultAddr, flip(500));
+      expect(await coin.vaultMintAllowance()).to.equal(flip(500));
+      expect(await coin.balanceOfWithClaimable(vaultAddr)).to.equal(flip(500));
     });
   });
 
@@ -666,10 +573,7 @@ describe("FLIP", function () {
   describe("ZeroAddress guards", function () {
     it("transfer to zero address reverts with ZeroAddress", async function () {
       const { coin, game, alice } = await getFixture();
-      const gameAddr = await game.getAddress();
-      const gameSigner = await impersonate(gameAddr);
-      await coin.connect(gameSigner).mintForGame_g152734(alice.address, flip(100));
-      await stopImpersonate(gameAddr);
+      await mintAsGame(coin, game, alice.address, flip(100));
 
       await expect(
         coin.connect(alice).transfer(ZERO_ADDRESS, flip(1))

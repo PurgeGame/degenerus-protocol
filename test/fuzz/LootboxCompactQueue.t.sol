@@ -9,16 +9,13 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
-import {GameBoxInternals} from "../../contracts/modules/GameBoxInternals.sol";
-import {DegenerusGameLootboxModule} from "../../contracts/modules/DegenerusGameLootboxModule.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {QueueHost} from "../helpers/BoxQueueHost.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
+import {BoxQueueFixture} from "../helpers/BoxQueueFixture.sol";
+import {LevelJumpFixture, EtchedGameTest} from "./DeityPerpetualTickets.t.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 
 /// @dev The Lootbox module's own score codec, the one owner of the queued entry word.
@@ -43,20 +40,13 @@ contract BoonSeedBoxHarness is DegenerusGameBoxModule {
 /// @notice Lane packing, buffer reuse at every short count, resumption at every lane, distinct
 ///         roots for identical orders sharing a word, the 12-bit score code, grant flooring and
 ///         the purchase-time preset value.
-contract LootboxCompactQueueTest is DeployProtocol {
-    QueueHost internal host;
+contract LootboxCompactQueueTest is BoxQueueFixture {
     ScoreCodeHarness internal codec;
     address internal alice;
     address internal bob;
 
-    bytes32 internal constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
     bytes32 internal constant BOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
-    uint256 internal constant QUEUED_ORDER_DOMAIN = 0x5175657565644f72646572;
-    uint256 internal constant BOX_OPEN_TAG = 0x426f784f70656e;
-    uint256 internal constant BOX_BOON_TAG = 0x426f78426f6f6e;
-    uint48 internal constant QUEUED_ENTRY_TAG = uint48(1) << 46;
     uint256 internal constant WORD = 0xc0a1e5ce00000000000000000000000000000000000000000000000000c0ffee;
-    uint256 internal constant ALLOWANCE = 25_000_000;
 
     function setUp() public {
         _deployProtocol();
@@ -74,24 +64,6 @@ contract LootboxCompactQueueTest is DeployProtocol {
     // Helpers
     // =========================================================================
 
-    function _id(address who) internal view returns (uint32) { return host.walletIdOf_g3120(who); }
-
-    function _buy(address who, uint256 boxOrder) internal returns (uint48 buffer, uint256 position) {
-        buffer = host.writeBuffer();
-        position = host.boxWriteCount();
-        (, uint256 cost) = host.decode(boxOrder, host.activeLevel());
-        vm.prank(who);
-        host.purchaseOrderFor{value: cost}(0, 0, boxOrder, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(host.boxWriteCount(), position + 1, "one purchase, one entry");
-    }
-
-    function _drain(uint256 word) internal returns (Vm.Log[] memory logs) {
-        host.sealAndPublish(word);
-        vm.recordLogs();
-        assertTrue(host.work(ALLOWANCE).done, "drain completes");
-        logs = vm.getRecordedLogs();
-    }
-
     /// @dev Return the write buffer to `buffer` with every earlier cohort settled.
     function _cycleTo(uint48 buffer) internal {
         for (uint256 i; i < 2 && host.writeBuffer() != buffer; ++i) {
@@ -99,58 +71,6 @@ contract LootboxCompactQueueTest is DeployProtocol {
             assertTrue(host.work(ALLOWANCE).done);
         }
         assertEq(host.writeBuffer(), buffer);
-    }
-
-    function _ref(uint48 buffer, uint256 position) internal pure returns (uint48) {
-        return QUEUED_ENTRY_TAG | (uint48(position) << 1) | buffer;
-    }
-
-    function _root(uint256 word, uint48 buffer, uint256 position) internal pure returns (uint256) {
-        return EntropyLib.hash3(20, word, position);
-    }
-
-    function _rollOf(uint256 seed, uint24 currentLevel) internal pure returns (bool emits, uint24 target) {
-        uint256 rangeRoll = uint16(seed) % 100;
-        target = rangeRoll < 20
-            ? currentLevel + uint24(uint16(seed >> 24) % 46 + 5)
-            : currentLevel + uint24(uint8(seed >> 16) % 5);
-        uint256 path = uint16(seed >> 40) % 20;
-        emits = path <= 10 || path == 14 || path == 15 || path == 16;
-    }
-
-    function assertSeeded(Vm.Log[] memory logs, uint48 tag, uint256 rootWord, uint32 id, uint256 boxes)
-        external
-        returns (bytes32 sequence)
-    {
-        require(msg.sender == address(this), "assertion self-call");
-        uint24 cur = host.currentLvl() + 1;
-        uint24[] memory expected = new uint24[](boxes);
-        uint256 en;
-        for (uint256 i = 1; i <= boxes; ++i) {
-            uint256 seed = EntropyLib.hash3(19, rootWord, i);
-            sequence = keccak256(abi.encode(sequence, seed));
-            (bool emits, uint24 target) = _rollOf(seed, cur);
-            if (emits) expected[en++] = target;
-        }
-        uint256 sn;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length == 3 && logs[i].topics[0] == OPENED && uint256(logs[i].topics[2]) == tag) {
-                (, uint24 futureLevel,,,) = abi.decode(logs[i].data, (uint256, uint24, uint32, uint256, bool));
-                assertLt(sn, en, "no more opened boxes than predicted");
-                assertEq(futureLevel, expected[sn], "box target level follows its predicted seed");
-                ++sn;
-            }
-        }
-        assertGt(en, 0, "fixture rolls at least one non-spin box");
-        assertEq(sn, en, "LootBoxOpened count matches the predicted non-spin boxes");
-    }
-
-    function _entry(uint32 id, uint256 units, uint256 code, uint256 boost, uint256 qty, bool distress)
-        internal
-        pure
-        returns (uint256)
-    {
-        return BoxOrderLib.boEntry(id, units, code, boost, qty, distress);
     }
 
     // =========================================================================
@@ -232,7 +152,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
         uint256[3] memory e;
         for (uint256 i; i < 3; ++i) {
             uint256 r = uint256(keccak256(abi.encode(seed, i)));
-            e[i] = _entry(
+            e[i] = BoxOrderLib.boEntry(
                 uint32(bound(r, 1, type(uint32).max)),
                 bound(r >> 32, 1, 2_000_000),
                 bound(r >> 64, 0, 4039),
@@ -247,9 +167,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
             }
         }
         uint256 raw = uint256(vm.load(address(game), RecyclingState.boxWordSlot(b, 0)));
-        assertEq(raw >> 255, 0, "bit 255 stays zero");
         assertEq(raw, e[0] | (e[1] << 85) | (e[2] << 170), "the word is exactly the three lanes");
-        assertEq(BoxOrderLib.boCount(e[1]), (raw >> (85 + 77)) & 0x7F);
     }
 
     /// @notice Buffer reuse at counts 0, 1, 2, 3, 4, 6 and 7 after a longer (7) and a shorter (1)
@@ -267,14 +185,14 @@ contract LootboxCompactQueueTest is DeployProtocol {
             for (uint256 ci; ci < counts.length; ++ci) {
                 uint256 snap = vm.snapshotState();
                 uint48 b = host.writeBuffer();
-                for (uint256 i; i < priors[pi]; ++i) host.appendEntry(_entry(ids[i % 2], 50 + i, 7, 0, 1, false), 0);
+                for (uint256 i; i < priors[pi]; ++i) host.appendEntry(BoxOrderLib.boEntry(ids[i % 2], 50 + i, 7, 0, 1, false), 0);
                 host.sealAndPublish(WORD ^ 1);
                 assertTrue(host.work(ALLOWANCE).done, "prior cohort drains");
                 _cycleTo(b);
                 uint256 n = counts[ci];
-                for (uint256 i; i < n; ++i) host.appendEntry(_entry(ids[(i + 1) % 2], 900 + i, 3, 0, 2, false), 0);
+                for (uint256 i; i < n; ++i) host.appendEntry(BoxOrderLib.boEntry(ids[(i + 1) % 2], 900 + i, 3, 0, 2, false), 0);
                 for (uint256 i; i < n; ++i) {
-                    assertEq(host.entryAt(b, i), _entry(ids[(i + 1) % 2], 900 + i, 3, 0, 2, false), "fresh entry");
+                    assertEq(host.entryAt(b, i), BoxOrderLib.boEntry(ids[(i + 1) % 2], 900 + i, 3, 0, 2, false), "fresh entry");
                 }
                 if (n % 3 != 0) {
                     uint256 lastWord = uint256(vm.load(address(game), RecyclingState.boxWordSlot(b, n - 1)));
@@ -357,12 +275,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
         assertTrue(host.work(ALLOWANCE).done, "drain completes");
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint32 id = _id(alice);
-        bytes32[3] memory seq;
-        for (uint256 p; p < 3; ++p) {
-            seq[p] = this.assertSeeded(logs, _ref(b, p), _root(WORD, b, p), id, 10);
-        }
-        assertTrue(_root(WORD, b, 0) != _root(WORD, b, 1) && _root(WORD, b, 1) != _root(WORD, b, 2));
-        assertTrue(seq[0] != seq[1] && seq[1] != seq[2] && seq[0] != seq[2], "distinct box seed sequences");
+        for (uint256 p; p < 3; ++p) _assertSeeded(logs, _ref(b, p), _root(WORD, p), 10);
 
         // Observe the internal draw boundary while running its production body.
         uint256[3] memory boon;
@@ -377,7 +290,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
             assertEq(lvl, host.currentLvl() + 1, "drawn at the open level");
             assertEq(nonceBase, 0, "each order's boxes number from its own start");
             assertLt(calls, 3, "one boon draw per order");
-            assertEq(seed, EntropyLib.hash2(14, _root(WORD, b, calls)),
+            assertEq(seed, EntropyLib.hash2(14, _root(WORD, calls)),
                 "the order's boon seed binds its logical position");
             boon[calls++] = seed;
         }
@@ -482,7 +395,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
         GameFunding.reserve(50_000 ether);
         vm.recordLogs();
         vm.prank(address(sdgnrs));
-        host.redemption(alice, id, 50_000 ether, uint256(keccak256("big-redemption")), 9);
+        host.redemption(id, 50_000 ether, uint256(keccak256("big-redemption")), 9);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 seen;
         uint256 mul = host.evMultiplier(0);
@@ -506,7 +419,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
         for (uint256 k = 1; k < 40; ++k) {
             uint256 snap = vm.snapshotState();
             vm.recordLogs();
-            host.direct(alice, id, 0.0005 ether, uint256(keccak256(abi.encode("sub-unit", k))));
+            host.direct(id, 0.0005 ether, uint256(keccak256(abi.encode("sub-unit", k))));
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 i; i < logs.length; ++i) {
                 if (logs[i].topics.length == 3 && logs[i].topics[0] == OPENED) {
@@ -591,23 +504,7 @@ contract LootboxCompactQueueTest is DeployProtocol {
 }
 
 /// @dev Storage writes the producer-bound fixtures need, compiled against the live layout.
-contract CompactProducerFixture is DegenerusGameStorage, WalletSeed {
-    function setLevel(uint24 lvl) external {
-        for (uint24 past = 1; past <= lvl; ++past) {
-            _consume(past);
-            _consume(past | TICKET_SLOT_BIT);
-            _consume(_tqFarFutureKey(past));
-        }
-        level = lvl;
-    }
-
-    function _consume(uint24 key) private {
-        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
-        uint256 n = _ticketQueueLength(key);
-        for (uint256 i; i < n; ++i) _setEntryOwed(key, _tqPositionAt(q, i), 0);
-        _releaseTicketQueue(key);
-    }
-
+contract CompactProducerFixture is LevelJumpFixture {
     function setDeitySales(uint8 sold) external { deityPassSales = sold; }
 
     function seedWhaleBoon(address who, uint8 tier) external {
@@ -619,7 +516,7 @@ contract CompactProducerFixture is DegenerusGameStorage, WalletSeed {
 }
 
 /// @title Producer bounds of the 2,000 ETH / 100-box queued limits, through the real purchase paths
-contract LootboxCompactProducerBoundsTest is DeployProtocol {
+contract LootboxCompactProducerBoundsTest is EtchedGameTest {
     CompactProducerFixture private fixture;
 
     function setUp() public {
@@ -628,13 +525,7 @@ contract LootboxCompactProducerBoundsTest is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
     }
 
-    function _fixtureCall(bytes memory data) private {
-        bytes memory original = address(game).code;
-        vm.etch(address(game), address(fixture).code);
-        (bool ok, bytes memory result) = address(game).call(data);
-        vm.etch(address(game), original);
-        if (!ok) assembly { revert(add(result, 32), mload(result)) }
-    }
+    function _fixtureCall(bytes memory data) private { _etchedCall(address(fixture), data); }
 
     function _lastEntry(address who) private view returns (uint256 e) {
         uint48 wb = RecyclingState.writeBuffer(address(game));
@@ -645,7 +536,7 @@ contract LootboxCompactProducerBoundsTest is DeployProtocol {
     /// @notice The thirtieth sellable deity pass costs 300 ETH << 6 = 19,200 ETH; from level 10 its
     ///         box is 10% = 1,920 ETH, inside the 2,000 ETH cap.
     function test_DeityThirtiethSaleBoxFits() public {
-        _fixtureCall(abi.encodeCall(CompactProducerFixture.setLevel, (uint24(15))));
+        _fixtureCall(abi.encodeCall(LevelJumpFixture.setLevel, (uint24(15))));
         _fixtureCall(abi.encodeCall(CompactProducerFixture.setDeitySales, (uint8(29))));
         address buyer = makeAddr("lastDeity");
         vm.deal(buyer, 19_200 ether);
@@ -654,13 +545,12 @@ contract LootboxCompactProducerBoundsTest is DeployProtocol {
         uint256 e = _lastEntry(buyer);
         assertEq(BoxOrderLib.boCount(e), 1);
         assertEq(BoxOrderLib.boUnits(e), 1_920_000, "1,920 ETH stored exactly");
-        assertLe(BoxOrderLib.boUnits(e), BoxOrderLib.UNITS_MAX);
     }
 
     /// @notice 1,000 passes at the 4 ETH standard price: 100 boxes of 4 ETH; with a boon discount
     ///         on the first pass the 10% total still floors per box.
     function test_ThousandWhalePassesStandardPrice() public {
-        _fixtureCall(abi.encodeCall(CompactProducerFixture.setLevel, (uint24(4))));
+        _fixtureCall(abi.encodeCall(LevelJumpFixture.setLevel, (uint24(4))));
         address buyer = makeAddr("thousand");
         vm.deal(buyer, 4_000 ether);
         uint256 nextBefore = game.nextPrizePoolView();

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Test} from "forge-std/Test.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -55,8 +54,6 @@ contract MissingWordDrainHarness is DegenerusGameGameOverModule, BucketSeed {
     function deadState() external view returns (uint256 pot, uint256 total, uint256 created, uint256 traits) {
         return (deadPot, deadTotal, deadCreated, deadTraitCount);
     }
-
-    function claimed(address who) external view returns (uint256) { return _claimableOf(_walletIdOf(who)); }
 }
 
 /// @notice The normal ending's drain needs the terminal word. With distributable funds and no
@@ -66,8 +63,6 @@ contract MissingWordDrainHarness is DegenerusGameGameOverModule, BucketSeed {
 contract DegradeTerminalMissingWordTest is DeployProtocol {
     function setUp() public {
         _deployProtocol();
-        mockVRF.fundSubscription(1, 100e18);
-        vm.warp(block.timestamp + 500 days);
     }
 
     /// @dev Drain route: the degraded branch itself, in the state no chain path produces.

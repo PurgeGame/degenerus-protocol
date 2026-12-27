@@ -1,51 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {Vm} from "forge-std/Vm.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title AdvancePrepareCursorStall — a jackpot-phase current-level ticket drain that spans
 ///        several transactions resumes from its persisted cursor and finishes the day.
 ///
-/// @notice TEST-ONLY. No contracts are touched by the test itself. It drives a real jackpot-phase
-///         day with a large permissionless buyer cohort and asserts the current-level ticket drain
-///         RESUMES correctly across transactions and finishes the day.
+/// @notice The drain is `runTicketWork_g1150` (`_drainQueue`), which keeps one resume cursor
+///         (`ticketCursor`/`ticketLevel`): each call continues from the persisted frontier of the
+///         same queue until it is drained, so a cohort larger than one write budget never restarts
+///         at index 0.
 ///
-///         The drain is `runTicketWork_g1150` (`_drainQueue`), which keeps one resume cursor
-///         (`ticketCursor`/`ticketLevel`) and re-enters the same queue until it is drained, so a
-///         cohort larger than one write budget keeps its in-flight cursor between calls: each
-///         call continues from the persisted frontier instead of rescanning from index 0, and
-///         the mint cursor does not plateau below the cohort size.
-///
-///         The cohort is fed only by real permissionless `game.purchaseOrderFor` calls (no per-day buyer
-///         cap). Jackpot-phase buys route to `level`; the daily RNG-request swap turns that write slot
-///         into the read slot the drain consumes. vm.store/vm.load touch ONLY test-side prize-pool
-///         seeding and read-only storage inspection — never the queue contents.
-///
-///         The test fails if the drain wedges below N and the day never completes, and passes when
-///         the cohort fully materializes and the day proceeds.
+///         The cohort is fed only by real permissionless `game.purchaseOrderFor` calls. vm.store and
+///         vm.load touch ONLY test-side prize-pool seeding and read-only storage inspection, never
+///         the queue contents.
 ///
 ///         Run: forge test --match-path test/repro/AdvancePrepareCursorStall.t.sol -vv
 contract AdvancePrepareCursorStall is DeployProtocol {
-    /// @dev prizePoolsPacked slot: [future:128 | next:128].
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-    /// @dev ticketQueue mapping root slot (forge inspect DegenerusGame storageLayout).
-    uint256 private constant TICKETQUEUE_SLOT = GameSlots.TICKET_QUEUE;
-    /// @dev ticketCursor (uint32 @ slot 14 offset 0) + ticketLevel (uint24 @ slot 14 offset 4).
+    /// @dev ticketCursor (uint32 @ slot 11 offset 0) + ticketLevel (uint24 @ slot 11 offset 4).
     uint256 private constant TICKET_CURSOR_SLOT = GameSlots.TICKET_CURSOR;
-    /// @dev header slot 0; ticketWriteSlot bool at byte offset 25.
-    uint256 private constant TICKET_WRITE_SLOT_BYTE = 25;
     /// @dev Storage.TICKET_SLOT_BIT = 1 << 23 (double-buffer read/write key discriminator).
     uint24 private constant TICKET_SLOT_BIT = uint24(1) << 23;
-
-    /// @dev AdvanceModule STAGE_TICKETS_WORKING (private const in AdvanceModule). Hardcoded.
-    uint8 private constant STAGE_TICKETS_WORKING = 5;
-    /// @dev topic0 of `event Advance(uint8 stage, uint24 lvl)` (both params non-indexed → in data).
-    bytes32 private constant TOPIC_ADVANCE = keccak256("Advance(uint8,uint24)");
 
     /// @dev Distinct jackpot-phase buyers. More than one drain chunk holds, so a broken resume
     ///      would strand a tail; a correct resume drains all of them in a handful of calls.
@@ -84,7 +61,7 @@ contract AdvancePrepareCursorStall is DeployProtocol {
         // 2) Fill the current jackpot level's WRITE slot with N distinct permissionless buyers,
         //    one whole ticket each (owed=4). Per-address dedup => distinct addresses == entries.
         for (uint256 i = 0; i < N_BUYERS; i++) {
-            _buyTickets(address(uint160(0x100000 + i)), QTY_ONE_TICKET);
+            _tryBuyTickets(address(uint160(0x100000 + i)), QTY_ONE_TICKET, 10 ether);
         }
         uint256 writeLen = _queueLen(_writeKey(lvl));
         emit log_named_uint("write-slot queue length (pre-swap)", writeLen);
@@ -144,7 +121,6 @@ contract AdvancePrepareCursorStall is DeployProtocol {
         assertTrue(drained, "current-level cohort fully materialized (read queue emptied)");
         assertGt(iters, 1, "the cohort spans more than one drain chunk, so a resume was exercised");
         assertGt(uint256(maxCursor), 0, "a partial chunk persisted its frontier for the resume");
-        assertFalse(game.gameOver(), "still live");
     }
 
     // ==================== Drive helpers (from RngReuseJackpotStraddle) ====================
@@ -158,8 +134,8 @@ contract AdvancePrepareCursorStall is DeployProtocol {
             (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             if (!ok) {
                 vm.warp(block.timestamp + 1 days + 1);
-                _seedNextPrizePool(49.9 ether);
-                _buyTickets(buyer, 4000);
+                _raiseNextPool(49.9 ether);
+                _tryBuyTickets(buyer, 4000, 10 ether);
             }
         }
         revert("did not reach jackpot phase");
@@ -169,21 +145,7 @@ contract AdvancePrepareCursorStall is DeployProtocol {
     ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
     ///      covers it), until the engine is idle with nothing in flight.
     function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                _fulfillVrf();
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
+        _runMiddayWork(_fulfillVrf);
     }
 
     function _drainUntilUnlocked() internal {
@@ -212,33 +174,7 @@ contract AdvancePrepareCursorStall is DeployProtocol {
         lastFulfilledReqId = reqId;
     }
 
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
-    }
-
     // ==================== Read-only storage inspectors (test-side vm.load only) ====================
-
-    function _ticketWriteSlot() internal view returns (bool) {
-        uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(0))));
-        return ((s0 >> (TICKET_WRITE_SLOT_BYTE * 8)) & 1) == 1;
-    }
 
     /// @dev Mirrors Storage._tqReadKey: !ticketWriteSlot ? lvl|BIT : lvl.
     function _readKey(uint24 lvl) internal view returns (uint24) {

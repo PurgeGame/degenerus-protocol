@@ -5,20 +5,22 @@ import {ChainCallTally, ChainStallProbe} from "../helpers/ChainCallJudge.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {TicketTrackingHandler} from "../handlers/TicketTrackingHandler.sol";
-import {RunFloors} from "../helpers/RunFloors.sol";
+import {RunFloors, RunTally} from "../helpers/RunFloors.sol";
 
 /// @title TicketQueueInvariant -- Proves ticket queue ordering holds
-/// @notice The _queueEntries function only pushes a player to ticketQueue[_ticketQueueStorageKey(level)]
-///         when their entriesOwedPacked is zero (no prior entry). This invariant
-///         verifies that the tracking is consistent and no player has negative
-///         or corrupted ticket owed state.
-contract TicketQueueInvariant is DeployProtocol {
+/// @notice _queueEntries appends a wallet to a level's queue only when it holds no entry there yet.
+///         Every queued position must name a valid wallet, and each actor's address-facing view must
+///         match the position records.
+contract TicketQueueInvariant is DeployProtocol, RunTally {
     TicketTrackingHandler public ticketHandler;
     VRFHandler public vrfHandler;
+    /// @dev Handler counts once setUp has primed the opening round.
+    uint256 private openingAdvances;
+    uint256 private openingVrf;
 
     function setUp() public virtual {
         _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
+        _openGame();
 
         ticketHandler = new TicketTrackingHandler(game, 10);
         vrfHandler = new VRFHandler(mockVRF, game);
@@ -26,6 +28,11 @@ contract TicketQueueInvariant is DeployProtocol {
 
         targetContract(address(ticketHandler));
         targetContract(address(vrfHandler));
+    }
+
+    /// @dev Takes a fresh deployment to the game the campaign starts on; a variant suite overrides it.
+    function _openGame() internal virtual {
+        vm.warp(block.timestamp + 1 days);
     }
 
     /// Seed real handler-observed progress before random thirty-day warps can end the game.
@@ -39,6 +46,8 @@ contract TicketQueueInvariant is DeployProtocol {
         assertGt(ticketHandler.ghost_advances(), 0, "fixture: handler drove the request");
         assertGt(vrfHandler.ghost_vrfFulfillments(), 0, "fixture: handler fulfilled its word");
         for (uint256 lvl; lvl <= uint256(game.currentLvl()) + 5; ++lvl) ticketHandler.verifyConsistency(lvl);
+        openingAdvances = ticketHandler.ghost_advances();
+        openingVrf = vrfHandler.ghost_vrfFulfillments();
     }
 
     /// @notice No consistency violations in ticket tracking
@@ -76,16 +85,12 @@ contract TicketQueueInvariant is DeployProtocol {
     ///      over the process (unique TQ_ prefix) and must be non-zero once MIN_RUNS runs have completed.
     uint256 private constant MIN_RUNS = 16;
 
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("TicketQueue", ticketHandler);
         ChainStallProbe.check("TicketQueue", address(game), mockVRF);
-        RunFloors.check("advances", ticketHandler.ghost_advances() >= 1, "vacuous: mineFlip never succeeded");
-        RunFloors.check("vrf", vrfHandler.ghost_vrfFulfillments() >= 1, "vacuous: no VRF word was fulfilled");
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
+        RunFloors.check("advances", ticketHandler.ghost_advances() > openingAdvances, "vacuous: mineFlip never succeeded");
+        RunFloors.check("vrf", vrfHandler.ghost_vrfFulfillments() > openingVrf, "vacuous: no VRF word was fulfilled");
         uint256 runs = _acc("TQ_RUNS", 1);
         uint256 purchases = _acc("TQ_purchases", ticketHandler.ghost_purchases());
         uint256 entries = _acc("TQ_entries", ticketHandler.ghost_totalEntries());

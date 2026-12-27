@@ -34,13 +34,13 @@ import {QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
 ///      GAME address for the `onlyGame` surface (`rollDailyQuest`/`beginAfking`/`awardQuestStreakBonus`/
 ///      `finalizeAfking`) and the COIN address for the `onlyCoin` progress handlers
 ///      (`handlePurchase_g23478`/`handleFlip_g217`/...). State is read through the `playerQuestStates` view (streak) and
-///      direct `vm.load` of the single-slot PlayerQuestState (RE-DERIVED via `forge inspect
-///      DegenerusQuests storageLayout`: `questPlayerState` root = slot 1; the struct packs into one
+///      direct `vm.load` of the single-slot PlayerQuestState (`questPlayerState` is rooted at
+///      QaSlots.STATE, the second slot of DegenerusQuests' namespaced storage; the struct packs into one
 ///      256-bit word — lastActiveDay u24 byte-3, streak u16 byte-9, afkingSince u24 byte-26).
 ///      Test-only: ZERO contracts/*.sol mutated.
 contract V56QuestNonPerturb is DeployProtocol {
     // -------------------------------------------------------------------------
-    // DegenerusQuests storage (RE-DERIVED via `forge inspect DegenerusQuests storageLayout`)
+    // DegenerusQuests storage
     // -------------------------------------------------------------------------
 
     /// @dev questPlayerState mapping root (uint32 wallet ID => PlayerQuestState, one packed 256-bit slot).
@@ -52,7 +52,6 @@ contract V56QuestNonPerturb is DeployProtocol {
     uint256 private constant OFF_AFKING_SINCE = 26;    // uint24 afkingSince   (bytes 26..28)
 
     // The shipped quest-type tags (DegenerusQuests private constants).
-    uint8 private constant QT_MINT_ETH = 1;
     uint8 private constant QT_FLIP = 2;
     uint8 private constant QT_AFFILIATE = 3;
     uint8 private constant QT_DECIMATOR = 5;
@@ -76,24 +75,6 @@ contract V56QuestNonPerturb is DeployProtocol {
     // =========================================================================
     // (a) slot-1 streak-neutral during afking + accessible + NON-afking advances
     // =========================================================================
-
-    /// @notice A NON-afking player's slot-0 (own funded MINT_ETH) completion advances the streak by 1
-    ///         (the control: the gate is afkingActive, not a global suppression).
-    function testSlot1NonAfkingAdvancesStreakNormally() public {
-        address p = makeAddr("nonafk_advance");
-        uint32 day = _rollDay(7);
-
-        // Seed a known streak via the shared manual caller, then complete slot 0.
-        _awardStreak(p, 5, day);
-        uint16 before = _streakViewOf(p);
-        assertEq(before, 5, "control: streak seeded to 5");
-
-        _completeSlot0(p, day);
-
-        // NON-afking: the first completion of the day credits the streak (+1).
-        assertEq(_streakViewOf(p), 6, "NON-afking: slot-0 completion advances the streak normally (+1)");
-        assertFalse(_afkingActiveOf(p), "control player never afking");
-    }
 
     /// @notice During afking, a slot-0 (own funded) quest completion is STREAK-NEUTRAL — the manual
     ///         `state.streak` does NOT advance (the afking compute-on-read owns the streak); the
@@ -157,6 +138,7 @@ contract V56QuestNonPerturb is DeployProtocol {
 
         assertEq(_streakViewOf(afk), 9, "afking player: streak-neutral (unchanged)");
         assertEq(_streakViewOf(human), 10, "non-afking player: streak advanced (+1) on the identical completion");
+        assertFalse(_afkingActiveOf(human), "control player never afking");
     }
 
     // =========================================================================
@@ -246,10 +228,6 @@ contract V56QuestNonPerturb is DeployProtocol {
         // quest-type table (including craps quests) determines the roll:
         // the property under test is about the O1 credit path, not about which day rolls it.
         uint32 day = _rollDayWithSlot1(QT_LOOTBOX);
-        {
-            QuestInfo[2] memory active = quests.getActiveQuests();
-            assertEq(active[1].questType, QT_LOOTBOX, "fixture: slot-1 is LOOTBOX (the O1 region)");
-        }
 
         uint256 snap = vm.snapshotState();
 
@@ -276,8 +254,6 @@ contract V56QuestNonPerturb is DeployProtocol {
     // Internal helpers
     // =========================================================================
 
-    /// @dev Roll the daily quest set for `day` (slot 0 = MINT_ETH; slot 1 = entropy-derived), pranked
-    ///      as GAME. Returns the day so callers thread the same currentDay into the handlers.
     /// @dev Roll successive days until slot-1 draws `wanted`; returns that day. Bounded so a
     ///      table with no such draw fails the fixture loudly rather than looping.
     function _rollDayWithSlot1(uint8 wanted) internal returns (uint32 day) {
@@ -289,12 +265,8 @@ contract V56QuestNonPerturb is DeployProtocol {
         revert("fixture: no day within 96 rolled the wanted slot-1 quest");
     }
 
-    /// @dev The wallet ID the quest handlers take for `who`, registered on first use.
-    function _qid(address who) internal returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
+    /// @dev Roll the daily quest set for `day` (slot 0 = MINT_ETH; slot 1 = entropy-derived), pranked
+    ///      as GAME. Returns the day so callers thread the same currentDay into the handlers.
     function _rollDay(uint32 day) internal returns (uint32) {
         uint256 clockWord = uint256(vm.load(address(game), bytes32(uint256(0))));
         vm.store(address(game), bytes32(uint256(0)), bytes32((clockWord & ~(uint256(0xffffff) << 24)) | (uint256(day) << 24)));
@@ -307,21 +279,21 @@ contract V56QuestNonPerturb is DeployProtocol {
 
     /// @dev Seed a player's streak via the shared manual/bingo/degenerette/boon caller.
     function _awardStreak(address player, uint16 amount, uint32 day) internal {
-        uint32 qid1 = _qid(player);
+        uint32 qid1 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.awardQuestStreakBonus(qid1, amount, uint24(day));
     }
 
     /// @dev Flip the afking flag for a player (snapshots the synced streak), pranked as GAME.
     function _beginAfking(address player, uint32 day) internal {
-        uint32 qid2 = _qid(player);
+        uint32 qid2 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.beginAfking(qid2, uint24(day));
     }
 
     /// @dev End a player's afking run (hands the earned streak back), pranked as GAME.
     function _finalizeAfking(address player, uint24 earned, uint32 coveredDay) internal {
-        uint32 qid3 = _qid(player);
+        uint32 qid3 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.finalizeAfking(qid3, earned, uint24(coveredDay));
     }
@@ -331,10 +303,10 @@ contract V56QuestNonPerturb is DeployProtocol {
     ///      lootbox-only handlePurchase_g23478 (ethMintSpendWei = 0) clears the slot-1 LOOTBOX target so the
     ///      returned reward is PURELY the single lootbox reward (the value the caller credits once).
     function _completeLootboxSlot1(address player, uint32 /*day*/) internal returns (uint256 reward) {
-        uint32 qid4 = _qid(player);
+        uint32 qid4 = _aid(player);
         vm.prank(ContractAddresses.COIN);
         quests.handlePurchase_g23478(_fixtureGameDay(), qid4, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE); // slot-0 pre-req (its reward is returned, not relevant here)
-        uint32 qid5 = _qid(player);
+        uint32 qid5 = _aid(player);
         vm.prank(ContractAddresses.COIN);
         (reward, , , , ) = quests.handlePurchase_g23478(_fixtureGameDay(), qid5, 0, 0, 1 ether, MINT_PRICE, MINT_PRICE);
     }
@@ -345,7 +317,7 @@ contract V56QuestNonPerturb is DeployProtocol {
         internal
         returns (uint256 reward, uint8 questType, uint32 streak, bool completed)
     {
-        uint32 qid6 = _qid(player);
+        uint32 qid6 = _aid(player);
         vm.prank(ContractAddresses.COIN);
         (reward, questType, streak, completed, ) = quests.handlePurchase_g23478(_fixtureGameDay(), qid6, MINT_PRICE, 0, 0, MINT_PRICE, MINT_PRICE);
     }
@@ -360,34 +332,34 @@ contract V56QuestNonPerturb is DeployProtocol {
         // Volumes are sized well above every slot-1 target (FLIP types target 2000 whole FLIP,
         // ETH types target mintPrice * 20) so the completion clears in one call whatever type lands.
         if (t == QT_FLIP) {
-            uint32 qid7 = _qid(player);
+            uint32 qid7 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed) = quests.handleFlip_g217(qid7, 100_000 ether, _fixtureGameDay());
         } else if (t == QT_DECIMATOR) {
-            uint32 qid8 = _qid(player);
+            uint32 qid8 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed) = quests.handleDecimator(qid8, 100_000 ether);
         } else if (t == QT_AFFILIATE) {
-            uint32 qid9 = _qid(player);
+            uint32 qid9 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed) = quests.handleAffiliate_g2566281(qid9, 100_000 ether, _fixtureGameDay());
         } else if (t == QT_DEGENERETTE_FLIP) {
-            uint32 qid10 = _qid(player);
+            uint32 qid10 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed) = quests.handleDegenerette_g3(qid10, 100_000 ether, false, MINT_PRICE, _fixtureGameDay());
         } else if (t == QT_DEGENERETTE_ETH) {
-            uint32 qid11 = _qid(player);
+            uint32 qid11 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed) = quests.handleDegenerette_g3(qid11, 10_000 ether, true, MINT_PRICE, _fixtureGameDay());
         } else if (t == QT_MINT_FLIP) {
-            uint32 qid12 = _qid(player);
+            uint32 qid12 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed, ) = quests.handlePurchase_g23478(_fixtureGameDay(), qid12, 0, 100, 0, MINT_PRICE, MINT_PRICE);
         } else {
             // LOOTBOX / MINT_ETH share the purchase path; an ETH-mint spend + lootbox spend clears the
             // ETH-denominated target. handlePurchase_g23478 credits the lootbox reward via the caller, so the
             // returned reward is the slot's QUEST_RANDOM_REWARD.
-            uint32 qid13 = _qid(player);
+            uint32 qid13 = _aid(player);
             vm.prank(ContractAddresses.COIN);
             (reward, qt, s, completed, ) = quests.handlePurchase_g23478(_fixtureGameDay(), qid13, 10 ether, 100, 10 ether, MINT_PRICE, MINT_PRICE);
         }

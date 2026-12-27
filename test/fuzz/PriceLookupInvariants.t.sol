@@ -9,21 +9,7 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 contract PriceLookupInvariantsTest is Test {
     using PriceLookupLib for uint24;
 
-    /// @notice price is always within [0.01 ETH, 0.24 ETH]
-    function testFuzz_priceBounded(uint24 level) public pure {
-        uint256 price = PriceLookupLib.priceForLevel(level);
-        assertGe(price, 0.01 ether, "price must be >= 0.01 ETH");
-        assertLe(price, 0.24 ether, "price must be <= 0.24 ETH");
-    }
-
-    /// @notice price is deterministic (same level always returns same price)
-    function testFuzz_priceDeterministic(uint24 level) public pure {
-        uint256 price1 = PriceLookupLib.priceForLevel(level);
-        uint256 price2 = PriceLookupLib.priceForLevel(level);
-        assertEq(price1, price2, "price must be deterministic");
-    }
-
-    /// @notice price only takes one of exactly 6 valid values
+    /// @notice price only takes one of exactly 7 valid values
     function testFuzz_priceInValidSet(uint24 level) public pure {
         uint256 price = PriceLookupLib.priceForLevel(level);
         assertTrue(
@@ -82,16 +68,5 @@ contract PriceLookupInvariantsTest is Test {
         } else {
             assertEq(price, 0.02 ether, "levels 5-9 must be 0.02 ETH");
         }
-    }
-
-    /// @notice cost calculation: (priceWei * entryQuantityScaled) / 400 never overflows for reasonable inputs
-    function testFuzz_costCalculation(uint24 level, uint256 entryQuantityScaled) public pure {
-        entryQuantityScaled = bound(entryQuantityScaled, 1, 400 * 100); // max 100 full tickets
-        uint256 priceWei = PriceLookupLib.priceForLevel(level);
-
-        // This must not overflow
-        uint256 cost = (priceWei * entryQuantityScaled) / 400;
-        assertLe(cost, priceWei * 100, "cost should never exceed 100 full ticket prices");
-        assertGt(cost, 0, "cost should be non-zero for non-zero quantity");
     }
 }

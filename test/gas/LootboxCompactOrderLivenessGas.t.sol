@@ -10,32 +10,17 @@ import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlip
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
-import {HumanOrderRepricer} from "./HumanOrderNativeGas.t.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
+import {coolBoxOpenAccounts} from "./HumanOrderNativeGas.t.sol";
+import {TicketChunkRepricer} from "./RoundDrainChunkGas.t.sol";
 
 /// @dev Seeds compact entries straight into the sealed read buffer (three 85-bit lanes per word)
 ///      with a chosen 12-bit score code, and runs the production opener and worker over them.
-contract CompactOrderGasSeed is DegenerusGame {
+contract CompactOrderGasSeed is DegenerusGame, GameStateSeeds {
     /// @dev `codes.length` entries of `input` for `player`, entry i in word i / 3, lane i % 3,
     ///      each with score code codes[i]; the read buffer holds exactly those entries.
     function seedOrders(address player, uint256 input, uint256[] calldata codes, uint256 entropy) external {
-        _registerWallet(player, type(uint256).max);
-        level = 99;
-        dailyIdx = _wallDay();
-        purchaseStartDay = dailyIdx;
-        _afkingResetDay = dailyIdx;
-        subsFullyProcessed = true;
-        _clearRngRequest();
-        _setRngComplete(false);
-        _setRngSessionPublished(true);
-        rngLockedFlag = false;
-        rngWordCurrent = entropy;
-        ticketsFullyProcessed = true;
-        humanReadComplete = false;
-        _pendingBoxCount = 0;
-        _lrWrite(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK, 0);
-        _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 0);
-        _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        uint48 idx = _rngReadBuffer();
+        uint48 idx = _seedSealedBoxRead(player, entropy);
         (uint256 fields,) = _decodeBoxOrder(input, 100);
         uint256[] storage q = boxQueue[idx];
         uint256 base;
@@ -102,23 +87,14 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
     uint256 private constant MAX_BOX = 2_000 ether;
 
     CompactOrderGasSeed private host;
-    HumanOrderRepricer private repricer;
+    TicketChunkRepricer private repricer;
 
     function setUp() public {
         _deployProtocol(false);
         vm.deal(address(game), 500_000 ether);
         vm.etch(address(game), type(CompactOrderGasSeed).runtimeCode);
         host = CompactOrderGasSeed(payable(address(game)));
-        repricer = new HumanOrderRepricer();
-    }
-
-    function _cool() private {
-        vm.cool(address(game)); vm.cool(address(coin)); vm.cool(address(coinflip));
-        vm.cool(address(sdgnrs)); vm.cool(address(wwxrp)); vm.cool(address(crapsBattle));
-        vm.cool(ContractAddresses.GAME_MINER_MODULE); vm.cool(ContractAddresses.GAME_AFKING_MODULE);
-        vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE); vm.cool(ContractAddresses.GAME_BOON_MODULE);
-        vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE); vm.cool(ContractAddresses.GAME_WHALE_MODULE);
-        vm.cool(ContractAddresses.GAME_FOILPACK_MODULE);
+        repricer = new TicketChunkRepricer();
     }
 
     function _codes1(uint256 code) private pure returns (uint256[] memory c) {
@@ -136,7 +112,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
             for (uint256 w; w < 8; ++w) {
                 uint256 base = vm.snapshotState();
                 _seedExtreme(codes[k], k, w);
-                _cool();
+                coolBoxOpenAccounts(vm);
                 uint256 beforeGas = gasleft();
                 uint256 boxes = host.rawAtomic{gas: 25_000_000}(0);
                 cold[k * 8 + w] = beforeGas - gasleft();
@@ -152,7 +128,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
                 uint256 base = vm.snapshotState();
                 _seedExtreme(codes[k], k, w);
                 uint256 osaka = cold[k * 8 + w];
-                _cool();
+                coolBoxOpenAccounts(vm);
                 vm.startStateDiffRecording();
                 host.rawAtomic{gas: 25_000_000}(0);
                 VmSafe.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
@@ -195,7 +171,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
         uint256 allowance = GasBounds.HUMAN_ENTRY_GAS + 100 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS
             + MineFlipGas.CHECK_RESERVE + 100_000;
         for (uint256 i; i < 3; ++i) {
-            _cool();
+            coolBoxOpenAccounts(vm);
             (bool progressed, bool done) = host.work{gas: allowance + 3_000_000}(allowance);
             assertTrue(progressed, "the admitted entry resolved");
             assertEq(host.cursor(), i + 1, "exactly one entry per call");

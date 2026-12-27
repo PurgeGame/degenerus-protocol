@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {BoundedDeployProtocol} from "../helpers/BoundedDeployProtocol.sol";
+import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {BoundedGasProbe} from "../helpers/BoundedGasProbe.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -34,7 +34,7 @@ contract BoundedPublicSeeder is DegenerusGameStorage, WalletSeed {
 
 /// @dev Real production entry points with typed fixture initialization. Each test
 ///      independently measures a cold frame and verifies its fully warm replay.
-contract BoundedPublicPathGasTest is BoundedDeployProtocol, BoundedGasProbe {
+contract BoundedPublicPathGasTest is DeployProtocol, BoundedGasProbe {
     address private constant PLAYER = address(0xA11CE);
     address private constant AFFILIATE = address(0xAFF1);
     bytes32 private constant CODE = bytes32("BOUNDEDAFFILIATE");
@@ -42,7 +42,7 @@ contract BoundedPublicPathGasTest is BoundedDeployProtocol, BoundedGasProbe {
     uint32 private playerId;
 
     function setUp() public {
-        _deployBounded(true);
+        _deployProtocol(true);
         vm.etch(address(crapsBattle), vm.getDeployedCode("CrapsBattle.sol:CrapsBattle"));
         vm.warp(block.timestamp + 20 days);
         _seed(abi.encodeCall(BoundedPublicSeeder.seed, (PLAYER)));

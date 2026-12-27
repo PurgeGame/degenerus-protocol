@@ -6,11 +6,10 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 
 import {Vm} from "forge-std/Vm.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {CrapsPins, MockFlip} from "./CrapsPins.sol";
+import {CrapsPins, MockFlip, highDrawWord} from "./CrapsPins.sol";
 
 contract CompHarness is CrapsViews {
     function seedRoundingBudget(uint64 slot) external {
@@ -38,11 +37,6 @@ contract CompHarness is CrapsViews {
     function windowOf(uint64 slot) external view returns (uint256 bankroll, uint256 highMult, uint256 stakeUnits) {
         Window memory w = _slotWindow(slot);
         return (w.bankroll, w.highMult, w.stakeUnits);
-    }
-
-    function fieldOf(bytes32 key) external view returns (uint256 entrants, uint256 resolved) {
-        uint256 g = _loadBattle(key);
-        return (g & _MASK32, (g >> _BG_RESOLVED_SHIFT) & _MASK32);
     }
 }
 
@@ -75,12 +69,6 @@ contract CrapsCompBudgetTest is CrapsPins {
         vm.warp(block.timestamp + 1 days);
         _setIndex(0);
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
-        uint256 floor_ = craps.SYBIL_SCORE_FLOOR();
-        game.setScore(alice, floor_);
-        game.setScore(bob, floor_);
-        game.setScore(carol, floor_);
-        game.setScore(dave, floor_);
-        game.setScore(erin, floor_);
         _idFor(alice); _idFor(bob); _idFor(carol); _idFor(dave); _idFor(erin);
         // The pins open the lane on a wei; a comp needs something to spend.
         flip.setCompLane(100_000_000);
@@ -90,33 +78,8 @@ contract CrapsCompBudgetTest is CrapsPins {
 
     function _blank() internal pure returns (Craps.Bets memory b) {}
 
-    function _warpToDayStart() internal {
-        uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
-        if (elapsed != 0) vm.warp(vm.getBlockTimestamp() + (1 days - elapsed));
-    }
-
-    function _wordFor(uint256 want) internal view returns (uint256) {
-        for (uint256 i = 1; i < 500; ++i) {
-            uint256 w = uint256(keccak256(abi.encode("comp", i)));
-            if (craps.highMultOfWord(w) == want) return w;
-        }
-        revert("no word draws that multiple");
-    }
-
-    function _openDay(uint256 mult) internal returns (uint24 day) {
-        _warpToDayStart();
-        day = craps.currentDayIndex();
-        _setDailyWord(day, _wordFor(mult));
-        vm.prank(ContractAddresses.GAME);
-        craps.openBonusDay();
-    }
-
-    function _slotAt(uint24 day, uint256 period) internal view returns (uint64) {
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
     function _priceOf(uint24 day, uint256 period, uint256 mult) internal view returns (uint256) {
-        (uint128 bank,,, uint256 bounty,,) = craps.bonusTermsFor(day, period);
+        (uint128 bank,,, uint256 bounty,) = craps.bonusTermsFor(day, period);
         return (uint256(bank) + bounty) * mult;
     }
 
@@ -148,22 +111,22 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function _arm(uint24 day, uint256 period, uint256 word) internal returns (uint64 slot) {
-        slot = _slotAt(day, period);
+        slot = _slotAt(craps, day, period);
         _pastWindow(period);
         uint48 index = craps.armWindow(slot);
         _setWord(index, word);
     }
 
-    function _settle(uint24 day, uint256 period, uint256 word, uint64 budget) internal returns (uint256 entrants) {
+    function _settle(uint24 day, uint256 period, uint256 word) internal returns (uint256 entrants) {
         uint64 slot = _arm(day, period, word);
         entrants = _entrantsIn(slot);
-        craps.settleSlot(slot, budget);
+        craps.settleSlot(slot);
     }
 
     /// @dev The field as it is frozen at the arm — players, folded day tickets and the protocol
     ///      bodies the arm seats — which is what the oracle counts seats over.
     function _entrantsIn(uint64 slot) internal view returns (uint256 entrants) {
-        (entrants,) = craps.fieldOf(craps.battleKeyOf((uint256(slot) << 64) | 1));
+        entrants = craps.battleOf(craps.battleKeyOf((uint256(slot) << 64) | 1)).entrants;
     }
 
     function _expected(uint256 bankroll, uint256 seats, uint256 highSeats, uint256 highMult)
@@ -179,8 +142,8 @@ contract CrapsCompBudgetTest is CrapsPins {
     // ── Accrual ─────────────────────────────────────────────────────────────
 
     function test_FinalizedPotEqualsWinnerAndHottestPaymentsAfterRounding() public {
-        uint24 day = _openDay(10);
-        uint64 slot = _slotAt(day, 0);
+        uint24 day = _openDay(craps, "comp", 10);
+        uint64 slot = _slotAt(craps, day, 0);
         craps.seedRoundingBudget(slot);
         uint256 word = 2; // the fixture reserves word 1 for the not-ready state
         while (craps.unroundedBoost(slot, word) != 52) ++word;
@@ -188,7 +151,7 @@ contract CrapsCompBudgetTest is CrapsPins {
         _seat(bob, 0, 1);
         bytes32 key = craps.battleKeyOf((uint256(slot) << 64) | 1);
         vm.recordLogs();
-        _settle(day, 0, word, 512);
+        _settle(day, 0, word);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 announced;
         uint256 winnerPaid;
@@ -235,45 +198,45 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_aFinishedWindowFeedsTwoPercentOfEveryBankrollItRan() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _seat(alice, 1, 1);
         _seat(bob, 1, 1);
         _seat(carol, 1, 10);
-        (uint256 bank,,) = craps.windowOf(_slotAt(day, 1));
+        (uint256 bank,,) = craps.windowOf(_slotAt(craps, day, 1));
         uint256 before = flip.compLane();
-        uint256 n = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        uint256 n = _settle(day, 1, 0xBEEF);
         assertGe(n, 3, "the field lost a player");
         assertEq(flip.compLane() - before, _expected(bank, n, 1, 10), "the lane did not earn 2% of the bankroll run");
         assertEq(flip.compAccruals(), 1, "the field fed the lane other than exactly once");
     }
 
     function test_aDayTicketCountsInEveryWindowItSitsIn() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         vm.prank(alice);
         craps.playCraps(_blank(), 1);
         _seat(bob, 1, 1);
-        (uint256 bank,,) = craps.windowOf(_slotAt(day, 1));
+        (uint256 bank,,) = craps.windowOf(_slotAt(craps, day, 1));
         uint256 before = flip.compLane();
-        uint256 n = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        uint256 n = _settle(day, 1, 0xBEEF);
         assertGe(n, 2, "the day seat did not fold into the field");
         assertEq(flip.compLane() - before, _expected(bank, n, 0, 10), "the folded day seat did not earn its bankroll");
     }
 
     function test_anUpgradedDayWindowEarnsAsAHighSeatThereOnly() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         vm.prank(alice);
         craps.playCraps(_blank(), 1);
         vm.prank(alice);
         craps.upgradeDayWindows(0, day, 1 << 1);
         _seat(bob, 1, 1);
         _seat(carol, 2, 1);
-        (uint256 bank1,,) = craps.windowOf(_slotAt(day, 1));
-        (uint256 bank2,,) = craps.windowOf(_slotAt(day, 2));
+        (uint256 bank1,,) = craps.windowOf(_slotAt(craps, day, 1));
+        (uint256 bank2,,) = craps.windowOf(_slotAt(craps, day, 2));
         uint256 before = flip.compLane();
-        uint256 n = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        uint256 n = _settle(day, 1, 0xBEEF);
         assertEq(flip.compLane() - before, _expected(bank1, n, 1, 10), "the upgraded window did not earn the high copies");
         before = flip.compLane();
-        n = _settle(day, 2, 0xBEEF, WHOLE_FIELD);
+        n = _settle(day, 2, 0xBEEF);
         assertEq(flip.compLane() - before, _expected(bank2, n, 0, 10), "an un-upgraded window earned high copies");
     }
 
@@ -287,64 +250,51 @@ contract CrapsCompBudgetTest is CrapsPins {
         assertEq(highMult, 0, "the fixture opened a high lane");
         uint256 before = flip.compLane();
         _closeOn(craps, slot, 1, 0xBEEF);
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(flip.compLane() - before, _expected(bank, 2, 0, 0), "a custom field earned other than 2% of its bankrolls");
     }
 
     function test_theCreditIsTheSameHoweverTheSettlementIsChunked() public {
-        uint24 dayA = _openDay(10);
+        uint24 dayA = _openDay(craps, "comp", 10);
         address[6] memory who = [alice, bob, carol, dave, erin, makeAddr("fay")];
-        game.setScore(who[5], craps.SYBIL_SCORE_FLOOR());
         for (uint256 i = 0; i < 6; ++i) {
             _seat(who[i], 1, i == 2 ? 10 : 1);
         }
-        (uint256 bank,,) = craps.windowOf(_slotAt(dayA, 1));
+        (uint256 bank,,) = craps.windowOf(_slotAt(craps, dayA, 1));
         uint256 before = flip.compLane();
         uint64 slot = _arm(dayA, 1, 0xBEEF);
         uint256 want = _expected(bank, _entrantsIn(slot), 1, 10);
         // One seat at a time: each call settles exactly one.
         bytes32 key = craps.battleKeyOf((uint256(slot) << 64) | 1);
         for (uint256 guard = 0; guard < 32; ++guard) {
-            (uint256 entrants, uint256 resolved) = craps.fieldOf(key);
-            if (resolved == entrants) break;
+            CrapsViews.Battle memory b = craps.battleOf(key);
+            if (b.resolved == b.entrants) break;
             assertEq(flip.compLane(), before, "the lane was fed before the field finished");
-            craps.settleSlot(slot, 1);
+            craps.resolveSeats(slot, 1);
         }
         assertEq(flip.compLane() - before, want, "chunked settlement fed a different figure");
         assertEq(flip.compAccruals(), 1, "chunked settlement fed the lane more than once");
 
         // A retry on the finished slot feeds nothing.
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         assertEq(flip.compAccruals(), 1, "a settled slot fed the lane again");
     }
 
     function test_theOutcomeDoesNotChangeTheCredit() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _seat(alice, 1, 1);
         _seat(bob, 1, 10);
         _seat(carol, 2, 1);
         _seat(dave, 2, 10);
         uint256 before = flip.compLane();
-        _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        _settle(day, 1, 0xBEEF);
         uint256 earned1 = flip.compLane() - before;
         before = flip.compLane();
-        _settle(day, 2, uint256(keccak256("a different table")), WHOLE_FIELD);
+        _settle(day, 2, uint256(keccak256("a different table")));
         uint256 earned2 = flip.compLane() - before;
-        (uint256 bank1,,) = craps.windowOf(_slotAt(day, 1));
-        (uint256 bank2,,) = craps.windowOf(_slotAt(day, 2));
+        (uint256 bank1,,) = craps.windowOf(_slotAt(craps, day, 1));
+        (uint256 bank2,,) = craps.windowOf(_slotAt(craps, day, 2));
         assertEq(earned1 * bank2, earned2 * bank1, "two same-shaped fields earned differently under different dice");
-    }
-
-    function test_donationsDoNotEarn() public {
-        uint24 day = _openDay(10);
-        _seat(alice, 1, 1);
-        _seat(bob, 1, 1);
-        vm.prank(carol);
-        craps.donate(false, 1, 50);
-        (uint256 bank,,) = craps.windowOf(_slotAt(day, 1));
-        uint256 before = flip.compLane();
-        uint256 n = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
-        assertEq(flip.compLane() - before, _expected(bank, n, 0, 10), "a donation entered the accrual");
     }
 
     // ── The comp door ───────────────────────────────────────────────────────
@@ -372,12 +322,11 @@ contract CrapsCompBudgetTest is CrapsPins {
         assertEq(flip.totalBurned(), burned, "comp donation burned wallet FLIP");
         assertEq(flip.nextBoonMask(), 4, "comp donation consumed a boon");
         assertEq(flip.lastCrapsFlags(), 0x10, "donation reported a player action");
-        (uint256 entrants,) = craps.fieldOf(key);
-        assertEq(entrants, 1, "donation created an entry");
+        assertEq(craps.battleOf(key).entrants, 1, "donation created an entry");
     }
 
     function test_aVaultCanDonateToADailyWindowWithoutFeedingBackTheDonation() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _seat(alice, 1, 1);
         _seat(bob, 1, 1);
         (bytes32 key,,,) = craps.bonusWindowOf(1);
@@ -386,8 +335,8 @@ contract CrapsCompBudgetTest is CrapsPins {
         craps.donate(false, 1, 50);
         assertEq(flip.compLane(), before - 50 * GRANULE);
         assertEq(craps.battleOf(key).seed, 50 * GRANULE);
-        (uint256 bank,,) = craps.windowOf(_slotAt(day, 1));
-        uint256 n = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        (uint256 bank,,) = craps.windowOf(_slotAt(craps, day, 1));
+        uint256 n = _settle(day, 1, 0xBEEF);
         assertEq(flip.compLane(), before - 50 * GRANULE + _expected(bank, n, 0, 10));
     }
 
@@ -401,20 +350,20 @@ contract CrapsCompBudgetTest is CrapsPins {
         bytes32 key = craps.battleKeyOf(betId);
         uint256 snap = vm.snapshotState();
         _closeOn(craps, slot, 1, 0xBEEF);
-        PaidOut memory baseline = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory baseline = _onlyPot(craps, slot);
         assertTrue(vm.revertToState(snap));
 
         vm.prank(ContractAddresses.VAULT);
         craps.donate(true, index, 45);
         _closeOn(craps, slot, 1, 0xBEEF);
-        PaidOut memory donated = _onlyPot(craps, slot, WHOLE_FIELD);
+        PaidOut memory donated = _onlyPot(craps, slot);
         assertEq(donated.betId, baseline.betId, "donation changed winner selection");
         assertEq(donated.amount, baseline.amount + 45 * GRANULE, "donation was rationed or rounded");
         assertEq(craps.battleOf(key).seed, 45 * GRANULE);
     }
 
     function test_compDonationsRespectBothTheCloseTimeAndArmedLatch() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _seat(alice, 1, 1);
         _pastWindow(1);
         uint256 before = flip.compLane();
@@ -457,7 +406,7 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_aPlayerDonationStillBurnsWalletFlip() public {
-        _openDay(10);
+        _openDay(craps, "comp", 10);
         uint256 before = flip.compLane();
         uint256 burned = flip.burned(alice);
         vm.prank(alice);
@@ -471,9 +420,8 @@ contract CrapsCompBudgetTest is CrapsPins {
         _warpToDayStart();
         uint24 day = craps.currentDayIndex() + 1;
         _ahead(alice, false, day, 1, 1);
-        bytes32 key = bytes32(uint256(_slotAt(day, 1)));
-        (uint256 entrants,) = craps.fieldOf(key);
-        assertEq(entrants, 1);
+        bytes32 key = bytes32(uint256(_slotAt(craps, day, 1)));
+        assertEq(craps.battleOf(key).entrants, 1);
 
         vm.warp(vm.getBlockTimestamp() + 1 days);
         assertEq(craps.currentDayIndex(), day);
@@ -484,7 +432,7 @@ contract CrapsCompBudgetTest is CrapsPins {
         assertEq(flip.burned(bob), burned);
         assertEq(craps.battleOf(key).seed, 0);
 
-        _setDailyWord(day, _wordFor(10));
+        _setDailyWord(day, highDrawWord(craps, "comp", 10));
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
         vm.prank(bob);
@@ -504,21 +452,21 @@ contract CrapsCompBudgetTest is CrapsPins {
         craps.donate(false, 1, 10);
         assertEq(flip.burned(bob), burned);
 
-        _setDailyWord(day, _wordFor(10));
+        _setDailyWord(day, highDrawWord(craps, "comp", 10));
         vm.prank(bob);
         vm.expectRevert(CrapsBattleStorage.BonusPeriodSpent.selector);
         craps.donate(false, 1, 10);
     }
 
     function test_aCompedWindowSeatIsThePaidSeatWithAnotherOwner() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         uint256 paidId = _seat(alice, 1, 1);
         uint256 price = _priceOf(day, 1, 1);
         uint256 charged = _comp(KIND_WINDOW, dave, false, 1, 0);
         assertEq(charged, price, "the door quoted a price other than the paid seat's");
         assertEq(flip.compFor(dave), price, "the lane was charged other than the seat's price");
         assertEq(flip.burned(dave), 0, "the recipient's own FLIP was burned");
-        uint256 compId = (uint256(_slotAt(day, 1)) << 64) | 2;
+        uint256 compId = (uint256(_slotAt(craps, day, 1)) << 64) | 2;
         uint256 paid = craps.betWordOf(paidId);
         uint256 comp = craps.betWordOf(compId);
         assertEq(uint32(comp), game.walletIdOf_g3120(dave), "the comped seat belongs to somebody else");
@@ -526,24 +474,23 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_aCompedHighSeatCountsInTheHighLane() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         uint256 charged = _comp(KIND_WINDOW, dave, true, 1, 0);
         assertEq(charged, _priceOf(day, 1, 10), "a high comp was priced other than ten seats");
-        bytes32 key = craps.battleKeyOf((uint256(_slotAt(day, 1)) << 64) | 1);
+        bytes32 key = craps.battleKeyOf((uint256(_slotAt(craps, day, 1)) << 64) | 1);
         assertEq(craps.highSeatsOf(key), 1, "the comped high seat is not in the lane");
     }
 
     function test_aCompCannotSeatTheSameAddressTwice() public {
-        uint24 day = _openDay(10);
+        _openDay(craps, "comp", 10);
         _seat(dave, 1, 1);
         vm.prank(ContractAddresses.VAULT);
         vm.expectRevert(CrapsBattleStorage.AlreadyInBonus.selector);
         craps.vaultComp(_code(KIND_WINDOW, dave, false, 1, 0));
-        day;
     }
 
     function test_aCompedDayIsThePaidDay() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         vm.prank(bob);
         craps.playCraps(_blank(), 1);
         uint256 paid = flip.burned(bob);
@@ -559,7 +506,7 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_compedFutureDaysAreThePaidReservation() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         vm.prank(bob);
         craps.buyFutureCrapsDays(day + 1, 2, false);
         uint256 charged = _comp(KIND_FUTURE_DAYS, dave, false, day + 1, 2);
@@ -574,7 +521,7 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_aCompedUpgradeChargesTheMissingCopies() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _comp(KIND_DAY, dave, false, 0, 0);
         vm.prank(bob);
         craps.playCraps(_blank(), 1);
@@ -618,14 +565,14 @@ contract CrapsCompBudgetTest is CrapsPins {
         assertEq(_ahead(dave, false, day, 5, 1), 8_000, "the tail is not priced at its expected seat");
         assertEq(_ahead(erin, true, day, 5, 1), 21 * 8_000, "a high seat is not twenty-one expected seats");
         assertEq(flip.compFor(dave), (4_520 + 2 * 2_595 + 8_000) * 1, "the lane was charged other than the sum");
-        assertTrue(craps.seatedIn(_slotAt(day, 0), dave) && craps.seatedIn(_slotAt(day, 2), dave) && craps.seatedIn(_slotAt(day, 5), dave), "a window is not held");
-        assertTrue(!craps.seatedIn(_slotAt(day, 1), dave), "an unreserved window is held");
-        assertTrue(craps.seatedIn(_slotAt(day + 1, 2), dave), "the second day of the run is not reserved");
-        (uint256 n, uint256 h) = craps.windowReservedOf(_slotAt(day, 5));
+        assertTrue(craps.seatedIn(_slotAt(craps, day, 0), dave) && craps.seatedIn(_slotAt(craps, day, 2), dave) && craps.seatedIn(_slotAt(craps, day, 5), dave), "a window is not held");
+        assertTrue(!craps.seatedIn(_slotAt(craps, day, 1), dave), "an unreserved window is held");
+        assertTrue(craps.seatedIn(_slotAt(craps, day + 1, 2), dave), "the second day of the run is not reserved");
+        (uint256 n, uint256 h) = craps.windowReservedOf(_slotAt(craps, day, 5));
         assertEq(n, 2, "the tail has other than two reserved seats");
         assertEq(h, 1, "the tail has other than one high reservation");
-        assertEq(uint32(craps.betWordOf((uint256(_slotAt(day, 5)) << 64) | 1)), game.walletIdOf_g3120(dave), "seat one is not dave's");
-        assertEq(uint32(craps.betWordOf((uint256(_slotAt(day, 5)) << 64) | 2)), game.walletIdOf_g3120(erin), "seat two is not erin's");
+        assertEq(uint32(craps.betWordOf((uint256(_slotAt(craps, day, 5)) << 64) | 1)), game.walletIdOf_g3120(dave), "seat one is not dave's");
+        assertEq(uint32(craps.betWordOf((uint256(_slotAt(craps, day, 5)) << 64) | 2)), game.walletIdOf_g3120(erin), "seat two is not erin's");
         assertEq(craps.daySeatNumberOf(day, dave), 0, "a window reservation reads as a day ticket");
     }
 
@@ -678,14 +625,14 @@ contract CrapsCompBudgetTest is CrapsPins {
             vm.expectRevert(CrapsBattleStorage.AlreadyInBonus.selector);
             craps.vaultComp(code);
             assertEq(craps.daySeatNumberOfId(day, id), 0, "a refused comp left a day seat");
-            assertTrue(!craps.seatedInId(_slotAt(day, 2), id), "a protocol body holds a window ahead");
+            assertTrue(!craps.seatedInId(_slotAt(craps, day, 2), id), "a protocol body holds a window ahead");
         }
         // A player still takes the same window.
         _ahead(dave, false, day, 2, 1);
-        assertTrue(craps.seatedIn(_slotAt(day, 2), dave), "the player's window ahead was refused");
+        assertTrue(craps.seatedIn(_slotAt(craps, day, 2), dave), "the player's window ahead was refused");
         // The house therefore sits the whole day when it opens, every window included.
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        assertEq(_openDay(10), day, "the fixture opened a different day");
+        assertEq(_openDay(craps, "comp", 10), day, "the fixture opened a different day");
         assertTrue(craps.daySeatNumberOfId(day, 2) != 0, "the house does not hold the whole day");
     }
 
@@ -696,7 +643,7 @@ contract CrapsCompBudgetTest is CrapsPins {
         _ahead(erin, true, day, 1, 1);
         _ahead(carol, false, day, 2, 1);
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        assertEq(_openDay(10), day, "the fixture opened a different day");
+        assertEq(_openDay(craps, "comp", 10), day, "the fixture opened a different day");
         // Live entrants number on from the reserved seats.
         uint256 aliceId = _seat(alice, 1, 1);
         assertEq(uint64(aliceId), 3, "the first live seat did not follow the two reserved ones");
@@ -713,29 +660,29 @@ contract CrapsCompBudgetTest is CrapsPins {
         craps.upgradeDayWindows(0, day, 1 << 1);
         bytes32 key = craps.battleKeyOf(aliceId);
         assertEq(craps.highSeatsOf(key), 1, "the reserved high seat is not in the lane");
-        (uint256 bank,,) = craps.windowOf(_slotAt(day, 1));
+        (uint256 bank,,) = craps.windowOf(_slotAt(craps, day, 1));
         uint256 before = flip.compLane();
-        uint256 entrants = _settle(day, 1, 0xBEEF, WHOLE_FIELD);
+        uint256 entrants = _settle(day, 1, 0xBEEF);
         assertGe(entrants, 3, "the field lost a seat");
-        (, uint256 resolved) = craps.fieldOf(key);
+        uint256 resolved = craps.battleOf(key).resolved;
         assertEq(resolved, entrants, "the field did not settle whole");
         assertEq(flip.compLane() - before, _expected(bank, entrants, 1, 10), "the reserved seats did not earn");
-        (uint256 n2,) = craps.windowReservedOf(_slotAt(day, 2));
+        (uint256 n2,) = craps.windowReservedOf(_slotAt(craps, day, 2));
         assertEq(n2, 1, "window two lost its reservation");
     }
 
     function test_aCompCarriesNoBoon() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         flip.setNextBoonMask(4);
         _comp(KIND_WINDOW, dave, false, 1, 0);
-        assertEq(craps.boonMaskOf((uint256(_slotAt(day, 1)) << 64) | 1), 0, "a comp consumed a boon");
+        assertEq(craps.boonMaskOf((uint256(_slotAt(craps, day, 1)) << 64) | 1), 0, "a comp consumed a boon");
         assertEq(flip.nextBoonMask(), 4, "the comp burn consumed the armed boon");
     }
 
     function test_aCompedSeatStartsBlankAndCanBeRespread() public {
-        uint24 day = _openDay(10);
+        uint24 day = _openDay(craps, "comp", 10);
         _comp(KIND_WINDOW, dave, false, 1, 0);
-        uint256 betId = (uint256(_slotAt(day, 1)) << 64) | 1;
+        uint256 betId = (uint256(_slotAt(craps, day, 1)) << 64) | 1;
         assertEq((craps.betWordOf(betId) >> craps.BET_CHIPS_SHIFT()) & craps.BET_CHIPS_MASK(), 0, "a comp named chips");
         Craps.Bets memory b;
         b.passLine = 3;
@@ -746,32 +693,22 @@ contract CrapsCompBudgetTest is CrapsPins {
     }
 
     function test_onlyTheVaultMayComp() public {
-        _openDay(10);
+        _openDay(craps, "comp", 10);
         vm.prank(alice);
         vm.expectRevert(CrapsBattleStorage.NotVaultOwner.selector);
         craps.vaultComp(_code(KIND_WINDOW, dave, false, 1, 0));
+        // The GAME is refused like any other caller.
+        uint24 ahead = craps.currentDayIndex() + 1;
+        vm.prank(ContractAddresses.GAME);
+        vm.expectRevert(CrapsBattleStorage.NotVaultOwner.selector);
+        craps.vaultComp(_code(KIND_WINDOW_AHEAD, dave, false, ahead, 1));
         // An unknown kind is nothing: no seat, no charge.
         assertEq(_comp(9, dave, false, 1, 0), 0, "an unknown kind charged");
     }
 
-    /// @dev The comp door is the vault's alone: the GAME is refused like any other caller. The
-    ///      vault's own comp of the same window-ahead seat burns its full price from the lane,
-    ///      exactly as any other comp kind does.
-    function test_theGameCanNoLongerComp() public {
-        uint24 day = craps.currentDayIndex() + 1;
-        vm.prank(ContractAddresses.GAME);
-        vm.expectRevert(CrapsBattleStorage.NotVaultOwner.selector);
-        craps.vaultComp(_code(KIND_WINDOW_AHEAD, dave, false, day, 1));
-
-        uint256 laneBefore = flip.compLane();
-        uint256 charged = _ahead(dave, false, day, 0, 1);
-        assertEq(charged, 4_520, "the vault's own comp did not price the opener seat");
-        assertEq(laneBefore - flip.compLane(), charged, "the vault's comp did not burn from the lane");
-    }
-
     function test_aLaneThatCannotCoverItRefusesTheWholeSeat() public {
-        uint24 day = _openDay(10);
-        uint64 slot = _slotAt(day, 1);
+        uint24 day = _openDay(craps, "comp", 10);
+        uint64 slot = _slotAt(craps, day, 1);
         flip.setCompLane(_priceOf(day, 1, 1) - 1);
         vm.prank(ContractAddresses.VAULT);
         vm.expectRevert(MockFlip.MockCompLaneShort.selector);

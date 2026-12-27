@@ -16,4 +16,15 @@ library OpenVrfRequest {
         vrf.fulfillRandomWords(id, word);
         return true;
     }
+
+    /// @return answered True when a still-open request took `word`; a reverting callback returns false.
+    function tryAnswer(MockVRFCoordinator vrf, uint256 word) internal returns (bool answered) {
+        uint256 id = vrf.lastRequestId();
+        if (id == 0) return false;
+        (,, bool fulfilled) = vrf.pendingRequests(id);
+        if (fulfilled) return false;
+        try vrf.fulfillRandomWords(id, word) {
+            answered = true;
+        } catch {}
+    }
 }

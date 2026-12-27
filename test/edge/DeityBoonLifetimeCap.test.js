@@ -6,11 +6,7 @@ import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
-import {
-  eth,
-  advanceToNextDay,
-  getLastVRFRequestId,
-} from "../helpers/testUtils.js";
+import { eth } from "../helpers/testUtils.js";
 
 /**
  * Deity boon per-(deity, recipient) lifetime cap.
@@ -35,12 +31,6 @@ describe("Deity boon per-(deity, recipient) lifetime cap", function () {
     restoreAddresses();
   });
 
-  // Settle a day's RNG. Crossing a level boundary can chain a fresh VRF request,
-  // so re-fulfill any newly issued request id rather than only the first.
-  async function settleRngDay(game, deployer, mockVRF, word) {
-    await completeLogicalDay(game, deployer, mockVRF, word);
-  }
-
   it("reverts the 11th boon from one deity to the same recipient", async function () {
     const { game, deployer, alice, bob, mockVRF, boonModule } =
       await loadFixture(deployFullProtocol);
@@ -54,16 +44,16 @@ describe("Deity boon per-(deity, recipient) lifetime cap", function () {
     // is always free on a fresh day because the deity's used-slot mask resets on
     // the day rollover.
     // Seed the preceding day before the first issuance day.
-    await settleRngDay(game, deployer, mockVRF, 777n);
+    await completeLogicalDay(game, deployer, mockVRF, 777n);
     for (let i = 0; i < PAIR_CAP; i++) {
-      await settleRngDay(game, deployer, mockVRF, BigInt(1000 + i * 7));
+      await completeLogicalDay(game, deployer, mockVRF, BigInt(1000 + i * 7));
       await expect(
         game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0)
       ).to.not.be.reverted;
     }
 
     // 11th boon from alice to bob on a fresh day: pair cap reached.
-    await settleRngDay(game, deployer, mockVRF, 9001n);
+    await completeLogicalDay(game, deployer, mockVRF, 9001n);
     await expect(
       game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0)
     ).to.be.revertedWithCustomError(boonModule, "RecipientBoonCapReached");
@@ -79,13 +69,13 @@ describe("Deity boon per-(deity, recipient) lifetime cap", function () {
 
     // Fill the alice->bob pair to the cap.
     // Seed the preceding day before the first issuance day.
-    await settleRngDay(game, deployer, mockVRF, 777n);
+    await completeLogicalDay(game, deployer, mockVRF, 777n);
     for (let i = 0; i < PAIR_CAP; i++) {
-      await settleRngDay(game, deployer, mockVRF, BigInt(2000 + i * 7));
+      await completeLogicalDay(game, deployer, mockVRF, BigInt(2000 + i * 7));
       await game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0);
     }
 
-    await settleRngDay(game, deployer, mockVRF, 9002n);
+    await completeLogicalDay(game, deployer, mockVRF, 9002n);
     // alice->bob is capped...
     await expect(
       game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0)
@@ -111,13 +101,13 @@ describe("Deity boon per-(deity, recipient) lifetime cap", function () {
 
     // Fill the alice->bob pair to the cap.
     // Seed the preceding day before the first issuance day.
-    await settleRngDay(game, deployer, mockVRF, 777n);
+    await completeLogicalDay(game, deployer, mockVRF, 777n);
     for (let i = 0; i < PAIR_CAP; i++) {
-      await settleRngDay(game, deployer, mockVRF, BigInt(3000 + i * 7));
+      await completeLogicalDay(game, deployer, mockVRF, BigInt(3000 + i * 7));
       await game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0);
     }
 
-    await settleRngDay(game, deployer, mockVRF, 9003n);
+    await completeLogicalDay(game, deployer, mockVRF, 9003n);
     // alice->bob is capped...
     await expect(
       game.connect(alice).giveBoon(await game.walletIdOf_g3120(alice.address), await giveWalletId(game, bob.address), 0)

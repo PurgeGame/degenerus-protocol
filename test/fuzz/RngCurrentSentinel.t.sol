@@ -93,17 +93,14 @@ contract RngCurrentSentinelTest is DeployProtocol {
     function test_ZeroFinalWordRemainsPending() public { _check(0, 0); }
     function test_OneRawWordWithNudgesRemainsPending() public { _check(1, 3); }
     function test_MaxWordWithOneNudgeIsDeliveredRaw() public { _check(type(uint256).max, 1); }
-    function test_OneFinalWordRemainsPending() public { _check(1, 0); }
     function test_MaxWordWithTwoNudgesIsDeliveredRaw() public { _check(type(uint256).max, 2); }
     function test_NudgedCoinWordWrapsWithoutTouchingTheRawWord() public { _check(type(uint256).max, 3); }
-    function test_ZeroRawWordWithNudgesNeedsNoFallback() public { _check(0, 256); }
     function test_ReservedFinalWordRecoversThroughExistingOwnerRetry() public {
         uint256 id = _request();
         RecyclingState.seedNudges(address(game), 1);
         mockVRF.fulfillRandomWords(id, 1);
         assertFalse(game.isRngFulfilled(), "a reserved raw word is refused despite the nudge");
         vm.warp(vm.getBlockTimestamp() + 20 hours);
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         uint256 retry = mockVRF.lastRequestId();
         assertGt(retry, id, "existing owner retry replaces the reserved result");

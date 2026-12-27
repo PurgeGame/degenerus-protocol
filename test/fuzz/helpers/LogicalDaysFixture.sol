@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
+import {Vm} from "forge-std/Vm.sol";
 import {DegenesisDeployProtocol} from "./DeployProtocol.sol";
-import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 
 abstract contract LogicalDaysFixture is DegenesisDeployProtocol {
@@ -30,6 +30,17 @@ abstract contract LogicalDaysFixture is DegenesisDeployProtocol {
         }
         revert("daily certificate not reached");
     }
+    /// @dev Finish the day and return the Craps periods it opened, one bit per period.
+    function _finishLogicalOpenings() internal returns (uint256 seen) {
+        vm.recordLogs();
+        _finishLogical();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 topic = keccak256("CrapsBonusOpened(bytes32,uint48,uint256,uint128,uint128,uint256,uint256)");
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter != address(crapsBattle) || logs[i].topics[0] != topic) continue;
+            seen |= 1 << (uint256(logs[i].topics[2]) % crapsBattle.BONUS_SLOTS_PER_DAY());
+        }
+    }
     function _nextLogical(uint256 word) internal {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         mockVRF.fulfillRandomWords(_requestLogical(), word);
@@ -38,13 +49,5 @@ abstract contract LogicalDaysFixture is DegenesisDeployProtocol {
     function _nextRequestAfter(uint256 oldId) internal {
         for (uint256 i; i < 500 && mockVRF.lastRequestId() == oldId; ++i) game.mineRun(0);
         assertGt(mockVRF.lastRequestId(), oldId);
-    }
-    function _rotateLogical() internal returns (MockVRFCoordinator vrf) {
-        vrf = new MockVRFCoordinator();
-        uint256 sub = vrf.createSubscription();
-        vrf.addConsumer(sub, address(game));
-        vrf.fundSubscription(sub, 1_000 ether);
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(vrf), sub, bytes32(uint256(1)), 300_000);
     }
 }

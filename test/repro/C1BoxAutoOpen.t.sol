@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {DailyCycleDrive} from "../fuzz/helpers/LootboxDriveFixture.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
@@ -45,19 +45,12 @@ contract C1Viewer is DegenerusGame {
 
 /// @title C1BoxAutoOpen — REGRESSION TEST for the lootbox auto-open off-by-one.
 ///
-/// @notice THE DEFECT CLASS: a human lootbox entry is appended to boxQueue[N] while N is the
-///         write buffer. The mid-day request (mineFlip's RequestMidday stage) or the daily request seals
-///         N — the write side flips to N ^ 1 — BEFORE the word lands, and the word is published for the
-///         read buffer N. The human-box stage and the boxesPending hint must read buffer N, not the
-///         active write side; reading the write side would never open the just-finalized box.
-///
-///         These tests drive the REAL contract through both word-landing paths (mid-day and the daily
-///         finalize) and assert STRICTLY that mineFlip's human-box stage opens the finalized box. If the
-///         off-by-one is reintroduced, the box stays closed and these tests FAIL.
-///
-/// @dev Test-only. ZERO contracts/*.sol mutation by the test. The viewer is etched
-///      (type().runtimeCode, no constructor); the real code is restored after every read.
-contract C1BoxAutoOpen is DeployProtocol {
+/// @notice A human lootbox entry is appended to boxQueue[N] while N is the write buffer. The mid-day
+///         request (mineFlip's RequestMidday stage) or the daily request seals N (the write side
+///         flips to N ^ 1) BEFORE the word lands. The human-box stage and the boxesPending hint must
+///         read buffer N, not the write side, or the finalized box never opens. Both word-landing
+///         paths (mid-day and daily finalize) are driven on the REAL contract.
+contract C1BoxAutoOpen is DailyCycleDrive {
     address internal actor;
 
     function setUp() public {
@@ -73,25 +66,23 @@ contract C1BoxAutoOpen is DeployProtocol {
     // Viewer helpers (etch overlay; real code restored after each batch)
     // =========================================================================
 
-    function _idx() internal returns (uint48 v) {
+    modifier viewing() {
         bytes memory real = address(game).code;
         vm.etch(address(game), type(C1Viewer).runtimeCode);
+        _;
+        vm.etch(address(game), real);
+    }
+
+    function _idx() internal viewing returns (uint48 v) {
         v = C1Viewer(payable(address(game))).lrIndexView();
-        vm.etch(address(game), real);
     }
 
-    function _base(uint48 index, uint256 position) internal returns (uint256 v) {
-        bytes memory real = address(game).code;
-        vm.etch(address(game), type(C1Viewer).runtimeCode);
+    function _base(uint48 index, uint256 position) internal viewing returns (uint256 v) {
         v = C1Viewer(payable(address(game))).lootboxBaseFor(index, position);
-        vm.etch(address(game), real);
     }
 
-    function _entryCount(uint48 index) internal returns (uint256 v) {
-        bytes memory real = address(game).code;
-        vm.etch(address(game), type(C1Viewer).runtimeCode);
+    function _entryCount(uint48 index) internal viewing returns (uint256 v) {
         v = C1Viewer(payable(address(game))).entryCount(index);
-        vm.etch(address(game), real);
     }
 
     /// @dev LootBoxOpened events in `logs` for `who`'s queued entry (N, pos): the tag is
@@ -105,48 +96,8 @@ contract C1BoxAutoOpen is DeployProtocol {
         }
     }
 
-    function _word(uint48 index) internal returns (uint256 v) {
-        bytes memory real = address(game).code;
-        vm.etch(address(game), type(C1Viewer).runtimeCode);
+    function _word(uint48 index) internal viewing returns (uint256 v) {
         v = C1Viewer(payable(address(game))).rngWordFor(index);
-        vm.etch(address(game), real);
-    }
-
-    // =========================================================================
-    // Drive a genesis daily cycle so _recordedDailyWord(currentDay) != 0 and the lock clears
-    // (a mid-day request requires today's daily word recorded and rngLocked == false).
-    // =========================================================================
-
-    function _driveDailyCycleOnce() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        if (priceWei != 0 && priceWei <= actor.balance) {
-            vm.prank(actor);
-            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-        }
-        for (uint256 i; i < 10 && !game.rngLocked(); i++) {
-            vm.warp(block.timestamp + 1 days);
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-            if (game.rngLocked()) break;
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("daily", i))) | 1) {} catch {}
-                }
-            }
-        }
-        for (uint256 i; i < 10 && game.rngLocked(); i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("dailyword", i))) | 1) {} catch {}
-                }
-            }
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-        }
     }
 
     /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
@@ -183,7 +134,7 @@ contract C1BoxAutoOpen is DeployProtocol {
         base = _base(N, position);
         assertGt(base, 0, "fixture: a human lootbox box persisted at index N (base != 0)");
         assertEq(BoxOrderLib.boId(base), game.walletIdOf_g3120(actor), "fixture: the entry at N is the buyer's");
-        assertEq(_idx(), N, "fixture: LR_INDEX is still N right after the box was enqueued");
+        assertEq(_idx(), N, "fixture: N is still the write buffer right after the box was enqueued");
     }
 
     // =========================================================================
@@ -192,7 +143,7 @@ contract C1BoxAutoOpen is DeployProtocol {
     // =========================================================================
 
     function test_V62_01_autoOpen_opens_finalized_box_midday() public {
-        _driveDailyCycleOnce();
+        _driveDailyCycle(actor, 10, "dailyword");
         _settleMidday();
         _finishReadConsumers();
         assertFalse(game.rngLocked(), "stage0: not locked (mid-day path reachable)");
@@ -220,7 +171,7 @@ contract C1BoxAutoOpen is DeployProtocol {
         for (uint256 i; i < 20 && game.nextMinerAction() != 9; i++) game.mineRun{gas: 1_100_000}(0);
         assertEq(game.nextMinerAction(), 9, "the human-box stage is next");
         assertGt(_word(N), 0, "the VRF word landed at _lootboxWord(N) (box at N IS ready)");
-        assertEq(_idx(), N ^ 1, "LR_INDEX is N+1 while the ready word sits at N");
+        assertEq(_idx(), N ^ 1, "the write side is N ^ 1 while the ready word sits at N");
         assertEq(_base(N, pos), baseAtCreate, "pre-open: box at N still closed");
 
         // boxesPending() must now SEE the finalized box (it reads the read buffer N).
@@ -245,7 +196,7 @@ contract C1BoxAutoOpen is DeployProtocol {
     // =========================================================================
 
     function test_V62_01_autoOpen_opens_finalized_box_dailyFinalize() public {
-        _driveDailyCycleOnce();
+        _driveDailyCycle(actor, 10, "dailyword");
         _settleMidday();
         assertFalse(game.rngLocked(), "stage0: not locked");
 
@@ -294,7 +245,7 @@ contract C1BoxAutoOpen is DeployProtocol {
 
         uint256 raw = RecyclingState.boxEntry(address(game), N, pos);
         emit log_named_uint("[daily] N", N);
-        emit log_named_uint("[daily] LR_INDEX at request time", nowIdx);
+        emit log_named_uint("[daily] write buffer at request time", nowIdx);
         emit log_named_uint("[daily] base[N] after auto", _base(N, pos));
 
         assertEq(raw, baseAtCreate, "the settled entry word is never rewritten");

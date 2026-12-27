@@ -15,12 +15,12 @@ import {DegenerusGameStorage} from "../storage/DegenerusGameStorage.sol";
 ///      the accessors. The internal-constant external-contract references in DegenerusGameStorage
 ///      are never invoked by this helper, so deployment off-address is safe.
 contract SettleClaimableShortfallTester is DegenerusGameStorage {
-    /// @notice Seed `buyer`'s claimable balance to `amount` (absolute, not additive).
     /// @dev Balances are keyed by wallet ID; the harness gives each address a fixed ID.
     function _id(address buyer) private pure returns (uint32) {
         return uint32(uint160(buyer));
     }
 
+    /// @notice Seed `buyer`'s claimable balance to `amount` (absolute, not additive).
     function setClaimable(address buyer, uint256 amount) external {
         uint256 cur = _claimableOf(_id(buyer));
         if (cur != 0) _debitClaimable(_id(buyer), cur);
@@ -74,12 +74,5 @@ contract SettleClaimableShortfallTester is DegenerusGameStorage {
         returns (uint256 claimableUsed, uint256 afkingUsed)
     {
         return _settleShortfall(_id(buyer), shortfall, allowClaimable);
-    }
-
-    /// @notice 4-byte selector of the inherited `E()` error the strict-1-wei sentinel reverts with.
-    /// @dev Re-exposed so tests can `vm.expectRevert(tester.sentinelError())` with a tight match
-    ///      (the inherited error is not addressable via the child contract name under this solc).
-    function sentinelError() external pure returns (bytes4) {
-        return E.selector;
     }
 }

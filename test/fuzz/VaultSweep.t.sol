@@ -112,14 +112,12 @@ contract VaultSweepTest is DeployProtocol {
     }
 
     function test_sweepToken_rejectsZeroRecipient() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("ZeroAddress()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(token), address(0), 0)), 0);
     }
 
     /// @notice stETH sits here as a real balance backing DGVE and can never be swept.
     function test_sweepToken_rejectsProtectedSteth() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("ProtectedToken()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (ContractAddresses.STETH_TOKEN, vaultOwner, 0)), 0);
     }
@@ -130,13 +128,12 @@ contract VaultSweepTest is DeployProtocol {
     function test_sweepToken_flipIsUnprotectedButUnholdable() public {
         assertEq(coin.balanceOf(address(vault)), 0, "vault holds a FLIP balance");
 
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("Insufficient()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (ContractAddresses.COIN, vaultOwner, 0)), 0);
     }
 
-    /// @notice A FLIP transfer aimed at the vault lands in allowance, never in balanceOf.
-    function test_flipTransferToVaultBecomesAllowance() public {
+    /// @notice A FLIP mint aimed at the vault lands in allowance, never in balanceOf.
+    function test_flipMintToVaultBecomesAllowance() public {
         uint256 allowanceBefore = coin.vaultMintAllowance();
 
         vm.prank(address(game));
@@ -154,7 +151,6 @@ contract VaultSweepTest is DeployProtocol {
         vm.expectEmit(true, true, false, true, address(vault));
         emit TokenSwept(address(token), vaultOwner, PARKED);
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(token), vaultOwner, 0)), 0);
 
         assertEq(token.balanceOf(address(vault)), 0, "token left in the vault");
@@ -162,7 +158,6 @@ contract VaultSweepTest is DeployProtocol {
     }
 
     function test_sweepToken_partialAmount() public {
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(token), vaultOwner, 200 ether)), 0);
 
         assertEq(token.balanceOf(address(vault)), PARKED - 200 ether, "wrong remainder");
@@ -170,7 +165,6 @@ contract VaultSweepTest is DeployProtocol {
     }
 
     function test_sweepToken_revertsOverBalance() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("Insufficient()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(token), vaultOwner, PARKED + 1)), 0);
     }
@@ -182,11 +176,9 @@ contract VaultSweepTest is DeployProtocol {
 
         vm.expectEmit(true, true, false, true, address(vault));
         emit TokenSwept(address(usdt), vaultOwner, 200 ether);
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(usdt), vaultOwner, 200 ether)), 0);
         assertEq(usdt.balanceOf(vaultOwner), 200 ether, "partial sweep did not arrive");
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(usdt), vaultOwner, 0)), 0);
         assertEq(usdt.balanceOf(address(vault)), 0, "token left in the vault");
         assertEq(usdt.balanceOf(vaultOwner), PARKED, "token did not reach the recipient");
@@ -198,7 +190,6 @@ contract VaultSweepTest is DeployProtocol {
             StrayRefusingToken refusing = new StrayRefusingToken(i == 1);
             refusing.mint(address(vault), PARKED);
 
-            vm.prank(vaultOwner);
             vm.expectRevert(bytes4(keccak256("TransferFailed()")));
             OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepToken, (address(refusing), vaultOwner, 0)), 0);
             assertEq(refusing.balanceOf(address(vault)), PARKED, "balance moved");
@@ -216,7 +207,6 @@ contract VaultSweepTest is DeployProtocol {
     }
 
     function test_sweepNft_rejectsZeroRecipient() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("ZeroAddress()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (address(nft), address(0), 7)), 0);
     }
@@ -228,7 +218,6 @@ contract VaultSweepTest is DeployProtocol {
         vm.expectEmit(true, true, false, true, address(vault));
         emit NftSwept(address(nft), vaultOwner, 7);
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (address(nft), vaultOwner, 7)), 0);
 
         assertEq(nft.ownerOf(7), vaultOwner, "stray NFT not rescued");
@@ -237,7 +226,6 @@ contract VaultSweepTest is DeployProtocol {
     /// @notice Deity passes are soulbound, so the sweep cannot move them and needs no
     ///         exclusion for them — the token reverts on its own.
     function test_sweepNft_soulboundSelfExcludes() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("Soulbound()")));
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.sweepNft, (address(deityPass), vaultOwner, 1)), 0);
     }

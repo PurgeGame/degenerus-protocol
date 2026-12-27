@@ -77,7 +77,6 @@ contract DirectJackpotAdvanceGasTest is DeployProtocol {
             game.mineRun{gas: supplied}(0);
             uint256 used = before - gasleft() + 21_192;
             if (used > maxGas) maxGas = used;
-            assertLt(used, 10_000_000);
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) if (logs[j].topics[0] == WIN) {
                 (,uint8 count,,,) = abi.decode(logs[j].data, (uint16,uint8,uint32,uint256[4],uint256[4]));

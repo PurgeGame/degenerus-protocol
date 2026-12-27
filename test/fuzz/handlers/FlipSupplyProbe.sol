@@ -10,6 +10,7 @@ import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.so
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {GameHandler} from "./GameHandler.sol";
 import {VRFHandler} from "../helpers/VRFHandler.sol";
+import {OpenVrfRequest} from "../../helpers/OpenVrfRequest.sol";
 import {WhaleHandler} from "./WhaleHandler.sol";
 
 interface IVaultBurnCoin {
@@ -86,8 +87,6 @@ contract FlipSupplyProbe is Test, ChainCallJudge {
     // delta. Must stay zero.
     uint256 public ghostTotalSupplyMismatch;
     uint256 public ghostVaultAllowanceMismatch;
-
-    uint256 public actions;
 
     constructor(FLIP coin_, GameHandler gameH_, VRFHandler vrfH_, WhaleHandler whaleH_) {
         coin = coin_;
@@ -171,15 +170,7 @@ contract FlipSupplyProbe is Test, ChainCallJudge {
         address cranker = _gameActor(0);
         for (uint256 i; i < CRANK_CAP; i++) {
             if (game.gameOver()) break;
-            if (game.rngLocked()) {
-                uint256 reqId = vrf.lastRequestId();
-                if (reqId != 0) {
-                    (, , bool fulfilled) = vrf.pendingRequests(reqId);
-                    if (!fulfilled) {
-                        try vrf.fulfillRandomWords(reqId, word) {} catch {}
-                    }
-                }
-            }
+            if (game.rngLocked()) OpenVrfRequest.tryAnswer(vrf, word);
             if (!game.advanceDue() && !game.rngLocked()) break;
             vm.prank(cranker);
             (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
@@ -205,7 +196,7 @@ contract FlipSupplyProbe is Test, ChainCallJudge {
         (uint256 t0, uint256 v0) = _before();
         address actor = _gameActor(actorSeed);
         uint256 bal = coin.balanceOf(actor);
-        if (bal == 0 && actor != address(0)) {
+        if (bal == 0) {
             // Players rarely hold FLIP at campaign depth; seed one holder so the burn leg is always exercised.
             bal = bound(amt, 1, 1_000 ether);
             vm.prank(ContractAddresses.GAME);
@@ -226,7 +217,7 @@ contract FlipSupplyProbe is Test, ChainCallJudge {
         address from = _gameActor(fromSeed);
         address to = _gameActor(toSeed);
         uint256 headroom = coin.balanceOf(from) + cf.previewClaimCoinflips(from);
-        if (to != address(0) && headroom != 0) {
+        if (headroom != 0) {
             amt = bound(amt, 1, headroom);
             vm.prank(from);
             try coin.transfer(to, amt) {} catch {}
@@ -263,7 +254,6 @@ contract FlipSupplyProbe is Test, ChainCallJudge {
     /// @dev Reconstruct the supply delta from this action's FLIP events and assert it matches the
     ///      observed storage delta. Subtraction-free comparisons avoid any underflow masking.
     function _reconcile(uint256 t0, uint256 v0) private {
-        actions++;
         VmSafe.Log[] memory logs = vm.getRecordedLogs();
 
         uint256 dMint;

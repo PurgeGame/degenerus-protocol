@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {QaSlots} from "../helpers/QaSlots.sol";
-
+import {CallTrace} from "../helpers/CallTrace.sol";
+import {QuestProbe} from "../helpers/QuestProbe.sol";
 import {QaTrace} from "../helpers/QaTrace.sol";
-import {Vm, VmSafe} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PlayerQuestView, QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
@@ -16,11 +15,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 /// @notice DegenerusQuests by wallet ID: every handler keys by the ID its caller holds, the
 ///         level-quest completion check resolves the address once through the wallet table, and
 ///         every handler is revert-free for its authorized caller whatever the ID.
-contract QuestsWalletIdsTest is DeployProtocol {
-    // DegenerusQuests roots (scripts/layout/golden/DegenerusQuests.json).
-    uint256 private constant ACTIVE_ROOT = QaSlots.ACTIVE;
-    uint256 private constant STATE_ROOT = QaSlots.STATE;
-    uint256 private constant LEVEL_ROOT = QaSlots.LEVEL;
+contract QuestsWalletIdsTest is QuestProbe, CallTrace {
     // PlayerQuestState byte offsets.
     uint256 private constant OFF_LAST_COMPLETED = 0;
     uint256 private constant OFF_LAST_ACTIVE = 3;
@@ -29,7 +24,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
     uint256 private constant OFF_AFKING_SINCE = 26;
     uint256 private constant OFF_SHIELD = 25;
 
-    uint8 private constant QT_MINT_ETH = 1;
     uint8 private constant QT_FLIP = 2;
     uint8 private constant QT_AFFILIATE = 3;
     uint8 private constant QT_FOIL = 4;
@@ -62,50 +56,12 @@ contract QuestsWalletIdsTest is DeployProtocol {
     // Helpers
     // =====================================================================
 
-    function _stateSlot(uint32 id) private pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(id), STATE_ROOT));
-    }
-
     function _levelSlot(uint32 id) private pure returns (bytes32) {
         return keccak256(abi.encode(uint256(id), LEVEL_ROOT));
     }
 
-    function _qs(uint32 id) private view returns (uint256) {
-        return uint256(vm.load(address(quests), _stateSlot(id)));
-    }
-
     function _lq(uint32 id) private view returns (uint256) {
         return uint256(vm.load(address(quests), _levelSlot(id)));
-    }
-
-    function _field(uint32 id, uint256 offset, uint256 width) private view returns (uint256) {
-        return (_qs(id) >> (offset * 8)) & ((uint256(1) << width) - 1);
-    }
-
-    function _active() private view returns (uint256) {
-        return uint256(vm.load(address(quests), bytes32(ACTIVE_ROOT)));
-    }
-
-    function _questDay() private view returns (uint24) {
-        return uint24(_active());
-    }
-
-    /// @dev Switch the level quest type and bump its version, as a roll does.
-    function _setLevelQuest(uint8 qt) private {
-        uint256 w = _active();
-        uint256 version = uint24(w >> 136) + 1;
-        w = (w & ~(uint256(0xffffffff) << 128)) | (uint256(qt) << 128) | ((version & 0xffffff) << 136);
-        vm.store(address(quests), bytes32(ACTIVE_ROOT), bytes32(w));
-    }
-
-    /// @dev Publish `day` with slot 0 MINT_ETH and slot 1 `slot1Type`, and advance the logical day (Game header and Coinflip mirror).
-    function _setDaily(uint24 day, uint8 slot1Type) private {
-        uint256 w = _active();
-        uint256 rec0 = uint256(day) | (uint256(QT_MINT_ETH) << 24);
-        uint256 rec1 = uint256(day) | (uint256(slot1Type) << 24);
-        w = (w & ~uint256(type(uint128).max)) | rec0 | (rec1 << 64);
-        vm.store(address(quests), bytes32(ACTIVE_ROOT), bytes32(w));
-        _setRequestedFixtureDay(day);
     }
 
     /// @dev A mint word passing the level-quest gates at the current level (400 units at
@@ -119,22 +75,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
             | (uint256(game.currentLvl() + 1) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT);
         if (deity) w |= uint256(1) << BitPackingLib.HAS_DEITY_PASS_SHIFT;
         vm.store(address(game), slot, bytes32(w));
-    }
-
-    function _nextId() private view returns (uint32) {
-        return uint32(uint256(vm.load(address(game), bytes32(GameSlots.WALLETS))));
-    }
-
-    /// @dev Call Quests as `caller`, bubbling any revert.
-    function _as(address caller, bytes memory data) private returns (bytes memory ret) {
-        vm.prank(caller);
-        bool ok;
-        (ok, ret) = address(quests).call(data);
-        if (!ok) {
-            assembly ("memory-safe") {
-                revert(add(ret, 32), mload(ret))
-            }
-        }
     }
 
     function _primary(uint32 id) private {
@@ -160,47 +100,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
         }
     }
 
-    function _senderFor(bytes32 code, uint8 cls, uint32 from) private view returns (uint32 id) {
-        for (id = from; ; ++id) {
-            uint24 day = GameTimeLib.currentDayIndex();
-            uint256 r = uint256(keccak256(abi.encodePacked(ROLL_TAG, day, id, code))) % 20;
-            if ((r < 15 ? 0 : (r < 19 ? 1 : 2)) == cls) return id;
-        }
-    }
-
-    function _match(Vm.AccountAccess memory a, address from, address to, bytes4 sel) private pure returns (bool) {
-        if (a.reverted) return false;
-        if (a.kind != VmSafe.AccountAccessKind.Call && a.kind != VmSafe.AccountAccessKind.StaticCall) return false;
-        if (a.account != to || a.accessor != from) return false;
-        return a.data.length >= 4 && bytes4(a.data) == sel;
-    }
-
-    function _args(bytes memory data) private pure returns (bytes memory out) {
-        out = new bytes(data.length - 4);
-        for (uint256 i; i < out.length; ++i) out[i] = data[i + 4];
-    }
-
-    function _calls(Vm.AccountAccess[] memory acc, address from, address to, bytes4 sel)
-        private
-        pure
-        returns (bytes[] memory found)
-    {
-        uint256 n;
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) ++n;
-        found = new bytes[](n);
-        n = 0;
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) found[n++] = _args(acc[i].data);
-    }
-
-    function _firstIndex(Vm.AccountAccess[] memory acc, address from, address to, bytes4 sel)
-        private
-        pure
-        returns (uint256)
-    {
-        for (uint256 i; i < acc.length; ++i) if (_match(acc[i], from, to, sel)) return i;
-        return type(uint256).max;
-    }
-
     /// @dev Every Quests write landed in wallet `id`'s two ID-keyed records.
     function _assertWritesUnder(bytes32[] memory writes, uint32 id) private view {
         bool seen;
@@ -216,10 +115,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
 
     /// @dev The first argument of the only matching call.
     function _onlyId(Vm.AccountAccess[] memory acc, address from, bytes4 sel) private view returns (uint32 id) {
-        if (from == address(quests)) {
-            assertEq(_calls(acc, from, address(quests), sel).length,0,"internal handler has no self call");
-            return QaTrace.questId(acc,address(quests));
-        }
         bytes[] memory c = _calls(acc, from, address(quests), sel);
         assertEq(c.length, 1, "one handler call");
         // The purchase handler leads with the Game day; every other handler leads with the ID.
@@ -240,12 +135,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
         assertTrue(found, "expected credit");
     }
 
-    function _bytes32Of(bytes memory b) private pure returns (bytes32 v) {
-        assembly ("memory-safe") {
-            v := mload(add(b, 32))
-        }
-    }
-
     // =====================================================================
     // 18. Handlers by ID from every caller
     // =====================================================================
@@ -264,7 +153,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
         assertGt(id, 0, "the deposit registers the depositor");
         assertEq(_onlyId(acc, address(coinflip), quests.handleFlip_g217.selector), id);
         _assertWritesUnder(writes, id);
-        assertEq(uint256(vm.load(address(quests), keccak256(abi.encode(p, STATE_ROOT)))), 0, "nothing keyed by address");
     }
 
     function test_HandleFlipFromGiftDepositKeysFunderId() public {
@@ -1067,15 +955,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
         _assertQuestCredit(vm.stopAndReturnStateDiff(), id, 55);
     }
 
-    function _countTopic(Vm.Log[] memory logs, bytes32 t0, uint32 id) private view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            Vm.Log memory l = logs[i];
-            if (l.emitter != address(quests) || l.topics.length < 2 || l.topics[0] != t0) continue;
-            assertEq(uint256(l.topics[1]), uint256(id), "event subject is the wallet ID");
-            ++n;
-        }
-    }
-
     function test_AllEightEventsCarryTheWalletId() public {
         address p = makeAddr("events");
         uint32 id = _giveWalletId(p);
@@ -1110,7 +989,6 @@ contract QuestsWalletIdsTest is DeployProtocol {
         (bool may,, uint32 gid) = quests.marketBetGates(game.walletIdOf_g3120(p), game.currentLvl() + 1);
         assertTrue(may);
         assertEq(gid, id);
-        assertEq(gid, uint32(game.walletIdOf_g3120(p)));
     }
 
     function _smite(address target, uint8 symbol) private {
@@ -1276,6 +1154,20 @@ contract QuestsWalletIdsTest is DeployProtocol {
         assertEq((_lq(id) >> 153) & 1, 1);
     }
 
+    /// @dev Day 21 after a day-20 anchor at streak 2: every reader shows 2 and the day's primary makes it 3.
+    function _assertRunContinues(uint32 id) private {
+        _setDaily(21, QT_DEG_ETH);
+        assertEq(quests.getPlayerQuestView(id).baseStreak, 2, "view: streak kept");
+        assertEq(quests.effectiveBaseStreak(id), 2);
+        (uint32 eff,) = quests.effectiveBaseStreakAndAfking_g1521(id, 21);
+        assertEq(eff, 2);
+
+        vm.recordLogs();
+        _primary(id);
+        assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, id), 0, "no streak reset");
+        assertEq(_field(id, OFF_STREAK, 16), 3, "the run continues");
+    }
+
     /// @dev A bet between the daily request (Game day 21) and the quest roll (quest day still 20) is credited on the
     ///      Game day: the sync bills against it and the streak gains the participation point; the roll then
     ///      continues the run without a reset or a shield spend.
@@ -1390,16 +1282,7 @@ contract QuestsWalletIdsTest is DeployProtocol {
         assertEq(_field(id, OFF_STREAK, 16), 2, "bet point plus the primary");
         assertEq(_field(id, OFF_LAST_ACTIVE, 24), 20, "primary anchors the bet day");
 
-        _setDaily(21, QT_DEG_ETH);
-        assertEq(quests.getPlayerQuestView(id).baseStreak, 2, "view: streak kept");
-        assertEq(quests.effectiveBaseStreak(id), 2);
-        (uint32 eff,) = quests.effectiveBaseStreakAndAfking_g1521(id, 21);
-        assertEq(eff, 2);
-
-        vm.recordLogs();
-        _primary(id);
-        assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, id), 0, "no streak reset");
-        assertEq(_field(id, OFF_STREAK, 16), 3, "the run continues");
+        _assertRunContinues(id);
     }
 
     /// @dev A bet never moves an anchor that is already set: after the day-20 primary anchors day 20, a later
@@ -1418,16 +1301,7 @@ contract QuestsWalletIdsTest is DeployProtocol {
         assertEq(_field(id, OFF_STREAK, 16), 2, "bet credited the participation point");
         assertEq(_field(id, OFF_LAST_ACTIVE, 24), 20, "anchor day unmoved");
 
-        _setDaily(21, QT_DEG_ETH);
-        assertEq(quests.getPlayerQuestView(id).baseStreak, 2, "view: no missed day");
-        assertEq(quests.effectiveBaseStreak(id), 2);
-        (uint32 eff,) = quests.effectiveBaseStreakAndAfking_g1521(id, 21);
-        assertEq(eff, 2);
-
-        vm.recordLogs();
-        _primary(id);
-        assertEq(_countTopic(vm.getRecordedLogs(), E_RESET, id), 0, "no streak reset");
-        assertEq(_field(id, OFF_STREAK, 16), 3, "the run continues");
+        _assertRunContinues(id);
     }
 
     // =====================================================================
@@ -1459,7 +1333,7 @@ contract QuestsWalletIdsTest is DeployProtocol {
         (,,,, bool eligible) = quests.getPlayerLevelQuestView(id);
         assertTrue(eligible, "eligibility through the wallet table");
 
-        uint32[4] memory empty = [uint32(0), _nextId(), _nextId() + 1000, type(uint32).max];
+        uint32[4] memory empty = [uint32(0), _nextWalletId(), _nextWalletId() + 1000, type(uint32).max];
         for (uint256 i; i < 4; ++i) _assertEmptyViews(empty[i]);
     }
 
@@ -1522,7 +1396,7 @@ contract QuestsWalletIdsTest is DeployProtocol {
         uint256 k = pick % 5;
         if (k == 0) return 0;
         if (k == 1) return type(uint32).max;
-        if (k == 2) return _nextId() + (raw % 1000);
+        if (k == 2) return _nextWalletId() + (raw % 1000);
         if (k == 3) return 1 + (raw % 3);
         return raw;
     }

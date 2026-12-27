@@ -44,7 +44,6 @@ contract Calls {
             file.write_text(source.replace('stored.call(""); stored.call("");', 'stored.call("");'))
             changed = gate.discover(root)
             self.assertEqual(sum((sites - changed).values()), 1)
-            self.assertNotEqual(sites, changed)
 
     def test_existing_helper_new_call_alias_using_and_imported_body_are_pinned(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -72,8 +71,7 @@ contract Calls {
             self.assertTrue(any(k[2] == 'recipient-helper' and k[3] == '_relay(to)' for k in expected))
             file.write_text(source.replace('PLACEHOLDER', '_relay(to);'))
             current = gate.discover(root)
-            self.assertNotEqual(current, expected, 'a new call to the existing payout helper fails the manifest equality gate')
-            self.assertEqual(sum((current - expected).values()), 1)
+            self.assertEqual(sum((current - expected).values()), 1, 'a new call to the existing payout helper fails the manifest equality gate')
 
     def test_internal_virtual_override_and_pointer_routes_are_transitive(self):
         with tempfile.TemporaryDirectory() as folder:

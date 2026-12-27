@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {V61Fixture} from "./helpers/V61Fixture.sol";
+import {AfkingDayFixture, StageDayFixture} from "./helpers/CompleteDayFixtures.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {SettleClaimableShortfallTester} from "../../contracts/test/SettleClaimableShortfallTester.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -21,7 +20,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///   ordering + the AfkingSpent emit + the both-short revert + the paired claimablePool debit certifies that
 ///   shared spend path. Arm A asserts: tier-1 claimable drawn only to the STRICT 1-wei sentinel, tier-2
 ///   afking to 0, `AfkingSpent(buyer, afkingUsed)` at the exact afking amount, `allowClaimable=false`
-///   (the DirectEth leg) SKIPS claimable entirely, both-short reverts E(), and `claimablePool == Sigma (claimable
+///   (the DirectEth leg) SKIPS claimable entirely, both-short reverts Insolvent(), and `claimablePool == Sigma (claimable
 ///   + afking)` after every settle (seeded-fuzz over shortfall sizes).
 ///
 ///   ARM B — the ticket-mint payment `_processMintPayment` (`GamePurchase._processMintPayment`, reached via the live
@@ -33,29 +32,14 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///   covers a DirectEth LOOTBOX shortfall that would otherwise revert, and the no-double-draw
 ///   property (the afking auto-buy path debits afking EXACTLY once and never re-enters _processMintPayment).
 ///
-/// @dev Reuses the funded-sub + deity-pass + new-day STAGE harness (the accumulating-`_t` warp + fulfill-
-///   first settle) from V56FreezeSolvency / V56AfkingGasMarginal. Balance reads go through the live views
+/// @dev The funded-sub and new-day STAGE harness (the accumulating-`_t` warp) comes from V61Fixture and
+///   AfkingDayFixture. Balance reads go through the live views
 ///   (claimableWinningsOf / afkingFundingOf) and the raw balancesPacked slot (slot 7) where a half-isolation proof is needed. Seeded-fuzz deterministic (foundry seed 0xdeadbeef).
-contract V61AfpayWaterfall is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
+contract V61AfpayWaterfall is V61Fixture, AfkingDayFixture {
 
     // -------------------------------------------------------------------------
     // Prize pool slots and event signatures
     // -------------------------------------------------------------------------
-    uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED; // mapping(address=>uint256) [afking:hi128 | claimable:lo128]
-    uint256 private constant CLAIMABLE_POOL_SLOT = GameSlots.CLAIMABLE_POOL; // uint128 @ slot 1, byte 16
-    uint256 private constant CLAIMABLE_POOL_OFFBYTES = 16;
     uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED; // prizePoolsPacked [future:128 | next:128]
     uint256 private constant PRIZE_POOL_PENDING_SLOT = GameSlots.PRIZE_POOL_PENDING_PACKED; // prizePoolPendingPacked (frozen-phase sink)
 
@@ -63,12 +47,9 @@ contract V61AfpayWaterfall is DeployProtocol {
     bytes32 private constant AFKING_SPENT_SIG = keccak256("AfkingSpent(uint32,uint256)");
     bytes32 private constant CLAIMABLE_SPENT_SIG = keccak256("ClaimableSpent(uint32,uint256,uint256,uint8,uint256)");
 
-    uint256 private constant DRAIN_MAX_ITERATIONS = 60;
-    uint256 private _lastFulfilledReqId;
-    uint256 private _t;
-    uint256 private _deliverNonce;
+    bytes32 private constant AFKING_DELIVERED_SIG = keccak256("AfkingDelivered(uint32,uint256)");
 
-    function setUp() public {
+    function setUp() public override {
         _deployProtocol();
         _t = block.timestamp + 1 days;
         vm.warp(_t);
@@ -364,14 +345,10 @@ contract V61AfpayWaterfall is DeployProtocol {
     ///         can rescue it).
     function testProcessMintRevertsWhenClaimableAndAfkingShort() public {
         address buyer = makeAddr("pm_short");
-        uint256 cost = _oneTicketCost();
-        _seedClaimable(buyer, 1 ether); // usable < cost
-        _seedAfking(buyer, 1 ether); // usable + afking < cost
-        // (cost == 0.01 ether; usable claimable ~1 ether but we make the SUM short by using a big cost)
-        // Make cost exceed the combined usable by buying many tickets.
-        uint256 qty = 4000; // 10 tickets ⇒ cost = 10 * 0.01 = 0.1 ether > (1-1wei)+1 ? no. scale up.
-        // Use a large quantity so cost dwarfs the 2-ether usable sum.
-        qty = 4_000_000; // 10,000 tickets ⇒ cost = 100 ether ≫ ~2 ether usable
+        _seedClaimable(buyer, 1 ether);
+        _seedAfking(buyer, 1 ether);
+        // 10,000 tickets cost far more than the two 1 ether balances combined.
+        uint256 qty = 4_000_000;
         vm.prank(buyer);
         vm.expectRevert(bytes4(keccak256("Insolvent()")));
         game.purchaseOrderFor{value: 0}(0, qty, 0, bytes32(0), MintPaymentKind.Claimable, false);
@@ -408,7 +385,7 @@ contract V61AfpayWaterfall is DeployProtocol {
     ///         does not emit AfkingSpent). So no path double-debits afking for the same buy.
     function testAfkingAutoBuyNoDoubleDrawNoProcessMintPayment() public {
         address p = makeAddr("autobuy_nodouble");
-        _fundPool(p, 200 ether);
+        _fundAfkingFor(p, 200 ether);
         _subscribeLootbox(p, 1);
 
         uint256 afkingBefore = game.afkingFundingOf(p);
@@ -427,9 +404,16 @@ contract V61AfpayWaterfall is DeployProtocol {
         }
         assertEq(spentEvents, 0, "no-double-draw: the afking auto-buy never routes through _processMintPayment (no AfkingSpent)");
 
-        // The afking funding DID move (the inline auto-buy debit) — exactly once, so the balance is strictly
-        // lower (non-vacuous: a real spend happened, it just was not double-counted via _processMintPayment).
-        assertLt(game.afkingFundingOf(p), afkingBefore, "non-vacuity: the auto-buy spent afking once (inline debit)");
+        // The inline auto-buy debit equals the delivered value, so the buy was charged exactly once.
+        uint256 delivered;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(game) || logs[i].topics.length < 2) continue;
+            if (logs[i].topics[0] != AFKING_DELIVERED_SIG) continue;
+            if (logs[i].topics[1] != bytes32(uint256(game.walletIdOf_g3120(p)))) continue;
+            delivered += uint128(abi.decode(logs[i].data, (uint256)));
+        }
+        assertGt(delivered, 0, "non-vacuity: the auto-buy was delivered");
+        assertEq(afkingBefore - game.afkingFundingOf(p), delivered, "afking debited once, by the delivered value");
     }
 
     // =========================================================================
@@ -442,16 +426,9 @@ contract V61AfpayWaterfall is DeployProtocol {
     // Helpers
     // =========================================================================
 
-    /// @dev Cost of one whole ticket (400 units) at the active purchase level (fresh game ⇒ level 1).
-    function _oneTicketCost() internal view returns (uint256) {
-        uint24 targetLevel = game.jackpotPhase() ? game.currentLvl() : game.currentLvl() + 1;
-        uint256 priceWei = PriceLookupLib.priceForLevel(targetLevel);
-        return priceWei; // 400 units / (4 * TICKET_SCALE=100) == 1 ⇒ cost == priceWei
-    }
-
     /// @dev Seed `who`'s claimable (low half of balancesPacked slot 7) to `amount` and credit claimablePool
     ///      so the solvency identity stays intact. Preserves the afking high half.
-    function _seedClaimable(address who, uint256 amount) internal {
+    function _seedClaimable(address who, uint256 amount) internal override {
         bytes32 slot = keccak256(abi.encode(uint256(_aid(who)), uint256(BALANCES_PACKED_SLOT)));
         uint256 packed = uint256(vm.load(address(game), slot));
         uint256 oldLow = uint128(packed);
@@ -472,17 +449,6 @@ contract V61AfpayWaterfall is DeployProtocol {
         uint256 newPacked = (amount << 128) | low;
         vm.store(address(game), slot, bytes32(newPacked));
         _bumpClaimablePool(int256(amount) - int256(oldHigh));
-    }
-
-    /// @dev Adjust claimablePool (slot 1, byte 16, uint128) by a signed delta so seeding keeps the solvency
-    ///      identity (claimablePool == Sigma  balances) true going into each buy.
-    function _bumpClaimablePool(int256 delta) internal {
-        uint256 slot1 = uint256(vm.load(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT))));
-        uint256 lowOther = slot1 & ((uint256(1) << (CLAIMABLE_POOL_OFFBYTES * 8)) - 1); // currentPrizePool (bytes 0..15)
-        uint256 pool = (slot1 >> (CLAIMABLE_POOL_OFFBYTES * 8)) & type(uint128).max;
-        uint256 newPool = delta >= 0 ? pool + uint256(delta) : pool - uint256(-delta);
-        uint256 newSlot1 = lowOther | (uint256(uint128(newPool)) << (CLAIMABLE_POOL_OFFBYTES * 8));
-        vm.store(address(game), bytes32(uint256(CLAIMABLE_POOL_SLOT)), bytes32(newSlot1));
     }
 
     /// @dev Total prize pool the buy's prizeContribution lands in: the active prizePoolsPacked (slot 2,
@@ -534,61 +500,12 @@ contract V61AfpayWaterfall is DeployProtocol {
 
     // ---- STAGE / sub harness ----
 
-    function _deliverDay(uint256 vrfWord) internal {
-        uint256 w = uint256(keccak256(abi.encode("dlv", vrfWord, _deliverNonce++))) | 1;
-        _runStageNewDay(w);
-        _settleClean(uint256(keccak256(abi.encode("dlvc", w))) | 1);
-        vm.startPrank(makeAddr("deliver_opener"));
-        _mineAll(64);
-        vm.stopPrank();
+    /// @dev Neither settle finishes the read consumers first.
+    function _settleGame(uint256 vrfWord) internal override(StageDayFixture, AfkingDayFixture) {
+        StageDayFixture._settleGame(vrfWord);
     }
 
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        _t += 1 days;
-        vm.warp(_t);
-        _settleGame(vrfWord);
-    }
-
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _settleClean(uint256 vrfWord) internal {
-        for (uint256 d; d < 240; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            _fulfillPending(vrfWord);
-            if (!game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun(0);
-            _fulfillPending(vrfWord);
-        }
-    }
-
-    function _fulfillPending(uint256 vrfWord) internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-            if (!fulfilled) {
-                mockVRF.fulfillRandomWords(reqId, vrfWord);
-                _lastFulfilledReqId = reqId;
-            }
-        }
-    }
-
-    function _subscribeLootbox(address who, uint8 q) internal {
-        uint256 seat = _grantSeat(who); // the AFKing Subscription Token is the subscribe credential (a new run burns one seat)
-        vm.prank(who);
-        game.subscribe(0, false, q, seat);
-    }
-
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_aid(who));
+    function _settleClean(uint256 vrfWord) internal override {
+        _drainDelivering(vrfWord, 240);
     }
 }

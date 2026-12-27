@@ -39,22 +39,9 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         vm.deal(outsider, 1_000 ether);
         vm.deal(address(game), 5_000 ether);
         mockVRF.fundSubscription(1, 1_000 ether);
-        _completeCurrentWork();
+        _mineToIdle();
         vm.fee(1 gwei);
         vm.etch(IMPL, address(mockVRF).code);
-    }
-
-    function _completeCurrentWork() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 
     function _charge() internal view returns (uint256) {
@@ -97,13 +84,7 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         uint256 snap = vm.snapshotState();
         vm.prank(donor);
         (bool ok, bytes memory out) = address(game).call{gas: gasAmount}(abi.encodeWithSignature("mineRun(uint32)", mult));
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok && out.length >= 4) {
-            bytes32 w;
-            assembly ("memory-safe") { w := mload(add(out, 32)) }
-            r.selector = bytes4(w);
-        }
+        _setOutcome(r, ok, out);
         r.digest = _digest();
         if (finalMode) {
             // A later ample-gas call must reach the same end state as one ample-gas run.
@@ -121,10 +102,6 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
         if (ok && !requested && credit != creditBefore) r.digest = 0xBADBAD;
         if (ok && requested && creditBefore - credit != expectedCharge) r.digest = 0xBADBAD;
         vm.revertToStateAndDelete(snap);
-    }
-
-    function _multipliers() internal pure returns (uint32[8] memory) {
-        return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
     }
 
     function _seed(uint256 s, uint256 mode) private {
@@ -232,6 +209,8 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
                 Tally memory t = _sweep();
                 console2.log(_tag(label, s == 0 ? "below+credit" : "above", 0, mult, false), _fmt(t));
                 failures += t.failure + t.noop + t.revertUnexpected; aux += t.auxSuccess;
+                // No reference outcome at any gas is a vacuous configuration (u32-max may always refuse).
+                if (t.edge == 0 && mult != type(uint32).max) ++failures;
             }
             vm.revertToStateAndDelete(base);
         }
@@ -239,15 +218,15 @@ contract GasRouteSweepMiddayTest is DeployProtocol, GasRouteSweep {
 
     function test_Sweep_miner_dispatch_worker_free() public {
         (uint256 f, uint256 a) = _runDispatch(0, "miner-dispatch free");
-        assertEq(f, 0, "no failed later pass leaves a different end state");
+        assertEq(f, 0, "no failed later pass leaves a different end state, no vacuous configuration");
         assertGt(a, 0, "later passes were deferred and completed by a follow-up call");
     }
     function test_Sweep_miner_dispatch_worker_need_min_over_1p2() public {
         (uint256 f,) = _runDispatch(83, "miner-dispatch need=min/1.2");
-        assertEq(f, 0, "no failed later pass leaves a different end state");
+        assertEq(f, 0, "no failed later pass leaves a different end state, no vacuous configuration");
     }
     function test_Sweep_miner_dispatch_worker_need_min() public {
         (uint256 f,) = _runDispatch(100, "miner-dispatch need=min");
-        assertEq(f, 0, "no failed later pass leaves a different end state");
+        assertEq(f, 0, "no failed later pass leaves a different end state, no vacuous configuration");
     }
 }

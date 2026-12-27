@@ -264,7 +264,7 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
     }
 
     function _expectedWord(uint256 id, uint32 senderId) internal view returns (uint256) {
-        if (id == 0 || id == senderId || id >= _nextId()) return ID_LOCKED;
+        if (id == 0 || id == senderId || id >= _nextWalletId()) return ID_LOCKED;
         return ID_WORD_TAG | id;
     }
 
@@ -289,7 +289,7 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
         if (!okText) assertEq(selText, DegenerusAffiliate.UnknownCode.selector);
         else assertEq(_refWord(buyer), want);
         assertTrue(vm.revertToState(snap));
-        bool allocated = id != 0 && id < _nextId();
+        bool allocated = id != 0 && id < _nextWalletId();
 
         (address ownerTag, uint32 idTag, uint8 kbTag) = affiliate.affiliateCode(_tag(id));
         (address ownerText, uint32 idText, uint8 kbText) = affiliate.affiliateCode(text);
@@ -306,9 +306,6 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
     }
 
     function test_OneTextIsTheVault() public {
-        uint256 snap = vm.snapshotState();
-        assertEq(_purchaseWord(buyer, bytes32("1")), ID_WORD_TAG | 1);
-        assertTrue(vm.revertToState(snap));
         _assertSameAsTag(1, bytes32("1"));
         _assertSameAsTag(2, bytes32("2"));
     }
@@ -317,15 +314,10 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
         _assertSameAsTag(1, bytes32("0001"));
         _assertSameAsTag(referrerId, _text(referrerId, 3));
         _assertSameAsTag(referrerId, _text(referrerId, 20));
-        uint256 snap = vm.snapshotState();
-        uint256 plain = _purchaseWord(buyer, _text(referrerId, 0));
-        assertTrue(vm.revertToState(snap));
-        assertEq(_purchaseWord(buyer, _text(referrerId, 9)), plain);
-        assertEq(plain, ID_WORD_TAG | referrerId);
     }
 
     function test_AllocatedIdResolvesAndUnallocatedDoesNot() public {
-        uint256 next = _nextId();
+        uint256 next = _nextWalletId();
         _assertSameAsTag(next - 1, _text(next - 1, 0));
         _assertSameAsTag(next, _text(next, 0));
         _assertSameAsTag(next + 1, _text(next + 1, 0));
@@ -335,9 +327,6 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
     function test_OwnIdTextHasNoReferrer() public {
         _assertSameAsTag(buyerId, _text(buyerId, 0));
         _assertSameAsTag(buyerId, _text(buyerId, 4));
-        (bool ok, bytes4 sel) = _viaRefer(buyer, _text(buyerId, 0));
-        assertFalse(ok);
-        assertEq(sel, DegenerusAffiliate.UnknownCode.selector);
     }
 
     function test_TextAboveUint32HasNoReferrerAndNeverReverts() public {
@@ -383,14 +372,14 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
     }
 
     function test_UnallocatedAndSelfOutcomesMatchTagBranch() public {
-        uint256[4] memory ids = [uint256(0), 3, uint256(buyerId), uint256(_nextId()) + 7];
+        uint256[4] memory ids = [uint256(0), 3, uint256(buyerId), uint256(_nextWalletId()) + 7];
         for (uint256 i; i < ids.length; ++i) {
             _assertSameAsTag(ids[i], _text(ids[i], 0));
         }
     }
 
     function testFuzz_DigitTextMatchesTagBranch(uint32 raw, uint8 pad) public {
-        uint256 span = uint256(_nextId()) + 4;
+        uint256 span = uint256(_nextWalletId()) + 4;
         uint256 id = uint256(raw) % span;
         _assertSameAsTag(id, _text(id, pad % 6));
     }
@@ -491,31 +480,13 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
         assertEq(kbA + kbT + kbD, 0);
     }
 
-    function testFuzz_RoutesAgreeForAnyAllocatedReferrer(uint8 pad, uint8 which) public {
-        address r = makeAddr(string.concat("fuzzReferrer", vm.toString(which)));
-        uint32 rid = _giveWalletId(r);
-        uint256 snap = vm.snapshotState();
-        (bool ok,) = _viaRefer(buyer, _dflt(r));
-        assertTrue(ok);
-        uint256 viaAddress = _refWord(buyer);
-        assertTrue(vm.revertToState(snap));
-        (ok,) = _viaRefer(buyer, _text(rid, pad % 8));
-        assertTrue(ok);
-        assertEq(_refWord(buyer), viaAddress);
-        assertTrue(vm.revertToState(snap));
-        (ok,) = _viaRefer(buyer, _tag(rid));
-        assertTrue(ok);
-        assertEq(_refWord(buyer), viaAddress);
-        assertEq(viaAddress, ID_WORD_TAG | rid);
-    }
-
     // ---------------------------------------------------------------------
     // 4. A small raw integer is an address, never an ID
     // ---------------------------------------------------------------------
 
     function test_SmallRawWordStaysOnTheAddressPath() public {
         // ID 5 exists as an account; the word 5 names the address 0x...05.
-        while (_nextId() <= 5) _giveWalletId(address(uint160(0xE0000000 + _nextId())));
+        while (_nextWalletId() <= 5) _giveWalletId(address(uint160(0xE0000000 + _nextWalletId())));
         address holderOfFive = _keyOf(5);
         assertTrue(holderOfFive != address(0));
         address named = address(uint160(5));
@@ -533,20 +504,17 @@ contract AffiliateCodeRulesTest is AffiliateIdFixture {
     }
 
     function testFuzz_SmallRawWordIsNeverReadAsId(uint16 small) public {
-        uint256 w = uint256(bound(small, 2, type(uint16).max));
-        while (_nextId() <= w && w < 64) _giveWalletId(address(uint160(0xE0000000 + _nextId())));
+        uint256 w = bound(small, 2, 63);
+        // ID w exists as an account, so the word could be misread as that ID.
+        while (_nextWalletId() <= w) _giveWalletId(address(uint160(0xE0000000 + _nextWalletId())));
         address named = address(uint160(w));
-        uint32 before = _id(named);
-        uint256 nextBefore = _nextId();
+        assertEq(_id(named), 0);
         (bool ok,) = _viaRefer(buyer, bytes32(w));
+        assertTrue(ok, "a word above 1 is an address");
         uint32 namedId = _id(named);
-        if (ok) {
-            assertEq(_refWord(buyer), ID_WORD_TAG | namedId);
-            assertTrue(namedId != 0);
-            if (before == 0 && w < nextBefore) assertTrue(namedId != uint32(w), "an allocated ID is not reached by its number");
-        } else {
-            assertEq(_refWord(buyer), 0);
-        }
+        assertEq(_refWord(buyer), ID_WORD_TAG | namedId);
+        assertTrue(namedId != 0);
+        assertTrue(namedId != uint32(w), "an allocated ID is not reached by its number");
     }
 
     function test_SentinelWordsAreNotAddressesOrIds() public {

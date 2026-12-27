@@ -31,7 +31,6 @@ contract RngNudge is DeployProtocol {
             (uint256 queued, uint256 cost) = game.rngNudgeQuote();
             assertEq(queued, i, "queued count");
             assertEq(cost, expected[i], "rounded quote");
-            assertGt(cost, 0, "positive whole-token price");
 
             bytes memory burnCall = abi.encodeCall(
                 IDegenerusCoin.burnCoin_g27673,

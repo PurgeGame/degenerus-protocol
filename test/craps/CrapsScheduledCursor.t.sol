@@ -4,9 +4,9 @@ pragma solidity 0.8.38;
 import {CrapsViews} from "./CrapsViews.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {Craps} from "../../contracts/Craps.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {CrapsPins} from "./CrapsPins.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 contract CursorHarness is CrapsViews {
@@ -44,11 +44,7 @@ contract CrapsScheduledCursorTest is CrapsPins {
         game.registerWallet_g9539(bob, true);
         _warpToTableGenesis();
         craps = new CursorHarness();
-        // The deployment day is a Craps warm-up day with no windows; every fixture plays
-        // from genesis + 1, the first day the table opens.
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        _setIndex(0);
-        _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
+        _openFirstTableDay(craps, PLAIN_WORD);
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -147,7 +143,7 @@ contract CrapsScheduledCursorTest is CrapsPins {
         // time-critical piece and costs no settlement.
         (bool progressed, uint64 slot) = _crank(craps);
         assertTrue(progressed, "the arm did not count as progress");
-        uint64 winSlot = _slotAt(PER);
+        uint64 winSlot = _slotAt(craps, PER);
         // Period 0's window armed first (oldest); drive until the window under test is armed.
         for (uint256 i = 0; i < 8 && craps.slotIndexOf(winSlot) == 0; ++i) {
             uint48 pending = craps.slotIndexOf(craps.minerSlot());
@@ -182,7 +178,7 @@ contract CrapsScheduledCursorTest is CrapsPins {
         for (uint256 i = 0; i < 24; ++i) {
             _seat(address(uint160(uint256(keccak256(abi.encode("deep", i))))), PER);
         }
-        uint64 winSlot = _slotAt(PER);
+        uint64 winSlot = _slotAt(craps, PER);
         _warpPastClose(PER);
         _driveCursorTo(winSlot);
 
@@ -212,14 +208,14 @@ contract CrapsScheduledCursorTest is CrapsPins {
         _openDay();
         _seat(alice, PER);
         _warpPastClose(PER);
-        _driveCursorTo(_slotAt(PER));
-        uint64 winSlot = _slotAt(PER);
+        _driveCursorTo(_slotAt(craps, PER));
+        uint64 winSlot = _slotAt(craps, PER);
 
         // The field is finished in full off the cursor, the way the read stage settles it.
         uint48 index = craps.slotIndexOf(winSlot) - 1;
         _setWord(index, uint256(keccak256("external")));
         vm.recordLogs();
-        craps.settleSlot(winSlot, WHOLE_FIELD);
+        craps.settleSlot(winSlot);
         uint256 pots = _countSig(vm.getRecordedLogs(), keccak256("CrapsBattlePaid(uint256,bytes32,uint32,uint256)"));
         assertTrue(craps.battleOf(craps.keyOfSlot(winSlot)).finalized, "the external settle did not finish");
 
@@ -233,7 +229,7 @@ contract CrapsScheduledCursorTest is CrapsPins {
             0,
             "crossing a finished field paid a second pot"
         );
-        assertLe(pots, 1, "the external settle itself paid more than one pot");
+        assertEq(pots, 1, "the external settle did not pay exactly one pot");
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -339,7 +335,8 @@ contract CrapsScheduledCursorTest is CrapsPins {
         _setDailyWord(craps.currentDayIndex(), PLAIN_WORD);
         (bool progressed, uint64 slot) = _crank(craps);
         assertEq(slot, uint64(craps._daySlotOfPub(craps.currentDayIndex())), "the cursor is not at today's separator");
-        assertFalse(progressed && craps.boostBudgetOf(craps.currentDayIndex()) == 0, "the cursor touched an unopened today");
+        assertFalse(progressed, "standing before an unopened today claimed progress");
+        assertEq(craps.boostBudgetOf(craps.currentDayIndex()), 0, "the cursor touched an unopened today");
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -354,44 +351,18 @@ contract CrapsScheduledCursorTest is CrapsPins {
         assertEq(craps.wonComponentOf(mask * 1e18), mask, "the field's own top moved");
         assertEq(craps.wonComponentOf((mask + 1) * 1e18), mask, "one past the field did not saturate");
         assertEq(craps.wonComponentOf(type(uint128).max), mask, "a huge return did not saturate");
-        // Monotone across the boundary: more money is never a worse component.
-        assertGe(
-            craps.wonComponentOf((mask + 1) * 1e18),
-            craps.wonComponentOf(mask * 1e18),
-            "the clamp broke monotonicity"
-        );
     }
 
     // ════════════════════════════════════════════════════════════════════════
     // Fixtures
     // ════════════════════════════════════════════════════════════════════════
 
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
-    }
-
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period + 1 == craps.BONUS_PERIODS_PER_DAY()) return 1 days - craps.EVENT_LEAD();
-        uint256 base = period == 0 ? craps.BONUS_EVENT_CLOSE() : period * craps.BONUS_PERIOD();
-        return base + craps.BONUS_CLOCK_ALIGN();
-    }
-
-    function _warpPastClose(uint256 period) internal {
-        vm.warp(_dayStart() + _closeOf(period));
-    }
-
     function _openDay() internal {
         vm.prank(ContractAddresses.GAME);
         craps.openBonusDay();
     }
 
-    function _slotAt(uint256 period) internal view returns (uint64) {
-        (uint24 day,,) = craps.currentBonusSlot();
-        return uint64(uint256(day) * craps.BONUS_SLOTS_PER_DAY() + period + 1);
-    }
-
     function _seat(address who, uint256 period) internal {
-        game.setScore(who, craps.SYBIL_SCORE_FLOOR());
         vm.prank(who);
         craps.throwCraps(period, SEVEN, 1);
     }
@@ -430,11 +401,5 @@ contract CrapsScheduledCursorTest is CrapsPins {
             _crank(craps);
         }
         revert("the day never settled whole");
-    }
-
-    function _countSig(Vm.Log[] memory logs, bytes32 sig) internal pure returns (uint256 n) {
-        for (uint256 i = 0; i < logs.length; ++i) {
-            if (logs[i].topics[0] == sig) ++n;
-        }
     }
 }

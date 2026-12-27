@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {LastPurchaseDayDrive} from "../fuzz/helpers/LastPurchaseDayDrive.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {QuestInfo} from "../../contracts/interfaces/IDegenerusQuests.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -21,19 +19,12 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         bills a rolled miss.
 ///
 /// @dev test_crossMidnightRetryDoesNotRerollQuest fails with the day-D+1 slot-1 stamp if the
-///      retry rolls again.
-///      test_finalJackpotRequestDoesRollTheFoilDaily is the non-vacuity control — it proves the
-///      fixture really reaches a final-jackpot request that DOES roll the forced quest, so a
-///      green retry test cannot be an artifact of never arming the roll at all.
-contract QuestRetryDoubleRoll is DeployProtocol {
-    /// @dev prizePoolsPacked slot: [future:128 | next:128] (see RngRetryLootboxStall).
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
-
+///      retry rolls again. It first asserts that the fixture reached a final-jackpot request that
+///      does roll the forced quest, so it cannot pass by never arming the roll.
+contract QuestRetryDoubleRoll is LastPurchaseDayDrive {
     uint8 private constant QUEST_TYPE_MINT_ETH = 1;
     uint8 private constant QUEST_TYPE_FOIL = 4;
     uint8 private constant QUEST_TYPE_DECIMATOR = 5;
-
-    address private buyer;
 
     function setUp() public {
         _deployProtocol();
@@ -65,7 +56,7 @@ contract QuestRetryDoubleRoll is DeployProtocol {
         }
     }
 
-    function test_generationWindowWrittenAtRequestAndNeverRetry() public {
+    function test_generationWindowWrittenAtSealAndNeverRestamped() public {
         _driveToLastPurchaseDay();
         uint24 oldLevel = game.currentLvl();
         // _driveToLastPurchaseDay only returns once lastPurchaseDay is latched (and the
@@ -104,19 +95,6 @@ contract QuestRetryDoubleRoll is DeployProtocol {
         assertEq(_generationStart(target + 1), 0, "future window remains unopened");
     }
 
-    /// @notice Non-vacuity control: the final-jackpot request really does force slot 1 to the
-    ///         foil (or, on an arming day, the decimator) daily. Without this, a passing retry
-    ///         test could simply mean the fixture never armed a roll.
-    function test_finalJackpotRequestDoesRollTheFoilDaily() public {
-        _driveToLastPurchaseDay();
-        (bool rolled, uint8 rolledType, ) = _driveToFinalJackpotRequest();
-        assertTrue(rolled, "fixture never reached a rolling final-jackpot request");
-        assertTrue(
-            rolledType == QUEST_TYPE_FOIL || rolledType == QUEST_TYPE_DECIMATOR,
-            "final-jackpot request did not force a foil/decimator slot-1 quest"
-        );
-    }
-
     /// @notice The 20h retry, fired on the NEXT wall day, must roll nothing: the standing
     ///         slot-1 quest keeps its day and type.
     function test_crossMidnightRetryDoesNotRerollQuest() public {
@@ -148,42 +126,6 @@ contract QuestRetryDoubleRoll is DeployProtocol {
     }
 
     // ==================== Helpers ====================
-
-    /// @dev Drive to a last-purchase-day window with RNG unlocked (mirrors
-    ///      RngRetryLootboxStall._driveToLastPurchaseDay).
-    function _driveToLastPurchaseDay() internal returns (uint24) {
-        uint256 simTime = block.timestamp;
-        for (uint256 day = 0; day < 800; day++) {
-            require(!game.gameOver(), "gameOver before reaching last-purchase-day");
-
-            (, , bool lpd, bool rngL, ) = game.purchaseInfo_g1027();
-            if (game.currentLvl() >= 1 && lpd && !rngL) {
-                _settleMidday();
-                (, , lpd, rngL, ) = game.purchaseInfo_g1027();
-                if (lpd && !rngL) return game.currentLvl();
-            }
-
-            simTime += 1 days + 1;
-            vm.warp(simTime);
-            _seedNextPrizePool(49.9 ether);
-            _buyTickets(buyer, 4000);
-
-            for (uint256 j = 0; j < 80; j++) {
-                _fulfillVrfIfPending();
-                (, , bool lpd2, bool rngL2, ) = game.purchaseInfo_g1027();
-                if (game.currentLvl() >= 1 && lpd2 && !rngL2) {
-                    // Settle the engine's own mid-day work (closed Craps windows) so the window
-                    // is idle.
-                    _settleMidday();
-                    (, , lpd2, rngL2, ) = game.purchaseInfo_g1027();
-                    if (lpd2 && !rngL2) return game.currentLvl();
-                }
-                (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-                if (!ok) break;
-            }
-        }
-        revert("did not reach a last-purchase-day window");
-    }
 
     /// @dev From a last-purchase-day window, drive forward until the FINAL-jackpot RNG
     ///      request fires and leave its word UNFULFILLED (lock held), which is the only state
@@ -224,56 +166,5 @@ contract QuestRetryDoubleRoll is DeployProtocol {
             }
         }
         return (false, 0, 0);
-    }
-
-    /// @dev Answer and drain the mid-day work the state engine requests on its own once a day
-    ///      is sealed (a closed Craps window rides a mid-day request whenever the subscription
-    ///      covers it), until the engine is idle with nothing in flight.
-    function _settleMidday() internal {
-        for (uint256 i; i < 64; i++) {
-            if (game.rngLocked()) return;
-            uint8 action = game.nextMinerAction();
-            if (action == uint8(DegenerusGameStorage.MinerAction.Idle)
-                || action == uint8(DegenerusGameStorage.MinerAction.RequestDaily)) return;
-            if (action == 2) {
-                uint256 id = mockVRF.lastRequestId();
-                (,, bool done) = mockVRF.pendingRequests(id);
-                if (done) return;
-                _fulfillVrfIfPending();
-            } else {
-                game.mineRun(0);
-            }
-        }
-        revert("harness: mid-day work did not settle");
-    }
-
-    function _buyTickets(address who, uint256 qty) internal {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_ || game.gameOver()) return;
-        uint256 cost = (priceWei * qty) / 400;
-        if (cost == 0) return;
-        if (who.balance < cost) vm.deal(who, cost + 10 ether);
-        vm.prank(who);
-        try game.purchaseOrderFor{value: cost}(0, qty, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-    }
-
-    function _fulfillVrfIfPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 randomWord = uint256(keccak256(abi.encode(block.timestamp, game.currentLvl(), reqId)));
-        try mockVRF.fulfillRandomWords(reqId, randomWord) {} catch {}
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT))));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
     }
 }

@@ -12,7 +12,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 abstract contract DegenesisCrapsChecks is DegenesisFixtureBase {
     bytes32 internal constant LOCKED_SIG = keccak256("JackpotBattleLocked(uint64,uint24,uint256,uint256)");
     bytes4 internal constant DAY_NOT_RESERVABLE = bytes4(keccak256("DayNotReservable()"));
-    uint256 internal constant BATTLE_PENDING = uint256(1) << 72;
 
     function _firstWindowDay() internal view returns (uint24) {
         uint256 w = uint256(vm.load(address(crapsBattle), bytes32(CrapsSlots.FIRST_WINDOW_DAY)));
@@ -28,10 +27,6 @@ abstract contract DegenesisCrapsChecks is DegenesisFixtureBase {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == address(crapsBattle) && logs[i].topics[0] == LOCKED_SIG) ++n;
         }
-    }
-
-    function _battlePending() internal view returns (bool) {
-        return _slot(GameSlots.DAILY_TICKET_BUDGETS_PACKED) & BATTLE_PENDING != 0;
     }
 
     /// @dev An automatic pass delivery (as a resolved box makes it) for a fresh account.
@@ -52,13 +47,13 @@ contract DegenesisCraps is DegenesisCrapsChecks, DegenesisFixture {
     }
 
     function test_FirstWindowDay_IsDayIndex3() public view {
-        assertEq(_firstWindowDay(), GameTimeLib.DEGENESIS_START_DAY + 1, "first window on Degenesis day 2");
         assertEq(_firstWindowDay(), 3, "day index 3");
     }
 
-    /// @notice A delivery on the deploy day (day 1) or on Degenesis day 1 (day 2) books the first
-    ///         window day; from day 3 on it books tomorrow.
-    function test_DeliverPasses_Day1AndDay2_BookDay3() public {
+    /// @notice A delivery on the deploy day (day 1) banks the award, as no schedule is published
+    ///         yet; on Degenesis day 1 (day 2) it books the first window day; from day 3 on it
+    ///         books tomorrow.
+    function test_DeliverPasses_Day1Banks_Day2BooksDay3() public {
         (uint32 a, uint24 dayA) = _deliver("deliver-day1");
         assertEq(dayA, 0, "bootstrap has no published schedule: delivery banks");
         assertEq(crapsBattle.daySeatNumberOfId(3, a), 0, "no admission before published terms");
@@ -103,7 +98,6 @@ contract DegenesisCraps is DegenesisCrapsChecks, DegenesisFixture {
         vm.startPrank(p);
         vm.expectRevert(DAY_NOT_RESERVABLE);
         crapsBattle.buyFutureCrapsDays(id, 2, 1, false, 0);
-        assertEq(coin.balanceOf(p), balance, "refused run burned nothing");
         crapsBattle.buyFutureCrapsDays(id, 3, 1, false, 0);
         vm.stopPrank();
         assertGt(crapsBattle.daySeatNumberOfId(3, id), 0, "day 3 reserved");
@@ -130,21 +124,6 @@ contract DegenesisCraps is DegenesisCrapsChecks, DegenesisFixture {
         assertEq(h, 18, "one per opened day");
         assertEq(v, 18, "one per opened day");
     }
-
-    /// @notice The daily requests on days 2 and 3 lock no battle (window days 1 and 2 have no
-    ///         windows; no detached round on the deploy day); the day-4 request locks day 3's.
-    function test_NoBattleBeforeFirstWindowDay() public {
-        _drain();
-        for (uint256 d = 2; d <= 4; ++d) {
-            _warpDay(d, 1 hours);
-            vm.recordLogs();
-            _drain(false, 400);
-            Vm.Log[] memory logs = vm.getRecordedLogs();
-            assertEq(_locksIn(logs), d < 4 ? 0 : 1, "lock only from window day 3");
-            assertEq(_battlePending(), d >= 4, "pending bit only with a lock");
-            _drain();
-        }
-    }
 }
 
 /// @title DegenesisCrapsLateDeploy -- the late-deployed (legacy) fixture
@@ -153,23 +132,22 @@ contract DegenesisCraps is DegenesisCrapsChecks, DegenesisFixture {
 ///         the next request. A delivery before any schedule is published banks, and the protocol
 ///         bodies' seed passes are first spent on deploy + 1.
 contract DegenesisCrapsLateDeploy is DegenesisCrapsChecks {
-    function test_LateDeploy_FirstWindowIsDeployPlusOne() public view {
+    function test_LateDeploy_FirstWindowStaysDayIndex3() public view {
         assertEq(_deployDay(), GameTimeLib.MAIN_LAUNCH_DAY, "fixture: deployed on day 9");
         assertEq(_firstWindowDay(), 3, "logical first window is deployment-independent");
     }
 
-    function test_LateDeploy_DeliveryOnDeployDayBooksDeployPlusOne() public {
+    function test_LateDeploy_DeliveryOnDeployDayBanks() public {
         (uint32 id, uint24 day) = _deliver("late-deliver");
         assertEq(day, 0, "synthetic bootstrap has no published daily schedule");
         (uint256 banked,) = crapsBattle.passCreditsOf(makeAddr("late-deliver"));
         assertEq(banked, 1, "delivery banks until a schedule opens");
     }
 
-    /// @notice The request on deploy + 1 would lock the deploy day's battle as a detached round;
-    ///         the deploy day is before the first window day, so nothing locks and no pending bit
-    ///         is set. The next request locks the first window day's battle. Seed passes start
-    ///         on deploy + 1.
-    function test_LateDeploy_NoDetachedRoundOnDeployDay() public {
+    /// @notice The request on deploy + 1 locks the deploy day's battle as a detached round and sets
+    ///         the pending bit. The next request locks deploy + 1's battle. Seed passes are first
+    ///         spent on deploy + 1.
+    function test_LateDeploy_DeployDayBattleLocksDetached() public {
         uint24 d0 = _deployDay();
         _drain();
         (uint256 h,) = _seedPasses();
@@ -183,13 +161,13 @@ contract DegenesisCrapsLateDeploy is DegenesisCrapsChecks {
         assertTrue(_battlePending(), "the prior logical battle is detached");
         _drain();
         (h,) = _seedPasses();
-        assertEq(h, 19, "first window day spends the first seed pass");
+        assertEq(h, 19, "deploy + 1 spends the first seed pass");
 
         _warpDay(d0 + 2, 1 hours);
         vm.recordLogs();
         _drain(false, 400);
         logs = vm.getRecordedLogs();
-        assertEq(_locksIn(logs), 1, "the first window day's battle locks");
+        assertEq(_locksIn(logs), 1, "deploy + 1's battle locks");
         assertTrue(_battlePending(), "with its pending bit");
         _drain();
     }

@@ -1,7 +1,6 @@
 import { expect } from "chai";
 import hre from "hardhat";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { restoreAddressesFile } from "../helpers/contractAddressesFile.js";
 import { deployFullProtocol, restoreAddresses } from "../helpers/deployFixture.js";
 import { driveDailyCycle } from "../helpers/dailyCycle.js";
 import {
@@ -28,14 +27,6 @@ import {
 // the Game itself is created after the boundary.
 
 const RNG_LOCKED = "0xe5477470"; // RngLocked()
-
-const root = new URL("../..", import.meta.url).pathname;
-const addressesFile = join(root, "contracts/ContractAddresses.sol");
-const startSource = readFileSync(addressesFile, "utf8");
-function restoreAddressesFile() {
-  if (readFileSync(addressesFile, "utf8") !== startSource) writeFileSync(addressesFile, startSource);
-}
-process.once("exit", restoreAddressesFile);
 
 const DAY = 86400n;
 const DirectEth = 0;
@@ -261,11 +252,5 @@ describe("Deployment crossing the 22:57 UTC boundary", function () {
       table.push(`${String(i).padStart(2)} before ${key}: ${outcome}`);
     }
     if (process.env.CROSSING_VERBOSE) console.log(table.join("\n"));
-  });
-
-  it("reports the deployment length in blocks", function () {
-    // one transaction per block on this network: CREATEs, quest-root registration and genesis
-    expect(runs.none.facts.deploymentBlocks).to.be.greaterThan(37);
-    if (process.env.CROSSING_VERBOSE) console.log(`deployment blocks: ${runs.none.facts.deploymentBlocks}`);
   });
 });

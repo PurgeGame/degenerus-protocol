@@ -11,7 +11,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         its write buffer mint on the first swap after it. A declaration must therefore land
 ///         while level <= X-3 and must freeze from level X-2 on. These tests pin both edges.
 /// @dev Shift 0 skips the SNAP_FLOOR_ENTRIES projection, so the bounds are the only gate under
-///      test. `level` is poked (slot 0, byte 12) and snapLevel read back (slot 14, byte 8) at
+///      test. `level` is poked (slot 0, byte 12) and snapLevel read back (slot 11, byte 8) at
 ///      the offsets in scripts/layout/golden/DegenerusGame.json; the layout oracle fails the
 ///      build on a move.
 contract ThanosNoticeBound is DeployProtocol {

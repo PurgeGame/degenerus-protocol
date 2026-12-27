@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LevelSeeder} from "../helpers/Level24Fixture.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -10,36 +10,19 @@ import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
 /// @dev Reads and fixture writes against the live Game layout, etched over the Game for one call.
-contract WalletIdentityProbe is DegenerusGameStorage {
+contract WalletIdentityProbe is LevelSeeder {
     function walletsLength() external view returns (uint256) { return wallets.length; }
     function element(uint32 id) external view returns (uint256) { return _walletElement(id); }
     function idOf(address owner) external view returns (uint32) { return _walletIdOf(owner); }
-    function mintWord(address owner) external view returns (uint256) { return mintPacked_[_walletIdOf(owner)]; }
     function setWalletsLength(uint256 n) external { assembly { sstore(wallets.slot, n) } }
     function register(address owner, uint256 spend) external returns (uint32 id) { (id, ) = _registerWallet(owner, spend); }
     function addHalf(uint32 id, uint256 n) external { _addHalfPasses(id, n); }
     function takeHalf(uint32 id) external returns (uint256) { return _takeHalfPasses(id); }
-    function seedLevel(uint24 lvl) external {
-        level = lvl;
-        purchaseStartDay = _wallDay();
-        dailyIdx = purchaseStartDay;
-        dailyComplete = true;
-        lastDailyRequestWallDay = _wallDay();
-        lastDailyCompletedAt = uint48(block.timestamp);
-        rngRequestTime = uint48(block.timestamp);
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        rngLockedFlag = false;
-        phaseTransitionActive = false;
-        degenesisClosed = 7;
-        _setPrizePools(10 ether, 10 ether);
-    }
 }
 
 /// @notice Wallet identity: table, codec, door registration, paid admission and the
 ///         existing-ID rule for non-paying paths.
 contract WalletIdentityPhaseATest is DeployProtocol {
-    bytes32 private constant WALLET_REGISTERED = keccak256("WalletRegistered(uint32,address)");
     bytes private gameCode;
 
     function setUp() public {
@@ -67,12 +50,6 @@ contract WalletIdentityPhaseATest is DeployProtocol {
         game.purchaseOrderFor{value: value}(0, tickets * 400, 0, 0, MintPaymentKind.DirectEth, false);
     }
 
-    function _registeredLogs(Vm.Log[] memory logs) private view returns (uint256 n) {
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics[0] == WALLET_REGISTERED) ++n;
-        }
-    }
-
     // ----- wallet table -----
 
     function test_ProtocolIdsAndElementZero() public {
@@ -91,7 +68,7 @@ contract WalletIdentityPhaseATest is DeployProtocol {
         vm.recordLogs();
         _buyTickets(buyer, 1);
         _buyTickets(buyer, 1);
-        assertEq(_registeredLogs(vm.getRecordedLogs()), 1, "one WalletRegistered per wallet");
+        assertEq(_registrationCount(vm.getRecordedLogs()), 1, "one WalletRegistered per wallet");
         assertEq(game.walletIdOf_g3120(buyer), before, "ID = prior table length");
         WalletIdentityProbe probe = _probe();
         assertEq(address(uint160(probe.element(uint32(before)))), buyer, "reverse direction");
@@ -302,7 +279,7 @@ contract WalletIdentityPhaseATest is DeployProtocol {
             }
         }
         uint256 end = _length();
-        assertEq(_registeredLogs(vm.getRecordedLogs()), end - start, "one event per allocated ID");
+        assertEq(_registrationCount(vm.getRecordedLogs()), end - start, "one event per allocated ID");
         WalletIdentityProbe probe = _probe();
         for (uint32 id = 1; id < end; ++id) {
             address key = address(uint160(probe.element(id)));

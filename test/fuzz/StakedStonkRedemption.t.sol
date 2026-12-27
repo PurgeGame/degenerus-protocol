@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {RedemptionFixture} from "./helpers/RedemptionFixture.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
 /// @notice Regression coverage for request-bound, forward-priced redemption batches.
@@ -10,7 +9,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
 
     function test_BurnBeforeDailyRngJoinsOpenBatch() public {
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         uint256 n = sdgnrs.totalSupply() / 1000;
         _burn(alice, n);
         assertEq(_claimTokens(alice, id), n);
@@ -18,7 +17,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
     }
     function testFuzz_BurnRecordsTokensAndAggregates(uint128 seed) public {
         uint256 n = bound(seed, _minimumLiveBurn(), sdgnrs.totalSupply() / 2000);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         uint256 supply = sdgnrs.totalSupply();
         _burn(alice, n); _burn(alice, n);
         assertEq(_claimTokens(alice, id), 2 * n);
@@ -38,7 +37,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
         GameFunding.setClaimable(2, 20_000 ether + 1);
         uint32 id = _resolveLive(100);
-        assertEq(_claimBase(alice, id), 20 ether);
+        assertEq(_batchBase(alice, id), 20 ether);
         assertEq(sdgnrs.pendingRedemptionEthValue(), 20 ether);
         assertTrue(_work(9_000_000));
         assertEq(_claimTokens(alice, id), 0);
@@ -52,7 +51,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
         _burn(alice, supply / 1000);
         vm.prank(address(sdgnrs));
         assertEq(coinflip.redeemableFlipBacking(), before);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _closeAsGame();
         (,,,uint96 escrow,,) = sdgnrs.redemptionBatches(id);
         assertEq(escrow, before / 1000);
@@ -62,7 +61,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
     function testFuzz_FlipWinOrLossUsesBatchSyntheticResult(uint256 seed) public {
         _seedFlipBacking(1_000_000);
         _burn(alice, sdgnrs.totalSupply() / 1000);
-        uint32 id = _openBatchId();
+        uint32 id = _openBatch();
         _closeAsGame();
         settlementWord = uint256(keccak256(abi.encode(seed))) | 2;
         vm.mockCall(address(game), abi.encodeWithSignature("rngConsumerStage_g379()"), abi.encode(uint8(1)));
@@ -92,7 +91,7 @@ contract StakedStonkRedemptionTest is RedemptionFixture {
         uint256 n = sdgnrs.totalSupply() / 1000;
         _burn(alice, n); _burn(bob, n);
         uint32 id = _resolveLive(175);
-        assertEq(_claimBase(alice, id), _claimBase(bob, id));
+        assertEq(_batchBase(alice, id), _batchBase(bob, id));
         assertTrue(_work(9_000_000));
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
         assertEq(_claimTokens(alice, id) + _claimTokens(bob, id), 0);

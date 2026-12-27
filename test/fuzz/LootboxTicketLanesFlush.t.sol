@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {LootboxDriveFixture} from "./helpers/LootboxDriveFixture.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
@@ -14,89 +14,10 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///         A broken step of that walk (`scan & 0xF` to `scan * 0xF`) would queue levels other than
 ///         the announced ones. Thirty boxes spread
 ///         over the target band pin the walk lane by lane.
-contract LootboxTicketLanesFlush is DeployProtocol {
-    address internal actor;
-
-    bytes32 internal constant OPENED =
-        keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+contract LootboxTicketLanesFlush is LootboxDriveFixture {
     bytes32 internal constant QUEUED = keccak256("EntriesQueued(uint32,uint24,uint32)");
     /// @dev Event-tag bit of a queued entry: QUEUED_ENTRY_TAG | position << 1 | buffer.
     uint48 internal constant QUEUED_ENTRY_TAG = uint48(1) << 46;
-
-    function setUp() public {
-        _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
-        mockVRF.fundSubscription(1, 100e18);
-        actor = makeAddr("tierActor");
-        vm.deal(actor, 100 ether);
-    }
-
-    function _idx() internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
-    function _word(uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(game), index);
-    }
-
-    /// @dev The mid-day request, issued by `caller`'s mineFlip as the engine's next action (the
-    ///      only door to a mid-day word). Returns the fresh request's ID.
-    function _mineMiddayRequest(address caller) internal returns (uint256 reqId) {
-        uint256 prior = mockVRF.lastRequestId();
-        vm.prank(caller);
-        game.mineRun(0);
-        reqId = mockVRF.lastRequestId();
-        assertGt(reqId, prior, "mineFlip issued the mid-day request");
-        assertFalse(game.rngLocked(), "a mid-day request, not the daily one");
-    }
-
-    function _driveDailyCycleOnce() internal {
-        (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
-        if (priceWei != 0 && priceWei <= actor.balance) {
-            vm.prank(actor);
-            try game.purchaseOrderFor{value: priceWei}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false) {} catch {}
-        }
-        for (uint256 i; i < 10 && !game.rngLocked(); i++) {
-            vm.warp(block.timestamp + 1 days);
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-            if (game.rngLocked()) break;
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("daily", i))) | 1) {} catch {}
-                }
-            }
-        }
-        for (uint256 i; i < 10 && game.rngLocked(); i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    try mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("dailyword", i))) | 1) {} catch {}
-                }
-            }
-            vm.prank(actor);
-            try game.mineRun(0) {} catch {}
-        }
-        // A fresh request waits for every read consumer of the day's cohort to finish. A shut
-        // craps window the day bound to the write buffer rides the next request, which the engine
-        // makes as mid-day work; answer and drain it too, until the engine is idle.
-        for (uint256 i; i < 20; i++) {
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) mockVRF.fulfillRandomWords(reqId, uint256(keccak256(abi.encode("trailing", i))) | 1);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) break;
-            if (!game.advanceDue()) continue; // a fresh request waits for its word
-            vm.prank(actor);
-            game.mineRun(0);
-        }
-        assertTrue(game.rngComplete(), "harness: the day's cohorts all completed");
-    }
 
     /// @dev Tally one open's announcements (tagged with the entry's `ref`) and the actor's queue
     ///      writes (keyed by wallet ID) per level offset from `base`.
@@ -147,7 +68,7 @@ contract LootboxTicketLanesFlush is DeployProtocol {
         // mid-day request threshold.
         vm.prank(actor);
         game.purchaseOrderFor{value: priceWei + 2.5 ether}(0, 400, BoxOrderLib.boCustoms(30, 0.05 ether), bytes32(0), MintPaymentKind.DirectEth, false);
-        uint256 reqId = _mineMiddayRequest(actor);
+        uint256 reqId = _mineMiddayRequestAs(actor);
         uint256 base = game.currentLvl();
 
         // Search the word for a draw whose lanes include an isolated high-nibble offset, so every

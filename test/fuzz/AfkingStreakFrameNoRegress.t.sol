@@ -34,19 +34,6 @@ contract AfkingFrameHost is AfkingStethHost {
 ///         of an earlier day cannot move a member's checkpoint past the endpoint, and settling
 ///         folds the elapsed days into the checkpoint streak without changing the live streak.
 contract AfkingStreakFrameNoRegress is DeployProtocol {
-
-    mapping(address => uint32) private _aidCache;
-
-    /// @dev Wallet ID of `a`, registering it when it holds none. Call before any `vm.prank`.
-    function _aid(address a) internal returns (uint32 id) {
-        id = _aidCache[a];
-        if (id == 0) {
-            id = game.walletIdOf_g3120(a);
-            if (id == 0) id = _giveWalletId(a);
-            _aidCache[a] = id;
-        }
-    }
-
     AfkingFrameHost internal host;
     address internal constant PLAYER = address(0xA11CE);
     address internal constant OP = address(0x0BEA7);
@@ -83,7 +70,6 @@ contract AfkingStreakFrameNoRegress is DeployProtocol {
         host.pin(dayD);
         vm.warp(block.timestamp + 1 days);
         uint32 vaultId = _aid(address(vault));
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.GAME,
             abi.encodeWithSignature("setOperatorApproval(uint32,address,bool)", 0, OP, true),

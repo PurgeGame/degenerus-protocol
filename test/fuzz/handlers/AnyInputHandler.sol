@@ -9,7 +9,7 @@ import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol"
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MockStETH} from "../../../contracts/mocks/MockStETH.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
-import {TicketQueueStorage} from "../helpers/TicketQueueStorage.sol";
+import {GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 import {AnyInputProbe} from "../helpers/AnyInputProbe.sol";
@@ -38,6 +38,12 @@ interface IAnyWwxrp {
     function dayClaimed(uint24) external view returns (bool);
     function findWinningEntry(uint24) external view returns (bool, uint32, uint32);
     function previewOutcome(uint24) external view returns (bool, bool, bool, uint8, uint256, uint256, bool);
+}
+
+interface IAnyCraps {
+    function currentBonusSlot() external view returns (uint24 day, uint256 period, uint256 slot);
+    function highMultForDay(uint24 day) external view returns (uint256);
+    function customBattleCount() external view returns (uint64);
 }
 
 interface IAnyCoinflip {
@@ -251,11 +257,6 @@ contract AnyInputHandler is Test {
         ++ghost_unjudgedLatches;
     }
 
-    /// @notice Oracle self-test hook (not a fuzz target): one judged mining call.
-    function oracleProbeMine() external {
-        _mine(actors[0]);
-    }
-
     uint256 internal _lastId;
 
     function _p(uint256 seed) internal view returns (address) {
@@ -282,13 +283,19 @@ contract AnyInputHandler is Test {
 
     /// @dev A seat token `who` holds when it holds one, else a seed-picked token id.
     function _seatFor(address who, uint256 seed) internal view returns (uint256) {
+        (uint256 id, uint256 n) = _ownSeat(who);
+        if (id != 0) return id;
+        return n == 0 ? seed : 1 + seed % n;
+    }
+
+    /// @dev The first seat token `who` holds (0 when none), and the token's nextSerial.
+    function _ownSeat(address who) internal view returns (uint256 id, uint256 n) {
         (bool ok, bytes memory r) = SEAT.staticcall(abi.encodeWithSignature("nextSerial()"));
-        uint256 n = ok && r.length >= 32 ? abi.decode(r, (uint256)) : 0;
+        n = ok && r.length >= 32 ? abi.decode(r, (uint256)) : 0;
         for (uint256 i = 1; i <= n; ++i) {
             (bool okO, bytes memory o) = SEAT.staticcall(abi.encodeWithSignature("ownerOf(uint256)", i));
-            if (okO && o.length >= 32 && abi.decode(o, (address)) == who) return i;
+            if (okO && o.length >= 32 && abi.decode(o, (address)) == who) return (i, n);
         }
-        return n == 0 ? seed : 1 + seed % n;
     }
 
     function _val(uint256 raw) internal view returns (uint256) {
@@ -821,8 +828,7 @@ contract AnyInputHandler is Test {
     // =====================================================================================
 
     function prog_buy(uint256 a, uint256 qty, uint256 lootboxAmt) external act(a) {
-        _lastId = 77;
-        ++calls[77];
+        _skip(77);
         (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
         qty = bound(qty, 400, 8000);
         lootboxAmt = bound(lootboxAmt, 0, 1 ether);
@@ -839,8 +845,7 @@ contract AnyInputHandler is Test {
     }
 
     function prog_bigBuy(uint256 a, uint256 eth) external act(a) {
-        _lastId = 78;
-        ++calls[78];
+        _skip(78);
         (,,,, uint256 priceWei) = game.purchaseInfo_g1027();
         eth = bound(eth, 1 ether, 100 ether);
         if (eth > currentActor.balance || priceWei == 0) return;
@@ -853,8 +858,7 @@ contract AnyInputHandler is Test {
     }
 
     function prog_mineFlip(uint256 a) external act(a) {
-        _lastId = 79;
-        ++calls[79];
+        _skip(79);
         uint24 lvl = game.currentLvl();
         if (_mine(currentActor)) {
             ++oks[79];
@@ -865,15 +869,13 @@ contract AnyInputHandler is Test {
     }
 
     function prog_fulfillVrf(uint256 word) external {
-        _lastId = 80;
-        ++calls[80];
+        _skip(80);
         if (_fulfill(word)) ++oks[80];
         _checkBystander(80);
     }
 
     function prog_warp(uint256 delta) external {
-        _lastId = 81;
-        ++calls[81];
+        _skip(81);
         ++oks[81];
         vm.warp(block.timestamp + bound(delta, 1 minutes, 2 days));
         _checkBystander(81);
@@ -881,39 +883,43 @@ contract AnyInputHandler is Test {
 
     /// @notice Drive a whole day: warp into the next day, then alternate VRF fulfilment and mineFlip.
     function prog_driveDay(uint256 a, uint256 word) external act(a) {
-        _lastId = 82;
-        ++calls[82];
-        uint24 lvl = game.currentLvl();
+        _skip(82);
         vm.warp(block.timestamp + 1 days);
+        _crankDay(82, word, false);
+    }
+
+    /// @dev Alternate VRF fulfilment and mineFlip through the day just warped to, then count for
+    ///      door `id`. `aligned` picks that door's fulfilment words.
+    function _crankDay(uint256 id, uint256 word, bool aligned) internal {
+        uint24 lvl = game.currentLvl();
         bool any;
         for (uint256 i; i < 40; ++i) {
-            _fulfill(uint256(keccak256(abi.encode(word, i))));
+            _fulfill(uint256(keccak256(aligned ? abi.encode(word, i, "aligned") : abi.encode(word, i))));
             if (_mine(currentActor)) {
                 any = true;
                 ++ghost_mines;
-            } else if (!_fulfill(uint256(keccak256(abi.encode(word, i, "r"))))) {
+            } else if (!_fulfill(uint256(keccak256(aligned ? abi.encode(word, i, "aligned-r") : abi.encode(word, i, "r"))))) {
                 break;
             }
         }
-        if (any) ++oks[82];
+        if (any) ++oks[id];
         if (game.currentLvl() > lvl) ghost_levels += game.currentLvl() - lvl;
         if (game.gameOver()) ghost_gameOver = 1;
     }
 
     /// @notice Top an actor's FLIP / WWXRP back up so the burn-funded doors stay reachable.
     function prog_topUp(uint256 a) external act(a) {
-        _lastId = 83;
-        ++calls[83];
+        _skip(83);
         ++oks[83];
         if (IAnyBalance(COIN).balanceOf(currentActor) < 100_000) {
             vm.prank(address(game));
             (bool ok,) = COIN.call(abi.encodeWithSignature("mintForGame_g152734(address,uint256)", currentActor, 1_000_000));
-            ok;
+            require(ok, "topUp: FLIP mint");
         }
         if (IAnyBalance(WWXRP_).balanceOf(currentActor) < 1_000) {
             vm.prank(address(game));
             (bool ok,) = WWXRP_.call(abi.encodeWithSignature("mintPrize(address,uint256)", currentActor, 100_000));
-            ok;
+            require(ok, "topUp: WWXRP mint");
         }
     }
 
@@ -944,14 +950,12 @@ contract AnyInputHandler is Test {
     }
 
     function _crapsDay() internal view returns (uint24 day) {
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("currentBonusSlot()"));
-        if (ok && r.length >= 96) (day,,) = abi.decode(r, (uint24, uint256, uint256));
+        (day,,) = IAnyCraps(CRAPS).currentBonusSlot();
     }
 
     function _multiple(uint256 seed) internal view returns (uint16) {
         if (seed % 3 != 0) return 1;
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("highMultForDay(uint24)", _crapsDay()));
-        return ok && r.length >= 32 ? uint16(abi.decode(r, (uint256))) : 1;
+        return uint16(IAnyCraps(CRAPS).highMultForDay(_crapsDay()));
     }
 
     function gd_borrow(uint256 a, uint256, uint256) external act(a) {
@@ -1004,11 +1008,14 @@ contract AnyInputHandler is Test {
             uint40(block.timestamp + 2 hours), (s >> 24) % 2 == 1, uint16(0)));
     }
 
+    /// @dev Slot of the newest custom battle, or of the first one while none exists.
+    function _newestBattle() internal view returns (uint64) {
+        uint64 n = IAnyCraps(CRAPS).customBattleCount();
+        return (uint64(1) << 40) + (n == 0 ? 1 : n);
+    }
+
     function gd_enterBattle(uint256 a, uint256 chipSeed) external act(a) {
-        (bool ok, bytes memory r) = CRAPS.staticcall(abi.encodeWithSignature("customBattleCount()"));
-        uint64 n = ok && r.length >= 32 ? abi.decode(r, (uint64)) : 0;
-        uint64 slot = (uint64(1) << 40) + (n == 0 ? 1 : n);
-        (bool okB, bytes memory retB) = _call(90, CRAPS, 0, abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", uint32(0), slot, _validChips(chipSeed), uint16(1)));
+        (bool okB, bytes memory retB) = _call(90, CRAPS, 0, abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", uint32(0), _newestBattle(), _validChips(chipSeed), uint16(1)));
         _recordBet(okB, retB);
     }
 
@@ -1024,16 +1031,7 @@ contract AnyInputHandler is Test {
     }
 
     function gd_transferOwnSeat(uint256 a, uint256 toSeed) external act(a) {
-        (bool ok, bytes memory r) = SEAT.staticcall(abi.encodeWithSignature("nextSerial()"));
-        uint256 next = ok && r.length >= 32 ? abi.decode(r, (uint256)) : 0;
-        uint256 id;
-        for (uint256 i = 1; i < next; ++i) {
-            (bool okO, bytes memory o) = SEAT.staticcall(abi.encodeWithSignature("ownerOf(uint256)", i));
-            if (okO && o.length >= 32 && abi.decode(o, (address)) == currentActor) {
-                id = i;
-                break;
-            }
-        }
+        (uint256 id,) = _ownSeat(currentActor);
         _call(93, SEAT, 0, abi.encodeWithSignature("transferFrom(address,address,uint256)", currentActor, _p(toSeed), id));
     }
 
@@ -1069,49 +1067,25 @@ contract AnyInputHandler is Test {
     }
 
     function gd_setOwnSeatTraits(uint256 a, uint8 sym, uint24 bg, uint24 trim) external act(a) {
-        (bool ok, bytes memory r) = SEAT.staticcall(abi.encodeWithSignature("nextSerial()"));
-        uint256 next = ok && r.length >= 32 ? abi.decode(r, (uint256)) : 0;
-        uint256 id;
-        for (uint256 i = 1; i < next; ++i) {
-            (bool okO, bytes memory o) = SEAT.staticcall(abi.encodeWithSignature("ownerOf(uint256)", i));
-            if (okO && o.length >= 32 && abi.decode(o, (address)) == currentActor) {
-                id = i;
-                break;
-            }
-        }
+        (uint256 id,) = _ownSeat(currentActor);
         _call(100, SEAT, 0, abi.encodeWithSignature("setSeatTraits(uint256,uint8,uint24,uint24)", id, sym % 32, bg, trim));
     }
 
     /// @notice Drive the next day from its first minute, so the period-0 craps window (the first 20
     ///         minutes of a day, the only time a day ticket can be bought) is live afterwards.
     function prog_driveDayAligned(uint256 a, uint256 word) external act(a) {
-        _lastId = 101;
-        ++calls[101];
+        _skip(101);
         uint256 ts = block.timestamp;
         uint256 start = ts - ((ts - 82_620) % 1 days);
         vm.warp(start + 1 days + 60);
-        uint24 lvl = game.currentLvl();
-        bool any;
-        for (uint256 i; i < 40; ++i) {
-            _fulfill(uint256(keccak256(abi.encode(word, i, "aligned"))));
-            if (_mine(currentActor)) {
-                any = true;
-                ++ghost_mines;
-            } else if (!_fulfill(uint256(keccak256(abi.encode(word, i, "aligned-r"))))) {
-                break;
-            }
-        }
-        if (any) ++oks[101];
-        if (game.currentLvl() > lvl) ghost_levels += game.currentLvl() - lvl;
-        if (game.gameOver()) ghost_gameOver = 1;
+        _crankDay(101, word, true);
     }
 
 
     /// @notice Rarely (a quarter of the calls) let the VRF deadman fire: jump past 30 unprocessed
     ///         days, then crank, so the terminal path and every post-game-over door get exercised.
     function prog_deadman(uint256 a, uint256 gate) external act(a) {
-        _lastId = 102;
-        ++calls[102];
+        _skip(102);
         if (gate % 4 != 0 || game.gameOver()) return;
         // A holder's gambling burn waits in the open batch when the VRF dies; the ending closes no
         // batch, so the post-game-over claim door (gd_claimRedemption) has a real claim to settle.
@@ -1192,10 +1166,6 @@ contract AnyInputHandler is Test {
 
     function _flipStake(uint32 id) internal view returns (uint256) {
         return IAnyCoinflip(COINFLIP).coinflipAmountById(id);
-    }
-
-    function _dailyIdx() internal view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(0))) >> 24);
     }
 
     /// @notice After game over, an actor settles its own gambling-burn claim (open batch: unwound
@@ -1342,7 +1312,7 @@ contract AnyInputHandler is Test {
     ///         recorded winner's next coinflip stake and the day must close.
     function gd_wwxrpClaim(uint256 a) external act(a) {
         uint256 id = 110;
-        uint24 today = _dailyIdx();
+        uint24 today = GameSlotKeys.dailyIdx(address(game));
         for (uint24 back; back < 4 && back < today; ++back) {
             uint24 day = today - back;
             (bool found, uint32 idx, uint32 winner) = IAnyWwxrp(WWXRP_).findWinningEntry(day);
@@ -1479,8 +1449,8 @@ contract AnyInputHandler is Test {
     }
 
     /// @notice Self-test hook (not a fuzz target): an actor's pack status at `lvl`.
-    function foilStatusOf(uint256 i, uint24 lvl) external returns (uint256 record, uint256 golds, bool open) {
-        return abi.decode(_probe(abi.encodeCall(AnyInputProbe.foilStatus, (_wid(actors[i]), lvl))), (uint256, uint256, bool));
+    function foilStatusOf(uint256 i, uint24 lvl) external returns (uint256 record, bool open) {
+        return abi.decode(_probe(abi.encodeCall(AnyInputProbe.foilStatus, (_wid(actors[i]), lvl))), (uint256, bool));
     }
 
     /// @notice Claim a foil ticket that scores 4+ against an open draw; its marker must be set.

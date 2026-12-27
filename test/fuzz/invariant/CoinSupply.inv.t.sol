@@ -7,14 +7,10 @@ import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {GameHandler} from "../handlers/GameHandler.sol";
 import {WhaleHandler} from "../handlers/WhaleHandler.sol";
 import {FlipSupplyProbe} from "../handlers/FlipSupplyProbe.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title CoinSupplyInvariant -- Proves FLIP supply conservation
-/// @notice The old `invariant_supplyConsistency` compared totalSupply()+vaultMintAllowance() to
-///         supplyIncUncirculated(). Both sides read the SAME two Supply-struct fields
-///         (supplyIncUncirculated() is DEFINED as totalSupply + vaultAllowance in FLIP.sol), so the
-///         assertion was `x == x` -- structurally unfailable and testing nothing.
-///
-///         The real conservation property is now proven by FlipSupplyProbe, the sole fuzz target.
+/// @notice Conservation is proven by FlipSupplyProbe, the sole fuzz target.
 ///         On every action it reconstructs FLIP's two supply scalars INDEPENDENTLY from the emitted
 ///         event stream (zero-address Transfers -> totalSupply moves; VaultEscrowRecorded /
 ///         VaultAllowanceSpent -> vaultAllowance moves) and cross-checks them against FLIP's storage
@@ -22,7 +18,7 @@ import {FlipSupplyProbe} from "../handlers/FlipSupplyProbe.sol";
 ///         matching event (or with a mismatched amount) breaks the identity. There is no supply
 ///         floor: FLIP deploys at zero and the initial emission arrives later as Coinflip seed
 ///         stakes, all captured by the probe's per-action accounting.
-contract CoinSupplyInvariant is DeployProtocol {
+contract CoinSupplyInvariant is DeployProtocol, RunTally {
     GameHandler public gameHandler;
     VRFHandler public vrfHandler;
     WhaleHandler public whaleHandler;
@@ -89,16 +85,6 @@ contract CoinSupplyInvariant is DeployProtocol {
         );
     }
 
-    /// @notice Struct-consistency sanity: supplyIncUncirculated() is the sum of the two supply
-    ///         fields. Cheap, and (unlike before) NOT the suite's only supply check.
-    function invariant_supplyConsistency() public view {
-        assertEq(
-            coin.totalSupply() + coin.vaultMintAllowance(),
-            coin.supplyIncUncirculated(),
-            "FLIP: totalSupply + vaultAllowance != supplyIncUncirculated"
-        );
-    }
-
     /// @dev Non-vacuity. The identities above are only
     ///      meaningful while supply actually moves through every leg. A single run can legitimately move none
     ///      (measured at default depth: no mint in 50% of runs, no burn in 76%, no escrow in 14%), so movement
@@ -107,15 +93,11 @@ contract CoinSupplyInvariant is DeployProtocol {
     ///      the underlying game progress (purchases, mineFlips, VRF words).
     uint256 private constant MIN_RUNS = 16;
 
-    function _acc(string memory k, uint256 v) internal virtual returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("CoinSupply", gameHandler);
         ChainStallProbe.check("CoinSupply", address(game), mockVRF);
         ChainCallTally.tally("CoinSupply", probe);
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         uint256 runs = _acc("CS_RUNS", 1);
         uint256 minted = _acc("CS_minted", probe.ghostMinted());
         uint256 burned = _acc("CS_burned", probe.ghostBurned());

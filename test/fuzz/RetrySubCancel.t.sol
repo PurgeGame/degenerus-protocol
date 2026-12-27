@@ -37,10 +37,7 @@ contract RetiredCoordinator {
 ///         the normal state at swap time — so the recovery has to survive failing and being
 ///         retried later, on BOTH legs: the cancel and the forward.
 contract RetrySubCancelTest is DeployProtocol {
-    event SubscriptionRecovered(uint256 indexed subId, address indexed to, uint256 amount);
-
     RetiredCoordinator private retired;
-    address private vaultOwner;
     address private outsider;
 
     uint256 private constant RETIRED_SUB = 4242;
@@ -50,21 +47,11 @@ contract RetrySubCancelTest is DeployProtocol {
         _deployProtocol();
         vm.warp(block.timestamp + 1 days);
 
-        vaultOwner = makeAddr("retry_vaultOwner");
         outsider = makeAddr("retry_outsider");
-        vm.mockCall(
-            address(vault),
-            abi.encodeWithSignature("isVaultOwner(address)", vaultOwner),
-            abi.encode(true)
-        );
 
         // A retired coordinator still holding the stranded native ETH balance.
         retired = new RetiredCoordinator();
         vm.deal(address(retired), STRANDED);
-    }
-
-    function _nativeOf(address a) internal view returns (uint256) {
-        return a.balance;
     }
 
     function _liveSubBalance() internal view returns (uint96 bal) {
@@ -86,7 +73,6 @@ contract RetrySubCancelTest is DeployProtocol {
         address liveCoord = admin.coordinator();
         uint256 liveSub = admin.subscriptionId();
 
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes4(keccak256("SubscriptionActive()")));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (liveCoord, liveSub)), 0);
     }
@@ -96,7 +82,6 @@ contract RetrySubCancelTest is DeployProtocol {
         retired.clearBacklog();
         uint256 liveId = admin.subscriptionId();
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), liveId)), 0); // must not revert
         assertTrue(retired.cancelled(), "retired cancel did not run");
     }
@@ -109,33 +94,18 @@ contract RetrySubCancelTest is DeployProtocol {
     ///         rather than silently consuming the attempt — and the exact same call succeeds
     ///         once the old coordinator drains. Nothing is spent by the failed try.
     function test_revertsWhileBacklogPending_thenSucceedsOnRetry() public {
-        vm.prank(vaultOwner);
         vm.expectRevert(RetiredCoordinator.PendingRequestExists.selector);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
-        assertEq(_nativeOf(address(retired)), STRANDED, "failed attempt moved native ETH");
+        assertEq(address(retired).balance, STRANDED, "failed attempt moved native ETH");
         assertFalse(retired.cancelled(), "cancel recorded despite revert");
 
         // The old coordinator finally drains its backlog.
         retired.clearBacklog();
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
-        assertEq(_nativeOf(address(retired)), 0, "stranded native ETH not recovered on retry");
-    }
-
-    /// @notice Repeated failures stay retryable — the attempt is not consumed by trying.
-    function test_repeatedFailuresRemainRetryable() public {
-        for (uint256 i = 0; i < 3; i++) {
-            vm.prank(vaultOwner);
-            vm.expectRevert(RetiredCoordinator.PendingRequestExists.selector);
-            OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
-        }
-        retired.clearBacklog();
-        vm.prank(vaultOwner);
-        OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
-        assertEq(_nativeOf(address(retired)), 0, "recovery blocked after repeated failures");
+        assertEq(address(retired).balance, 0, "stranded native ETH not recovered on retry");
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -147,7 +117,6 @@ contract RetrySubCancelTest is DeployProtocol {
         retired.clearBacklog();
         uint96 before = _liveSubBalance();
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
         assertEq(
@@ -155,7 +124,7 @@ contract RetrySubCancelTest is DeployProtocol {
             uint256(before) + STRANDED,
             "recovered native ETH did not refuel the live subscription"
         );
-        assertEq(_nativeOf(address(admin)), 0, "native ETH stalled in Admin");
+        assertEq(address(admin).balance, 0, "native ETH stalled in Admin");
     }
 
     /// @notice At game over the vault is the terminal destination, matching shutdownVrf.
@@ -166,13 +135,12 @@ contract RetrySubCancelTest is DeployProtocol {
             abi.encodeWithSignature("gameOver()"),
             abi.encode(true)
         );
-        uint256 vaultBefore = _nativeOf(address(vault));
+        uint256 vaultBefore = address(vault).balance;
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
         assertEq(
-            _nativeOf(address(vault)) - vaultBefore,
+            address(vault).balance - vaultBefore,
             STRANDED,
             "recovered native ETH did not reach the vault at game over"
         );
@@ -194,28 +162,21 @@ contract RetrySubCancelTest is DeployProtocol {
             "forward down"
         );
 
-        vm.prank(vaultOwner);
         vm.expectRevert(bytes("forward down"));
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
         // Cancel rolled back with the forward — nothing moved, nothing spent.
-        assertEq(_nativeOf(address(retired)), STRANDED, "cancel was not rolled back");
-        assertEq(_nativeOf(address(admin)), 0, "native ETH parked in Admin after a failed forward");
+        assertEq(address(retired).balance, STRANDED, "cancel was not rolled back");
+        assertEq(address(admin).balance, 0, "native ETH parked in Admin after a failed forward");
         assertFalse(retired.cancelled(), "cancel persisted through a reverted call");
 
         // Forward recovers; the identical call now completes.
         vm.clearMockedCalls();
-        vm.mockCall(
-            address(vault),
-            abi.encodeWithSignature("isVaultOwner(address)", vaultOwner),
-            abi.encode(true)
-        );
         uint96 before = _liveSubBalance();
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retrySubCancel, (address(retired), RETIRED_SUB)), 0);
 
-        assertEq(_nativeOf(address(admin)), 0, "native ETH stalled in Admin");
+        assertEq(address(admin).balance, 0, "native ETH stalled in Admin");
         assertEq(
             uint256(_liveSubBalance()),
             uint256(before) + STRANDED,

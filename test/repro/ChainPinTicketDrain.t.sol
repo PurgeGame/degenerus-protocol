@@ -7,6 +7,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {IDegenerusGameTicketModule} from "../../contracts/interfaces/IDegenerusGameModules.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
+import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 /// @dev Reports the ticket worker's drain cursors and the marker queue's total owed around each call.
 contract TicketDrainProbe is ModuleSpy {
@@ -45,7 +46,6 @@ contract TicketDrainProbe is ModuleSpy {
 contract ChainPinTicketDrain is ChainPinBase {
     bytes32 private constant PRE = TicketDrainProbe.TWPre.selector;
     bytes32 private constant POST = TicketDrainProbe.TWPost.selector;
-    bytes32 private constant TRAITS = keccak256("TraitsGenerated(uint32,uint256,uint32)");
 
     uint256 private deepCalls;
     uint256 private deepEntries;
@@ -56,7 +56,6 @@ contract ChainPinTicketDrain is ChainPinBase {
     uint256 private maxEntriesPerCall;
     uint256 private ticketCallsTotal;
     uint256 private rungSum;
-    uint256 private lastLogCount;
     uint256 private doneCalls;
     uint256 private maxDayCalls2;
 
@@ -123,7 +122,6 @@ contract ChainPinTicketDrain is ChainPinBase {
                 cMarker = uint24(m); cCursor = c; cSeats = s; cQlen = ql; cSolo = so; cOwed = ow; cGas = g;
             } else if (t == POST) {
                 post = true;
-                lastLogCount++;
                 (pMarker, pCursor, pSeats, pSolo, pOwed, pGas, progressed, done) =
                     abi.decode(logs[i].data, (uint256, uint256, uint256, uint256, uint256, uint256, bool, bool));
             }
@@ -167,7 +165,7 @@ contract ChainPinTicketDrain is ChainPinBase {
         vm.resumeGasMetering();
         for (uint256 d; d < 12; ++d) {
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(_levelPrizePool(game.currentLvl()) + 25 ether);
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), game.currentLvl()) + 25 ether);
                 _buyTickets();
             }
             simTime += 1 days + 1;
@@ -206,7 +204,7 @@ contract ChainPinTicketDrain is ChainPinBase {
         _run(0, 300);
         _report();
         assertGt(deepCalls, 0, "reached the seat-tail drain");
-        assertEq(stalledCalls, 0, "every successful ticket call moves a cursor or count");
+        assertEq(stalledCalls, 0, "every deep (seat-tail) call moves a cursor or count");
     }
 
     function test_drain_16M() public {
@@ -215,6 +213,6 @@ contract ChainPinTicketDrain is ChainPinBase {
         assertGt(deepCalls, 0, "reached the seat-tail drain");
         assertGt(deepEntries / deepCalls, 1000, "at 16.7M a call materializes thousands of entries");
         assertLt(maxDayCalls2, 400, "a day drains in a few hundred 16.7M calls");
-        assertEq(stalledCalls, 0, "every successful ticket call moves a cursor or count");
+        assertEq(stalledCalls, 0, "every deep (seat-tail) call moves a cursor or count");
     }
 }

@@ -19,8 +19,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         phaseTransitionActive = false;
         rngLockedFlag = true;
         rngWordCurrent = RNG_WORD_WAITING;
-        vrfRequestId = 777;
-        _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
+        _setRngRequest(777);
         _setRngSessionPublished(false);
         rngRequestTime = uint48(block.timestamp - 15 days);
         ticketsFullyProcessed = true;
@@ -55,11 +54,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         uint24 key = resolveDay & 1;
         uint256 id = uint256(_seedWallet(player));
         index = _foilCount(key);
-        uint256 slot = _foilSlot(key, index);
-        uint256 pack = (id << 192) | (uint256(lvl) << 160);
-        assembly ("memory-safe") { sstore(slot, pack) }
-        if (key == _foilWriteKey()) foilWriteCount = uint32(index + 1);
-        else foilReadCount = uint32(index + 1);
+        _foilAppend(key, (id << 192) | (uint256(lvl) << 160));
     }
 
     function deadState()
@@ -75,10 +70,6 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
     function setDeadWeights(uint80 total, uint80 left) external {
         deadTotal = total;
         deadUncreatedLeft = left;
-    }
-
-    function sealedDay() external view returns (uint24) {
-        return dailyIdx;
     }
 
     /// @dev Day `s` (30 days ago) is stuck in processing with its word delivered (and, if
@@ -97,8 +88,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         phaseTransitionActive = false;
         rngLockedFlag = true;
         rngWordCurrent = word < 2 ? RNG_WORD_WAITING : word;
-        vrfRequestId = 777;
-        _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
+        _setRngRequest(777);
         // Publication commits as its own unit before the stuck apply, so a delivered word is in use.
         _setRngSessionPublished(word >= 2);
         rngRequestTime = uint48(block.timestamp - 30 days);
@@ -130,15 +120,18 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         lastPurchaseDay = false;
         phaseTransitionActive = false;
         rngLockedFlag = false;
-        rngWordCurrent = RNG_WORD_WAITING;
-        vrfRequestId = 1;
         rngRequestTime = 1;
         _clearRngRequest();
         ticketsFullyProcessed = true;
         prizePoolFrozen = false;
         // This fixture models an already requested, delivered cohort; index zero is unused.
-        if (uint48(lootboxRngPacked) <= 1) rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((2) & 1) << 12);
+        if (uint48(lootboxRngPacked) <= 1) rngFlagsAndNudges &= ~(uint16(1) << 12);
         rngWordCurrent = boxWord; _setRngSessionPublished(true); _setRngComplete(false);
+    }
+
+    /// @dev Occurrences across all 256 trait buckets of `lvl`.
+    function bucketTotal(uint24 lvl) external view returns (uint256 total) {
+        for (uint256 t; t < 256; ++t) total += _bucketLength(lvl, t);
     }
 
     function terminalQueues(uint24 lvl) external view returns (uint256 readLen, uint256 writeLen, uint256 swapped) {

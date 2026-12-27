@@ -1,53 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // LootboxFlipRoundHundreds.test.js — threshold-gated 100-FLIP collapse on both lootbox
-// FLIP award sites.
+// FLIP award sites: `_settleLootboxRoll` (LootboxModule) and the FLIP branch of
+// `_degenesisOutcome` (DegenesisModule).
 //
-// Neither site floors to 1 FLIP:
+// Source-level checks of two properties:
+//   - the `> FLIP_ROUND_THRESHOLD` gate is present at both sites: a minimum box pays about
+//     18 FLIP, which an ungated 100-FLIP granule would round to nothing;
+//   - the rounding entropy is a domain-separated hash of the roll's own committed seed, not
+//     a bit-slice of an allocated window.
 //
-//   SITE 5 — `_settleLootboxRoll` (`DegenerusGameLootboxModule.sol`)
-//     uint256 flipAmount = flipOut > FlipRoundLib.FLIP_ROUND_THRESHOLD
-//               ? FlipRoundLib.roundFlipToHundreds(
-//                     flipOut, EntropyLib.hash2(RngTags.BOX_ROUND, rollSeed))
-//               : flipOut;
-//
-//   SITE 4 — `_degenesisOutcome` (`DegenerusGameDegenesisModule.sol`, the 50% FLIP branch)
-//     the same threshold-gated collapse, keyed on the order's own committed `seed`.
-//
-// FLIP has 0 decimals, so the sub-threshold branch passes the whole-FLIP amount through
-// unchanged and no award leaves either site carrying sub-unit residue.
-//
-// Two properties are load-bearing and are asserted structurally below:
-//
-//   1. THE THRESHOLD GATE IS PRESENT AT BOTH SITES. A minimum box at the milestone price
-//      pays about 18 FLIP on the roll leg and a similarly small figure on the Degenesis FLIP leg. An
-//      ungated 100-FLIP granule would round those to nothing outright, so the
-//      `> FLIP_ROUND_THRESHOLD` gate is what keeps small wins whole-FLIP rather than zero.
-//
-//   2. THE ENTROPY IS A DOMAIN-SEPARATED HASH OF THE ROLL'S OWN SEED — not a bit-slice of
-//      a window the module already documents as allocated. That is why the primary-chunk
-//      bit budget in `_resolveLootboxRoll`'s docblock stays accurate, and why the roll is
-//      fixed at VRF fulfillment: the seed binds immutable per-box data (player, amount,
-//      index) hashed with the index's committed word.
-//
-// The collapse is applied ONCE per roll from that roll's raw `flipOut` (no cross-roll accumulator), it
-// precedes both the `!= 0` guard and the `creditFlip_g317` call, and the emitted event carries
-// the post-collapse figure — the number the player actually receives.
-//
-// TEST STRATEGY:
-//   Both functions are `private` with the documented fixture-coverage gap; per the
-//   `JackpotTicketRollSilentColdBust.test.js` precedent the load-bearing evidence is
-//   source-level structural proof, with JS boundary math as the confirmation layer. The
-//   probabilistic behaviour of the collapse itself is covered separately and empirically
-//   by `test/stat/FlipRoundHundredsEv.test.js` against `FlipRoundBernoulliTester`.
-//
-// Related:
-//   - test/stat/FlipRoundHundredsEv.test.js (EV-neutrality of the primitive)
-//   - test/unit/JackpotTicketRollSilentColdBust.test.js (extractBody + stripLineComments infra)
+// The EV-neutrality of the primitive is covered by test/stat/FlipRoundHundredsEv.test.js
+// against `FlipRoundBernoulliTester`.
 
 import { expect } from "chai";
 import fs from "node:fs";
 import path from "node:path";
+import { bodyOf } from "../helpers/sourceBody.js";
 
 const MODULE_SOURCE_PATH = path.resolve(
   process.cwd(),
@@ -58,49 +27,9 @@ const DEGENESIS_SOURCE_PATH = path.resolve(
   "contracts/modules/DegenerusGameDegenesisModule.sol"
 );
 
-// Brace-match function-body extractor (copied from
-// test/unit/JackpotTicketRollSilentColdBust.test.js).
-function extractBody(source, signature) {
-  const fnIdx = source.indexOf(signature);
-  if (fnIdx < 0) return null;
-  let depth = 0;
-  let bodyStart = -1;
-  let bodyEnd = -1;
-  for (let i = fnIdx; i < source.length; i++) {
-    if (source[i] === "{") {
-      if (depth === 0) bodyStart = i;
-      depth++;
-    } else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) {
-        bodyEnd = i;
-        break;
-      }
-    }
-  }
-  if (bodyStart < 0 || bodyEnd < 0) return null;
-  return source.slice(bodyStart, bodyEnd + 1);
-}
-
-// Strip `//` line comments so structural greps do not self-invalidate on comment prose.
-function stripLineComments(body) {
-  return body
-    .split("\n")
-    .map((line) => {
-      const idx = line.indexOf("//");
-      return idx >= 0 ? line.slice(0, idx) : line;
-    })
-    .join("\n");
-}
-
 // Every structural pattern below is `\s*`-tolerant between tokens, so a formatter
 // breaking a ternary across lines does not invalidate the proof.
-function loadBody(signature, file = MODULE_SOURCE_PATH) {
-  const source = fs.readFileSync(file, "utf8");
-  const body = extractBody(source, signature);
-  expect(body, `\`${signature}\` body not found`).to.not.equal(null);
-  return stripLineComments(body);
-}
+const loadBody = (signature, file = MODULE_SOURCE_PATH) => bodyOf(file, signature);
 
 describe("LootboxFlipRoundHundreds — threshold-gated 100-FLIP collapse (§3c)", function () {
   this.timeout(30_000);
@@ -131,11 +60,9 @@ describe("LootboxFlipRoundHundreds — threshold-gated 100-FLIP collapse (§3c)"
 
 
     it("[01c] index-ordering: the collapse precedes the per-roll accumulation; the `!= 0` guard + `creditFlip_g317` flush once per entry", function () {
-      // Box-order rework: `_settleLootboxRoll` no longer credits FLIP
-      // immediately — it accumulates `acc.flip += flipAmount;` unconditionally
-      // (adding zero is harmless, so no per-roll guard is needed). The `!= 0`
-      // guard + `coinflip.creditFlip_g317` call moved to `_flushBoxAcc`, flushing
-      // the entry's total ONCE (rewards settle once per entry).
+      // `_settleLootboxRoll` accumulates `acc.flip += flipAmount;` unconditionally;
+      // `_flushBoxAcc` holds the `!= 0` guard and the `coinflip.creditFlip_g317` call,
+      // so the entry's total is credited once.
       const body = loadBody(SIG);
       const collapseIdx = body.search(/uint256\s+flipAmount\s*=\s*flipOut\s*>/);
       const accIdx = body.indexOf("acc.flip += flipAmount;");
@@ -246,27 +173,5 @@ describe("LootboxFlipRoundHundreds — threshold-gated 100-FLIP collapse (§3c)"
         "the pass denomination must precede the recorded `o.flip` award"
       ).to.be.lessThan(assignIdx);
     });
-
-    it("[02d] the module hashes the collapse under the dedicated `RngTags.DEGENESIS_ROUND` tag", function () {
-      const source = fs.readFileSync(DEGENESIS_SOURCE_PATH, "utf8");
-      expect(
-        /EntropyLib\.hash2\(\s*RngTags\.DEGENESIS_ROUND\s*,/.test(source),
-        "the Degenesis collapse must hash under `RngTags.DEGENESIS_ROUND`"
-      ).to.equal(true);
-    });
   });
-
-  describe("Module-wide: the whole-FLIP floor is gone from the module entirely", function () {
-
-
-    it("[03b] the module hashes the collapse under the dedicated `RngTags.BOX_ROUND` tag", function () {
-      const source = fs.readFileSync(MODULE_SOURCE_PATH, "utf8");
-      expect(
-        /EntropyLib\.hash2\(\s*RngTags\.BOX_ROUND\s*,/.test(source),
-        "the lootbox collapse must hash under `RngTags.BOX_ROUND`"
-      ).to.equal(true);
-    });
-  });
-
-
 });

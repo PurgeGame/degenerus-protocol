@@ -7,40 +7,23 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
-/// @title WhaleBoonExpiry -- Regression test for the whale-boon time-expiry fix in
-///        checkAndClearExpiredBoon (DegenerusGameBoonModule, whale section, ~line 303-318).
-/// @notice Before the fix, a lootbox-rolled whale discount (BP_WHALE_DAY_SHIFT=200,
-///         BP_WHALE_TIER_SHIFT=248) never time-expired -- only a deity-day mismatch
-///         (BP_DEITY_WHALE_DAY_SHIFT=224) cleared it. A lapsed lootbox-rolled tier therefore
-///         blocked any lower re-roll forever, since _applyBoon only ever upgrades an existing
-///         tier. The fix adds `else if (currentDay > whaleDayLocal + 4)`, mirroring the
-///         lazy-pass lane's 4-day lapse window, so a lapsed lootbox-rolled discount clears and
-///         a fresh (possibly lower) tier can land again.
+/// @title WhaleBoonExpiry -- time expiry of the whale lane in checkAndClearExpiredBoon
+///        (DegenerusGameBoonModule).
+/// @notice A lootbox-rolled whale discount (no deity day) lapses once currentDay > whaleDay + 4,
+///         the same 4-day window purchaseWhalePass honours, so a lapsed tier does not block a
+///         lower re-roll (_applyBoon only ever upgrades a tier). A deity-granted lane clears on
+///         any day but its own; that branch is checked first.
 ///
-///         Storage: uses vm.store to pre-inject whale-lane bits directly into
-///         boonPacked[player].slot0 -- same technique and same SLOT_BOON_PACKED = 50 constant
-///         as LootboxBoonCoexistence.t.sol (re-verified below against the working tree's
-///         storage layout; see the note on _triggerSweep for why a plain `forge inspect`
-///         could not be re-run standalone in this session).
+///         The tests seed the whale bits of boonPacked[id].slot0 with vm.store.
 ///
-///         Trigger: checkAndClearExpiredBoon has no direct Game-level entrypoint -- no
-///         DegenerusGame wrapper forwards its selector, and DegenerusGame has no fallback(),
-///         so an arbitrary-selector call on the deployed Game reverts. The only reachable path
-///         from a full-protocol harness is indirect: `game.openBox` (LootboxModule) delegatecalls
-///         into GAME_BOON_MODULE's rollBoxBoons, which routes through
-///         DegenerusGameBoonModule._boxBoonContext, which runs
-///         `if (bp.slot0 != 0 || bp.slot1 != 0) checkAndClearExpiredBoon(player);`
-///         unconditionally, before any new boon is drawn or budget-gated. So opening one
-///         10-ether custom-tier box (identical setup to LootboxBoonCoexistence.t.sol's
-///         _setupLootbox) reliably exercises the sweep regardless of what that box rolls.
+///         checkAndClearExpiredBoon has no Game entrypoint. Opening a box reaches it: the box's
+///         boon roll (rollBoxBoons -> _boxBoonContext) sweeps a player holding any boon before it
+///         draws, so the sweep runs whatever the box rolls.
 contract WhaleBoonExpiry is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
-    // Storage slot constants (identical to LootboxBoonCoexistence.t.sol --
-    // from `forge inspect DegenerusGame storage-layout` on the working tree,
-    // post Stage B Game-storage packing).
+    // Storage slots
     // ──────────────────────────────────────────────────────────────────────
     uint256 constant SLOT_BOON_PACKED  = GameSlots.BOON_PACKED;   // mapping(uint32 => BoonPacked)
-    uint256 constant SLOT_LOOTBOX_WORD = GameSlots.RNG_DAY_TAGS;   // mapping(uint48 => uint256) lootboxRngWordByIndex
     uint256 constant SLOT_BOX_QUEUE = GameSlots.BOX_QUEUE;         // mapping(uint48 => uint256[]) boxQueue (manually addressed)
 
     // BoonPacked slot0 whale-lane bit layout (DegenerusGameStorage.sol).
@@ -65,17 +48,6 @@ contract WhaleBoonExpiry is DeployProtocol {
     /// @dev Compute the storage slot for boonPacked[player].slot0
     function _boonSlot0(address player) internal view returns (bytes32) {
         return keccak256(abi.encode(uint256(game.walletIdOf_g3120(player)), SLOT_BOON_PACKED));
-    }
-
-    /// @dev Compute the storage slot for a nested mapping: base[index][player]
-    function _nestedMappingSlot(uint256 baseSlot, uint48 index, address player) internal pure returns (bytes32) {
-        bytes32 outerSlot = keccak256(abi.encode(uint256(index), baseSlot));
-        return keccak256(abi.encode(player, outerSlot));
-    }
-
-    /// @dev Compute the storage slot for a simple mapping: base[index]
-    function _simpleMappingSlot(uint256 baseSlot, uint48 index) internal pure returns (bytes32) {
-        return keccak256(abi.encode(uint256(index), baseSlot));
     }
 
     /// @dev Inject a whale boon into boonPacked[player].slot0: whaleDay, deityWhaleDay
@@ -147,8 +119,7 @@ contract WhaleBoonExpiry is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
 
     /// @notice Case 1: whaleDay = currentDay - 5 (one day past the 4-day window), no deity
-    ///         day. The fix's `currentDay > whaleDayLocal + 4` branch must fire and the whole
-    ///         whale lane (bits 200..249) must read 0 after the sweep.
+    ///         day. The whole whale lane (bits 200..249) must read 0 after the sweep.
     function test_lapsedLootboxWhaleBoonClears() public {
         address player = makeAddr("whaleLapsed");
         vm.deal(player, 100 ether);

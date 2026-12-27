@@ -7,8 +7,6 @@ import {AdversarialAfkingSteth} from "../fuzz/helpers/AfkingStethFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 /// @dev Only input preparation and gross gas metering are test-only. The measured
 ///      worker, GAME self-call dispatcher, delivery and eviction are production code.

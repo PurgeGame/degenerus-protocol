@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {TolerantDayFixture} from "../fuzz/helpers/CompleteDayFixtures.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
@@ -23,9 +23,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///      every past level whatever exponent the newest declaration committed — so a claim
 ///      parked across a commit would have paid 2^(new - old) times its face. The test
 ///      constructs that straddle deliberately and asserts nothing moves.
-contract FoilSnapPayout is DeployProtocol {
-    uint256 private _lastFulfilledReqId;
-
+contract FoilSnapPayout is TolerantDayFixture {
     uint256 private constant FOIL_BUYERS = 6;
     uint256 private constant TICKET_BUYERS = 6;
 
@@ -59,24 +57,6 @@ contract FoilSnapPayout is DeployProtocol {
     // ──────────────────────────────────────────────────────────────────────
     // Cycle driving
     // ──────────────────────────────────────────────────────────────────────
-
-    function _advance() internal {
-        try game.mineRun(0) {} catch {}
-    }
-
-    function _completeDay(uint256 vrfWord) internal {
-        if (!game.rngLocked()) _finishReadConsumers();
-        _advance();
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            try mockVRF.fulfillRandomWords(reqId, vrfWord == 0 ? 1 : vrfWord) {} catch {}
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            _advance();
-        }
-    }
 
     /// @dev Series label of the VRF word sequence. Each foil line's seed is keyed by the buyer's
     ///      wallet ID, so the draws that produce claimable matches depend on it. A timeline that
@@ -192,12 +172,8 @@ contract FoilSnapPayout is DeployProtocol {
     function _tally() internal view returns (uint256 eth, uint256 flip, uint256 wx) {
         for (uint256 i = 0; i < FOIL_BUYERS; i++) {
             eth += game.claimableWinningsOf(_fb[i]);
-            // The FLIP lane is COINFLIP STAKE, not wallet FLIP: every foil FLIP award ships
-            // through `coinflip.creditFlip_g317`, and this
-            // protocol never wallet-mints an award. Reading `coin.balanceOf` here measured a lane
-            // the payout does not use, so it was pinned at zero and the non-vacuity guard below
-            // fired ("re-seed the run") no matter which draw was replayed — 30 foil buyers still
-            // produced zero. Re-seeding was never the remedy; reading the right lane is.
+            // The FLIP lane is coinflip stake, not wallet FLIP: foil FLIP awards ship through
+            // `coinflip.creditFlip_g317`, so read `coinflipAmount`.
             flip += coinflip.coinflipAmount(_fb[i]);
             wx += wwxrp.claimable(game.walletIdOf_g3120(_fb[i]));
         }

@@ -20,11 +20,9 @@ abstract contract DegenesisFixtureBase is DeployProtocol {
     uint256 internal constant UNIT = 0.0001 ether;
     uint8 internal constant ACTION_IDLE = 0;
     uint8 internal constant ACTION_WAIT = 2;
-    uint8 internal constant ACTION_DEGENESIS_SETTLE = 20;
 
     bytes32 internal constant SPLIT_SIG = keccak256("DegenesisCohortSplit(uint8,uint256)");
     bytes32 internal constant PRICED_SIG = keccak256("DegenesisCohortPriced(uint8,uint256,uint256,uint24)");
-    bytes32 internal constant CLOSED_SIG = keccak256("DegenesisCohortClosed(uint8,uint256)");
     bytes32 internal constant RELEASED_SIG = keccak256("DegenesisFundsReleased(uint256,uint256)");
     bytes32 internal constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
     bytes32 internal constant AFKING_FUNDED_SIG = keccak256("AfkingFunded(uint32,uint256)");
@@ -94,10 +92,6 @@ abstract contract DegenesisFixtureBase is DeployProtocol {
         revert("fixture: action never came up");
     }
 
-    function _mineWithGas(uint256 gas_) internal returns (bool ok) {
-        (ok,) = address(game).call{gas: gas_}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-    }
-
     /// @dev Warp to day index `d` (one hour in) and process it completely.
     function _driveDay(uint256 d) internal {
         _warpDay(d, 1 hours);
@@ -158,10 +152,6 @@ abstract contract DegenesisFixtureBase is DeployProtocol {
 
     function _active() internal view returns (uint256) {
         return _slot(GameSlots.DEGENESIS_ACTIVE);
-    }
-
-    function _degenesisWord() internal view returns (uint256) {
-        return _slot(GameSlots.DEGENESIS_WORD);
     }
 
     function _dayHeader(uint256 c) internal view returns (uint256) {
@@ -293,6 +283,16 @@ abstract contract DegenesisFixtureBase is DeployProtocol {
         return uint256(vm.load(address(game), keccak256(abi.encode(uint256(id), GameSlots.DEGENESIS_CREDIT))));
     }
 
+    /// @dev The daily jackpot battle's latch, bit 72 of the ticket-budget word.
+    function _battlePending() internal view returns (bool) {
+        return _slot(GameSlots.DAILY_TICKET_BUDGETS_PACKED) & (uint256(1) << 72) != 0;
+    }
+
+    /// @dev Whether the terminal jackpot has paid.
+    function _jackpotPaid() internal view returns (bool) {
+        return uint8(_slot(GameSlots.GAME_OVER_STATE_PACKED) >> 48) != 0;
+    }
+
     /// @dev One engine call that may find nothing to do (or only a request to wait on).
     function _tryMine() internal returns (bool ok) {
         (ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
@@ -306,14 +306,18 @@ abstract contract DegenesisFixtureBase is DeployProtocol {
         }
     }
 
-    function _sawStage(Vm.Log[] memory logs, uint8 stage) internal view returns (bool) {
-        for (uint256 i; i < logs.length; ++i) {
+    /// @dev How many of the Game's Advance events in the first `end` logs report `stage`.
+    function _stageCountUpTo(Vm.Log[] memory logs, uint8 stage, uint256 end) internal view returns (uint256 n) {
+        for (uint256 i; i < end; ++i) {
             if (logs[i].emitter == address(game) && logs[i].topics.length == 1 && logs[i].topics[0] == ADVANCE_SIG) {
                 (uint8 s,) = abi.decode(logs[i].data, (uint8, uint24));
-                if (s == stage) return true;
+                if (s == stage) ++n;
             }
         }
-        return false;
+    }
+
+    function _stageCount(Vm.Log[] memory logs, uint8 stage) internal view returns (uint256) {
+        return _stageCountUpTo(logs, stage, logs.length);
     }
 }
 

@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
-import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OrdinaryLootboxFixture} from "./helpers/OrdinaryLootboxFixture.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {IsDGNRS} from "../../contracts/interfaces/IsDGNRS.sol";
@@ -30,9 +30,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// Each purchase is its own queue entry at a fixed (buffer, position); settlement only moves
 /// `boxCursor`, so a settled entry keeps its stored word and reads as spent by position. The
 /// fixed words are found deterministically from the queued-entry seed formula (root =
-/// H(QUEUED_ORDER_DOMAIN, word, buffer, position), box n = H(root, walletId, BOX_OPEN_TAG, n)) for
-/// the owners' actual wallet IDs and positions, so the reference shares no code with the resolver.
-contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
+/// H(QUEUED_ORDER_DOMAIN, word, position), box n = H(BOX_TAG, root, n)) for the owners' actual
+/// positions, so the reference shares no code with the resolver.
+contract OrdinaryLootboxCommitmentBindingTest is OrdinaryLootboxFixture {
     address private constant ALICE = address(0xA11CE);
     address private constant BOB = address(0xB0B);
     address private constant KEEPER_ONE = address(0xC0DE);
@@ -42,7 +42,6 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
     uint256 private constant FLIP_ROUND_TAG = 23;
     uint256 private constant PASS_ROUND_TAG = 21;
     uint256 private constant NORMAL_PASS_VALUE = 24_800 ether;
-    bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
 
     struct Outcome {
         uint256[51] entries;
@@ -87,35 +86,8 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         vm.deal(BOB, 100 ether);
     }
 
-    function _index() private view returns (uint48) {
-        return RecyclingState.writeBuffer(address(game));
-    }
-
     function _word(uint48 index) private view returns (uint256) {
         return RecyclingState.word(address(game), index);
-    }
-
-    function _entry(uint48 index, uint256 position) private view returns (uint256) {
-        return RecyclingState.boxEntry(address(game), index, position);
-    }
-
-    /// @dev An entry is spent once the read cursor of its sealed buffer has passed it. Queried only
-    ///      after `index` was sealed: if a later request has since sealed the other buffer, the
-    ///      cohort at `index` completed first (a request waits for every read consumer), so all its
-    ///      entries are spent.
-    function _spent(uint48 index, uint256 position) private view returns (bool) {
-        if (RecyclingState.readBuffer(address(game)) != index) return true;
-        uint256 cursor = (uint256(vm.load(address(game), bytes32(GameSlots.BOX_CURSOR)))
-            >> (GameSlots.BOX_CURSOR_OFFSET * 8)) & type(uint48).max;
-        return cursor > position;
-    }
-
-    /// @dev Digest of the write buffer's entries: later purchases append there, never to the
-    ///      committed buffer.
-    function _writeSide(uint48 index) private view returns (bytes32 digest) {
-        uint256 n = RecyclingState.boxCount(address(game), index);
-        digest = bytes32(n);
-        for (uint256 p; p < n; ++p) digest = keccak256(abi.encode(digest, _entry(index, p)));
     }
 
     function _pool() private view returns (uint256) {
@@ -140,23 +112,6 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         assertFalse(game.rngLocked(), "bounded daily processing must finish");
     }
 
-    /// @dev Finish every read consumer of the delivered cohorts. A shut craps window the day
-    ///      bound to the write buffer rides the next request, which the engine makes as mid-day
-    ///      work; answer and drain it too, so a fresh request is admissible.
-    function _settleIdle() private {
-        for (uint256 i; i < 20; ++i) {
-            uint256 request = mockVRF.lastRequestId();
-            if (request != 0) {
-                (,, bool done) = mockVRF.pendingRequests(request);
-                if (!done) mockVRF.fulfillRandomWords(request, uint256(keccak256(abi.encode("trailing", i))) | 2);
-            }
-            _finishReadConsumers();
-            if (!game.advanceDue() && game.rngComplete()) return;
-            if (game.advanceDue()) game.mineRun(0);
-        }
-        revert("harness: cohorts never settled");
-    }
-
     /// @dev Lootbox-mode AFKing subscribers, stamped a box each at every day's preparation. A
     ///      daily cohort's read consumers run in the same call that releases the day's lock, and
     ///      the final day chunk's declared bound leaves room for both owners' entries; the AFKing
@@ -175,30 +130,13 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         }
     }
 
-    /// @dev One mineFlip given the smallest allowance that succeeds (bisection over snapshots).
-    ///      A zero-progress call reverts, so the minimal call runs exactly the next admitted chunk
-    ///      and leaves too little allowance to admit a later, larger one.
-    function _stepMinimal() private {
-        uint256 lo = 200_000;
-        uint256 hi = 30_000_000;
-        while (hi - lo > 1_000) {
-            uint256 mid = (lo + hi) / 2;
-            uint256 snap = vm.snapshotState();
-            (bool ok,) = address(game).call{gas: mid}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            vm.revertToStateAndDelete(snap);
-            if (ok) hi = mid;
-            else lo = mid;
-        }
-        game.mineRun{gas: hi}(0);
-    }
-
     /// @dev Drive the delivered cohort (publication, tickets, and on a daily request the whole
     ///      day's processing) in minimal checkpoints up to its human-box stage, where the box
     ///      orders are the next read consumer of mineFlip.
     function _advanceToHumanBoxes(uint48 index, uint256[2] memory orders) private {
         for (uint256 i; i < 400; ++i) {
             if (game.nextMinerAction() == 9) return; // MinerAction.HumanBoxes
-            _stepMinimal();
+            _mineAtFloor();
             _assertOrders(index, orders, false);
         }
         revert("harness: the human-box stage was never reached");
@@ -288,28 +226,9 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         vm.warp(block.timestamp + 1);
     }
 
-    function _seed(uint256 word, uint48 index, uint256 position, uint32 id, uint256 nonce)
-        private
-        pure
-        returns (uint256)
-    {
+    function _seed(uint256 word, uint256 position, uint256 nonce) private pure returns (uint256) {
         uint256 root = uint256(keccak256(abi.encode(QUEUED_ORDER_DOMAIN, word, position)));
         return uint256(keccak256(abi.encode(BOX_TAG, root, nonce)));
-    }
-
-    function _target(uint256 seed) private pure returns (uint256) {
-        return uint16(seed) % 100 < 20 ? 6 + uint16(seed >> 24) % 46 : 1 + uint8(seed >> 16) % 5;
-    }
-
-    function _variance(uint256 seed) private pure returns (uint256) {
-        uint256 roll = uint24(seed >> 96) % 10_000;
-        uint256[6] memory cut = [uint256(0), 100, 500, 2500, 7000, 10_000];
-        uint256[5] memory lo = [uint256(40_000), 20_000, 10_000, 5923, 3600];
-        uint256[5] memory hi = [uint256(65_000), 35_000, 16_000, 9923, 7200];
-        for (uint256 i; i < 5; ++i) {
-            if (roll < cut[i + 1]) return lo[i] + (roll - cut[i]) * (hi[i] - lo[i]) / (cut[i + 1] - cut[i] - 1);
-        }
-        revert("unreachable variance");
     }
 
     function _dgnrs(uint256 seed, uint256 inventory) private pure returns (uint256 amount) {
@@ -331,13 +250,13 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
 
     /// @dev `supported` is false when a box leaves the reference's scope (a spin, a ticket target
     ///      above the .01 ETH tier, a high-pass conversion or a zero-pass fallback).
-    function _reference(uint256 word, uint48 index, uint256 position, uint32 id, uint256 count, uint256 inventory)
+    function _reference(uint256 word, uint256 position, uint256 count, uint256 inventory)
         private
         pure
         returns (Outcome memory expected, bool supported)
     {
         for (uint256 nonce = 1; nonce <= count; ++nonce) {
-            uint256 seed = _seed(word, index, position, id, nonce);
+            uint256 seed = _seed(word, position, nonce);
             uint256 roll = uint16(seed >> 40) % 20;
             if (roll < 8) {
                 uint256 target = _target(seed);
@@ -385,19 +304,17 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
     ///      level, a Bob ticket at the first, and an sDGNRS award for both owners whose later award
     ///      distinguishes live from stale inventory; with one box each, Alice's flat FLIP and Bob's
     ///      normal passes. Every box stays inside the reference's scope.
-    function _findWord(uint48 index, uint256 count) private view returns (uint256 word) {
-        uint32 idA = game.walletIdOf_g3120(ALICE);
-        uint32 idB = game.walletIdOf_g3120(BOB);
+    function _findWord(uint256 count) private view returns (uint256 word) {
         uint256 inventory = _pool();
         for (uint256 k;; ++k) {
             word = uint256(keccak256(abi.encode("commitment-binding", count, k)));
-            (Outcome memory alice, bool okA) = _reference(word, index, posA, idA, count, inventory);
+            (Outcome memory alice, bool okA) = _reference(word, posA, count, inventory);
             if (!okA) continue;
-            (Outcome memory bob, bool okB) = _reference(word, index, posB, idB, count, inventory - alice.dgnrs);
+            (Outcome memory bob, bool okB) = _reference(word, posB, count, inventory - alice.dgnrs);
             if (!okB) continue;
             if (count == 2) {
                 if (alice.entries[3] == 0 || bob.entries[0] == 0 || alice.dgnrs == 0 || bob.dgnrs == 0) continue;
-                if (bob.dgnrs == _dgnrs(_seed(word, index, posB, idB, 1), inventory)) continue;
+                if (bob.dgnrs == _dgnrs(_seed(word, posB, 1), inventory)) continue;
             } else if (alice.flip == 0 || bob.normal == 0) {
                 continue;
             }
@@ -422,11 +339,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         state.claimable = game.claimableWinningsOf(owner);
     }
 
-    function _assertDelta(address owner, Balance memory beforeState, Outcome memory expected)
-        private
-        view
-        returns (bytes32)
-    {
+    function _assertDelta(address owner, Balance memory beforeState, Outcome memory expected) private view {
         Balance memory afterState = _balance(owner);
         for (uint256 i; i < 51; ++i) {
             assertEq(
@@ -444,19 +357,6 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         assertEq(afterState.liquidFlip, beforeState.liquidFlip, "flat FLIP is a stake, not an extra liquid payment");
         assertEq(afterState.wwxrp, beforeState.wwxrp, "no unexpected spin/consolation reward");
         assertEq(afterState.claimable, beforeState.claimable, "no unexpected ETH award");
-        return keccak256(abi.encode(expected));
-    }
-
-    /// @dev The FLIP a single recorded mineFlip paid its caller (MinerWork.flipReward).
-    function _minerReward(Vm.Log[] memory logs) private view returns (uint256 reward) {
-        uint256 seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length != 0 && logs[i].topics[0] == MINER_WORK_SIG) {
-                (,, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                ++seen;
-            }
-        }
-        assertEq(seen, 1, "one MinerWork per mineFlip");
     }
 
     /// @dev Chronological storage-access proof that the opening call consumed the owner entry at
@@ -497,7 +397,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
     /// @dev One mineFlip by `caller`. `boxesPerOrder` is each owner's committed box count, so the
     ///      owners' consumed orders give the exact number of consumed boxes.
     function _open(uint256 budget, address caller, uint256 expectedCount, uint48 index, uint256 boxesPerOrder) private {
-        bytes32 writeSide = _writeSide(index ^ 1);
+        bytes32 writeSide = _entries(index ^ 1);
         uint256 next = game.nextPrizePoolView();
         uint256 future = game.futurePrizePoolView();
         uint256 current = game.currentPrizePoolView();
@@ -523,7 +423,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         if (expectedCount != 0) _assertConsumedUnder(vm.stopAndReturnStateDiff(), lastPosition, committed);
         uint256 reward;
         if (ok) {
-            reward = _minerReward(vm.getRecordedLogs());
+            (,, reward) = _soleMinerWork(vm.getRecordedLogs());
         } else {
             // Only a fully consumed cohort can leave the engine idle, or waiting on the next
             // cohort's word: that request was sealed only after every committed consumer finished.
@@ -538,7 +438,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
             }
         }
         assertEq((_drained(index) - drainedBefore) * boxesPerOrder, expectedCount, "exact number of consumed boxes");
-        assertEq(_writeSide(index ^ 1), writeSide, "unrevealed next-index entries survive old-index opening");
+        assertEq(_entries(index ^ 1), writeSide, "unrevealed next-index entries survive old-index opening");
         assertEq(game.nextPrizePoolView(), next, "ordinary reward does not spend ticket backing");
         assertEq(game.futurePrizePoolView(), future, "ordinary reward does not spend live ETH inventory");
         assertEq(game.currentPrizePoolView(), current);
@@ -584,9 +484,8 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
         _assertOrders(index, orders, false);
 
         uint256 inventory = _pool();
-        (Outcome memory alice, bool okA) = _reference(word, index, posA, game.walletIdOf_g3120(ALICE), count, inventory);
-        (Outcome memory bob, bool okB) =
-            _reference(word, index, posB, game.walletIdOf_g3120(BOB), count, inventory - alice.dgnrs);
+        (Outcome memory alice, bool okA) = _reference(word, posA, count, inventory);
+        (Outcome memory bob, bool okB) = _reference(word, posB, count, inventory - alice.dgnrs);
         assertTrue(okA && okB, "every committed box stays inside the reference's scope");
         if (count == 2) {
             assertGt(alice.entries[3], 0, "known Alice ticket roll exercised");
@@ -595,7 +494,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
             assertGt(bob.dgnrs, 0, "second owner sDGNRS roll exercised");
             assertNotEq(
                 bob.dgnrs,
-                _dgnrs(_seed(word, index, posB, game.walletIdOf_g3120(BOB), 1), inventory),
+                _dgnrs(_seed(word, posB, 1), inventory),
                 "fixture distinguishes live from stale inventory"
             );
         } else {
@@ -647,7 +546,7 @@ contract OrdinaryLootboxCommitmentBindingTest is DeployProtocol {
 
     function _compare(bool daily, uint256 count) private {
         (uint48 index, uint256[2] memory orders) = _prepare(count);
-        uint256 word = _findWord(index, count);
+        uint256 word = _findWord(count);
         uint256 snapshot = vm.snapshotState();
         bytes32 baseline = _run(index, orders, count, word, daily, false);
         assertTrue(vm.revertToState(snapshot));

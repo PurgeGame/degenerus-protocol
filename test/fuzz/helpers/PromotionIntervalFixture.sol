@@ -7,6 +7,7 @@ import {TicketQueueStorage} from "./TicketQueueStorage.sol";
 import {WalletSeed} from "../../helpers/WalletSeed.sol";
 import {GameSlots, GameSlotKeys} from "../../helpers/GameSlots.sol";
 import {QaSlots} from "../../helpers/QaSlots.sol";
+import {GameStateSeeds} from "../../helpers/GameStateSeeds.sol";
 import {DegenerusGameStorage} from "../../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameLens} from "../../../contracts/DegenerusGameLens.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
@@ -16,47 +17,14 @@ import {BitPackingLib} from "../../../contracts/libraries/BitPackingLib.sol";
 
 /// @dev Seeds only the starting purchase phase; every request, callback, advance, purchase,
 ///      redemption and loan afterwards runs production code.
-contract PromotionIntervalSeeder is WalletSeed {
+contract PromotionIntervalSeeder is WalletSeed, GameStateSeeds {
     /// @param lvl The stored level; the purchase phase fills lvl + 1.
     /// @param purchaseAge Days since the purchase phase started. 0 makes the next request an
     ///        early turbo; a larger age keeps the level standard (three jackpot days).
     /// @param nextPool The next prize pool; the target for lvl + 1 is 50 ETH.
     function seed(uint24 lvl, uint24 purchaseAge, uint128 nextPool) external {
-        uint24 day = _wallDay();
         TicketQueueStorage.retireCompleted(address(this), lvl);
-        level = lvl;
-        purchaseStartDay = day - purchaseAge;
-        dailyIdx = day;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp);
-        lastDailyRequestWallDay = _wallDay();
-        lastVrfProcessedTimestamp = uint48(block.timestamp);
-        _recordDailyRng(day, 0xDA11);
-        rngWordCurrent = RNG_WORD_WAITING;
-        rngRequestTime = 0;
-        vrfRequestId = 0;
-        rngLockedFlag = false;
-        jackpotPhaseFlag = false;
-        lastPurchaseDay = false;
-        jackpotFlags = 0;
-        phaseTransitionActive = false;
-        dailyJackpotCoinTicketsPending = false;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        prizePoolFrozen = false;
-        ticketWriteSlot = false;
-        _afkingResetDay = day;
-        _setLevelPrizePool(lvl, 50 ether);
-        _setPrizePools(nextPool, 20 ether);
-        currentPrizePool = 0;
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((42) & 1) << 12);
-        _lrWrite(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK, 0);
-        _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 0);
-        _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(41) + 1) & 1) << 12);
-        rngWordCurrent = 0x01D; _setRngSessionPublished(true); _setRngComplete(true);
-        // Synthetic empty prior cohort: delivered word, no boxes/bets/fields.
-        humanReadComplete = true;
+        _seedSealedPurchaseDay(lvl, purchaseAge, nextPool, false);
     }
 
     /// @dev Production queue sink: `entries` unminted entries for wallet `id` at `lvl`.
@@ -190,15 +158,6 @@ abstract contract PromotionIntervalFixture is DeployProtocol {
         word |= uint256(lastCompleted) << BitPackingLib.MINT_STREAK_LAST_COMPLETED_SHIFT;
         word |= uint256(streak) << BitPackingLib.LEVEL_STREAK_SHIFT;
         vm.store(address(game), slot, bytes32(word));
-    }
-
-    /// @dev Switch the level quest type and bump its version, as a roll does (set directly,
-    ///      as QuestsWalletIds does: the roll's type is drawn from a public word).
-    function _setLevelQuest(uint8 qt) internal {
-        uint256 w = uint256(vm.load(address(quests), bytes32(QaSlots.ACTIVE)));
-        uint256 version = uint24(w >> 136) + 1;
-        w = (w & ~(uint256(0xffffffff) << 128)) | (uint256(qt) << 128) | ((version & 0xffffff) << 136);
-        vm.store(address(quests), bytes32(QaSlots.ACTIVE), bytes32(w));
     }
 
     // ------------------------------------------------------------------ advance

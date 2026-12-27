@@ -10,24 +10,18 @@ import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 
 /// @title TicketTrackingHandler -- Handler tracking ticket queue entries for invariant testing
-/// @notice Wraps purchase operations and tracks which (level, player) pairs have been queued.
-///         Uses entriesOwedView to verify consistency: if a player purchased at a level,
-///         their ticketsOwed should be non-zero.
+/// @notice Wraps purchase and mining operations, counting the purchases after which the buyer holds
+///         queued entries. `verifyConsistency` checks the address-facing view against the raw
+///         position records.
 contract TicketTrackingHandler is Test, ChainCallJudge {
     DegenerusGame public game;
 
     // --- Ghost tracking ---
-    /// @dev Maps level => player => whether we've seen them purchase at this level
-    mapping(uint24 => mapping(address => bool)) public ghost_hasTicketsAtLevel;
-
     /// @dev Successful purchases after which the buyer held queued entries at the purchase level or the next.
     uint256 public ghost_totalEntries;
     /// @dev Non-vacuity: successful purchases and successful mineFlip calls.
     uint256 public ghost_purchases;
     uint256 public ghost_advances;
-
-    // --- Call counters ---
-    uint256 public calls_purchase;
 
     // --- Actor management ---
     address[] public actors;
@@ -53,8 +47,6 @@ contract TicketTrackingHandler is Test, ChainCallJudge {
         uint256 qty,
         uint256 lootboxAmt
     ) external useActor(actorSeed) {
-        calls_purchase++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 100, 4000);
@@ -78,8 +70,6 @@ contract TicketTrackingHandler is Test, ChainCallJudge {
             // The purchase queues entries at the purchase level or, during the purchase phase, the next one.
             uint32 owed = game.entriesOwedView(lvl, currentActor);
             uint32 owedNext = game.entriesOwedView(lvl + 1, currentActor);
-            if (owed > 0) ghost_hasTicketsAtLevel[lvl][currentActor] = true;
-            if (owedNext > 0) ghost_hasTicketsAtLevel[lvl + 1][currentActor] = true;
             if (owed > 0 || owedNext > 0) ghost_totalEntries++;
         } catch {}
     }

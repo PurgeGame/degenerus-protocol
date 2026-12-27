@@ -108,6 +108,7 @@ contract TerminalDrawRealEntriesTest is Test {
             awarded += amount;
         }
         assertEq(awarded, paid, "every wei paid is an award");
+        if (entries[0] | entries[1] | entries[2] | entries[3] != 0) assertGt(paid, 0, "a held symbol is paid");
         assertEq(held.liabilities(), paid, "liability equals the awards");
         for (uint160 i; i < 32; ++i) assertEq(held.credited(address(DEITIES + i)), 0, "no deity without a ticket wins");
     }

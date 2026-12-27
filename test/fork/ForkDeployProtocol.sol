@@ -1,55 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {GamePurchaseEntries} from "../../contracts/modules/GamePurchaseEntries.sol";
-import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {DegenerusGameEndgameModule} from "../../contracts/modules/DegenerusGameEndgameModule.sol";
-import {DegenerusOwnerGovernance} from "../../contracts/DegenerusOwnerGovernance.sol";
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {SolvencyObligations} from "../fuzz/helpers/SolvencyObligations.sol";
 import {ForkPins} from "./ForkPins.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {Vm} from "forge-std/Vm.sol";
 
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {Icons32Data} from "../../contracts/Icons32Data.sol";
-import {DegenerusGameJackpotDrawModule} from "../../contracts/modules/DegenerusGameJackpotDrawModule.sol";
-import {DegenerusGameDegenesisModule} from "../../contracts/modules/DegenerusGameDegenesisModule.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
-import {DegenerusGameRngModule} from "../../contracts/modules/DegenerusGameRngModule.sol";
-import {DegenerusGameMintModule} from "../../contracts/modules/DegenerusGameMintModule.sol";
-import {DegenerusGameAdvanceModule} from "../../contracts/modules/DegenerusGameAdvanceModule.sol";
-import {DegenerusGameDailyModule} from "../../contracts/modules/DegenerusGameDailyModule.sol";
-import {DegenerusGameWhaleModule} from "../../contracts/modules/DegenerusGameWhaleModule.sol";
-import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
-import {DegenerusGameDecimatorModule} from "../../contracts/modules/DegenerusGameDecimatorModule.sol";
-import {DegenerusGameGameOverModule} from "../../contracts/modules/DegenerusGameGameOverModule.sol";
-import {DegenerusGameBoxModule} from "../../contracts/modules/DegenerusGameBoxModule.sol";
-import {DegenerusGameLootboxModule} from "../../contracts/modules/DegenerusGameLootboxModule.sol";
-import {DegenerusGameBoonModule} from "../../contracts/modules/DegenerusGameBoonModule.sol";
-import {DegenerusGameDegeneretteModule} from "../../contracts/modules/DegenerusGameDegeneretteModule.sol";
-import {GameAfkingModule} from "../../contracts/modules/GameAfkingModule.sol";
-import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
-import {AFKingSubscriptionToken} from "../../contracts/AFKingSubscriptionToken.sol";
-import {DegenerusParimutuel} from "../../contracts/DegenerusParimutuel.sol";
-import {DegenerusRecordBounty} from "../../contracts/DegenerusRecordBounty.sol";
-import {CrapsViews} from "../craps/CrapsViews.sol";
-import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
-import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
-import {FLIP} from "../../contracts/FLIP.sol";
-import {Coinflip} from "../../contracts/Coinflip.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
-import {WWXRP} from "../../contracts/WWXRP.sol";
-import {DegenerusAffiliate} from "../../contracts/DegenerusAffiliate.sol";
-import {DegenerusJackpots} from "../../contracts/DegenerusJackpots.sol";
-import {DegenerusQuests} from "../../contracts/DegenerusQuests.sol";
-import {DegenerusDeityPass} from "../../contracts/DegenerusDeityPass.sol";
-import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
-import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DGNRS} from "../../contracts/DGNRS.sol";
-import {DegenerusAdmin} from "../../contracts/DegenerusAdmin.sol";
 import {GNRUS} from "../../contracts/GNRUS.sol";
 
 /// @dev The slice of Chainlink's VRFCoordinatorV2_5 the suite reads (mainnet, verified at FORK_BLOCK).
@@ -57,7 +18,6 @@ interface IRealVRFCoordinator {
     function getSubscription(uint256 subId)
         external view
         returns (uint96 balance, uint96 nativeBalance, uint64 reqCount, address subOwner, address[] memory consumers);
-    function fundSubscriptionWithNative(uint256 subId) external payable;
     function pendingRequestExists(uint256 subId) external view returns (bool);
     function s_requestCommitments(uint256 requestId) external view returns (bytes32);
     function s_provingKeys(bytes32 keyHash) external view returns (bool exists, uint64 maxGas);
@@ -76,7 +36,6 @@ interface IRealVRFCoordinator {
         );
     function MAX_NUM_WORDS() external view returns (uint32);
     function MAX_REQUEST_CONFIRMATIONS() external view returns (uint16);
-    function owner() external view returns (address);
 }
 
 /// @dev Lido stETH (v3 implementation behind the Aragon proxy).
@@ -84,18 +43,14 @@ interface ILidoStETH {
     function balanceOf(address) external view returns (uint256);
     function sharesOf(address) external view returns (uint256);
     function getTotalPooledEther() external view returns (uint256);
-    function getTotalShares() external view returns (uint256);
     function getSharesByPooledEth(uint256) external view returns (uint256);
     function getPooledEthByShares(uint256) external view returns (uint256);
     function submit(address referral) external payable returns (uint256 shares);
     function transfer(address, uint256) external returns (bool);
     function approve(address, uint256) external returns (bool);
     function allowance(address, address) external view returns (uint256);
-    function isStakingPaused() external view returns (bool);
-    function getCurrentStakeLimit() external view returns (uint256);
     function getBalanceStats() external view returns (uint256, uint256, uint256, uint256);
     function processClStateUpdate(uint256 reportTimestamp, uint256 clValidatorsBalance, uint256 clPendingBalance) external;
-    function symbol() external view returns (string memory);
 }
 
 /// @title ForkDeployProtocol -- the protocol deployed onto a pinned mainnet fork.
@@ -124,7 +79,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
 
     bytes4 internal constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 internal constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
-    bytes4 internal constant PANIC = 0x4e487b71;
 
     bytes32 internal constant RANDOM_WORDS_REQUESTED = keccak256(
         "RandomWordsRequested(bytes32,uint256,uint256,uint256,uint16,uint32,uint32,bytes,address)"
@@ -136,7 +90,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
     uint256 private commitmentsSlot = type(uint256).max;
     /// @dev The coordinator's s_consumers mapping slot, found on first use.
     uint256 private consumersSlot = type(uint256).max;
-    uint256 internal fulfilments;
     uint256 private nonceHintSub;
     uint64 private nonceHint;
     uint256 internal cranks;
@@ -175,50 +128,7 @@ abstract contract ForkDeployProtocol is DeployProtocol {
 
     /// @dev DeployProtocol._deployProtocol, minus its warp to 86400.
     function _deployOnFork() private {
-        // BEGIN CANONICAL DEPLOYMENTS
-        (address[] memory owners, bytes32[] memory codes, uint8[] memory kicks,
-            address[] memory players, bytes32[] memory refs) = (new address[](0), new bytes32[](0), new uint8[](0), new address[](0), new bytes32[](0));
-        icons32 = Icons32Data(payable(deployCode("Icons32Data.sol:Icons32Data", abi.encode(false))));
-        bingoModule = DegenerusGame(payable(deployCode("Eip170Actions.sol:Eip170Actions", abi.encode())));
-        purchaseModule = GamePurchaseEntries(payable(deployCode("Eip170Purchase.sol:Eip170Purchase", abi.encode())));
-        mintModule = DegenerusGameMintModule(payable(deployCode("Eip170Mint.sol:Eip170Mint", abi.encode())));
-        foilModule = DegenerusGameFoilPackModule(payable(deployCode("Eip170DegenesisFoil.sol:Eip170DegenesisFoil", abi.encode())));
-        advanceModule = DegenerusGameAdvanceModule(payable(deployCode("Eip170Advance.sol:Eip170Advance", abi.encode())));
-        jackpotModule = DegenerusGameJackpotModule(payable(deployCode("Eip170Jackpot.sol:Eip170Jackpot", abi.encode())));
-        jackpotDrawModule = DegenerusGameJackpotDrawModule(payable(deployCode("Eip170JackpotDraw.sol:Eip170JackpotDraw", abi.encode())));
-        whaleModule = DegenerusGameWhaleModule(payable(deployCode("Eip170Whale.sol:Eip170Whale", abi.encode())));
-        ticketModule = DegenerusGameTicketModule(payable(deployCode("Eip170TicketFoil.sol:Eip170TicketFoil", abi.encode())));
-        lootboxModule = DegenerusGameLootboxModule(payable(deployCode("Eip170Lootbox.sol:Eip170Lootbox", abi.encode())));
-        boonModule = DegenerusGameBoonModule(payable(deployCode("Eip170Boon.sol:Eip170Boon", abi.encode())));
-        degeneretteModule = DegenerusGameDegeneretteModule(payable(deployCode("Eip170Degenerette.sol:Eip170Degenerette", abi.encode())));
-        afkingModule = GameAfkingModule(payable(deployCode("Eip170Afking.sol:Eip170Afking", abi.encode())));
-        gameOverModule = DegenerusGameGameOverModule(payable(deployCode("Eip170Endgame.sol:Eip170Endgame", abi.encode())));
-        decimatorModule = DegenerusGameDecimatorModule(payable(deployCode("Eip170Decimator.sol:Eip170Decimator", abi.encode())));
-        minerModule = DegenerusGame(payable(deployCode("Eip170MinerRng.sol:Eip170MinerRng", abi.encode())));
-        coin = FLIP(payable(deployCode("FLIP.sol:FLIP", abi.encode())));
-        game = DegenerusGame(payable(deployCode("DegenerusGame.sol:DegenerusGame", abi.encode())));
-        coinflip = Coinflip(payable(deployCode("Coinflip.sol:Coinflip", abi.encode())));
-        quests = DegenerusQuests(payable(deployCode("Eip170Quests.sol:Eip170Quests", abi.encode())));
-        affiliate = DegenerusAffiliate(payable(deployCode("Eip170Affiliate.sol:Eip170Affiliate", abi.encode(owners, codes, kicks, players, refs))));
-        jackpots = DegenerusJackpots(payable(deployCode("DegenerusJackpots.sol:DegenerusJackpots", abi.encode())));
-        deityPass = DegenerusDeityPass(payable(deployCode("DegenerusDeityPass.sol:DegenerusDeityPass", abi.encode())));
-        vault = DegenerusVault(payable(deployCode("DegenerusVault.sol:DegenerusVault", abi.encode())));
-        sdgnrs = sDGNRS(payable(deployCode("sDGNRS.sol:sDGNRS", abi.encode())));
-        dgnrs = DGNRS(payable(deployCode("DGNRS.sol:DGNRS", abi.encode())));
-        admin = DegenerusAdmin(payable(deployCode("DegenerusAdmin.sol:DegenerusAdmin", abi.encode())));
-        gnrus = GNRUS(payable(deployCode("GNRUS.sol:GNRUS", abi.encode())));
-        afkingSubToken = AFKingSubscriptionToken(payable(deployCode("AFKingSubscriptionToken.sol:AFKingSubscriptionToken", abi.encode())));
-        parimutuel = DegenerusParimutuel(payable(deployCode("DegenerusParimutuel.sol:DegenerusParimutuel", abi.encode())));
-        recordBounty = DegenerusRecordBounty(payable(deployCode("DegenerusRecordBounty.sol:DegenerusRecordBounty", abi.encode())));
-        crapsEngine = CrapsEngine(payable(deployCode("Eip170CrapsEngine.sol:Eip170CrapsEngine", abi.encode())));
-        crapsLifecycleModule = JackpotBattle(payable(deployCode("Eip170JackpotBattle.sol:Eip170JackpotBattle", abi.encode())));
-        crapsBattle = CrapsViews(payable(deployCode("CrapsViews.sol:CrapsViews", abi.encode())));
-        wwxrp = WWXRP(payable(deployCode("WWXRP.sol:WWXRP", abi.encode())));
-        ownerGovernance = DegenerusOwnerGovernance(payable(deployCode("DegenerusOwnerGovernance.sol:DegenerusOwnerGovernance", abi.encode())));
-        degenesisModule = DegenerusGameDegenesisModule(payable(address(foilModule)));
-        rngModule = DegenerusGameRngModule(payable(address(minerModule)));
-        jackpotBattle = JackpotBattle(payable(address(crapsBattle)));
-        // END CANONICAL DEPLOYMENTS
+        _deployCanonical();
         game.initProtocolDeity();
 
         // Every CREATE landed on its compile-time constant: the fork build is the same protocol.
@@ -239,7 +149,7 @@ abstract contract ForkDeployProtocol is DeployProtocol {
     ///      Game keeps the low 64 bits of the id; the full id is the coordinator's
     ///      keccak(keyHash, keccak(keyHash, game, subId, nonce)) for one of the game's nonces.
     function _pendingRequest() internal returns (uint256 id) {
-        uint64 stored = _storedRequestId();
+        uint64 stored = GameSlotKeys.vrfRequestId(address(game));
         if (stored == 0) return 0;
         bytes32 keyHash = vm.load(address(game), bytes32(GameSlots.VRF_KEY_HASH));
         uint256 subId = uint256(vm.load(address(game), bytes32(GameSlots.VRF_SUBSCRIPTION_ID)));
@@ -253,10 +163,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
                 return coordinator.s_requestCommitments(candidate) == bytes32(0) ? 0 : candidate;
             }
         }
-    }
-
-    function _storedRequestId() internal view returns (uint64) {
-        return uint64(uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID))) >> (8 * GameSlots.VRF_REQUEST_ID_OFFSET));
     }
 
     function _commitmentSlotOf(uint256 requestId) internal returns (bytes32 slot) {
@@ -279,10 +185,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
     ///      ({bool active; uint64 nonce; uint64 pendingReqCount} packed in one slot). The deployed
     ///      v2.5 coordinator answers pendingRequestExists from pendingReqCount, which its
     ///      fulfilment decrements; a stand-in fulfilment must do the same.
-    function _consumerSlot() internal returns (bytes32 slot) {
-        return _consumerSlot(uint256(vm.load(address(game), bytes32(GameSlots.VRF_SUBSCRIPTION_ID))));
-    }
-
     function _consumerSlot(uint256 subId) internal returns (bytes32 slot) {
         if (consumersSlot == type(uint256).max) {
             for (uint256 i; i < 128; ++i) {
@@ -322,7 +224,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
         (callbackOk,) = address(game).call{gas: callbackGas}(
             abi.encodeWithSelector(game.rawFulfillRandomWords.selector, requestId, words)
         );
-        ++fulfilments;
     }
 
     /// @dev The callback gas limit `requestId` was made with: the game requests with its configured
@@ -403,9 +304,6 @@ abstract contract ForkDeployProtocol is DeployProtocol {
         vm.stopPrank();
         delivered = lido.balanceOf(to) - before;
     }
-
-    /// @dev Native ETH test funding for `to`.
-    function _realNative(address to, uint256 amount) internal { vm.deal(to, to.balance + amount); }
 
     /// @dev Positive Lido rebase through Lido's own report entry point: the Accounting contract's
     ///      consensus-layer balance update (processClStateUpdate) raises the validators' balance by

@@ -3,18 +3,16 @@ pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusGameMintModule} from "../../contracts/modules/DegenerusGameMintModule.sol";
 import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
 import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {MintBucketSeed} from "../helpers/MintBucketSeed.sol";
-import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
+import {TicketWorkHost} from "../helpers/TicketWorkHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
-/// @dev Extends the production mint module so the live `runTicketWork_g1150` worker, delegated to the
+/// @dev Extends Game storage so the live `runTicketWork_g1150` worker, delegated to the
 ///      production ticket module (etched at its pinned address), runs the seated round drain in
 ///      THIS contract's storage; adds queue seeders and bucket decoders only.
-contract RoundDrainHarness is MintBucketSeed {
+contract RoundDrainHarness is TicketWorkHost {
     function seedQueue(uint24 lvl, address[] calldata players, uint32[] calldata owed, uint8[] calldata rem, uint256 entropy)
         external
     {
@@ -23,7 +21,6 @@ contract RoundDrainHarness is MintBucketSeed {
         // the seeded read key.
         level = lvl;
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = entropy | 1; _setRngSessionPublished(true); _setRngComplete(false);
         uint24 rk = _tqReadKey(lvl);
         for (uint256 i; i < players.length; ++i) {
@@ -42,7 +39,6 @@ contract RoundDrainHarness is MintBucketSeed {
         // double buffer, not the far-future key space.
         level = lvl;
         rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((1) & 1) << 12);
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
         rngWordCurrent = entropy | 1; _setRngSessionPublished(true); _setRngComplete(false);
         for (uint256 i; i < players.length; ++i) {
             _queueEntriesScaled(_seedWallet(players[i]), lvl, entriesScaled[i]);
@@ -50,16 +46,6 @@ contract RoundDrainHarness is MintBucketSeed {
         ticketWriteSlot = !ticketWriteSlot;
         ticketCursor = 0;
         ticketLevel = 0;
-    }
-
-    /// @dev The metered ticket worker exactly as the miner dispatches it: a delegatecall into the
-    ///      production ticket module (etched at its pinned address) in THIS contract's storage.
-    function runTicketWork_g1150(uint24 anchor, uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_TICKET_MODULE.delegatecall(
-            abi.encodeWithSelector(DegenerusGameTicketModule.runTicketWork_g1150.selector, anchor, allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
     }
 
     function ownerIdxBitsOf(uint24 lvl, address p) external view returns (uint256) {
@@ -207,10 +193,7 @@ contract RoundDrain is Test {
             }
             assertEq(h.owedOf(LVL, ps[p]), 0, "owed cleared");
         }
-        // One registry position per buyer on the round path; the per-entry tail may re-register
-        // a survivor, never more than the seat floor allows.
-        assertGe(h.ownerCount(LVL), n);
-        assertLe(h.ownerCount(LVL), n + 3);
+        assertEq(h.ownerCount(LVL), n, "one registry position per buyer");
     }
 
     /// @dev Entries registered at purchase carry their registry position in the owed word:

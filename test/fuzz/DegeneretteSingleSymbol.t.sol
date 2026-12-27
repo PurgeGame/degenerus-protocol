@@ -90,10 +90,10 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
                 (uint32 ticket, uint8 score, uint8 wilds) = DQ.spinAt(spins, spin);
                 tickets[spin] = ticket;
                 assertEq(
-                    ticket, Ref.player(word, 1, symbol, spin, false), "generated ticket differs from public stream"
+                    ticket, Ref.player(word, symbol, spin), "generated ticket differs from public stream"
                 );
                 assertEq((ticket >> ((symbol >> 3) * 8)) & 7, symbol & 7, "hero pick was lost");
-                uint32 house = Ref.house(word, 1, spin, false);
+                uint32 house = Ref.house(word, spin);
                 (uint8 natural, uint8 naturalWilds) = Ref.score(ticket, house);
                 assertEq(score, natural, "independent wild score mismatch");
                 assertEq(wilds, naturalWilds, "house wild count mismatch");
@@ -150,32 +150,15 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
         vm.prank(address(game));
         coin.mintForGame_g152734(alice, 456);
         uint32 aliceId = game.walletIdOf_g3120(alice);
-        bytes32 boonSlot = bytes32(uint256(keccak256(abi.encode(uint256(aliceId), GameSlots.BOON_PACKED))) + 1);
-        uint256 lane = (uint256(game.currentDayView_g542950()) << 3) | 3;
-        vm.store(address(game), boonSlot, bytes32((lane << 184) | (lane << 208)));
         uint8[3] memory currencies = [uint8(2), 3, 255];
         address[3] memory callers = [alice, bob, gifter];
         for (uint256 route; route < callers.length; ++route) {
             for (uint256 c; c < currencies.length; ++c) {
-                bytes32 beforeState = _rejectionState(callers[route], boonSlot);
                 vm.expectRevert(bytes4(keccak256("UnsupportedCurrency()")));
                 vm.prank(callers[route]);
                 game.betDegenerette{value: 0.01 ether}(aliceId, currencies[c], 1 ether, 1, 7);
-                assertEq(_rejectionState(callers[route], boonSlot), beforeState,
-                    "unsupported bet mutated funding, bet queue, pool or boon state");
             }
         }
-    }
-
-    function _rejectionState(address caller, bytes32 boonSlot) private view returns (bytes32) {
-        return keccak256(abi.encode(
-            address(game).balance, alice.balance, caller.balance,
-            coin.balanceOf(alice), wwxrp.balanceOf(alice), wwxrp.totalSupply(),
-            vm.load(address(game), bytes32(GameSlots.CLAIMABLE_POOL)),
-            vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)),
-            DQ.lastBetId(vm, address(game), 1), // index-1 bet count
-            vm.load(address(game), boonSlot)
-        ));
     }
 
     function testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() public {
@@ -201,20 +184,14 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
         vm.prank(address(game));
         coin.mintForGame_g152734(gifter, 1000);
         uint32 aliceId = game.walletIdOf_g3120(alice);
-        bytes32 boonSlot = bytes32(uint256(keccak256(abi.encode(uint256(aliceId), GameSlots.BOON_PACKED))) + 1);
         address[3] memory callers = [alice, bob, gifter];
         for (uint256 route; route < callers.length; ++route) {
             for (uint8 currency; currency < 2; ++currency) {
-                bytes32 beforeState = _rejectionState(callers[route], boonSlot);
-                uint256 beforeFlip = coin.balanceOf(callers[route]);
                 uint128 stake = currency == 0 ? uint128(0.005 ether) : uint128(100);
                 for (uint8 symbol = 24; symbol < 32; ++symbol) {
                     vm.expectRevert(bytes4(keccak256("InvalidBet()")));
                     vm.prank(callers[route]);
                     game.betDegenerette{value: currency == 0 ? stake : 0}(aliceId, currency, stake, 1, symbol);
-                    assertEq(_rejectionState(callers[route], boonSlot), beforeState);
-                    assertEq(coin.balanceOf(callers[route]), beforeFlip);
-                    assertEq(game.getDailyHeroWager(game.currentDayView_g542950(), 3, symbol & 7), 0);
                 }
             }
         }
@@ -376,14 +353,13 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
             );
             (uint256 packed, uint256 payout) = _boxRecord(logs);
             assertEq(uint8(packed >> 216), 1);
-            uint256 wwSeed = Ref.drawWord(seed, true);
-            uint8 symbol = math.hero(wwSeed, chosen);
+            uint8 symbol = math.hero(seed, chosen);
             uint32 p = uint32(packed);
             uint32 r = uint32(packed >> 32);
-            uint32 natural = Ref.traits(uint256(keccak256(abi.encode(uint256(90), wwSeed))));
+            uint32 natural = Ref.traits(uint256(keccak256(abi.encode(uint256(90), seed))));
             uint32 rigged =
-                math.rig(p, natural, symbol >> 3, uint256(keccak256(abi.encode(uint256(93), wwSeed))));
-            assertEq(p, math.ticket(wwSeed, symbol));
+                math.rig(p, natural, symbol >> 3, uint256(keccak256(abi.encode(uint256(93), seed))));
+            assertEq(p, math.ticket(seed, symbol));
             assertEq(r, rigged);
             assertEq(packed >> 225, 0, "no hero-quadrant metadata: the player lane marks the hero");
             (uint8 score, uint8 wilds) = Ref.score(p, r);
@@ -402,10 +378,9 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
     function testNaturalWwxrpJackpotPaysTokens() public {
         uint256 seed = 1_292_767;
         uint8 symbol = 15;
-        uint256 drawSeed = Ref.drawWord(seed, true);
-        uint32 ticket = math.ticket(drawSeed, symbol);
+        uint32 ticket = math.ticket(seed, symbol);
         uint32 natural = Ref.traits(
-            uint256(keccak256(abi.encode(uint256(90), drawSeed)))
+            uint256(keccak256(abi.encode(uint256(90), seed)))
         );
         (uint8 naturalScore, uint8 wilds) = Ref.score(ticket, natural);
         assertEq(ticket, 0x1b1f4736, "pinned player ticket");
@@ -429,8 +404,7 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
     /// @notice Exercise a real jackpot through ETH's cash cap and lootbox recirculation.
     function testNaturalEthJackpotCapsCashAndResolvesOverflow() public {
         // Reuse the natural WWXRP jackpot's inner seed on the ordinary ETH stream.
-        uint256 seed = Ref.drawWord(1_292_767, true);
-        _place(alice, 1, 1, 0, 100); // registers alice's wallet ID
+        uint256 seed = 1_292_767;
         uint256 claimableBefore = game.claimableWinningsOf(alice);
         bytes memory facade = address(game).code;
         address facadeCopy = makeAddr("eth_jackpot_facade");

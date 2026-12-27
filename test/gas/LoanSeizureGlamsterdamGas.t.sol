@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {VmSafe} from "forge-std/Vm.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {PessimalRaise} from "../helpers/PessimalRaise.sol";
@@ -34,7 +33,6 @@ abstract contract LoanSeizureGlamsterdamBase is LoanSeizureGasBase {
         if (!vaultLender) return;
         _setBalances(SDGNRS_ID, 1 ether, 0);
         _etch(); SeizureGasSeeder(address(game)).fund(VAULT_ID, 100 ether); _unetch();
-        vm.prank(ContractAddresses.CREATOR);
         OwnerTargetCall.call(address(vault), abi.encodeCall(vault.setLiquidationBuyFallback, (true, 1 ether)), 0);
     }
 

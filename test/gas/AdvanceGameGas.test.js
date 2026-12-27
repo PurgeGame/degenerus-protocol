@@ -28,8 +28,8 @@ import {
   getEvents,
   ZERO_BYTES32,
 } from "../helpers/testUtils.js";
+import { buyFullTickets } from "../helpers/jackpotDrive.js";
 
-const ZERO_ADDRESS = hre.ethers.ZeroAddress;
 const GAME_LAYOUT = JSON.parse(
   readFileSync(new URL("../../scripts/layout/golden/DegenerusGame.json", import.meta.url), "utf8")
 );
@@ -57,7 +57,6 @@ const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
  *   8  = STAGE_JACKPOT_COIN_TICKETS
  *   9  = STAGE_JACKPOT_PHASE_ENDED
  *   10 = STAGE_JACKPOT_DAILY_STARTED
- *   12 = STAGE_GAP_BACKFILLED
  *   14 = STAGE_JACKPOT_EARLY_BIRD_TICKETS
  *   15 = STAGE_PURCHASE_DAILY_TICKETS
  *   16 = STAGE_JACKPOT_BATTLE
@@ -109,20 +108,6 @@ describe("AdvanceGame Gas Benchmarks", function () {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
-
-  /** Buy N full tickets (each costing priceWei). 1 full ticket = qty 400. */
-  async function buyFullTickets(game, buyer, n, totalEth) {
-    return game
-      .connect(buyer)
-      .purchaseOrderFor(
-        0,
-        BigInt(n) * 400n,
-        0n,
-        ZERO_BYTES32,
-        MintPaymentKind.DirectEth,false, 
-        { value: eth(totalEth) }
-      );
-  }
 
   /** Trigger game over at level 0 (multi-step VRF flow). */
   async function triggerGameOverAtLevel0(game, deployer, mockVRF) {
@@ -191,13 +176,9 @@ describe("AdvanceGame Gas Benchmarks", function () {
    */
   async function heavyPurchases(game, buyers) {
     for (const buyer of buyers) {
-      try {
-        await game
-          .connect(buyer)
-          .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-      } catch {
-        // May fail for some buyers
-      }
+      await game
+        .connect(buyer)
+        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
       await buyFullTickets(game, buyer, 500, 5);
     }
   }
@@ -365,7 +346,7 @@ describe("AdvanceGame Gas Benchmarks", function () {
 
   describe("11. Game Over Drain (STAGE_GAMEOVER)", function () {
     it("worst case: 912-day timeout with max deity pass refunds", async function () {
-      const { game, deployer, advanceModule, mockVRF, alice, bob, carol, dan, eve, others } =
+      const { game, deployer, advanceModule, gameOverModule, mockVRF, alice, bob, carol, dan, eve, others } =
         await loadFixture(deployFullProtocol);
 
       // Buy deity passes from as many unique signers as possible (max 24 symbols)
@@ -375,18 +356,15 @@ describe("AdvanceGame Gas Benchmarks", function () {
         const buyer = deityBuyers[i];
         const triangular = BigInt(i * (i + 1)) / 2n;
         const priceEth = 24n + triangular;
-        try {
-          await game
-            .connect(buyer)
-            .purchaseDeityPass(0, i < 5 ? i + 1 : i + 2, hre.ethers.ZeroHash, {
-              value: hre.ethers.parseEther(priceEth.toString()),
-            });
-          deityCount++;
-        } catch {
-          break;
-        }
+        await game
+          .connect(buyer)
+          .purchaseDeityPass(0, i < 5 ? i + 1 : i + 2, hre.ethers.ZeroHash, {
+            value: hre.ethers.parseEther(priceEth.toString()),
+          });
+        deityCount++;
       }
       console.log(`      Deity passes purchased: ${deityCount}`);
+      expect(deityCount, "all 24 buyers hold a deity pass").to.equal(24);
 
       await buyFullTickets(game, alice, 50, 0.5);
 
@@ -395,13 +373,24 @@ describe("AdvanceGame Gas Benchmarks", function () {
 
       // Hard completion expiry bypasses the normal loan and VRF-request stages.
       const requestsBefore = await getLastVRFRequestId(mockVRF);
+      const claimableBefore = await Promise.all(deityBuyers.map((b) => game.claimableWinningsOf(b.address)));
+      let refunded = 0n;
       for (let i = 0; i < 50 && !(await game.gameOver()); i++) {
         const { tx, receipt } = await mine(game, deployer);
         const events = await getAdvanceEvents(tx, advanceModule);
+        for (const e of await getEvents(tx, gameOverModule, "DeityPassRefundsSettled")) {
+          refunded += e.args.totalRefunded;
+        }
         recordGas(`Hard Game Over (step=${i}, stage=${events.length ? events[0].args.stage : "?"})`, receipt);
       }
       expect(await getLastVRFRequestId(mockVRF)).to.equal(requestsBefore);
       expect(await game.gameOver()).to.equal(true);
+      // Every price paid exceeds the 20 ETH refund cap.
+      expect(refunded, "one capped refund per deity buyer").to.equal(eth(20) * 24n);
+      for (let i = 0; i < deityBuyers.length; i++) {
+        const after = await game.claimableWinningsOf(deityBuyers[i].address);
+        expect(after - claimableBefore[i], `deity buyer ${i} refund credited`).to.be.gte(eth(20));
+      }
     });
   });
 
@@ -411,9 +400,10 @@ describe("AdvanceGame Gas Benchmarks", function () {
 
   describe("12. Final Sweep (30 days post-gameover)", function () {
     it("worst case: ETH/stETH split to vault + DGNRS", async function () {
-      const { game, deployer, advanceModule, mockVRF, alice } = await loadFixture(
-        deployFullProtocol
-      );
+      const { game, deployer, advanceModule, mockVRF, mockStETH, vault, sdgnrs, gnrus, alice } =
+        await loadFixture(deployFullProtocol);
+      const held = async (who) =>
+        (await hre.ethers.provider.getBalance(who)) + (await mockStETH.balanceOf(who));
 
       await buyFullTickets(game, alice, 200, 2.0);
 
@@ -424,11 +414,24 @@ describe("AdvanceGame Gas Benchmarks", function () {
       // Wait 30+ days for final sweep
       await advanceTime(31 * 86400);
 
+      const sinks = [vault.target, sdgnrs.target, gnrus.target];
+      const before = await Promise.all(sinks.map(held));
+      const swept = await held(game.target);
+      expect(swept, "funds left for the sweep").to.be.gt(0n);
+
       const { tx, receipt } = await mine(game, deployer);
       const events = await getAdvanceEvents(tx, advanceModule);
       const stage = events.length > 0 ? events[0].args.stage : "?";
       recordGas(`Final Sweep (stage=${stage})`, receipt);
-      expect(receipt.status).to.equal(1);
+
+      expect(await game.isFinalSwept()).to.equal(true);
+      expect(await held(game.target), "the sweep empties the game").to.equal(0n);
+      const after = await Promise.all(sinks.map(held));
+      const [toVault, toSdgnrs, toGnrus] = after.map((v, i) => v - before[i]);
+      expect(toVault, "vault share").to.be.gt(0n);
+      expect(toGnrus, "GNRUS share").to.be.gt(0n);
+      // GNRUS cashes out its sDGNRS after the split, so the two are bounded together.
+      expect(toVault + toSdgnrs + toGnrus, "the three sinks receive the swept funds").to.be.gte(swept);
     });
   });
 
@@ -543,26 +546,10 @@ describe("AdvanceGame Gas Benchmarks", function () {
       // At level 0, price = 0.01 ETH. Cost for 1 full ticket (qty 400) = (0.01 ETH * 400) / 400 = 0.01 ETH
       // TICKET_MIN_BUYIN_WEI = 0.0025 ETH is the floor; actual level-0 cost = 0.01 ETH
       const sybilBuyers = [alice, bob, carol, dan, eve, ...others];
-      let sybilCount = 0;
-
       for (const buyer of sybilBuyers) {
-        try {
-          await game
-            .connect(buyer)
-            .purchaseOrderFor(
-              0,
-              400n,         // 1 full ticket = qty 400; cost = (price * 400) / 400 = price = 0.01 ETH
-              0n,
-              ZERO_BYTES32,
-              MintPaymentKind.DirectEth,false, 
-              { value: eth(0.01) }  // 1 full ticket at level 0: price = 0.01 ETH
-            );
-          sybilCount++;
-        } catch {
-          // Skip buyers that fail (edge conditions, e.g. game state)
-        }
+        await buyFullTickets(game, buyer, 1, 0.01);
       }
-      console.log(`      Sybil buyers successfully purchased: ${sybilCount}`);
+      console.log(`      Sybil buyers successfully purchased: ${sybilBuyers.length}`);
 
       // Advance to next day and trigger VRF cycle
       await advanceToNextDay();
@@ -591,7 +578,6 @@ describe("AdvanceGame Gas Benchmarks", function () {
         expect(++calls, "Sybil drain finishes in bounded realistic calls").to.be.lte(100);
       }
       console.log(`      realistic 10M calls to finish the Sybil drain: ${calls}; max call gas ${maxGas.toLocaleString()}`);
-      expect(await game.nextMinerAction(), "ticket drain complete").to.not.equal(MINER_TICKETS);
     });
   });
 
@@ -621,7 +607,6 @@ describe("AdvanceGame Gas Benchmarks", function () {
       const vrfReceipt = await vrfTx.wait();
       recordGas("VRF Callback - daily RNG (path 1)", vrfReceipt);
 
-      expect(vrfReceipt.status).to.equal(1);
       expect(vrfReceipt.gasUsed).to.be.lt(300_000n);
     });
 
@@ -644,7 +629,6 @@ describe("AdvanceGame Gas Benchmarks", function () {
       const vrfReceipt = await vrfTx.wait();
       recordGas("VRF Callback - lootbox RNG (path 2)", vrfReceipt);
 
-      expect(vrfReceipt.status).to.equal(1);
       expect(vrfReceipt.gasUsed).to.be.lt(300_000n);
     });
   });
@@ -668,31 +652,14 @@ describe("AdvanceGame Gas Benchmarks", function () {
   //   a single physical day with 100% pool distribution.
   // =========================================================================
 
-  describe("16. Worst-Case Gas Benchmark", function () {
+  describe("16. Turbo jackpot day, 305 buyers", function () {
     this.timeout(1_200_000); // 20 minutes — 305 players need heavy setup
 
     /**
-     * Buy 1 full ticket (400 qty) for a player at level 0.
-     * Level 0 price = 0.01 ETH, so 1 full ticket costs 0.01 ETH.
-     */
-    async function buyOneTicket(game, buyer) {
-      return game
-        .connect(buyer)
-        .purchaseOrderFor(
-          0,
-          400n,
-          0n,
-          ZERO_BYTES32,
-          MintPaymentKind.DirectEth,false, 
-          { value: eth(0.01) }
-        );
-    }
-
-    /**
-     * Set up unique players: each buys tickets and optionally enables autorebuy.
+     * Set up unique players: each buys one full ticket.
      * Returns the player array.
      */
-    async function setupPlayers(game, namedSigners, otherSigners, count, enableAutoRebuy) {
+    async function setupPlayers(game, namedSigners, otherSigners, count) {
       const players = [...namedSigners, ...otherSigners].slice(0, count);
       console.log(`      Setting up ${players.length} players...`);
 
@@ -700,19 +667,12 @@ describe("AdvanceGame Gas Benchmarks", function () {
       const batchSize = 50;
       for (let start = 0; start < players.length; start += batchSize) {
         const batch = players.slice(start, start + batchSize);
-        await Promise.all(batch.map(p => buyOneTicket(game, p)));
+        await Promise.all(batch.map(p => buyFullTickets(game, p, 1, 0.01)));
         if (start + batchSize < players.length) {
           console.log(`      ... ${Math.min(start + batchSize, players.length)}/${players.length} tickets purchased`);
         }
       }
       console.log(`      ${players.length} tickets purchased`);
-
-      // The recycle worst-case path is the afking subscription system.
-      // enableAutoRebuy is retained as a
-      // parameter for call-site compatibility but is a no-op here — the
-      // worst-case advance gas is covered by the forge suites
-      // (AdvanceGasCeilingFuzz / AdvanceStageWorstCaseGas).
-      void enableAutoRebuy;
 
       return players;
     }
@@ -720,30 +680,16 @@ describe("AdvanceGame Gas Benchmarks", function () {
     /**
      * Fund pool heavily using whale bundles.
      * At level 0: 2.4 ETH per bundle, 30% -> nextPool, 70% -> futurePool.
-     * For 200+ ETH jackpot pool: need ~3 buyers * 100 bundles = 720 ETH total.
-     * 720 * 0.30 = 216 ETH in nextPool; future pool also contributes via keep roll.
+     * The caller's 240 ETH puts 72 ETH in nextPool, above the 50 ETH bootstrap target.
      */
     async function fundPoolHeavy(game, buyers, bundlesPerBuyer) {
       const pricePerBundle = eth(2.4); // Level 0 intro price
       for (const buyer of buyers) {
-        try {
-          await game
-            .connect(buyer)
-            .purchaseWhalePass(0, bundlesPerBuyer, hre.ethers.ZeroHash, {
-              value: BigInt(bundlesPerBuyer) * pricePerBundle,
-            });
-        } catch {
-          // If intro price fails, try standard price (4 ETH)
-          try {
-            await game
-              .connect(buyer)
-              .purchaseWhalePass(0, bundlesPerBuyer, hre.ethers.ZeroHash, {
-                value: BigInt(bundlesPerBuyer) * eth(4),
-              });
-          } catch {
-            console.log(`      (Whale bundle failed for ${buyer.address.slice(0, 8)}...)`);
-          }
-        }
+        await game
+          .connect(buyer)
+          .purchaseWhalePass(0, bundlesPerBuyer, hre.ethers.ZeroHash, {
+            value: BigInt(bundlesPerBuyer) * pricePerBundle,
+          });
       }
       const pool = await game.currentPrizePoolView();
       const nextPool = await game.nextPrizePoolView();
@@ -751,10 +697,9 @@ describe("AdvanceGame Gas Benchmarks", function () {
     }
 
     /**
-     * Walk the 305-player turbo jackpot day one checkpoint at a time. Converted from
-     * per-stage composed-transaction ceilings (11.5M on whole mineFlip receipts): every
-     * chunk is measured at its own minimum admission allowance and must stay <= 10M, and
-     * the daily ETH distribution (stage 10) plus the phase end (stage 9) must run.
+     * Walk the 305-player turbo jackpot day one checkpoint at a time: every chunk is
+     * measured at its own minimum admission allowance and must stay <= 10M, and the daily
+     * ETH distribution (stage 10) plus the phase end (stage 9) must run.
      */
     async function walkPostSplit(fixture, word, label) {
       const { game, deployer, advanceModule, mockVRF } = fixture;
@@ -774,50 +719,23 @@ describe("AdvanceGame Gas Benchmarks", function () {
       return byStage;
     }
 
-    it("daily jackpot day — 305 players, autorebuy, max-scale pool", async function () {
+    it("daily jackpot day — 305 players, whale-funded pool", async function () {
       const fixture = await loadFixture(deployFullProtocol);
       const { game, alice, bob, carol, dan, eve, others } = fixture;
 
       // Step 1: Set up 305 unique players with tickets
       const players = await setupPlayers(
-        game, [alice, bob, carol, dan, eve], others.slice(0, 300), 305, true
+        game, [alice, bob, carol, dan, eve], others.slice(0, 300), 305
       );
 
       // Step 2: Fund pool — 5 buyers * 20 bundles * 2.4 ETH = 240 ETH total
       await fundPoolHeavy(game, players.slice(0, 5), 20);
 
       const byStage = await walkPostSplit(fixture, 305305n, "daily");
-      recordGas("WC: Daily ETH heaviest chunk (stage=10)", byStage.get(10n).receipt);
+      recordGas("305 buyers: Daily ETH heaviest chunk (stage=10)", byStage.get(10n).receipt);
+      recordGas("305 buyers: Final day phase end chunk (stage=9)", byStage.get(9n).receipt);
       const jpPool = await game.currentPrizePoolView();
       console.log(`      Pool after jackpot: ${hre.ethers.formatEther(jpPool)} ETH`);
-    });
-
-    it("purchase-phase jackpot: purchase phase path — 160 winners, moderate pool", async function () {
-      const fixture = await loadFixture(deployFullProtocol);
-      const { game, alice, bob, carol, dan, eve, others } = fixture;
-
-      const players = await setupPlayers(
-        game, [alice, bob, carol, dan, eve], others.slice(0, 300), 305, false
-      );
-      await fundPoolHeavy(game, players.slice(0, 5), 20);
-
-      const byStage = await walkPostSplit(fixture, 160160n, "purchase-phase");
-      recordGas("WC: Early-Burn ETH heaviest chunk (stage=10)", byStage.get(10n).receipt);
-    });
-
-    it("terminal jackpot: terminal jackpot path — 305 winners, no autorebuy, max pool", async function () {
-      const fixture = await loadFixture(deployFullProtocol);
-      const { game, alice, bob, carol, dan, eve, others } = fixture;
-
-      const players = await setupPlayers(
-        game, [alice, bob, carol, dan, eve], others.slice(0, 300), 305, false
-      );
-      await fundPoolHeavy(game, players.slice(0, 5), 20);
-
-      // Turbo's only draw is also its final day: 100% pool distribution.
-      const byStage = await walkPostSplit(fixture, 777777n, "terminal");
-      recordGas("WC: Terminal Jackpot heaviest chunk (stage=10)", byStage.get(10n).receipt);
-      recordGas("WC: Final day phase end chunk (stage=9)", byStage.get(9n).receipt);
     });
   });
 });

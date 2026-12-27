@@ -15,26 +15,12 @@ export async function advanceToNextDay() {
   await advanceTime(86400);
 }
 
-export async function advanceBlocks(n) {
-  for (let i = 0; i < n; i++) {
-    await hre.ethers.provider.send("evm_mine");
-  }
-}
-
 export async function getBlockTimestamp() {
   const block = await hre.ethers.provider.getBlock("latest");
   return block.timestamp;
 }
 
-export async function setNextTimestamp(timestamp) {
-  await hre.ethers.provider.send("evm_setNextBlockTimestamp", [timestamp]);
-}
-
 // --- VRF helpers ---
-
-export async function fulfillVRF(mockVRF, requestId, randomWord) {
-  return mockVRF.fulfillRandomWords(requestId, randomWord);
-}
 
 export async function getLastVRFRequestId(mockVRF) {
   return mockVRF.lastRequestId();
@@ -72,19 +58,11 @@ export function eth(n) {
 // FLIP and WWXRP have zero decimals. Reject fractional inputs at the API boundary.
 export function flip(n) {
   const value = String(n);
-  if (!/^\d+$/.test(value)) throw new TypeError("FLIP requires a nonnegative integer");
+  if (!/^\d+$/.test(value)) throw new TypeError("Token amount must be a nonnegative integer");
   return BigInt(value);
 }
 
-export function wwxrp(n) {
-  const value = String(n);
-  if (!/^\d+$/.test(value)) throw new TypeError("WWXRP requires a nonnegative integer");
-  return BigInt(value);
-}
-
-export function formatEth(wei) {
-  return hre.ethers.formatEther(wei);
-}
+export const wwxrp = flip;
 
 // Fixture-only daily RNG seed: authenticate the parity payload with its exact uint24 tag.
 export async function seedDailyWord(game, day, word) {

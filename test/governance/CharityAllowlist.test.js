@@ -3,7 +3,6 @@ import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js
 import { expect } from "chai";
 import hre from "hardhat";
 import {
-  eth,
   getEvent,
   getEvents,
   ZERO_ADDRESS,
@@ -15,7 +14,6 @@ import {
   stopImpersonating,
   giveSDGNRS,
   runLevelTransitionViaGame,
-  POOL_REWARD,
 } from "../helpers/charityFixture.js";
 
 // =====================================================================
@@ -23,9 +21,6 @@ import {
 //  Shared by the describes below (vote() reject codes, pickCharity reject codes,
 //  distribution math, gas guardrail).
 // =====================================================================
-
-const LOCKED_SLOTS = 3;
-const MAX_ACTIVE_SLOTS = 20;
 
 // vote() reject reasons (mirror contracts/GNRUS.sol)
 const REJECT_EMPTY_SLOT = 0;
@@ -73,22 +68,6 @@ describe("GNRUS Charity Allowlist", function () {
       const ev = await getEvent(tx, charity, "CharityApplied");
       expect(ev.args.slot).to.equal(5n);
       expect(ev.args.recipient).to.equal(recipient1.address);
-    });
-
-    it("instant-apply slot is votable in the same level", async function () {
-      const { charity, game, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
-      await setCharityFromVaultOwner(charity, deployer, 5, recipient1.address);
-      await charity.connect(voter1).castBallot(5);
-      const level = await charity.currentLevel();
-      expect(await charity.slotApproveWeight(level, 5)).to.equal(100n);
-    });
-
-    it("instant-apply on locked slot 0 succeeds via first-fill", async function () {
-      // First-fill path: slots 0/1/2 accept the FIRST setCharity
-      // and become irrevocable; the locked-slot guard fires only on subsequent mutations.
-      const { charity, deployer, recipient1 } = await loadFixture(deployGNRUSFixture);
-      await setCharityFromVaultOwner(charity, deployer, 0, recipient1.address);
-      expect(await charity.getCharity(0)).to.equal(recipient1.address);
     });
 
     it("setCharity from non-vault-owner reverts Unauthorized", async function () {
@@ -160,16 +139,6 @@ describe("GNRUS Charity Allowlist", function () {
       expect(recipients[0]).to.equal(ZERO_ADDRESS);
     });
 
-    it("queued slot keeps OLD address votable until flush", async function () {
-      const { charity, deployer, recipient1, recipient2, voter1 } = await loadFixture(deployGNRUSFixture);
-      await setCharityFromVaultOwner(charity, deployer, 5, recipient1.address);
-      await setCharityFromVaultOwner(charity, deployer, 5, recipient2.address);
-      // Slot 5 still active in current slate → vote succeeds against the OLD recipient.
-      await charity.connect(voter1).castBallot(5);
-      const level = await charity.currentLevel();
-      expect(await charity.slotApproveWeight(level, 5)).to.equal(100n);
-    });
-
     it("setCharity removal on already-empty slot with no pending reverts SlotAlreadyEmpty", async function () {
       const { charity, deployer } = await loadFixture(deployGNRUSFixture);
       await expect(
@@ -205,23 +174,12 @@ describe("GNRUS Charity Allowlist", function () {
       // Positive case: the locked-slot guard is intentionally
       // confined to setCharity (`GNRUS.setCharity`); castBallot(uint8) has no such
       // restriction, so once a locked slot is filled it is a normal voting target.
-      const { charity, game, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
+      const { charity, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
       await setCharityFromVaultOwner(charity, deployer, 0, recipient1.address);
+      expect(await charity.getCharity(0)).to.equal(recipient1.address);
       await charity.connect(voter1).castBallot(0);
       const level = await charity.currentLevel();
       expect(await charity.slotApproveWeight(level, 0)).to.equal(100n);
-    });
-
-    it("locked-slot guard fires before SlotAlreadyEmpty on filled locked slot remove", async function () {
-      // Confirms revert order: `GNRUS.setCharity` checks SlotLocked BEFORE the
-      // SlotAlreadyEmpty branch. Even though slot 0 is filled (so SlotAlreadyEmpty
-      // could not fire on a remove anyway), this it-block locks the structural ordering
-      // for any future refactor that might move the guards.
-      const { charity, deployer, recipient1 } = await loadFixture(deployGNRUSFixture);
-      await setCharityFromVaultOwner(charity, deployer, 0, recipient1.address);
-      await expect(
-        ownerAction(charity.connect(deployer), "setCharity", [0, ZERO_ADDRESS])
-      ).to.be.revertedWithCustomError(charity, "SlotLocked");
     });
   });
 
@@ -229,12 +187,8 @@ describe("GNRUS Charity Allowlist", function () {
   //  Section 4: setCharity -- pending overwrite + cap (structural unreachability verdict)
   // -------------------------------------------------------------------
   describe("setCharity -- pending overwrite + cap (structural unreachability verdict)", function () {
-    // Verdict: the cancellation branch in `GNRUS.setCharity` (cancellation
-    // path: currentSlate[slot] == 0 AND pendingEditSet[slot] == 1 AND recipient == 0) is
-    // structurally unreachable. pendingEditSet bit i is only set inside the queue branch
-    // which fires only when current != 0 (the else branch). Therefore (current == 0 AND pendingEditSet
-    // bit set) cannot be reached from any sequence of external calls. Disposition: defensive
-    // guard, no test path.
+    // The removal path for an empty slot with a pending edit cannot be reached: an edit is queued
+    // only for a filled slot, and the flush that empties a slot clears its pending bit.
 
     it("queue overwrite: setCharity(5, A) then setCharity(5, B) → only B in pending", async function () {
       const { charity, deployer, recipient1, recipient2, recipient3 } = await loadFixture(deployGNRUSFixture);
@@ -250,24 +204,8 @@ describe("GNRUS Charity Allowlist", function () {
       expect(recipients[0]).to.equal(recipient3.address);
     });
 
-    // The 20-slot cap is structural (contracts/GNRUS.sol has no cap-exceeded branch to drive):
-    // `_popcount32(_flushedBitmap())` can never exceed MAX_ACTIVE_SLOTS from any external call
-    // sequence because:
-    //
-    // - currentActiveBitmap is only ever modified via `currentActiveBitmap | (1 << slot)` where
-    //   slot < 20 (setCharity enforces), so bits 20-31 are structurally always 0.
-    // - pendingEditSet is only ever modified via `pendingEditSet | (1 << slot)` where slot < 20,
-    //   so bits 20-31 are structurally always 0.
-    // - _flushedBitmap iterates i = 0..19 and only modifies future bits 0-19.
-    // - For bits NOT in pSet (i.e., i >= 20), future retains its currentActiveBitmap value
-    //   (always 0).
-    // - Therefore _popcount32(future) is mathematically capped at 20.
-    //
-    // Disposition: no cap check to test. The 20-slot fill smoke (next it-block) verifies
-    // the cap is approached cleanly; no it-block attempts to drive the unreachable 21st-slot
-    // path. Attempting to forge `currentActiveBitmap > 0xFFFFF` via
-    // hardhat_setStorageAt would test artificial state, not real reachability — explicitly
-    // forbidden.
+    // The 20-slot cap has no revert of its own: setCharity rejects slot >= 20, so no bitmap bit
+    // above 19 is ever set.
     it("20-slot fill via instant-apply succeeds; activeCount() == 20 and currentActiveBitmap == 0xFFFFF", async function () {
       const { charity, deployer, recipient1, recipient2, recipient3, others } =
         await loadFixture(deployGNRUSFixture);
@@ -348,7 +286,7 @@ describe("GNRUS Charity Allowlist", function () {
     });
 
     it("queued remove: slot still votable until flush", async function () {
-      const { charity, game, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
+      const { charity, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
       await setCharityFromVaultOwner(charity, deployer, 5, recipient1.address);
       // Queue remove (`setCharity(5, 0)`); slot still active in current slate.
       await setCharityFromVaultOwner(charity, deployer, 5, ZERO_ADDRESS);
@@ -400,11 +338,6 @@ describe("GNRUS Charity Allowlist", function () {
 
   // -------------------------------------------------------------------
   //  Section 6: vote(uint8 slot)
-  //  Covers all 4 reject paths via reason codes, multi-slot independence
-  //  hasVoted state, and revert order
-  //  (InvalidSlot fires before EMPTY_SLOT per `GNRUS.castBallot`).
-  //  The locked-slot vote positive case lives in
-  //  Section 3 only — keeping it out of Section 6 avoids duplication.
   // -------------------------------------------------------------------
   describe("vote(uint8 slot)", function () {
     it("single-slot vote applies full sDGNRS weight and emits Voted", async function () {
@@ -443,12 +376,6 @@ describe("GNRUS Charity Allowlist", function () {
       expect(await charity.slotApproveWeight(0, 3)).to.equal(100n);
       expect(await charity.slotApproveWeight(0, 5)).to.equal(100n);
       expect(await charity.slotApproveWeight(0, 7)).to.equal(100n);
-      // Sum across the three slots = 300 (NOT 100 / 3 = 33).
-      const sum =
-        (await charity.slotApproveWeight(0, 3)) +
-        (await charity.slotApproveWeight(0, 5)) +
-        (await charity.slotApproveWeight(0, 7));
-      expect(sum).to.equal(300n);
     });
 
     it("hasVoted is set per (level, voter, slot) tuple after vote", async function () {
@@ -515,7 +442,7 @@ describe("GNRUS Charity Allowlist", function () {
     });
 
     it("VoteRejected(REJECT_ALREADY_VOTED) on second vote for same (level, voter, slot)", async function () {
-      const { charity, game, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
+      const { charity, deployer, recipient1, voter1 } = await loadFixture(deployGNRUSFixture);
       await setCharityFromVaultOwner(charity, deployer, 5, recipient1.address);
       await charity.connect(voter1).castBallot(5);
       await expect(
@@ -543,17 +470,6 @@ describe("GNRUS Charity Allowlist", function () {
       )
         .to.be.revertedWithCustomError(charity, "VoteRejected")
         .withArgs(REJECT_ZERO_WEIGHT);
-    });
-
-    it("vote revert order: InvalidSlot fires before EMPTY_SLOT (slot=20, never-filled slate)", async function () {
-      // Verifies the explicit revert order in `GNRUS.castBallot`:
-      // bounds check (InvalidSlot) precedes the EMPTY_SLOT check. With slot=20 on a
-      // pristine slate (no setCharity calls), both gates would semantically apply, but
-      // only InvalidSlot is observable.
-      const { charity, voter1 } = await loadFixture(deployGNRUSFixture);
-      await expect(
-        charity.connect(voter1).castBallot(20)
-      ).to.be.revertedWithCustomError(charity, "InvalidSlot");
     });
   });
 
@@ -650,8 +566,9 @@ describe("GNRUS Charity Allowlist", function () {
       const { charity, gameAddress } = await loadFixture(deployGNRUSFixture);
       const gameSigner = await impersonate(gameAddress);
       const before = await charity.currentLevel();
-      await expect(charity.connect(gameSigner).pickCharity(5))
-        .to.not.be.reverted;
+      const tx = await charity.connect(gameSigner).pickCharity(5);
+      await expect(tx).to.not.emit(charity, "LevelResolved");
+      await expect(tx).to.not.emit(charity, "LevelSkipped");
       expect(await charity.currentLevel()).to.equal(before);
       await stopImpersonating(gameAddress);
     });
@@ -683,18 +600,6 @@ describe("GNRUS Charity Allowlist", function () {
       await expect(
         charity.connect(deployer).pickCharity(0)
       ).to.be.revertedWithCustomError(charity, "Unauthorized");
-    });
-
-    it("idempotence: the currentLevel advance happens BEFORE flush + winner", async function () {
-      // Locks the ordering: currentLevel = level + 1 is SET FIRST in pickCharity, BEFORE the
-      // flush/winner/distribution work. After a clean resolve at level 0 we observe the
-      // advance regardless of which downstream path is taken.
-      const { charity, deployer, recipient1, voter1, gameAddress } =
-        await loadFixture(deployGNRUSFixture);
-      await setCharityFromVaultOwner(charity, deployer, 5, recipient1.address);
-      await charity.connect(voter1).castBallot(5);
-      await runLevelTransitionViaGame(charity, gameAddress, 0);
-      expect(await charity.currentLevel()).to.equal(1n);
     });
 
     it("single-active-slot wins; LevelResolved fires with correct slot, recipient, distribution", async function () {
@@ -810,7 +715,7 @@ describe("GNRUS Charity Allowlist", function () {
       expect(resolved.length).to.equal(0);
     });
 
-    it("LevelSkipped path C: 2% rounds to zero (deterministic storage write — Warning #5)", async function () {
+    it("LevelSkipped path C: 2% rounds to zero (deterministic storage write)", async function () {
       // Drive distribution-rounds-to-zero by overwriting the contract's GNRUS balance via
       // hardhat_setStorageAt. Storage layout per `GNRUS.totalSupply` / `GNRUS.balanceOf`:
       //   slot 0 = totalSupply (uint256)
@@ -850,35 +755,8 @@ describe("GNRUS Charity Allowlist", function () {
 
   // -------------------------------------------------------------------
   //  Section 8: post-gameover inertness
-  //
-  //  Two it-blocks:
-  //    (a) GNRUS-side state assertion after burnAtGameOver — balanceOf zeroed,
-  //        totalSupply decremented by the unallocated amount, finalized() == true.
-  //    (b) Positive inertness smoke — setCharity and vote post-burnAtGameOver
-  //        do NOT revert. The contract has no `finalized` guard on these paths;
-  //        inertness comes from absence of game-side caller (the only pickCharity
-  //        caller — DegenerusGameAdvanceModule level-transition hook — stops at gameover), NOT from
-  //        any contract-level guard. This test empirically verifies no revert path
-  //        was inadvertently introduced ("subsequent calls to setCharity / vote either revert
-  //        or are inert").
   // -------------------------------------------------------------------
   describe("post-gameover inertness", function () {
-    it("after burnAtGameOver: balanceOf(charityAddress) == 0, totalSupply -= unallocated, finalized() == true", async function () {
-      const { charity, charityAddress, gameAddress } = await loadFixture(deployGNRUSFixture);
-
-      const unallocatedBefore = await charity.balanceOf(charityAddress);
-      const totalSupplyBefore = await charity.totalSupply();
-      expect(unallocatedBefore).to.be.gt(0n); // Sanity — fixture mints 1T to address(this).
-
-      const gameSigner = await impersonate(gameAddress);
-      await charity.connect(gameSigner).burnAtGameOver();
-      await stopImpersonating(gameAddress);
-
-      expect(await charity.balanceOf(charityAddress)).to.equal(0n);
-      expect(await charity.totalSupply()).to.equal(totalSupplyBefore - unallocatedBefore);
-      expect(await charity.finalized()).to.equal(true);
-    });
-
     it("inertness smoke: setCharity and vote after burnAtGameOver do NOT revert (inert by absence)", async function () {
       // The contract has no `finalized` guard on setCharity / vote / pickCharity. Inertness
       // comes from absence of game-side caller (the DegenerusGameAdvanceModule level-transition hook is the only

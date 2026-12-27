@@ -3,13 +3,13 @@ pragma solidity 0.8.38;
 
 import {BafViews} from "../helpers/BafViews.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {BafBandOracle} from "./BafForwardBands.t.sol";
 
 /// @dev Arms and pays the BAF stage on the game's own storage through the module routes.
-contract BafScaleHost is DegenerusGame {
+contract BafScaleHost is NativeStageHost {
     function arm(uint256 pool, uint24 lvl, uint256 word) external returns (uint256 reserve) {
         reserve = this.runBafJackpot(pool, lvl, word);
         claimablePool += uint128(reserve);
@@ -21,11 +21,6 @@ contract BafScaleHost is DegenerusGame {
         );
         if (!ok) assembly ("memory-safe") { revert(add(ret, 32), mload(ret)) }
         return abi.decode(ret, (MineFlipGas.Result));
-    }
-
-    function bafWork() external view returns (uint8 kind, uint16 cursor, uint32 count, uint128 reserved) {
-        JackpotWork storage work = jackpotWork;
-        return (work.kind, work.winner, work.traits, work.paid);
     }
 
     /// @dev The daily request's pool freeze (`_freezePool` in the RNG module): the pending buffer,
@@ -130,7 +125,6 @@ contract BafScaledRoundsTest is DeployProtocol {
         }
         vm.etch(address(game), address(oracle).code);
         for (uint256 rounds = 48; rounds <= 1536; rounds *= 2) {
-            uint256[4] memory perBand;
             for (uint256 round; round < rounds; ++round) {
                 uint32[4] memory pair = BafViews.pair(address(jackpots), lvl, WORD, round >> 1, rounds);
                 (uint32 best, uint32 next) = (pair[(round & 1) * 2], pair[(round & 1) * 2 + 1]);
@@ -138,10 +132,6 @@ contract BafScaledRoundsTest is DeployProtocol {
                 assertEq(band, (round * 4) / rounds, "contiguous quarter bands in forward order");
                 assertEq(best, oracle.candidate(band, 1), "highest score gets first place");
                 assertEq(next, oracle.candidate(band, 2), "second score gets second place");
-                ++perBand[band];
-            }
-            for (uint256 band; band < 4; ++band) {
-                assertEq(perBand[band], rounds / 4, "a quarter of the rounds in each band");
             }
         }
     }

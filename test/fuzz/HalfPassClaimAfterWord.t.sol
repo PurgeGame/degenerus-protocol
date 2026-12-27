@@ -99,13 +99,9 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         bool[] later;
         bytes32[] keys;
         bool finished;
-        address[] kEmitter;
-        bytes32[] kTopic0;
         bytes32[] kHash;
     }
 
-    address[] private _ke;
-    bytes32[] private _k0;
     bytes32[] private _kx;
     // The twin's known-session log hashes: a differing log of a later run is named (diagnostic).
     bytes32[] private _ref;
@@ -123,11 +119,11 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 1_000 ether);
-        _complete();
+        _mineToIdle();
         // A second processed day, so the words of the setup day and the day before it are retained:
         // the deity menus of the setup day and the request day are fixed by them.
         vm.warp(vm.getBlockTimestamp() + 1 days);
-        _complete();
+        _mineToIdle();
         requestDay = game.currentDayView_g542950() + 1;
         _makeDeities();
         topUpId = _giveWalletId(topUp);
@@ -244,10 +240,6 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         return id == whalerId ? whaler : lazier;
     }
 
-    function _holderId(uint8 route) private view returns (uint32) {
-        return route == ROUTE_CLAIM ? topUpId : route == ROUTE_WHALE ? whalerId : route == ROUTE_LAZY ? lazierId : vaultId;
-    }
-
     /// @dev The holder's entry count per trait at `lvl`.
     function _counts(uint32 id, uint24 lvl) private view returns (uint24[256] memory c) {
         address who = _walletOf(id);
@@ -263,7 +255,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
     /// @dev The request day's daily request, out and unanswered.
     function _request() private returns (uint256 knownReq) {
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
-            _answerPreRequest();
+            _answerUnlockedRequest(777);
             (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", type(uint32).max));
             if (!ok) break;
         }
@@ -281,19 +273,11 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         if (!unlocked) return;
         for (uint256 i; i < 800 && game.rngLocked(); ++i) {
             assertEq(mockVRF.lastRequestId(), knownReq, "no request follows the known one before the unlock");
-            assertTrue(_step(), "a mining call makes progress");
+            assertTrue(_mineLadder(), "a mining call makes progress");
         }
         assertFalse(game.rngLocked(), "the daily lock is released");
         assertEq(mockVRF.lastRequestId(), knownReq, "the known request is the live one at the window");
         assertTrue(game.boxesPending(), "the known word's boxes are still opening at the window");
-    }
-
-    function _step() private returns (bool ok) {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            (ok,) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-        }
     }
 
     /// @dev The half passes the case's claim takes, given in both twins.
@@ -479,7 +463,7 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         return false;
     }
 
-    /// @dev The holder's `TraitsGenerated` keys and sizes at `lvl` in `logs` (diagnostic).
+    /// @dev The holder's `TraitsGenerated` keys and sizes at `lvl` in `logs`.
     function _runKeys(Vm.Log[] memory logs, uint32 holder, uint24 lvl) private view returns (bytes32 h) {
         for (uint256 j; j < logs.length; ++j) {
             if (logs[j].emitter != address(game) || logs[j].topics.length != 2 || logs[j].topics[0] != TRAITS) continue;
@@ -629,8 +613,6 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         delete _oc;
         delete _lt;
         delete _rk;
-        delete _ke;
-        delete _k0;
         delete _kx;
         uint256 named;
         uint256 day;
@@ -654,22 +636,18 @@ contract HalfPassClaimAfterWord is DeployProtocol {
                 bytes memory shown = _amountsDropped(logs[j]);
                 r.knownDigest = keccak256(abi.encode(r.knownDigest, logs[j].emitter, logs[j].topics, shown));
                 ++r.knownLogs;
-                _ke.push(logs[j].emitter);
-                _k0.push(logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0]);
                 _kx.push(keccak256(abi.encode(logs[j].emitter, logs[j].topics, shown)));
                 uint256 at = _kx.length - 1;
                 if (at < _ref.length && _ref[at] != _kx[at] && named < 8) {
                     ++named;
                     emit log_named_uint("known-session log differs from the twin's at index", at);
                     emit log_named_address("emitter", logs[j].emitter);
-                    emit log_named_bytes32("topic0", _k0[at]);
+                    emit log_named_bytes32("topic0", logs[j].topics.length == 0 ? bytes32(0) : logs[j].topics[0]);
                     emit log_named_bytes("data", shown);
                 }
             }
             if (!ok) break;
         }
-        r.kEmitter = _ke;
-        r.kTopic0 = _k0;
         r.kHash = _kx;
         r.level = _lv;
         r.outcome = _oc;
@@ -796,27 +774,5 @@ contract HalfPassClaimAfterWord is DeployProtocol {
         if (id == 0) return;
         (,, bool fulfilled) = mockVRF.pendingRequests(id);
         if (!fulfilled) mockVRF.fulfillRandomWords(id, uint256(keccak256(abi.encode(id, salt))) | 2);
-    }
-
-    /// @dev Before the daily request: answer a pending mid-day request with the fixture's constant.
-    function _answerPreRequest() private {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (fulfilled || game.rngLocked()) return;
-        mockVRF.fulfillRandomWords(id, 777);
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

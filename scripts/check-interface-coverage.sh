@@ -6,11 +6,6 @@
 # the class of bug where a function is declared in an interface but never
 # implemented, causing silent staticcall reverts at the call site.
 #
-# Prior incident: mintPackedFor was declared in IDegenerusGame but never
-# implemented on DegenerusGame. Calls from DegenerusQuests._isLevelQuestEligible
-# reverted with empty revertdata, surfacing as generic E() on lootbox purchases
-# that tipped a level quest to completion.
-#
 # Usage: scripts/check-interface-coverage.sh
 # Exit code: 0 if all interface functions are implemented, 1 otherwise.
 
@@ -75,35 +70,7 @@ PY
       }'
 }
 
-# Check if an interface function has any call site in contracts/ (excluding
-# its own interface declaration). Matches both call patterns used by the codebase:
-#   1. abi.encodeWithSelector(IFace.fn.selector, ...)      (delegatecall pattern)
-#   2. IFace(addr).fn(...)                                  (direct external call)
-# Returns 0 (true/found) if the function is referenced, 1 otherwise.
-has_call_site() {
-  local iface_name="$1"
-  local fn_name="$2"
-  # Selector pattern: IDegenerusGameFoo.fnName.selector
-  if grep -rqE "${iface_name}\.${fn_name}\.selector\b" \
-       --include='*.sol' \
-       --exclude-dir=interfaces \
-       --exclude-dir=mocks \
-       contracts/ 2>/dev/null; then
-    return 0
-  fi
-  # Direct call pattern: IFace(...).fnName(
-  if grep -rqE "${iface_name}\s*\([^)]*\)\s*\.\s*${fn_name}\s*\(" \
-       --include='*.sol' \
-       --exclude-dir=interfaces \
-       --exclude-dir=mocks \
-       contracts/ 2>/dev/null; then
-    return 0
-  fi
-  return 1
-}
-
 missing_total=0
-dead_total=0
 warn_total=0
 
 printf "Interface coverage check\n"
@@ -135,12 +102,6 @@ for mapping in "${MAPPINGS[@]}"; do
     continue
   fi
 
-  if [[ -z "$impl_methods" ]]; then
-    printf "%bWARN%b %-45s no methods extracted from implementation %s\n" "$YELLOW" "$NC" "$iface_name" "$impl_name"
-    warn_total=$((warn_total + 1))
-    continue
-  fi
-
   impl_selectors=$(printf '%s\n' "$impl_methods" | awk '{print $1}' | sort -u)
   missing=$(printf '%s\n' "$iface_methods" \
     | awk -v sels="$impl_selectors" '
@@ -154,47 +115,21 @@ for mapping in "${MAPPINGS[@]}"; do
     continue
   fi
 
-  # Classify each missing function: real bug (has call site) vs dead declaration (no call site).
-  real_bugs=""
-  dead_decls=""
-  while IFS=$'\t' read -r sel sig; do
-    [[ -z "$sel" ]] && continue
-    fn_name="${sig%%(*}"
-    if has_call_site "$iface_name" "$fn_name"; then
-      real_bugs+="${sel}	${sig}"$'\n'
-    else
-      dead_decls+="${sel}	${sig}"$'\n'
-    fi
-  done <<< "$missing"
-
-  real_count=$(printf '%s' "$real_bugs" | grep -c . || true)
-  dead_count=$(printf '%s' "$dead_decls" | grep -c . || true)
-  missing_total=$((missing_total + real_count))
-  dead_total=$((dead_total + dead_count))
-
-  if [[ $real_count -gt 0 ]]; then
-    printf "%bMISS%b %-45s -> %-25s (%d real, %d dead of %d)\n" \
-      "$RED" "$NC" "$iface_name" "$impl_name" "$real_count" "$dead_count" "$count"
-    printf '%s' "$real_bugs" | awk -F'\t' 'NF>1 { printf "       %bBUG%b   %s  %s  (has call site in contracts/)\n", "\033[0;31m", "\033[0m", $1, $2 }'
-    printf '%s' "$dead_decls" | awk -F'\t' 'NF>1 { printf "       %bDEAD%b  %s  %s  (no local call site)\n", "\033[1;33m", "\033[0m", $1, $2 }'
-  else
-    printf "%bDEAD%b %-45s -> %-25s (%d dead declarations, no call site)\n" \
-      "$YELLOW" "$NC" "$iface_name" "$impl_name" "$dead_count"
-    printf '%s' "$dead_decls" | awk -F'\t' 'NF>1 { printf "       %s  %s\n", $1, $2 }'
-  fi
+  missing_count=$(printf '%s\n' "$missing" | grep -c .)
+  missing_total=$((missing_total + missing_count))
+  printf "%bMISS%b %-45s -> %-25s (%d missing of %d)\n" \
+    "$RED" "$NC" "$iface_name" "$impl_name" "$missing_count" "$count"
+  printf '%s\n' "$missing" | awk -F'\t' 'NF>1 { printf "       %s  %s\n", $1, $2 }'
 done
 
 echo
-if [[ $missing_total -eq 0 && $warn_total -eq 0 && $dead_total -eq 0 ]]; then
+if [[ $missing_total -eq 0 && $warn_total -eq 0 ]]; then
   printf "%bPASS%b all interface functions have matching implementations\n" "$GREEN" "$NC"
   exit 0
 fi
 
 if [[ $missing_total -gt 0 ]]; then
-  printf "%bFAIL%b %d unimplemented interface function(s) with active call sites — will revert at runtime\n" "$RED" "$NC" "$missing_total"
-fi
-if [[ $dead_total -gt 0 ]]; then
-  printf "%bFAIL%b %d declared function(s) lack implementations, even without local call sites\n" "$RED" "$NC" "$dead_total"
+  printf "%bFAIL%b %d declared function(s) lack implementations\n" "$RED" "$NC" "$missing_total"
 fi
 if [[ $warn_total -gt 0 ]]; then
   printf "%bWARN%b %d interface(s) could not be inspected\n" "$YELLOW" "$NC" "$warn_total"
@@ -202,7 +137,4 @@ fi
 
 # An unused declaration can still be used by an external integration. Its absence
 # is an interface mismatch even if this repository contains no matching call site.
-if [[ $missing_total -gt 0 || $warn_total -gt 0 || $dead_total -gt 0 ]]; then
-  exit 1
-fi
-exit 0
+exit 1

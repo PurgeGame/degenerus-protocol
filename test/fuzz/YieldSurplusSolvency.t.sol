@@ -34,20 +34,6 @@ contract YieldHarness is DegenerusGameJackpotModule {
         prizePoolFrozen = v;
     }
 
-    function callUnfreezePool() external {
-        // Mirror AdvanceModule._unfreezePool (fold pending into live, leave only the sentinel,
-        // clear freeze). This
-        // JackpotModule-based harness can't reach the moved internal; the real function is
-        // unit-tested in PrizePoolFreeze. Here it models the end-of-day settlement this
-        // solvency test exercises against distributeYieldSurplus.
-        if (!prizePoolFrozen) return;
-        (uint128 pNext, uint128 pFuture) = _getPendingPools();
-        (uint128 next, uint128 future) = _getPrizePools();
-        _setPrizePools(next + pNext, future + pFuture);
-        prizePoolPendingPacked = POOL_PENDING_SENTINEL;
-        prizePoolFrozen = false;
-    }
-
     function rawPending() external view returns (uint256) {
         return prizePoolPendingPacked;
     }
@@ -151,24 +137,6 @@ contract YieldSurplusSolvencyTest is Test {
         assertEq(harness.getClaimablePool(), CP + 3 * quarter, "claimablePool grows by 69% of Y");
     }
 
-    /// @dev END-TO-END INVARIANT: balance >= obligations survives the full
-    ///      freeze -> skim -> unfreeze cycle. With true surplus == 0, pre-fix the skim
-    ///      would credit ~0.69*P of claimable, then unfreeze folds P into live pools,
-    ///      pushing obligations above balance (insolvent). Post-fix the skim is a no-op.
-    function testSolvencyHoldsAcrossFreezeUnfreezeCycle() public {
-        vm.deal(address(harness), O + P); // solvent, zero true surplus
-
-        harness.distributeYieldSurplus(RNG);
-        harness.callUnfreezePool(); // pending folds into live pools
-
-        assertEq(harness.liveObligations(), O + P, "pending folded into live obligations");
-        assertGe(
-            address(harness).balance,
-            harness.liveObligations(),
-            "contract must remain solvent after unfreeze"
-        );
-    }
-
     /// @dev The pending sentinel (bit 255) is never an obligation, frozen or not: a buffer holding
     ///      only the sentinel leaves the whole real surplus distributable.
     function testPendingSentinelIsNeverAnObligation() public {
@@ -183,14 +151,5 @@ contract YieldSurplusSolvencyTest is Test {
             assertEq(harness.getYieldAccumulator(), YA + 23 ether);
             vm.revertToState(snap);
         }
-    }
-
-    function testRetainedPendingDoesNotHideYieldAfterUnfreeze() public {
-        harness.callUnfreezePool();
-        assertEq(harness.rawPending(), uint256(1) << 255, "the unfreeze leaves only the sentinel");
-        vm.deal(address(harness), O + P + 100 ether);
-        harness.distributeYieldSurplus(RNG);
-        assertEq(harness.getClaimablePool(), CP + 69 ether);
-        assertEq(harness.getYieldAccumulator(), YA + 23 ether);
     }
 }

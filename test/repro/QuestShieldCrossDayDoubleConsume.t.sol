@@ -9,20 +9,11 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 /// @notice A partial (non-completing) quest action on a rolled missed day must leave the player
 ///         NO WORSE OFF than doing nothing.
 ///
-///         `_questSyncState` measures the missed-day gap from `anchorDay`
-///         (= lastActiveDay, else lastCompletedDay). The anchor only advances on a completion,
-///         streak-bonus, foil-floor, or afking-finalize — NOT when a sync merely consumes a
-///         shield. `_missedQuestDays` is stateless: every call re-derives the whole gap from the
-///         anchor, and `missLimit = streakShield + 1`. Before the fix, a partial action that
-///         consumed a shield on day N left the anchor pinned; the next day's sync re-scanned the
-///         SAME earlier missed day(s) against a now-smaller shield budget, double-counting the
-///         miss the shield already absorbed and resetting the streak the shields were sized to
-///         protect.
-///
-///         FIX: the gap floor advances to `lastSyncDay - 1`, so days a prior sync already
-///         adjudicated are not re-billed. This test asserts the FIXED behavior — both variants
-///         preserve the streak: PARTIAL streak equals IDLE streak, both > 0. (It fails against
-///         the pre-fix code, where PARTIAL reset to 0.)
+///         `_questSyncState` measures the missed-day gap from the anchor, `lastActiveDay`. A sync
+///         that only consumes a shield leaves the anchor in place, so the gap floor also advances
+///         to `lastSyncDay - 1`: days an earlier sync already adjudicated are not billed again
+///         against the smaller shield budget. Both variants preserve the streak: PARTIAL streak
+///         equals IDLE streak, both > 0.
 ///
 ///         Test-only storage reads use compiler-derived packed offsets (mirrors
 ///         QuestStreakStallForgiveness.t.sol).
@@ -83,12 +74,8 @@ contract QuestShieldCrossDayDoubleConsume is DeployProtocol {
         uint256 partialStreak = _streak(actor);
         uint256 idleStreak = _streak(control);
 
-        emit log_named_uint("PARTIAL streak after day 13", partialStreak);
-        emit log_named_uint("IDLE   streak after day 13", idleStreak);
-
-        // Fixed: a partial action bills each missed day once, so it is no worse than idling.
-        assertEq(partialStreak, idleStreak, "acting is no longer worse than idling");
-        assertGt(partialStreak, 0, "partial action preserves the shielded streak");
+        // A partial action bills each missed day once, so it is no worse than idling.
+        assertEq(partialStreak, idleStreak, "acting is no worse than idling");
         assertEq(partialStreak, 10, "streak preserved at its seeded value");
         // Both players spent one shield per distinct missed day (days 11 and 12): 2 -> 0.
         assertEq(_shield(actor), 0, "actor: two distinct misses billed once each");
@@ -97,28 +84,20 @@ contract QuestShieldCrossDayDoubleConsume is DeployProtocol {
 
     // --------------------------------------------------------------------- helpers
 
-    function _qid(address who) private returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
     function _roll(uint24 day) private {
-        uint256 header = uint256(vm.load(address(game), bytes32(0)));
-        vm.store(address(game), bytes32(0), bytes32((header & ~(uint256(0xffffff) << 24)) | (uint256(day) << 24)));
-        uint256 packed = uint256(vm.load(address(coinflip), bytes32(uint256(4))));
-        vm.store(address(coinflip), bytes32(uint256(4)), bytes32((packed & ~(uint256(0xffffff) << 176)) | (uint256(day) << 176)));
+        _setRequestedFixtureDay(day);
         vm.prank(ContractAddresses.GAME);
         quests.rollDailyQuest(day, uint256(keccak256(abi.encode("f3-quest", day))) | 1, false, false, false);
     }
 
     function _award(address player, uint16 amount, uint24 wallDay) private {
-        uint32 qid1 = _qid(player);
+        uint32 qid1 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.awardQuestStreakBonus(qid1, amount, wallDay);
     }
 
     function _grantShields(address player, uint16 amount) private {
-        uint32 qid2 = _qid(player);
+        uint32 qid2 = _aid(player);
         vm.prank(ContractAddresses.GAME);
         quests.awardQuestStreakShield(qid2, amount);
     }
@@ -127,7 +106,7 @@ contract QuestShieldCrossDayDoubleConsume is DeployProtocol {
     ///      Drives the real `handleFlip_g217` entrypoint, so `_questSyncState` runs exactly as it does
     ///      for any live below-target flip/decimator/affiliate action.
     function _partialFlip(address player) private {
-        uint32 qid3 = _qid(player);
+        uint32 qid3 = _aid(player);
         vm.prank(ContractAddresses.COIN);
         (, , , bool completed) = quests.handleFlip_g217(qid3, 1, _fixtureGameDay());
         assertFalse(completed, "partial flip must not complete the quest");

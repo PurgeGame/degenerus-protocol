@@ -4,23 +4,26 @@ pragma solidity 0.8.38;
 import {Test} from "forge-std/Test.sol";
 import {MineFlipGas} from "../../../contracts/libraries/MineFlipGas.sol";
 
-/// @dev A dependency that works normally but needs `readNeed` (reads) or `xferNeed` (the selected
-///      transfer) execution gas: it fails ("starved") when entered with less, and otherwise spends
+/// @dev A dependency that works normally but needs `readNeed` (reads) or `xferNeed` (up to three selected
+///      functions) execution gas: it fails ("starved") when entered with less, and otherwise spends
 ///      that much before answering from `impl`. A zero need makes it free. State lives at the proxy.
-contract GasBurnProxy {
+contract GasBurnProxyMulti {
     address immutable impl;
     uint256 immutable readNeed;
     uint256 immutable xferNeed;
-    bytes4 immutable xferSel;
+    bytes4 immutable selA;
+    bytes4 immutable selB;
+    bytes4 immutable selC;
 
-    constructor(address impl_, uint256 readNeed_, uint256 xferNeed_, bytes4 xferSel_) {
-        impl = impl_; readNeed = readNeed_; xferNeed = xferNeed_; xferSel = xferSel_;
+    constructor(address impl_, uint256 readNeed_, uint256 xferNeed_, bytes4 a, bytes4 b, bytes4 c) {
+        impl = impl_; readNeed = readNeed_; xferNeed = xferNeed_; selA = a; selB = b; selC = c;
     }
 
     /// @dev The call's TOTAL execution (its own state work included) is `need`: the answer is computed first,
     ///      then the rest of the need is burned. Entered with less than the need it fails ("starved").
     fallback() external payable {
-        uint256 n = msg.sig == xferSel ? xferNeed : readNeed;
+        bytes4 sig = msg.sig;
+        uint256 n = (sig == selA || sig == selB || sig == selC) ? xferNeed : readNeed;
         uint256 s = gasleft();
         if (n != 0) require(s + 3_000 >= n, "starved");
         (bool ok, bytes memory result) = impl.delegatecall(msg.data);
@@ -28,6 +31,13 @@ contract GasBurnProxy {
         if (n > 3_000) while (s - gasleft() < n - 3_000) {}
         assembly ("memory-safe") { return(add(result, 32), mload(result)) }
     }
+}
+
+/// @dev GasBurnProxyMulti with one selected function.
+contract GasBurnProxy is GasBurnProxyMulti {
+    constructor(address impl_, uint256 readNeed_, uint256 xferNeed_, bytes4 xferSel_)
+        GasBurnProxyMulti(impl_, readNeed_, xferNeed_, xferSel_, xferSel_, xferSel_)
+    {}
 }
 
 /// @title GasRouteSweep -- gas x multiplier sweep driver.
@@ -76,6 +86,21 @@ abstract contract GasRouteSweep is Test {
     /// @dev Run the route with `gasAmount` under a snapshot, restore, and report. Configuration set
     ///      before the sweep selects the multiplier, mode and allowance gap.
     function _probe(uint256 gasAmount) internal virtual returns (ProbeResult memory);
+
+    function _multipliers() internal pure returns (uint32[8] memory) {
+        return [uint32(2_500), 10_000, 15_000, 20_000, 40_000, 100_000, 1_000_000, type(uint32).max];
+    }
+
+    /// @dev Record the probed call's outcome: success, an empty revert, and the revert selector.
+    function _setOutcome(ProbeResult memory r, bool ok, bytes memory out) internal pure {
+        r.ok = ok;
+        r.empty = !ok && out.length == 0;
+        if (!ok && out.length >= 4) {
+            bytes32 w;
+            assembly ("memory-safe") { w := mload(add(out, 32)) }
+            r.selector = bytes4(w);
+        }
+    }
 
     /// @dev The digest of the untouched state.
     function _preDigest() internal virtual returns (uint256);
@@ -259,31 +284,6 @@ abstract contract GasRouteSweep is Test {
     {
         string memory a = string.concat(label, " scenario=", scenario, " gap=", _u(gapWei));
         return string.concat(a, " mult=", _u(m), firstUnit ? " first-unit " : " continuation ");
-    }
-}
-
-/// @dev As GasBurnProxy with up to three selectors costing `xferNeed` (the others cost `readNeed`).
-contract GasBurnProxyMulti {
-    address immutable impl;
-    uint256 immutable readNeed;
-    uint256 immutable xferNeed;
-    bytes4 immutable selA;
-    bytes4 immutable selB;
-    bytes4 immutable selC;
-
-    constructor(address impl_, uint256 readNeed_, uint256 xferNeed_, bytes4 a, bytes4 b, bytes4 c) {
-        impl = impl_; readNeed = readNeed_; xferNeed = xferNeed_; selA = a; selB = b; selC = c;
-    }
-
-    fallback() external payable {
-        bytes4 sig = msg.sig;
-        uint256 n = (sig == selA || sig == selB || sig == selC) ? xferNeed : readNeed;
-        uint256 s = gasleft();
-        if (n != 0) require(s + 3_000 >= n, "starved");
-        (bool ok, bytes memory result) = impl.delegatecall(msg.data);
-        if (!ok) assembly ("memory-safe") { revert(add(result, 32), mload(result)) }
-        if (n > 3_000) while (s - gasleft() < n - 3_000) {}
-        assembly ("memory-safe") { return(add(result, 32), mload(result)) }
     }
 }
 

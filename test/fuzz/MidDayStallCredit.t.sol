@@ -2,14 +2,12 @@
 pragma solidity 0.8.38;
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
 
-import {console} from "forge-std/console.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 // MidDayStallCredit — the level's clocks across a VRF stall on a MID-DAY request, compared
@@ -18,21 +16,9 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 // purchase deadline counts completed days, so a stall or an idle gap adds nothing to it.
 
 /// @dev Level-1 purchase phase seeder plus read-backs (etched over the game, then etched back).
-contract StallCreditSeeder is DegenerusGame {
+contract StallCreditSeeder is DegenerusGame, GameStateSeeds {
     function seed(uint24 age) external {
-        uint24 day = _wallDay();
-        level = 1;
-        purchaseStartDay = day - age;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        _setLevelPrizePool(1, 10 ether);
-        _setPrizePools(9 ether, 0);
-        currentPrizePool = 0;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
+        _seedLivePurchase(age);
     }
 
     function setNextPool(uint128 next) external {
@@ -64,7 +50,6 @@ contract StallCreditSeeder is DegenerusGame {
 abstract contract StallCreditBase is DeployProtocol {
     bytes internal realCode;
     MockVRFCoordinator internal vrf;
-    address internal vaultOwner = makeAddr("vaultOwner");
     address internal stranger = makeAddr("stranger");
 
     function setUp() public virtual {
@@ -74,7 +59,6 @@ abstract contract StallCreditBase is DeployProtocol {
         vm.deal(address(game), 20 ether);
         realCode = address(game).code;
         vrf = mockVRF;
-        vm.mockCall(address(vault), abi.encodeWithSignature("isVaultOwner(address)", vaultOwner), abi.encode(true));
     }
 
     function _seeder() internal returns (StallCreditSeeder s) {
@@ -152,16 +136,6 @@ abstract contract StallCreditBase is DeployProtocol {
         assertTrue(game.gameOver(), label);
     }
 
-    /// @dev Answer and publish whatever request the last advance left in flight, so a later gap
-    ///      starts with no unpublished word.
-    function _publishAnswered() internal {
-        _answer();
-        (, uint256 id) = _stamps();
-        if (id == 0) return;
-        vm.prank(stranger);
-        try game.mineRun(0) {} catch {}
-    }
-
     function _answer() internal {
         uint256 id = vrf.lastRequestId();
         if (id == 0) return;
@@ -198,7 +172,7 @@ abstract contract StallCreditBase is DeployProtocol {
         assertTrue(t != 0, "harness: stamped");
     }
 
-    /// @dev Ends on the donor's mineFlip, so `vm.lastCallGas()` reads the request call.
+    /// @dev Ends on the donor's mineFlip, which issues the mid-day request.
     function _donorRequest() internal {
         address donor = makeAddr("midday-donor");
         vm.deal(donor, 1 ether);
@@ -232,16 +206,6 @@ abstract contract StallCreditBase is DeployProtocol {
         uint24 today = game.currentWallDayView();
         if (day > today) _warpDays(day - today);
         assertEq(game.currentWallDayView(), day, "harness: wall warp");
-    }
-
-    function _rotate() internal {
-        MockVRFCoordinator newVRF = new MockVRFCoordinator();
-        uint256 subId = newVRF.createSubscription();
-        newVRF.addConsumer(subId, address(game));
-        newVRF.fundSubscription(subId, 100e18);
-        vm.prank(address(admin));
-        game.updateVrfCoordinatorAndSub(address(newVRF), subId, bytes32(uint256(1)), 300_000);
-        vrf = newVRF;
     }
 
     /// @dev After a recovery: advance until `w` is sealed, never ending the level.
@@ -316,7 +280,7 @@ contract MidDayStallCreditTest is StallCreditBase {
         _middayRequest();
         (uint48 sent0,) = _stamps();
         _warpDays(2);
-        _rotate();
+        vrf = _rotateCoordinator(100e18);
         (uint48 sent1, uint256 id) = _stamps();
         assertEq(sent1, sent0);
         assertEq(vrf.lastRequestId(), id);
@@ -420,7 +384,6 @@ contract MidDayStallCreditTest is StallCreditBase {
         _warpDays(1);
         _advUntilBlocked(); // no retry for a non-owner
 
-        vm.prank(vaultOwner);
         OwnerTargetCall.call(address(admin), abi.encodeCall(admin.retryGameRng, ()), 0);
         assertFalse(game.rngLocked(), "retry preserves the original midday mode");
         (uint48 t1, uint256 id1) = _stamps();
@@ -455,10 +418,9 @@ contract MidDayStallCreditTest is StallCreditBase {
         _seed(5);
         uint24 x = game.currentDayView_g542950() + 1;
         _sealDay(x);
-        uint256 a = _middayRequest();
+        _middayRequest();
         _answer();
-        uint256 b = _middayRequest();
-        assertTrue(b != a, "a second request went out");
+        _middayRequest();
         _answer();
     }
 
@@ -542,121 +504,4 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertEq(game.jackpotDuration(), 1, "as a turbo: one jackpot day");
     }
 
-}
-
-/// @notice Per-transaction gas of the paths the candidate rules touch. Run with `--isolate` so each
-///         external call is its own transaction (cold accounts/slots, per-tx original values,
-///         refunds reported separately); `used` is gas spent before the refund.
-contract MidDayStallCreditGas is StallCreditBase {
-    function _log(string memory label) private {
-        Vm.Gas memory g = vm.lastCallGas();
-        console.log(label);
-        console.log("  used", uint256(g.gasTotalUsed), "refund", uint256(int256(g.gasRefunded)));
-    }
-
-    function _fulfil(uint256 id, string memory label) private {
-        uint256[] memory words = new uint256[](1);
-        words[0] = uint256(keccak256(abi.encode(id, "gas")));
-        vm.prank(address(vrf));
-        game.rawFulfillRandomWords(id, words);
-        _log(label);
-    }
-
-    function test_gas_middayCallbackSameDay() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _fulfil(_middayRequest(), "GAS middayCallbackSameDay used/refund");
-    }
-
-    function test_gas_middayCallbackLate() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        uint256 id = _middayRequest();
-        _warpDays(3);
-        _fulfil(id, "GAS middayCallbackLate used/refund");
-    }
-
-    function test_gas_dailyCallback() public {
-        _seed(5);
-        for (uint256 i; i < 60 && !game.rngLocked(); ++i) _adv();
-        _fulfil(vrf.lastRequestId(), "GAS dailyCallback used/refund");
-    }
-
-    function test_gas_middayRequestFirst() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _finishReadConsumers();
-        _donorRequest();
-        _log("GAS middayRequestFirst used/refund");
-    }
-
-    function test_gas_middayRequestAfterAnswer() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _middayRequest();
-        _answer();
-        vm.warp(vm.getBlockTimestamp() + 1 hours); // a later request, not the same second's stamp
-        _finishReadConsumers();
-        _donorRequest();
-        _log("GAS middayRequestAfterAnswer used/refund");
-    }
-
-    /// @dev The advance that sends the next day's daily request, after an answered mid-day request.
-    function test_gas_dailyRequestAdvanceAfterAnsweredMidday() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _middayRequest();
-        _answer();
-        _warpDays(1);
-        _measureRequestAdvance("GAS dailyRequestAdvanceAfterAnsweredMidday used/refund");
-    }
-
-    /// @dev The same advance with no mid-day request the day before.
-    function test_gas_dailyRequestAdvancePlain() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _warpDays(1);
-        _measureRequestAdvance("GAS dailyRequestAdvancePlain used/refund");
-    }
-
-    /// @dev The advance that sends the daily request after a mid-day stall recovered late.
-    function test_gas_dailyRequestAdvanceAfterLateMidday() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _middayRequest();
-        _warpDays(3);
-        _answer();
-        vm.warp(vm.getBlockTimestamp() + 1 hours);
-        _measureRequestAdvance("GAS dailyRequestAdvanceAfterLateMidday used/refund");
-    }
-
-    /// @dev The backfill advance that credits the stalled days after a late mid-day recovery.
-    function test_gas_dailyApplyAfterLateMidday() public {
-        _seed(5);
-        _sealDay(game.currentDayView_g542950() + 1);
-        _middayRequest();
-        _warpDays(3);
-        _answer();
-        vm.warp(vm.getBlockTimestamp() + 1 hours);
-        for (uint256 i; i < 60 && !game.rngLocked(); ++i) _adv();
-        _answer();
-        vm.warp(vm.getBlockTimestamp() + 1 hours);
-        vm.prank(stranger);
-        game.mineRun(0);
-        _log("GAS dailyApplyAfterLateMidday used/refund");
-    }
-
-    function _measureRequestAdvance(string memory label) private {
-        for (uint256 i; i < 60; ++i) {
-            vm.prank(stranger);
-            game.mineRun(0);
-            Vm.Gas memory g = vm.lastCallGas(); // before the rngLocked() probe replaces it
-            if (game.rngLocked()) {
-                console.log(label);
-                console.log("  used", uint256(g.gasTotalUsed), "refund", uint256(int256(g.gasRefunded)));
-                return;
-            }
-        }
-        revert("harness: no request");
-    }
 }

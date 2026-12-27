@@ -46,8 +46,7 @@ contract GlamsterdamCoinflipWalk is CoinflipDeepClaimWorstCaseGas {
         emit log_named_uint("glamsterdam_total_if_no_reservoir", r.glamsterdamExec + r.stateGas);
         PessimalRaise.check(label, "GAS_TARGET (10M ceiling)", GAS_TARGET, r.osakaExec,
             r.glamsterdamExec + r.stateGas, PessimalRaise.raise(exec, acc, address(coinflip)));
-        assertLt(r.glamsterdamExec, GAS_TARGET, "90-day walk execution under Glamsterdam stays under 10M");
-        assertLt(r.glamsterdamExec + r.stateGas, GAS_TARGET, "and with its state gas");
+        assertLt(r.glamsterdamExec + r.stateGas, GAS_TARGET, "90-day walk under Glamsterdam, state gas included, stays under 10M");
         vm.deleteStateSnapshot(snap);
     }
 }

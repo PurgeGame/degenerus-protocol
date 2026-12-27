@@ -5,7 +5,7 @@ import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {NativeSwapAdminHarness} from "./VrfNativeDonation.t.sol";
-import {ClaimableSeed} from "../helpers/ClaimableSeed.sol";
+import {GameFunding} from "../helpers/GameFunding.sol";
 
 contract SwapRefillAdminHarness is NativeSwapAdminHarness {
     function retireTo(address old) external { coordinator = old; }
@@ -95,9 +95,7 @@ contract VrfNativeSwapRefillTest is DeployProtocol {
 
     function test_RefusedCancelFundsReplacementFromSdgnrsWithoutYield() public {
         _pendingDaily();
-        address payer = makeAddr("payer");
-        vm.deal(payer, 10 ether);
-        ClaimableSeed.fund(vm, address(game), payer, SDGNRS_ID, 1 ether);
+        GameFunding.credit(SDGNRS_ID, 1 ether);
         uint256 yield = game.yieldPoolView();
         vm.deal(address(game), address(game).balance - yield);
         assertEq(game.yieldPoolView(), 0);

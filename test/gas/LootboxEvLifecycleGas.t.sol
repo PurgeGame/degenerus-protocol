@@ -9,7 +9,6 @@ import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 contract EvLifecycleGasHost is QueueHost {
@@ -163,9 +162,6 @@ contract LootboxEvLifecycleGasTest is DeployProtocol {
         _cycle("manual_with_afk", BoxOrderLib.boCustom(1 ether), 1, false, 0, true, false);
     }
     function test_Gas_NestedEthSpin() public {
-        host.seedAccount(PLAYER, 0, true);
-        uint32 id = host.walletIdOf_g3120(PLAYER);
-        uint48 buffer = host.writeBuffer();
         for (uint256 w = 2; ; ++w) {
             uint256 root = uint256(keccak256(abi.encode(uint256(20), w, uint256(0))));
             uint256 seed = uint256(keccak256(abi.encode(uint256(19), root, uint256(1))));

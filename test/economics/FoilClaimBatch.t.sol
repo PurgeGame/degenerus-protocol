@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {TolerantDayFixture} from "../fuzz/helpers/CompleteDayFixtures.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
@@ -54,9 +55,7 @@ contract FoilMatchTimeSeeder is DegenerusGame {
 ///         entry cannot poison the remaining claims.
 /// @dev Claimable tuples are discovered by snapshot-probing the singular entry point, so
 ///      the tests bind to real wins rather than hard-coded indices.
-contract FoilClaimBatch is DeployProtocol {
-    uint256 private _lastFulfilledReqId;
-
+contract FoilClaimBatch is TolerantDayFixture {
     uint256 private constant FOIL_BUYERS = 6;
     uint256 private constant TICKET_BUYERS = 6;
 
@@ -90,26 +89,7 @@ contract FoilClaimBatch is DeployProtocol {
     // Cycle driving
     // ──────────────────────────────────────────────────────────────────────
 
-    function _advance() internal {
-        try game.mineRun(0) {} catch {}
-    }
-
-    function _completeDay(uint256 vrfWord) internal {
-        if (!game.rngLocked()) _finishReadConsumers();
-        _advance();
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId != _lastFulfilledReqId && reqId > 0) {
-            try mockVRF.fulfillRandomWords(reqId, vrfWord == 0 ? 1 : vrfWord) {} catch {}
-            _lastFulfilledReqId = reqId;
-        }
-        for (uint256 i = 0; i < 50; i++) {
-            if (!game.rngLocked()) break;
-            _advance();
-        }
-    }
-
-    /// @dev Domain string and arguments match FoilPackEV exactly: the draws these tests
-    ///      need are the ones that scenario is already known to produce.
+    /// @dev Word `a`, `b` of the scenario. The matches these tests claim depend on this series.
     function _seed(uint256 a, uint256 b) internal pure returns (uint256 w) {
         w = uint256(keccak256(abi.encode("foilEV", a, b)));
         if (w == 0) w = 1;
@@ -416,10 +396,7 @@ contract FoilClaimBatch is DeployProtocol {
     ///      `dailyFoilDraw[day & 1]` stores its exact draw day at [217..240].
     uint256 private constant FOIL_DRAW_SLOT = GameSlots.DAILY_FOIL_DRAW;
     uint256 private constant FOIL_RECORD_SLOT = GameSlots.FOIL_RECORD;
-    uint256 private constant RNG_WORD_BY_DAY_SLOT = GameSlots.RNG_WORD_BY_DAY;
-    uint256 private constant PRIZE_POOLS_SLOT = GameSlots.PRIZE_POOLS_PACKED;
 
-    bytes32 private constant FOIL_SEED_TAG = keccak256("foil-seed");
     uint256 private constant FOIL_FACES_T8 = 80_000;
 
     /// @dev Authenticate the exact day in dailyFoilDraw[day & 1]. Bits [32..63] are reserved
@@ -460,25 +437,6 @@ contract FoilClaimBatch is DeployProtocol {
     // Every day shape pays the flat face table (and a T=8 whale-pass credit)
     // ──────────────────────────────────────────────────────────────────────
 
-    /// @dev The SAME derivation `_deriveFoilLines` performs for one ticket index: four
-    ///      boosted [QQ][CCC][SSS] quadrant bytes off (entropy, buyerId, level,
-    ///      FOIL_SEED_TAG, ticketIndex).
-    function _deriveFoilLine(
-        uint32 buyerId,
-        uint24 lvl,
-        uint256 entropy,
-        uint16 multBps,
-        uint256 ticketIndex
-    ) internal pure returns (uint32) {
-        uint256[7] memory cut = DegenerusTraitUtils.foilCuts(multBps);
-        uint256 seed = uint256(keccak256(abi.encode(entropy, uint256(buyerId), lvl, FOIL_SEED_TAG, ticketIndex)));
-        uint8 tA = DegenerusTraitUtils.foilTrait(uint64(seed), cut);
-        uint8 tB = DegenerusTraitUtils.foilTrait(uint64(seed >> 64), cut) | 64;
-        uint8 tC = DegenerusTraitUtils.foilTrait(uint64(seed >> 128), cut) | 128;
-        uint8 tD = DegenerusTraitUtils.foilTrait(uint64(seed >> 192), cut) | 192;
-        return uint32(tA) | (uint32(tB) << 8) | (uint32(tC) << 16) | (uint32(tD) << 24);
-    }
-
     /// @dev Force dailyFoilDraw[day]'s main set to `sel`, preserving the level bits the REAL
     ///      writer (emitDailyWinningTraits / the daily jackpot stage) set. Every quadrant byte then
     ///      equals the claimant's own line byte-for-byte, so the match scores a guaranteed
@@ -493,7 +451,7 @@ contract FoilClaimBatch is DeployProtocol {
     /// @dev Buy one foil pack for `p` at whichever level is active right now (mirrors
     ///      `_activeTicketLevel()`'s purchase-phase / jackpot-phase split), and read back
     ///      the record the buy froze.
-    function _buyFoilPackNow(address p) internal returns (uint24 lvl, uint24 resolveDay, uint16 multBps) {
+    function _buyFoilPackNow(address p) internal returns (uint24 lvl, uint24 resolveDay) {
         vm.deal(p, 1_000 ether);
         (, , , , uint256 priceWei) = game.purchaseInfo_g1027();
         lvl = game.jackpotPhase() ? game.currentLvl() : game.currentLvl() + 1;
@@ -502,27 +460,12 @@ contract FoilClaimBatch is DeployProtocol {
         uint32 playerId = game.walletIdOf_g3120(p);
         bytes32 inner = bytes32(FOIL_RECORD_SLOT + uint256(lvl & 3));
         uint256 rec = uint256(vm.load(address(game), keccak256(abi.encode(playerId, inner))));
-        multBps = uint16(rec >> 24);
         for (uint256 i; i < 50 && rec >> 255 == 0; ++i) {
             _tick();
             rec = uint256(vm.load(address(game), keccak256(abi.encode(playerId, inner))));
         }
         assertTrue(rec >> 255 != 0, "new foil cohort generated");
         resolveDay = uint24(rec);
-    }
-
-    /// @dev Seed the live next-pool half (slot 2, low 128 bits) up to targetNext, mirroring
-    ///      DailyRngStallRecovery's harness shortcut for crossing a level's pool target
-    ///      without a slow organic purchase ramp.
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(PRIZE_POOLS_SLOT)));
-        uint256 currentNext = packed & ((uint256(1) << 128) - 1);
-        if (currentNext >= targetNext) return;
-        vm.store(
-            address(game),
-            bytes32(PRIZE_POOLS_SLOT),
-            bytes32((packed & ~((uint256(1) << 128) - 1)) | targetNext)
-        );
     }
 
     function _fulfillPendingVrf() internal {
@@ -590,7 +533,6 @@ contract FoilClaimBatch is DeployProtocol {
         address player,
         uint24 day,
         uint24 lvl,
-        uint16 multBps,
         string memory tag
     ) internal {
         bytes32 slot = bytes32(FOIL_DRAW_SLOT + uint256(day & 1));
@@ -601,7 +543,6 @@ contract FoilClaimBatch is DeployProtocol {
 
         uint256 record = uint256(vm.load(address(game), keccak256(abi.encode(uint256(game.walletIdOf_g3120(player)), bytes32(FOIL_RECORD_SLOT + uint256(lvl & 3))))));
         uint32 sel = uint32(record >> 56);
-        multBps;
         _forceWinSetToLine(day, sel);
 
         // Allow the daily draw to release its frozen pool before a forced ETH payout.
@@ -636,16 +577,16 @@ contract FoilClaimBatch is DeployProtocol {
     function test_faceTablePaysFlatAcrossDayShapes() public {
         // ---- Level-1 purchase day.
         address p1 = makeAddr("flat-lvl1");
-        (uint24 lvl1, uint24 resolve1, uint16 mult1) = _buyFoilPackNow(p1);
+        (uint24 lvl1, uint24 resolve1) = _buyFoilPackNow(p1);
         assertEq(uint256(lvl1), 1, "harness: must buy during level 1's purchase phase");
         _driveUntilSealedByWarp(resolve1, 10);
-        _assertFlatFaceTable(p1, resolve1, lvl1, mult1, "level-1 purchase day");
+        _assertFlatFaceTable(p1, resolve1, lvl1, "level-1 purchase day");
 
         // ---- Trip level 1's own pool target (BOOTSTRAP_PRIZE_POOL = 50 ether) and step,
         // one advance at a time, to the exact tick the transition lands — so a foil pack
         // bought right after is bought BEFORE that jackpot cycle's own daily jackpot call,
         // landing its resolveDay squarely inside the still-open jackpot phase.
-        _seedNextPrizePool(60 ether);
+        _raiseNextPool(60 ether);
         _tickUntilJackpotPhase(20);
         assertTrue(game.jackpotPhase(), "harness: must have entered level 1's own jackpot phase");
 
@@ -653,10 +594,10 @@ contract FoilClaimBatch is DeployProtocol {
         // `_endPhase`), so jackpot-phase foil buys already route to the post-increment level —
         // the same L a level-1 purchase day recorded.
         address p2 = makeAddr("flat-jkpt");
-        (uint24 lvl2, uint24 resolve2, uint16 mult2) = _buyFoilPackNow(p2);
+        (uint24 lvl2, uint24 resolve2) = _buyFoilPackNow(p2);
         assertEq(uint256(lvl2), 1, "harness: jackpot-phase foil buys route to the current level");
         _tickUntilSealed(resolve2, 30);
-        _assertFlatFaceTable(p2, resolve2, lvl2, mult2, "jackpot day");
+        _assertFlatFaceTable(p2, resolve2, lvl2, "jackpot day");
 
         // ---- Ride out the rest of level 1's jackpot phase into level 2's purchase phase.
         _tickUntilPurchasePhase(300);
@@ -664,10 +605,10 @@ contract FoilClaimBatch is DeployProtocol {
 
         // ---- Level >= 2 purchase day.
         address p3 = makeAddr("flat-lvl2");
-        (uint24 lvl3, uint24 resolve3, uint16 mult3) = _buyFoilPackNow(p3);
+        (uint24 lvl3, uint24 resolve3) = _buyFoilPackNow(p3);
         assertGe(uint256(lvl3), 2, "harness: must buy during a level >= 2 purchase phase");
         _driveUntilSealedByWarp(resolve3, 10);
-        _assertFlatFaceTable(p3, resolve3, lvl3, mult3, "level >= 2 purchase day");
+        _assertFlatFaceTable(p3, resolve3, lvl3, "level >= 2 purchase day");
     }
 
     /// @dev Ordinary-purchase-phase day driver (no phase-transition risk): warp a day, run
@@ -686,6 +627,9 @@ contract FoilClaimBatch is DeployProtocol {
     bytes32 private constant BOX_SPIN_SIG = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
     bytes32 private constant NO_MATCH = keccak256("NoClaimableMatch()");
     uint256 private constant SEEDED = uint256(1) << 216;
+
+    /// @dev Spin type of the last claim's primary BoxSpin: 0 WWXRP, 1 FLIP, 2 ETH.
+    uint8 private _spinType;
 
     function _drawWord() private view returns (uint256) {
         return uint256(vm.load(address(game), bytes32(FOIL_DRAW_SLOT + uint256(_endDay & 1))));
@@ -727,6 +671,12 @@ contract FoilClaimBatch is DeployProtocol {
         vm.store(address(game), slot, bytes32((record & ~(uint256(type(uint32).max) << 152)) | (uint256(line) << 152)));
     }
 
+    /// @dev The currency the draw rolls for ticket 3 under this payout seed: 0 ETH, 1 FLIP, 2 WWXRP.
+    function _currencyOf(uint128 seed) private pure returns (uint256) {
+        uint256 c = uint256(EntropyLib.hash3(RngTags.FOIL_CURRENCY, seed, 3)) % 100;
+        return c < 40 ? 0 : c < 80 ? 1 : 2;
+    }
+
     function _claimPrimarySpin(uint8 expectedTier) private returns (bytes32 digest, uint256 gross, uint256 ethPaid) {
         uint256 beforePasses = game.whalePassClaimAmount(_fb[0]);
         vm.recordLogs();
@@ -743,7 +693,9 @@ contract FoilClaimBatch is DeployProtocol {
             }
             if (!spinSeen && logs[i].topics[0] == BOX_SPIN_SIG) {
                 digest = keccak256(logs[i].data);
-                (,, gross, ethPaid) = abi.decode(logs[i].data, (uint64, uint256, uint256, uint256));
+                uint64 betId;
+                (betId,, gross, ethPaid) = abi.decode(logs[i].data, (uint64, uint256, uint256, uint256));
+                _spinType = uint8(betId >> 60) & 7;
                 spinSeen = true;
             }
         }
@@ -767,14 +719,12 @@ contract FoilClaimBatch is DeployProtocol {
             for (uint256 currency; currency < 3; ++currency) {
                 uint256 snapshot = vm.snapshotState();
                 uint128 seed;
-                for (;; ++seed) {
-                    uint256 c = uint256(keccak256(abi.encode(uint256(seed), uint256(_endDay), uint256(3), keccak256("foil-currency")))) % 100;
-                    if ((c < 40 ? 0 : c < 80 ? 1 : 2) == currency) break;
-                }
+                while (_currencyOf(seed) != currency) ++seed;
                 _forcePayoutSeed(seed);
                 _forceTier(tier);
                 uint256 ready = vm.snapshotState();
                 (bytes32 prompt,,) = _claimPrimarySpin(tier);
+                assertEq(_spinType, 2 - currency, "the seed paid its intended currency");
                 vm.revertToState(ready);
                 _deferMatch(1, 0);
                 (bytes32 delayed,,) = _claimPrimarySpin(tier);
@@ -786,18 +736,12 @@ contract FoilClaimBatch is DeployProtocol {
         }
     }
 
-    function _setFuturePool(uint128 amount) private {
-        uint256 pools = uint256(vm.load(address(game), bytes32(uint256(2))));
-        vm.store(address(game), bytes32(uint256(2)), bytes32(uint256(uint128(pools)) | (uint256(amount) << 128)));
-    }
-
     function test_persistentSeed_livePoolChangesEthShareButNotSpin() public {
         _forceTier(4);
         // Find a winning ETH payout using the real resolver, not a mirrored payout formula.
         bool found;
         for (uint128 seed; seed < 100; ++seed) {
-            uint256 c = uint256(keccak256(abi.encode(uint256(seed), uint256(_endDay), uint256(3), keccak256("foil-currency")))) % 100;
-            if (c >= 40) continue;
+            if (_currencyOf(seed) != 0) continue;
             _forcePayoutSeed(seed);
             uint256 ready = vm.snapshotState();
             _setFuturePool(1_000_000 ether);

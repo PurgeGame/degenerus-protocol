@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {DegenerusGamePassModule} from "../../contracts/modules/DegenerusGamePassModule.sol";
-import {DegenerusGameTicketModule} from "../../contracts/modules/DegenerusGameTicketModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
@@ -12,6 +11,7 @@ import {GoldSixLib} from "../../contracts/libraries/GoldSixLib.sol";
 import {DegenerusGameJackpotModule} from "../../contracts/modules/DegenerusGameJackpotModule.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {BucketSeed} from "../helpers/BucketSeed.sol";
+import {JackpotReference} from "../helpers/JackpotReference.sol";
 
 contract WordJackpotHarness is DegenerusGameJackpotModule, BucketSeed {
     function seed(uint256 word, uint8 trait, uint256 len, address deity, uint256 awards) external {
@@ -47,7 +47,7 @@ contract WordScatterHarness is DegenerusGame, BucketSeed {
     }
 }
 
-contract JackpotWordSamplingTest is Test {
+contract JackpotWordSamplingTest is Test, JackpotReference {
     bytes32 private constant WIN = keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
     WordJackpotHarness private h;
     WordScatterHarness private scatter;
@@ -96,21 +96,6 @@ contract JackpotWordSamplingTest is Test {
         assertEq(winner, h.idOf(expected.deity));
         assertEq(ticketIndex, type(uint256).max, "deity sentinel");
         return expected.length;
-    }
-
-    /// @dev Independent doubling reference: 1, doubled at 40, 160, 640, ... ETH, at most `max`.
-    function _mult(uint256 value, uint256 max) private pure returns (uint256 m) {
-        m = 1;
-        uint256 step = 40 ether;
-        while (m < max && value >= step) {
-            m *= 2;
-            step *= 4;
-        }
-    }
-
-    /// @dev Independent model of the ticket winner cap.
-    function _ticketCap(uint256 value) private pure returns (uint256) {
-        return 96 * _mult(value, 4);
     }
 
     function _checkJackpot(uint256 word, uint256 len, uint256 awards, bool withDeity) private {

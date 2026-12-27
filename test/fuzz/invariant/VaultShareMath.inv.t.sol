@@ -6,14 +6,13 @@ import {DeployProtocol} from "../helpers/DeployProtocol.sol";
 import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {VaultHandler} from "../handlers/VaultHandler.sol";
 import {GameHandler} from "../handlers/GameHandler.sol";
-import {DegenerusVault} from "../../../contracts/DegenerusVault.sol";
-import {FLIP} from "../../../contracts/FLIP.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title VaultShareMathInvariant -- Proves vault share math consistency under deposit/withdraw
 /// @notice Drives partial and full burns; reconciles both share supplies against
 ///         successful burns and refill counts, and checks game solvency and ETH outflows.
-contract VaultShareMathInvariant is DeployProtocol {
+contract VaultShareMathInvariant is DeployProtocol, RunTally {
     uint256 private constant INITIAL_SUPPLY = 1_000_000_000_000 ether;
     VaultHandler public vaultHandler;
     GameHandler public gameHandler;
@@ -31,7 +30,6 @@ contract VaultShareMathInvariant is DeployProtocol {
         vaultHandler = new VaultHandler(
             game,
             vault,
-            coin,
             mockVRF,
             address(this), // creator
             5
@@ -101,8 +99,12 @@ contract VaultShareMathInvariant is DeployProtocol {
         assertEq(vaultHandler.ghost_burnEthSuccess(), 1);
         vm.mockCall(address(vaultHandler.ethShare()),
             abi.encodeWithSelector(vaultHandler.ethShare().totalSupply.selector), abi.encode(INITIAL_SUPPLY));
-        vm.expectRevert();
-        this.invariant_shareSupplyReconciles();
+        string memory wanted = vm.replace(vm.toString(bytes("DGVE burn/refill accounting")), "0x", "");
+        try this.invariant_shareSupplyReconciles() {
+            fail("share oracle accepted a missing burn");
+        } catch (bytes memory reason) {
+            assertTrue(vm.contains(vm.toString(reason), wanted), "rejected by another check");
+        }
     }
 
     /// @dev Non-vacuity. A single run can legitimately make no purchase (an early daily-RNG lock rejects them
@@ -113,14 +115,10 @@ contract VaultShareMathInvariant is DeployProtocol {
     ///      zero threshold, while a handler whose purchases or cranks always revert fails at run 16.
     uint256 private constant MIN_RUNS = 16;
 
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("VaultShareMath", vaultHandler);
         ChainStallProbe.check("VaultShareMath", address(game), mockVRF);
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         ChainCallTally.tally("VaultShareMath", gameHandler);
         uint256 runs = _acc("VS_RUNS", 1);
         uint256 purchases = _acc("VS_purchases", gameHandler.ghost_successfulPurchases());

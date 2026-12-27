@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 
 /// @title FlipRedeemWindow -- regression suite for the FLIP purchase-window gate in
 ///        GamePurchase._redeemFlipFor.
@@ -40,17 +41,12 @@ contract FlipRedeemWindowTest is DeployProtocol {
         buyer = makeAddr("flip_buyer");
         vm.deal(address(game), 5_000 ether);
         // Fund enough FLIP that the in-path burn (the only cost on the redeem leg) never binds.
-        _fundFlip(buyer, 1_000_000 ether);
+        _mintFlipAsGame(buyer, 1_000_000 ether);
     }
 
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
-
-    function _fundFlip(address who, uint256 amount) internal {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
 
     function _windowOpen() internal view returns (bool) {
         uint256 s0 = uint256(vm.load(address(game), bytes32(uint256(SLOT_0))));
@@ -132,5 +128,31 @@ contract FlipRedeemWindowTest is DeployProtocol {
         _setFlag(WINDOW_OPEN_SHIFT, true); // pre-latched open
         assertTrue(_redeem(), "redeem should proceed when the window is already open");
         assertTrue(_windowOpen(), "window must remain open");
+    }
+
+    // ---------------------------------------------------------------------
+    // Ending -> an open window no longer admits a redeem
+    // ---------------------------------------------------------------------
+
+    /// @notice An open window with the target met admits redeems up to the last second before the
+    ///         daily completion deadline; from the second the game is ending, redeem reverts.
+    function testEndingRefusesRedeemThroughAnOpenWindow() public {
+        _setNextPool(BOOTSTRAP_PRIZE_POOL + 10 ether); // target met
+        assertTrue(_redeem(), "the target-met redeem opens the window");
+
+        uint256 deadline = uint48(
+            uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)))
+                >> (GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET * 8)
+        ) + 14 days;
+        vm.warp(deadline - 1);
+        assertFalse(game.livenessTriggered(), "the game is not ending one second earlier");
+        assertTrue(_redeem(), "the open window still admits a redeem");
+
+        vm.warp(deadline);
+        assertTrue(game.livenessTriggered(), "the game is ending");
+        assertTrue(_windowOpen(), "the window is still latched open");
+        vm.prank(buyer);
+        vm.expectRevert(DegenerusGameStorage.E.selector);
+        game.redeemFlip(0, REDEEM_QTY);
     }
 }

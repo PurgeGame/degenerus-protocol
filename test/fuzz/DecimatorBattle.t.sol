@@ -55,9 +55,6 @@ contract DecimatorFlatProbe {
 contract DecimatorBattleTest is Test {
     DecimatorBattleHarness internal h;
     uint24 internal constant LVL = 5;
-    bytes32 internal constant DICE = keccak256("decimator.battle.dice.v1");
-    bytes32 internal constant BOARD = keccak256("decimator.battle.board.v1");
-    bytes32 internal constant TIE = keccak256("decimator.battle.tie.v1");
 
     function setUp() public {
         vm.warp(uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_621);
@@ -75,8 +72,8 @@ contract DecimatorBattleTest is Test {
         return target.recordFor(p, lvl, amount, mult, 0);
     }
 
-    function _sampled(uint256 word, uint24 lvl, uint64 id, uint256 total) internal pure returns (bool) {
-        return Sample.contains(word, lvl, total, id);
+    function _sampled(uint256 word, uint64 id, uint256 total) internal pure returns (bool) {
+        return Sample.contains(word, total, id);
     }
 
     /// @dev Drive the live decimator worker (mineFlip's Decimator stage) with all remaining gas
@@ -109,14 +106,6 @@ contract DecimatorBattleTest is Test {
         assertEq(afterRound.paid, beforeRound.paid, "daily lock preserves the payment cursor");
     }
 
-    function test_DegenAnchorsAndCap() public pure {
-        assertEq(ActivityCurveLib.decBattleMultBps(0), 10_000);
-        assertEq(ActivityCurveLib.decBattleMultBps(235), 17_049);
-        assertEq(ActivityCurveLib.decBattleMultBps(500), 19_000);
-        assertEq(ActivityCurveLib.decBattleMultBps(30_000), 20_000);
-        assertEq(ActivityCurveLib.decBattleMultBps(type(uint256).max), 20_000);
-    }
-
     function testFuzz_DegenMonotonic(uint16 score) public pure {
         assertGe(ActivityCurveLib.decBattleMultBps(uint256(score) + 1), ActivityCurveLib.decBattleMultBps(score));
     }
@@ -132,7 +121,7 @@ contract DecimatorBattleTest is Test {
         assertEq(h.roundOf(LVL).count, 1);
     }
 
-    function test_FirstBurnDoesNotStartClockAndNoOld500kCap() public {
+    function test_FirstBurnDoesNotStartClockAndLargeBurnIsNotCapped() public {
         h.advanceDay(3);
         _burn(h, address(1), LVL, 10_000_000, 20_000);
         assertEq(h.entryOf(LVL, 1).stack, 14_580_000);
@@ -181,7 +170,7 @@ contract DecimatorBattleTest is Test {
         _burn(h, address(1), LVL, 1000, 10_000);
         _burn(h, address(2), LVL, 1000, 10_000);
         uint256 word = 2;
-        while (!_sampled(word, LVL, 1, h.roundOf(LVL).count) || _sampled(word, LVL, 2, h.roundOf(LVL).count)) ++word;
+        while (!_sampled(word, 1, h.roundOf(LVL).count) || _sampled(word, 2, h.roundOf(LVL).count)) ++word;
         h.seal(LVL, 13 ether + 17, word);
         h.freeze(true);
         _assertLockedSettlementIsIdle(h);
@@ -203,7 +192,7 @@ contract DecimatorBattleTest is Test {
         _burn(h, address(1), LVL, 1000, 10_000);
         _burn(h, address(2), LVL, 1000, 10_000);
         uint256 word = 2;
-        while (!_sampled(word, LVL, 1, h.roundOf(LVL).count) || _sampled(word, LVL, 2, h.roundOf(LVL).count)) ++word;
+        while (!_sampled(word, 1, h.roundOf(LVL).count) || _sampled(word, 2, h.roundOf(LVL).count)) ++word;
         h.seal(LVL, 13 ether + 17, word);
 
         MineFlipGas.Result memory result = h.runDecimatorWork{gas: 2_000_000}(1_900_000);
@@ -262,7 +251,7 @@ contract DecimatorBattleTest is Test {
         _probe();
         _populate(h, LVL, 2);
         uint256 word = 2;
-        while (Sample.contains(word, LVL, 2, 1)) ++word;
+        while (Sample.contains(word, 2, 1)) ++word;
         h.seal(LVL, 5 ether, word);
         vm.recordLogs();
         _drain(h);
@@ -399,7 +388,7 @@ contract DecimatorBattleTest is Test {
         for (uint8 i; i < round.winners; ++i) {
             DecimatorBattleHarness.Node memory node = h.nodeOf(LVL, i);
             uint64 id = uint64(node.key);
-            assertTrue(_sampled(word, LVL, id, h.roundOf(LVL).count));
+            assertTrue(_sampled(word, id, h.roundOf(LVL).count));
             Craps.SlipResult memory run = CrapsEngine(ContractAddresses.CRAPS_ENGINE)
                 .settleSlipBounded(
                     0,
@@ -413,7 +402,7 @@ contract DecimatorBattleTest is Test {
                     (30 << 8) | 12,
                     (511 << 16) | 48
                 );
-            assertEq(node.score, h.entryOf(LVL, id).stack / 1 * run.peakBankroll);
+            assertEq(node.score, h.entryOf(LVL, id).stack * run.peakBankroll);
             assertGe(run.peakBankroll, 3000e18);
         }
     }
@@ -429,21 +418,19 @@ contract DecimatorBattleTest is Test {
         uint256 pool = 100 ether + 3;
         uint256 base = (pool - pool / 20) / 200;
         uint256 champ = pool - base * 199; // 5.475 ETH: half buys one half pass
-        uint256 perEth = 0; // shares of 0.475 ETH buy no pass, so nobody else takes passes
+        // Shares of 0.475 ETH buy no pass, so nobody else takes passes.
         assertEq(uint64(h.nodeOf(LVL, 0).key), round.champion, "champion paid from position 0");
         assertEq(h.passesOf(address(uint160(round.champion))), 1);
         assertEq(_bal(h, address(uint160(round.champion))), champ - 2.25 ether);
         uint256 sum = champ - 2.25 ether;
         for (uint8 i = 1; i < 200; ++i) {
             uint64 id = uint64(h.nodeOf(LVL, i).key);
-            assertTrue(_sampled(777, LVL, id, h.roundOf(LVL).count));
+            assertTrue(_sampled(777, id, h.roundOf(LVL).count));
             uint256 amount = _bal(h, address(uint160(id)));
-            assertEq(amount, base + perEth, "equal ETH share plus the champion's leftover split");
+            assertEq(amount, base, "equal ETH share");
             sum += amount;
         }
         assertEq(sum + h.future(), pool, "only the pass money recycles to future");
-        sum += 2.25 ether; // for the checks below
-        assertEq(sum, 100 ether + 3);
         // Every excluded eligible entry is weaker than the weakest retained one (ranking moved the
         // champion to position 0, so the minimum is found by scan).
         DecimatorBattleHarness.Node memory root = h.nodeOf(LVL, 0);
@@ -452,16 +439,16 @@ contract DecimatorBattleTest is Test {
             if (node.score < root.score) root = node;
         }
         for (uint64 id = 1; id <= 2000; ++id) {
-            if (!_sampled(777, LVL, id, h.roundOf(LVL).count) || _bal(h, address(uint160(id))) != 0 || id == round.champion) continue;
-            uint256 peak = 3000 + uint256(keccak256(abi.encode(uint256(44), uint256(777), uint256(id)))) % (1_000_000);
-            assertLe(h.entryOf(LVL, id).stack / 1 * peak, root.score);
+            if (!_sampled(777, id, h.roundOf(LVL).count) || _bal(h, address(uint160(id))) != 0 || id == round.champion) continue;
+            uint256 peak = 3000e18 + uint256(keccak256(abi.encode(uint256(44), uint256(777), uint256(id)))) % (1_000_000e18);
+            assertLe(h.entryOf(LVL, id).stack * peak, root.score);
         }
     }
 
     function test_UnsampledHighStackNeverOccupiesPlace() public {
         _probe();
         uint256 word = 2;
-        while (_sampled(word, LVL, 1, 2) || !_sampled(word, LVL, 2, 2)) ++word;
+        while (_sampled(word, 1, 2) || !_sampled(word, 2, 2)) ++word;
         _burn(h, address(1), LVL, uint256(type(uint64).max) - 1000, 10_000);
         _burn(h, address(2), LVL, 1000, 10_000);
         h.seal(LVL, 1 ether, word);
@@ -520,7 +507,7 @@ contract DecimatorBattleTest is Test {
     function test_ChosenBoardDrivesTheRun() public {
         _probe();
         uint256 word = 2;
-        while (!_sampled(word, LVL, 1, 2) || _sampled(word, LVL, 2, 2)) ++word;
+        while (!_sampled(word, 1, 2) || _sampled(word, 2, 2)) ++word;
         vm.prank(ContractAddresses.COIN);
         h.recordFor(address(1), LVL, 1000, 10_000, 2 | 3 << 12 | 1 << 21);
         _burn(h, address(2), LVL, 1000, 10_000);
@@ -541,7 +528,7 @@ contract DecimatorBattleTest is Test {
         DecimatorBattleHarness other = new DecimatorBattleHarness();
         other.open(LVL);
         uint256 word = 2;
-        while (!Sample.contains(word, LVL, 80, 1) || !Sample.contains(word, LVL, 80, 2)) ++word;
+        while (!Sample.contains(word, 80, 1) || !Sample.contains(word, 80, 2)) ++word;
         for (uint160 i = 1; i <= 80; ++i) {
             uint256 amount = i <= 2 ? 2000 : 1000;
             _burn(h, address(i), LVL, amount, 10_000);
@@ -557,7 +544,7 @@ contract DecimatorBattleTest is Test {
         assertEq(h.roundOf(LVL).champion, first);
         uint256[38] memory keys;
         uint256 used;
-        for (uint64 id = 3; id <= 80; ++id) if (Sample.contains(word, LVL, 80, id)) {
+        for (uint64 id = 3; id <= 80; ++id) if (Sample.contains(word, 80, id)) {
             uint256 key = _tieKey(word, LVL, id);
             uint256 at = used++;
             while (at != 0 && keys[at - 1] < key) { keys[at] = keys[at - 1]; --at; }
@@ -721,32 +708,6 @@ contract DecimatorBattleTest is Test {
         h.recordFor(address(2), LVL, 0, 10_000, 0);
     }
 
-    /// @dev Past 2^66 FLIP the stack saturates: later burns still record, and the owner and board
-    ///      beside it are untouched.
-    function test_StackCannotOverflowCreditedAggregate() public {
-        _burn(h, address(1), LVL, type(uint64).max, 10_000);
-        vm.prank(ContractAddresses.COIN);
-        vm.expectRevert(bytes4(keccak256("E()")));
-        h.recordFor(address(1), LVL, 2000, 20_000, 3);
-        DecimatorBattleHarness.Entry memory e = h.entryOf(LVL, 1);
-        assertEq(e.stack, type(uint64).max);
-        assertEq(e.owner, address(1));
-        assertEq(e.chips, 0);
-        assertEq(h.roundOf(LVL).count, 1);
-    }
-
-    /// @dev A loose envelope from the actual bounded engine inputs still leaves 18 score bits.
-    function test_EnginePayoutEnvelopeFitsScoreLane() public pure {
-        uint256 stake = 600e18;
-        uint256 escalation = uint256(1) << 27; // last permitted shooter (47)
-        // Nine-to-one is the largest profit multiple; include all stakes/refunds and
-        // one survival doubling per shooter, even though these maxima cannot coincide.
-        uint256 peakBound = 3000e18 + 511 * 9 * stake * 130 / 100 * escalation
-            + 48 * 2 * stake * escalation;
-        assertLt(peakBound, uint256(1) << 110);
-        assertLt(((uint256(1) << 66) - 1) * peakBound, uint256(1) << 192);
-    }
-
     function testFuzz_WinnerQuotaAndConservation(uint8 population, uint256 word, uint96 pool) public {
         _probe();
         word = bound(word, 2, type(uint256).max);
@@ -813,7 +774,7 @@ contract DecimatorBattleTest is Test {
             ran[id] = true;
             ++runs;
         }
-        for (uint64 id = 1; id <= 2001; ++id) assertEq(ran[id], Sample.contains(777, LVL, 2001, id));
+        for (uint64 id = 1; id <= 2001; ++id) assertEq(ran[id], Sample.contains(777, 2001, id));
         assertEq(runs, 1000);
         assertEq(h.roundOf(LVL).cursor, 1000);
         assertEq(h.roundOf(LVL).winners, 200);

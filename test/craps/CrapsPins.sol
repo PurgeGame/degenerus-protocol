@@ -7,28 +7,35 @@ import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameTimeLib} from "../../contracts/libraries/GameTimeLib.sol";
+import {Craps} from "../../contracts/Craps.sol";
 import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {JackpotBattle} from "../../contracts/JackpotBattle.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
+/// @dev A day word whose high draw lands on `want`. Searched rather than named: the derivation
+///      is a hash, so a literal would be a magic number nobody could check. `tag` keeps each
+///      suite's words its own.
+function highDrawWord(CrapsViews table, string memory tag, uint256 want) view returns (uint256) {
+    for (uint256 i = 1; i < 500; ++i) {
+        uint256 w = uint256(keccak256(abi.encode(tag, i)));
+        if (table.highMultOfWord(w) == want) return w;
+    }
+    revert("no word draws that multiple");
+}
+
 /// @dev The two things craps reads out of the live game: the raw lootbox-RNG slots and the
 ///      player's mint history. One double serves both because production reads both from the
 ///      single `ContractAddresses.GAME` pin.
 contract MockGame {
     mapping(bytes32 => bytes32) public slots;
-    mapping(address => uint256) public score;
     uint24 public level;
     function currentLvl() external view returns (uint24) { return level; }
     mapping(address => uint256) private mintHistory;
     mapping(address => bool) private hasMintHistory;
     function setLevel(uint24 value) external { level = value; }
     function setMintHistory(address player, uint256 value) external { mintHistory[player] = value; hasMintHistory[player] = true; }
-    // Existing economic fixtures model qualified players; newcomer tests explicitly write zero.
-    function mintPackedFor(address player) external view returns (uint256) {
-        return hasMintHistory[player] ? mintHistory[player] : uint256(3) << 24;
-    }
     mapping(uint32 => uint256) private accountMintHistory;
     mapping(uint32 => bool) private hasAccountMintHistory;
     function setMintHistoryById(uint32 id, uint256 value) external { accountMintHistory[id] = value; hasAccountMintHistory[id] = true; }
@@ -94,10 +101,6 @@ contract MockGame {
         }
     }
 
-    function setScore(address player, uint256 s) external {
-        score[player] = s;
-    }
-
     /// @dev Owner lane (acquired ID => lender ID; 0 for an ordinary account) and per-ID operator
     ///      approvals, mirroring the Game's account rule for `resolveAccount`.
     mapping(uint32 => uint32) public lenderOf;
@@ -144,10 +147,6 @@ contract MockGame {
     function currentDayView_g542950() external view returns (uint24) { return GameTimeLib.currentDayIndex(); }
     function dailyScheduleOpen_g214() external view returns (bool) {
         return uint256(slots[bytes32(0)]) & (uint256(1) << 253) == 0;
-    }
-
-    function playerActivityScore(address player) external view returns (uint256) {
-        return score[player];
     }
 
     /// @dev Stands in for the ordinary RNG request mineFlip makes (daily or mid-day): it seals the
@@ -274,34 +273,17 @@ contract MockCoinflip {
         for (uint256 i = 0; i < ids.length; ++i) {
             if (ids[i] != 0 && amounts[i] != 0) _credit(ids[i], amounts[i]);
         }
-        ++batches;
     }
 
-    uint256 public batches;
-
-    /// @dev THE BIGGEST DICE RUN's own door, mirrored: the shared record pool, the 100x floor, the
-    ///      strict-improvement ratchet, and the accruing share with its reset. The real Coinflip
-    ///      credits the claim itself, so this one does too — a settle walk makes one call and the
-    ///      winner takes one credit.
-    uint128 public recordPool = 10_000;
+    /// @dev THE BIGGEST DICE RUN's own door: counts every call, and ratchets the mark on a strict
+    ///      improvement at or above the 100x floor. No record share is paid.
     uint256 public biggestDiceRunEver;
-    uint24 public recordDayDiceRun;
     uint256 public diceRunArms;
 
-    function armDiceRunRecord(uint32 id, uint256 candidate) external returns (uint256 claimed) {
+    function armDiceRunRecord(uint32, uint256 candidate) external returns (uint256) {
         ++diceRunArms;
-        if (candidate < 1_000_000) return 0;
-        if (candidate <= biggestDiceRunEver) return 0;
-        biggestDiceRunEver = candidate;
-        uint24 today = uint24(block.timestamp / 1 days);
-        uint256 shareBps = 500 + (today > recordDayDiceRun ? uint256(today - recordDayDiceRun) : 0) * 50;
-        if (shareBps > 7_500) shareBps = 7_500;
-        claimed = (uint256(recordPool) * shareBps) / 10_000;
-        if (claimed != 0) {
-            recordPool -= uint128(claimed);
-            _credit(id, claimed);
-        }
-        recordDayDiceRun = today;
+        if (candidate >= 1_000_000 && candidate > biggestDiceRunEver) biggestDiceRunEver = candidate;
+        return 0;
     }
 
     function _credit(uint32 id, uint256 amount) private {
@@ -346,23 +328,11 @@ contract MockQuests {
     mapping(address => uint256) public streakCalls;
     uint24 public lastDay;
 
-    function awardQuestStreakBonus(uint32 id, uint16 amount, uint24 currentDay) external {
-        address player = MockGame(ContractAddresses.GAME).ownerOfId(id);
-        streakAwarded[player] += amount;
-        ++streakCalls[player];
-        lastDay = currentDay;
-    }
-
     /// @dev The combined craps report FLIP now makes. Bit 2 is the normal day-kept credit and bit 3
     ///      the high one, carrying the same +1/+5 the real ledger applies, so a suite still proves
     ///      the streak cadence through the path the table actually drives.
-    uint256 public crapsActions;
-    uint8 public lastCrapsFlags;
-
     function recordCrapsAction_g14623(uint32 id, uint8 actionFlags) external {
         address player = MockGame(ContractAddresses.GAME).ownerOfId(id);
-        ++crapsActions;
-        lastCrapsFlags = actionFlags;
         if (actionFlags & 0xC != 0) {
             streakAwarded[player] += (actionFlags & 0x8) != 0 ? 5 : 1;
             ++streakCalls[player];
@@ -388,11 +358,6 @@ abstract contract CrapsPins is Test {
         api.appendJackpotBattle(empty, 0, true);
         vm.stopPrank();
     }
-
-    /// @dev SETTLE EVERYTHING. Settlement takes a GAS ALLOWANCE, not a seat count, so "the whole
-    ///      field" is a budget no field can exhaust rather than a head count above the biggest
-    ///      fixture. The internal seat ceiling still bounds one call.
-    uint64 internal constant WHOLE_FIELD = type(uint64).max;
 
     /// @dev mineFlip's Craps read stage, isolated: the read-cohort worker, called as the Game (it is
     ///      Game-only), on the cohort `index`, with all the gas this frame has.
@@ -435,7 +400,6 @@ abstract contract CrapsPins is Test {
         if (id == 0) id = game.registerWallet_g9539(who, true);
     }
 
-    uint256 internal constant PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
     uint256 internal constant WORD_SLOT = 3;
     uint256 internal constant DAY_WORD_SLOT = GameSlots.RNG_WORD_BY_DAY;
 
@@ -474,6 +438,67 @@ abstract contract CrapsPins is Test {
         _warpToDay(GameTimeLib.DEGENESIS_START_DAY);
     }
 
+    /// @dev The step a fixture takes once its table is built. The deployment day is a Craps warm-up
+    ///      day with no windows, so this moves to genesis + 1, points the write buffer at 0 and lands
+    ///      `word` as that day's daily word.
+    function _openFirstTableDay(CrapsViews table, uint256 word) internal {
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        _setIndex(0);
+        _setDailyWord(table.currentDayIndex(), word);
+    }
+
+    /// @dev The scheduled slot for `period` on a named day.
+    function _slotAt(CrapsViews table, uint24 day, uint256 period) internal view returns (uint64) {
+        return uint64(uint256(day) * table.BONUS_SLOTS_PER_DAY() + period + 1);
+    }
+
+    /// @dev Today's scheduled slot for `period`.
+    function _slotAt(CrapsViews table, uint256 period) internal view returns (uint64) {
+        (uint24 day,,) = table.currentBonusSlot();
+        return _slotAt(table, day, period);
+    }
+
+    /// @dev To the top of a protocol day, where period zero (the whole-day lane) is live.
+    function _warpToDayStart() internal {
+        uint256 elapsed = (vm.getBlockTimestamp() - 82_620) % 1 days;
+        if (elapsed != 0) vm.warp(vm.getBlockTimestamp() + (1 days - elapsed));
+    }
+
+    /// @dev The instant the protocol day now running opened.
+    function _dayStart() internal view returns (uint256) {
+        return vm.getBlockTimestamp() - ((vm.getBlockTimestamp() - 82_620) % 1 days);
+    }
+
+    /// @dev When `period` stops taking bets, measured from the day's start. The routine ladder
+    ///      carries the clock alignment; the EVENT is measured backwards from the turnover.
+    function _closeOf(uint256 period) internal pure virtual returns (uint256) {
+        if (period == 5) return 1 days;
+        if (period == 4) return 1 days - 20 minutes;
+        if (period == 0) return 20 minutes;
+        return period * 6 hours + 3 minutes;
+    }
+
+    /// @dev Past `period`'s close, still inside the same day, so its terms are still today's.
+    function _warpPastClose(uint256 period) internal {
+        vm.warp(_dayStart() + _closeOf(period));
+    }
+
+    /// @dev Open today at high multiple `mult`, standing at the day's own start. The day word is
+    ///      `highDrawWord`'s for `tag`.
+    function _openDay(CrapsViews table, string memory tag, uint256 mult) internal returns (uint24 day) {
+        _warpToDayStart();
+        day = table.currentDayIndex();
+        _setDailyWord(day, highDrawWord(table, tag, mult));
+        vm.prank(ContractAddresses.GAME);
+        table.openBonusDay();
+    }
+
+    /// @dev How many of a window's seats are its OWN: the field less the day tail behind it.
+    function _ownSeatsOf(CrapsViews table, uint64 slot) internal view returns (uint64) {
+        uint24 day = uint24(uint256(slot) / table.BONUS_SLOTS_PER_DAY());
+        return uint64(table.battleOf(table.keyOfSlot(slot)).entrants) - uint32(table.dayTicketsOf(day));
+    }
+
     /// @dev Jackpot battles carry awarded seats from window day MAIN_LAUNCH_DAY. A table built
     ///      the day before has its first window, and its first awarded field, on genesis + 1.
     function _warpToAwardGenesis() internal {
@@ -487,8 +512,8 @@ abstract contract CrapsPins is Test {
         }
     }
 
-    /// @dev Writes the packed slot the way the protocol lays it out: index in bits 0..47, with
-    ///      unrelated fields above it that the decode must ignore.
+    /// @dev Points the write buffer at `buffer` (bit 252 of slot 0), leaving the rest of the word
+    ///      as it is.
     function _setIndex(uint48 buffer) internal {
         require(buffer < 2, "physical buffer fixture");
         uint256 state = uint256(game.slots(bytes32(0)));
@@ -512,15 +537,19 @@ abstract contract CrapsPins is Test {
     ///      prove about the goal wants: the run is decided by the dice, not by a take-profit.
     uint256 internal constant GOAL_FAR_MULT = 1000;
 
-    /// @dev A battle's terms. Every slip is a battle slip now, so this is what every placement
-    ///      in these suites is built from. `randomChips` defaults to THREE — the ordinary entry,
-    ///      where the board carries SEVEN whole chips and the dice place the other three. The
-    ///      only other legal value is ten, where the board carries nothing but the round's total.
-    /// @dev The one door a fixture has now: open a battle on these terms as the authorized
-    ///      creator and hand back its slot. `played` is the round in whole FLIP (ten chips),
-    ///      `bankMult` how many of those rounds deep the bankroll runs, `goalMult` the target as
-    ///      a multiple of that bankroll.
-    function _openBattle(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su, uint16 bar)
+    /// @dev Open a battle on these terms as the authorized creator and hand back its slot.
+    ///      `played` is the round in whole FLIP (ten chips), `bankMult` how many of those rounds
+    ///      deep the bankroll runs, `goalMult` the target as a multiple of that bankroll.
+    function _openBattle(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su)
+        internal
+        returns (uint64 slot)
+    {
+        return _openHigh(c, played, bankMult, goalMult, su, 0);
+    }
+
+    /// @dev A battle carrying a HIGH-ROLLER lane at `h`. Everything else matches `_openBattle`,
+    ///      so a suite can put the two side by side and attribute any difference to the lane.
+    function _openHigh(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su, uint16 h)
         internal
         returns (uint64 slot)
     {
@@ -531,31 +560,13 @@ abstract contract CrapsPins is Test {
         // MULTI-ENTRY: the general fixture, so a suite can seat one address more than once when
         // it wants twin slips on one table. The single-entry default is exercised directly by
         // `test_aCustomBattleChoosesWhetherOneAddressMayTakeSeveralSeats`.
-        slot = c.createBattle(played, bankMult, goalMult, su, closeTime, true, 0);
-    }
-
-    function _openBattle(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su)
-        internal
-        returns (uint64 slot)
-    {
-        return _openBattle(c, played, bankMult, goalMult, su, 0);
-    }
-
-    /// @dev A battle carrying a HIGH-ROLLER lane at `h`. Everything else matches `_openBattle`,
-    ///      so a suite can put the two side by side and attribute any difference to the lane.
-    function _openHigh(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su, uint16 h)
-        internal
-        returns (uint64 slot)
-    {
-        uint40 closeTime = uint40(vm.getBlockTimestamp() + 1 hours);
-        vm.prank(vaultOwner);
         slot = c.createBattle(played, bankMult, goalMult, su, closeTime, true, h);
     }
 
     /// @dev A battle whose target the dice will never reach — the goal-agnostic fixture, for
     ///      anything that wants the run decided by the shooter rather than by a take-profit.
     function _openFar(CrapsViews c, uint32 played, uint8 bankMult, uint24 su) internal returns (uint64 slot) {
-        return _openBattle(c, played, bankMult, uint16(GOAL_FAR_MULT), su, 0);
+        return _openBattle(c, played, bankMult, uint16(GOAL_FAR_MULT), su);
     }
 
     /// @dev Shut a battle onto `index` and land `word` on it. The index is chosen BY the close,
@@ -575,11 +586,15 @@ abstract contract CrapsPins is Test {
         return taken;
     }
 
-    /// @dev The protocol's DAILY word lane — a different mapping from the per-index lootbox words
-    ///      above, and the one the bonus battle paces itself on.
-    /// @dev An empty claim list — the id-range lane takes one on every call, and most fixtures
-    ///      are only settling.
-    uint64[] internal _noIds;
+    /// @dev One table, one battle: open it, seat `who`, shut it onto `idx` and land `word`.
+    function _run(CrapsViews c, address who, uint32 played, Craps.Bets memory chips, uint8 bankMult, uint16 goalMult,
+        uint48 idx, uint256 word) internal returns (uint256 betId, uint64 slot)
+    {
+        slot = _openBattle(c, played, bankMult, goalMult, 0);
+        vm.prank(who);
+        betId = c.enterBattle(slot, chips, 1);
+        _closeOn(c, slot, idx, word);
+    }
 
     // ── What a settlement handed over ───────────────────────────────────────
 
@@ -598,9 +613,9 @@ abstract contract CrapsPins is Test {
     ///      Any fixture that subtracts one balance from another is therefore measuring the sum,
     ///      and a pot assertion written that way is asserting against the wrong number. The log is
     ///      where the two are still separate, so a pot is read through here.
-    function _resolveForPots(CrapsViews c, uint64 slot, uint64 budget) internal returns (PaidOut[] memory) {
+    function _resolveForPots(CrapsViews c, uint64 slot) internal returns (PaidOut[] memory) {
         vm.recordLogs();
-        c.settleSlot(slot, budget);
+        c.settleSlot(slot);
         return _potsIn(vm.getRecordedLogs());
     }
 
@@ -677,31 +692,31 @@ abstract contract CrapsPins is Test {
     /// @dev Settle a field and report the ONE pot it paid. Fails the fixture where the settlement
     ///      paid none or more than one, so a test can never quietly assert against a payment that
     ///      did not happen.
-    function _onlyPot(CrapsViews c, uint64 slot, uint64 budget) internal returns (PaidOut memory) {
-        PaidOut[] memory pots = _resolveForPots(c, slot, budget);
+    function _onlyPot(CrapsViews c, uint64 slot) internal returns (PaidOut memory) {
+        PaidOut[] memory pots = _resolveForPots(c, slot);
         assertEq(pots.length, 1, "the settlement did not pay exactly one pot");
         return pots[0];
     }
 
     /// @dev Settle a field and report every LANE payment of one kind that it made.
-    function _resolveForLane(CrapsViews c, uint64 slot, uint64 budget, bool rider)
+    function _resolveForLane(CrapsViews c, uint64 slot, bool rider)
         internal
         returns (PaidOut[] memory)
     {
         vm.recordLogs();
-        c.settleSlot(slot, budget);
+        c.settleSlot(slot);
         return _lanePaymentsIn(vm.getRecordedLogs(), rider);
     }
 
     /// @dev Settle a field and report BOTH payments it can make: the main pot, and a contested
     ///      lane's. One call finishes the field and pays the two together, so they are separated
     ///      by which event carried them rather than by which transaction did.
-    function _resolveForBoth(CrapsViews c, uint64 slot, uint64 budget)
+    function _resolveForBoth(CrapsViews c, uint64 slot)
         internal
         returns (PaidOut[] memory pots, PaidOut[] memory lane)
     {
         vm.recordLogs();
-        c.settleSlot(slot, budget);
+        c.settleSlot(slot);
         Vm.Log[] memory logs = vm.getRecordedLogs();
         pots = _potsIn(logs);
         lane = _lanePaymentsIn(logs, false);

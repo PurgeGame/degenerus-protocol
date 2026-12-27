@@ -9,7 +9,7 @@ import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 /// @title AccountRuleGame -- the Game side of the account rule (acting by wallet ID)
 /// @notice Against the real protocol:
 ///         - `resolveAccount` answers (key, payee, authorized) for keys, operators approved on the
-///           exact ID, strangers and acquired accounts, and reverts `E` only for 0/unallocated IDs;
+///           exact ID and strangers, and reverts `E` only for 0/unallocated IDs;
 ///         - `setOperatorApproval` stores approvals by account ID, only the payee manages them, and
 ///           the event carries the ID;
 ///         - acting for another account by ID: state follows the account, value out goes to its
@@ -33,7 +33,6 @@ contract AccountRuleGame is AccountFixture {
     event EntriesBought(uint32 indexed buyer, uint256 entryQuantityScaled, uint256 weiIn);
     event LootBoxBuy(uint32 indexed buyer, uint48 indexed index, uint32 position, uint256 amount);
     event WinningsClaimed(uint32 indexed player, uint256 amount, uint128 claimableAfter);
-    event AfkingWithdrew(uint32 indexed player, uint256 amount);
     event SubscriptionUpdated(uint32 indexed player, uint8 dailyQuantity, bool useTickets);
 
     address private owner;
@@ -75,10 +74,6 @@ contract AccountRuleGame is AccountFixture {
         game.purchaseOrderFor{value: price}(0, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
     }
 
-    function _walletsLength() private view returns (uint256) {
-        return uint256(vm.load(address(game), bytes32(GameSlots.WALLETS)));
-    }
-
     function _approvalSlot(uint32 id, address op) private pure returns (bytes32) {
         return keccak256(abi.encode(op, keccak256(abi.encode(uint256(id), GameSlots.OPERATOR_APPROVALS))));
     }
@@ -108,11 +103,6 @@ contract AccountRuleGame is AccountFixture {
         return GameSlotKeys.subLane(address(game), id);
     }
 
-    function _flip(address who, uint256 amount) private {
-        vm.prank(address(game));
-        coin.mintForGame_g152734(who, amount);
-    }
-
     /// @dev Open the FLIP redemption window: the next pool clears the level-1 target.
     function _openRedemptionWindow() private {
         bytes32 slot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
@@ -127,7 +117,7 @@ contract AccountRuleGame is AccountFixture {
     function test_ResolveAccount_ZeroAndUnallocatedRevertE() public {
         vm.expectRevert(E.selector);
         game.resolveAccount_g7029(0, owner);
-        uint32 next = uint32(_walletsLength());
+        uint32 next = _nextWalletId();
         vm.expectRevert(E.selector);
         game.resolveAccount_g7029(next, owner);
     }
@@ -164,29 +154,6 @@ contract AccountRuleGame is AccountFixture {
         assertEq(p1, owner);
         assertFalse(ok1);
         assertFalse(ok2, "another registered wallet is a stranger too");
-    }
-
-    /// @notice A seized account keeps its former wallet as key and pays its lender, which alone
-    ///         acts for it; operator approvals never authorize, even ones the lender sets.
-    function test_ResolveAccount_AcquiredAccount() public {
-        _approve(owner, ownerId, operator);
-        _acquire(owner, ownerId, SDGNRS_ID);
-        (address key, address payee, bool sellerOk) = game.resolveAccount_g7029(ownerId, owner);
-        assertEq(key, owner, "the key is the former wallet");
-        assertEq(payee, address(sdgnrs), "the lender is the payee");
-        assertFalse(sellerOk, "the seller is a stranger");
-        (, , bool operatorOk) = game.resolveAccount_g7029(ownerId, operator);
-        assertFalse(operatorOk, "the prior operator lapsed");
-        (, , bool lenderOk) = game.resolveAccount_g7029(ownerId, address(sdgnrs));
-        assertTrue(lenderOk, "the lender acts for it");
-
-        vm.prank(owner);
-        vm.expectRevert(NotApproved.selector);
-        game.setOperatorApproval(ownerId, stranger, true);
-        vm.prank(address(sdgnrs));
-        game.setOperatorApproval(ownerId, stranger, true);
-        (, , bool lenderOperatorOk) = game.resolveAccount_g7029(ownerId, stranger);
-        assertFalse(lenderOperatorOk, "no operator authorizes for an acquired account");
     }
 
     // =====================================================================
@@ -245,7 +212,7 @@ contract AccountRuleGame is AccountFixture {
         vm.prank(wallet);
         vm.expectRevert(NotApproved.selector);
         game.setOperatorApproval(ownerId, wallet, true);
-        uint32 next = uint32(_walletsLength());
+        uint32 next = _nextWalletId();
         vm.prank(owner);
         vm.expectRevert(E.selector);
         game.setOperatorApproval(next, operator, true);
@@ -328,21 +295,20 @@ contract AccountRuleGame is AccountFixture {
         vm.expectRevert(E.selector);
         game.purchaseOrderFor{value: price + 1 ether}(ownerId, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
 
-        uint32 opId = _giveWalletId(operator);
+        _giveWalletId(operator);
         uint256 ownerAfk = _fixtureAfking(owner);
         vm.prank(operator);
         game.purchaseOrderFor{value: price + 1 ether}(ownerId, 400, 0, bytes32(0), MintPaymentKind.DirectEth, false);
         assertEq(_fixtureAfking(operator), 1 ether, "overpay to the paying operator's ID");
         assertEq(_fixtureAfking(owner), ownerAfk, "not the account's");
-        assertTrue(opId != 0);
     }
 
     /// @notice redeemFlip by an operator burns the PAYEE's wallet FLIP; the account gets the tickets.
     function test_OperatorRedeemFlip_BurnsPayeeFlip() public {
         _openRedemptionWindow();
         _approve(owner, ownerId, operator);
-        _flip(owner, 10_000);
-        _flip(operator, 10_000);
+        _mintFlipAsGame(owner, 10_000);
+        _mintFlipAsGame(operator, 10_000);
         uint256 ownerFlip = coin.balanceOf(owner);
         uint32 owed = _fixtureEntries(1, ownerId);
         vm.prank(operator);
@@ -357,7 +323,7 @@ contract AccountRuleGame is AccountFixture {
     function test_OperatorRedeemFlip_ShortfallFromAccountCoinflipClaimable() public {
         _openRedemptionWindow();
         _approve(owner, ownerId, wallet);
-        _flip(owner, 400);
+        _mintFlipAsGame(owner, 400);
         bytes32 ownerState = keccak256(abi.encode(ownerId, CF_PLAYER_STATE_ROOT));
         bytes32 walletState = keccak256(abi.encode(walletId, CF_PLAYER_STATE_ROOT));
         uint256 latest = uint24(uint256(vm.load(address(coinflip), bytes32(CF_CLAIMABLE_DAY_SLOT))));
@@ -376,7 +342,7 @@ contract AccountRuleGame is AccountFixture {
 
     function test_StrangerRedeemFlipForAccount_NotApproved() public {
         _openRedemptionWindow();
-        _flip(stranger, 10_000);
+        _mintFlipAsGame(stranger, 10_000);
         vm.prank(stranger);
         vm.expectRevert(NotApproved.selector);
         game.redeemFlip(ownerId, 400);
@@ -400,6 +366,9 @@ contract AccountRuleGame is AccountFixture {
         vm.prank(operator);
         game.claimWinnings(ownerId, 0.2 ether);
         assertEq(owner.balance, ownerEth + 0.2 ether, "an operator's claim pays the wallet");
+        vm.prank(operator);
+        game.claimClaimable(ownerId);
+        assertEq(owner.balance, ownerEth + 1 ether - 1, "an operator's full claim pays the wallet");
         assertEq(operator.balance, opEth, "never the operator");
     }
 
@@ -531,7 +500,7 @@ contract AccountRuleGame is AccountFixture {
         vm.prank(owner);
         vm.expectRevert(E.selector);
         game.depositAfkingFunding{value: 1 ether}(0);
-        uint32 next = uint32(_walletsLength());
+        uint32 next = _nextWalletId();
         vm.prank(owner);
         vm.expectRevert(E.selector);
         game.depositAfkingFunding{value: 1 ether}(next);
@@ -593,7 +562,7 @@ contract AccountRuleGame is AccountFixture {
     ///         for a caller with or without an ID.
     function test_ClaimAfkingFlip_MixedIdsNeverRevert() public {
         uint32[] memory ids = new uint32[](3);
-        ids[1] = uint32(_walletsLength()) + 5;
+        ids[1] = _nextWalletId() + 5;
         ids[2] = walletId;
         vm.prank(owner);
         game.claimAfkingFlip(ids);

@@ -1,7 +1,7 @@
 // Current source-structure guards.
 // Runtime RNG properties live in the Foundry suites.
 import { expect } from "chai";
-import fs from "node:fs";
+import { bodyOf } from "../helpers/sourceBody.js";
 
 const JACKPOT_MODULE_PATH = "contracts/modules/DegenerusGameJackpotModule.sol";
 
@@ -20,29 +20,7 @@ describe("Current shared RNG structure", function () {
     //
     // So the negation is asserted over the whole hero call chain, and the
     // positive evidence is the 0xF8 colour-preserving mask in `_rollBoard`.
-    const source = fs.readFileSync(JACKPOT_MODULE_PATH, "utf8");
-    const start = source.indexOf("function _rollBoard(");
-    expect(start, "could not locate _rollBoard in module source").to.be.gte(0);
-
-    let depth = 0;
-    let bodyEnd = -1;
-    let openSeen = false;
-    for (let i = start; i < source.length; i++) {
-      const c = source[i];
-      if (c === "{") {
-        depth++;
-        openSeen = true;
-      } else if (c === "}") {
-        depth--;
-        if (openSeen && depth === 0) {
-          bodyEnd = i + 1;
-          break;
-        }
-      }
-    }
-    expect(bodyEnd, "could not locate end of _rollBoard body").to.be.gte(0);
-
-    const body = source.slice(start, bodyEnd);
+    const body = bodyOf(JACKPOT_MODULE_PATH, "function _rollBoard(");
 
     // Negation, over the whole hero call chain: neither function that makes up
     // the hero override may reach weightedColorBucket.
@@ -50,16 +28,8 @@ describe("Current shared RNG structure", function () {
       "function _rollBoard(",
       "function _rollHeroSymbol(",
     ]) {
-      const fnStart = source.indexOf(fn);
-      expect(fnStart, `could not locate ${fn} in module source`).to.be.gte(0);
-      let d = 0, seen = false, end = -1;
-      for (let i = fnStart; i < source.length; i++) {
-        if (source[i] === "{") { d++; seen = true; }
-        else if (source[i] === "}") { d--; if (seen && d === 0) { end = i + 1; break; } }
-      }
-      expect(end, `could not locate end of ${fn}`).to.be.gte(0);
       expect(
-        source.slice(fnStart, end),
+        bodyOf(JACKPOT_MODULE_PATH, fn),
         `${fn} must not route the hero colour through weightedColorBucket`,
       ).to.not.include("weightedColorBucket");
     }
@@ -76,13 +46,6 @@ describe("Current shared RNG structure", function () {
 
     // `_rollMainTraits` must still delegate to `_rollBoard`, the sole function
     // that applies the hero override onto the base board.
-    const mainStart = source.indexOf("function _rollMainTraits(");
-    expect(mainStart, "could not locate _rollMainTraits in module source").to.be.gte(0);
-    let md = 0, mseen = false, mend = -1;
-    for (let i = mainStart; i < source.length; i++) {
-      if (source[i] === "{") { md++; mseen = true; }
-      else if (source[i] === "}") { md--; if (mseen && md === 0) { mend = i + 1; break; } }
-    }
-    expect(source.slice(mainStart, mend)).to.include("_rollBoard(");
+    expect(bodyOf(JACKPOT_MODULE_PATH, "function _rollMainTraits(")).to.include("_rollBoard(");
   });
 });

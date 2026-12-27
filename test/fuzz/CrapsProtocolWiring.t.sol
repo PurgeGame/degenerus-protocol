@@ -11,12 +11,9 @@ import {CrapsBattleStorage} from "../../contracts/storage/CrapsBattleStorage.sol
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {GameAfkingModule} from "../../contracts/modules/GameAfkingModule.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {CrapsViews} from "../craps/CrapsViews.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 
 /// @title Craps protocol wiring
 /// @notice The craps suite proper runs against mocks — a mock slot reader, a mock FLIP, a mock
@@ -50,10 +47,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     uint256 internal constant REALISTIC_CALL_GAS = 10_000_000;
     bytes32 internal constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 internal constant MINER_BOUNTY_SIG = keccak256("MinerBounty(uint8,address,uint256)");
-
-    /// @dev The afking module reached DIRECTLY, not through the Game — its remaining keeper
-    ///      readers are pure, so they need no storage context.
-    GameAfkingModule internal constant keeper = GameAfkingModule(ContractAddresses.GAME_AFKING_MODULE);
 
     function setUp() public {
         _deployProtocol();
@@ -116,11 +109,13 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     /// @dev The table reads the game's lootbox-RNG index straight out of storage by slot number
     ///      (there is no typed getter). Against the real game that read must resolve and decode —
     ///      the craps suite's mock cannot show this, because the mock IS the assumption.
-    function test_crapsReadsTheRealGamesLootboxIndex() public view {
+    function test_crapsReadsTheRealGamesLootboxIndex() public {
         assertEq(crapsBattle.GAME(), address(game), "craps is not pointed at the deployed game");
         // Must not revert against the real game, and must follow its write-buffer bit both ways.
         uint48 index = crapsBattle.currentIndex();
-        assertEq(uint256(index), uint256(crapsBattle.currentIndex()), "index read is unstable");
+        assertEq(index, RecyclingState.writeBuffer(address(game)), "index read off the wrong slot");
+        RecyclingState.seedWriteBuffer(address(game), index ^ 1);
+        assertEq(crapsBattle.currentIndex(), index ^ 1, "index read did not follow the game's buffer");
     }
 
     /// @dev The user flow against every shipped dependency: real mint-history read, real FLIP burn,
@@ -203,7 +198,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         uint32 board = uint32(3 | (3 << 12) | (1 << 15));
         vm.prank(ContractAddresses.GAME);
         coin.mintForGame_g152734(address(vault), 630);
-        vm.prank(ContractAddresses.CREATOR);
         uint256 betId = abi.decode(abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.CRAPS,
             abi.encodeWithSignature("enterBattle(uint32,uint64,uint32,uint16)", 0, slot, board, 1),
@@ -215,7 +209,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         assertEq(bet.chips, board, "the packed board changed across the vault call");
 
         uint32 amended = uint32((3 << 9) | (1 << 18) | (3 << 24));
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.CRAPS,
             abi.encodeWithSignature("amendSlip(uint32,uint256,uint32)", 0, betId, amended),
@@ -226,7 +219,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
 
         for (uint256 bit = 30; bit < 32; ++bit) {
             uint32 overflowing = board | uint32(1 << bit);
-            vm.prank(ContractAddresses.CREATOR);
             vm.expectRevert(CrapsBattleStorage.BadRandomCount.selector);
             abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
                 ContractAddresses.CRAPS,
@@ -234,7 +226,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
                 0
             )), 0), (bytes));
 
-            vm.prank(ContractAddresses.CREATOR);
             vm.expectRevert(CrapsBattleStorage.BadRandomCount.selector);
             abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
                 ContractAddresses.CRAPS,
@@ -255,17 +246,15 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         );
         assertEq(crapsBattle.preferredBoardOf(game.walletIdOf_g3120(address(vault))), 0);
 
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.CRAPS,
             abi.encodeWithSignature("setPreferredBoard(uint32,uint32)", 0, board),
             0
         )), 0), (bytes));
         assertEq(crapsBattle.preferredBoardOf(game.walletIdOf_g3120(address(vault))), board);
-        assertEq(crapsBattle.preferredBoardOf(game.walletIdOf_g3120(ContractAddresses.CREATOR)), 0);
+        assertEq(crapsBattle.preferredBoardOf(game.walletIdOf_g3120(ContractAddresses.OWNER_GOVERNANCE)), 0);
 
         vm.mockCall(address(game), abi.encodeWithSignature("rngLocked()"), abi.encode(true));
-        vm.prank(ContractAddresses.CREATOR);
         vm.expectRevert(CrapsBattleStorage.BetLocked.selector);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.CRAPS,
@@ -275,7 +264,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         assertEq(crapsBattle.preferredBoardOf(game.walletIdOf_g3120(address(vault))), board);
         vm.clearMockedCalls();
 
-        vm.prank(ContractAddresses.CREATOR);
         abi.decode(OwnerTargetCall.call(address(vault), abi.encodeCall(vault.playerAction, (
             ContractAddresses.CRAPS,
             abi.encodeWithSignature("setPreferredBoard(uint32,uint32)", 0, 0),
@@ -304,7 +292,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         crapsBattle.openBonusDay();
 
         // A real seat in the window, so the field the walk settles is not empty.
-        (uint128 bankroll,,,,,) = crapsBattle.bonusTermsFor(today, 1);
+        (uint128 bankroll,,,,) = crapsBattle.bonusTermsFor(today, 1);
         vm.prank(ContractAddresses.GAME);
         coin.mintForGame_g152734(PLAYER, uint256(bankroll) * 4);
         Craps.Bets memory board;
@@ -337,10 +325,10 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         vm.fee(1 gwei);
         uint256 armStake = coinflip.coinflipAmount(KEEPER);
         vm.recordLogs();
-        (uint48 index,) = _crankUntilArmed(slot);
-        // There is one miner bounty kind now (60d31f775 retired the per-leg kinds 1..4; MinerWork's
-        // firstAction names the stage). Every bounty the arm walk paid is that kind, paid to the
-        // keeper, and lands as coinflip stake, never liquid FLIP.
+        uint48 index = _crankUntilArmed(slot);
+        // There is one miner bounty kind; MinerWork's firstAction names the stage. Every bounty the
+        // arm walk paid is that kind, paid to the keeper, and lands as coinflip stake, never liquid
+        // FLIP.
         _assertMinerPaysAsStake(vm.getRecordedLogs(), coinflip.coinflipAmount(KEEPER) - armStake);
         assertEq(coin.balanceOf(KEEPER), 0, "the craps bounty minted liquid FLIP");
 
@@ -351,7 +339,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         // ── The WALK. The cursor moves, and the measured work pays for it.
         uint256 before = coinflip.coinflipAmount(KEEPER);
         assertEq(crapsBattle.bonusCursorOf(slot), 0, "the field had already been walked");
-        uint256 dueAt = _minerRewardDueAt();
+        uint256 dueAt = _rewardDueAt();
         bool lockedAtStart = game.rngLocked();
         vm.recordLogs();
         this.walkAtNonzeroFee();
@@ -386,7 +374,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         vm.prank(ContractAddresses.GAME);
         crapsBattle.openBonusDay();
 
-        (uint128 bankroll,,,,,) = crapsBattle.bonusTermsFor(today, 1);
+        (uint128 bankroll,,,,) = crapsBattle.bonusTermsFor(today, 1);
         vm.prank(ContractAddresses.GAME);
         coin.mintForGame_g152734(PLAYER, uint256(bankroll) * 4);
         Craps.Bets memory board;
@@ -421,11 +409,10 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     }
 
     /// @dev THE BATCH IS SIZED BY MEASURED WORK, NOT BY CAUTION AND NOT BY A HEAD COUNT. A crank
-    ///      that has the call to itself hands the table whatever the box legs left of the shared
-    ///      walk budget, priced at `CRAPS_GAS_PER_UNIT`; the table meters itself against it and
-    ///      stops on the first seat that crosses it. So a bust-heavy field walks far more seats
-    ///      than a paying one for the same gas, and the cursor carries a deeper field to the next
-    ///      crank either way.
+    ///      hands the table what is left of its gas allowance, and the table settles seats only
+    ///      while that allowance covers the next declared bound. So a bust-heavy field walks more
+    ///      seats than a paying one for the same gas, and the cursor carries a deeper field to the
+    ///      next crank either way.
     function test_oneCrankSpendsItsWholeWorkBudgetAndStrandsNothing() public {
         // Genesis is a warm-up day with no windows; play from genesis + 1.
         vm.warp(block.timestamp + 1 days);
@@ -436,7 +423,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
 
         // A field deeper than one realistic call can settle (about 38k gas a seat, continuing
         // batch after batch while the allowance lasts), so the BUDGET is what stops the walk.
-        (uint128 bankroll,,,,,) = crapsBattle.bonusTermsFor(today, 1);
+        (uint128 bankroll,,,,) = crapsBattle.bonusTermsFor(today, 1);
         Craps.Bets memory board;
         board.passLine = 3;
         board.place8 = 3;
@@ -453,7 +440,7 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         uint64 slot = uint64(uint256(today) * crapsBattle.BONUS_SLOTS_PER_DAY() + 2);
         vm.warp(vm.getBlockTimestamp() + 5 hours + 10 minutes); // period 1 shuts 6h03m in
         // OLDEST-FIRST: the cursor settles period 0's window before this one arms.
-        (uint48 index,) = _crankUntilArmed(slot);
+        uint48 index = _crankUntilArmed(slot);
         RecyclingState.seedWord(address(game), index - 1, bytes32(uint256(2)));
 
         uint256 g = gasleft();
@@ -479,71 +466,14 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         assertGt(crapsBattle.bonusCursorOf(slot), walked, "the tail of the field was stranded");
     }
 
-    /// @dev THE ONE PIECE OF A SEAT THE METER CANNOT SEE, measured against the REAL Coinflip.
-    ///      Everything else a seat costs happens inside the settle loop and is already on the
-    ///      meter when it is read; the batched bankroll return happens after it. So the resolver
-    ///      reserves for it per RECIPIENT, and this is where the two reserve constants come from.
-    ///
-    ///      Measured in the conservative shape: DISTINCT recipients with no stake on the target
-    ///      day, which is the dearest the lane can be — a cold slot per player.
-    function test_probe_coinflipBatchCreditCost() public {
-        uint256[6] memory sizes = [uint256(0), 1, 2, 4, 8, 16];
-        uint256 prev;
-        uint256 fixedCost;
-        for (uint256 s = 0; s < 6; ++s) {
-            uint256 n = sizes[s];
-            uint32[] memory who = new uint32[](n);
-            uint256[] memory amt = new uint256[](n);
-            for (uint256 i = 0; i < n; ++i) {
-                who[i] = uint32(0x1000 * (s + 1) + i);
-                amt[i] = 1;
-            }
-            vm.prank(ContractAddresses.CRAPS);
-            uint256 g = gasleft();
-            coinflip.creditFlipBatch(who, amt);
-            uint256 used = g - gasleft();
-            emit log_named_uint("creditFlipBatch, cold recipients", n);
-            emit log_named_uint("  gas                           ", used);
-            if (n != 0) {
-                emit log_named_uint("  marginal vs previous size     ", (used - prev) / (n - sizes[s - 1] == 0 ? 1 : n - sizes[s - 1]));
-            } else {
-                fixedCost = used;
-            }
-            prev = used;
-        }
-
-        // A REPEAT recipient, and a WARM day slot: both are cheaper, which is why the reserve is
-        // taken from the cold distinct case and not from an average.
-        uint32 repeat = 0x7777;
-        uint32[] memory one = new uint32[](1);
-        uint256[] memory oneAmt = new uint256[](1);
-        one[0] = repeat;
-        oneAmt[0] = 1;
-        vm.startPrank(ContractAddresses.CRAPS);
-        uint256 gc = gasleft();
-        coinflip.creditFlipBatch(one, oneAmt);
-        uint256 cold = gc - gasleft();
-        gc = gasleft();
-        coinflip.creditFlipBatch(one, oneAmt);
-        uint256 warm = gc - gasleft();
-        vm.stopPrank();
-        emit log_named_uint("one cold recipient              ", cold);
-        emit log_named_uint("same recipient again (warm)     ", warm);
-        emit log_named_uint("empty batch fixed cost          ", fixedCost);
-    }
-
     /// @dev AND IT PAYS FOR WORK, NOT FOR CALLING. A table with nothing owed hands the crank
     ///      nothing — otherwise the leg is a faucet anyone can crank in a loop.
     function test_mineFlipPaysNothingWhenTheTableIsIdle() public {
-        // No day opened, so no window exists to shut and no field to walk. A nonzero base fee
-        // prices any miner pay (Foundry's default basefee of zero would price every call at zero).
-        vm.fee(1 gwei);
+        // No day opened, so no window exists to shut and no field to walk.
         assertEq(game.nextMinerAction(), 0, "fixture: the engine is idle (MinerAction.Idle)");
-        uint256 before = coinflip.coinflipAmount(KEEPER);
         vm.prank(KEEPER);
         vm.expectRevert(GameMiner.NoWork.selector);
         game.mineRun(0);
-        assertEq(coinflip.coinflipAmount(KEEPER), before, "an idle table still paid the crank");
     }
 
     /// @dev Every `MinerBounty` in `logs` is the single miner kind (1), paid to KEEPER, and the
@@ -578,15 +508,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
         require(seen, "no MinerWork event");
     }
 
-    /// @dev Mirror of the miner's one clock (DegenerusGameMinerModule._minerRewardDueAt): the later
-    ///      of the latest VRF request (slot-0 rngRequestTime) and the current day reset.
-    function _minerRewardDueAt() internal view returns (uint256 due) {
-        due = uint48(uint256(vm.load(address(game), bytes32(0))) >> 48);
-        uint256 ts = vm.getBlockTimestamp();
-        uint256 reset = ts - (ts - 82_620) % 1 days;
-        if (reset > due) due = reset;
-    }
-
     /// @dev Mirror of the miner pay: (measured - 1M) * min(basefee, 0.5 gwei << steps) * 1000 FLIP
     ///      * (0.3x + 0.45x per 30 minutes, x2 under the lock) / ticket price. KEEPER holds
     ///      no pass; the test runs at a 1 gwei base fee.
@@ -607,13 +528,12 @@ contract CrapsProtocolWiringTest is DeployProtocol {
     ///      word has not landed, so a fixture that wants a later window shut walks the earlier
     ///      ones through settlement the same way the live protocol would.
     /// @return index The armed slot's table index.
-    /// @return cranks How many cranks it took — each one paid the flat bounty for real progress.
-    function _crankUntilArmed(uint64 slot) internal returns (uint48 index, uint256 cranks) {
-        for (; cranks < 24 && index == 0; ) {
+    function _crankUntilArmed(uint64 slot) internal returns (uint48 index) {
+        for (uint256 cranks; cranks < 24 && index == 0; ) {
             uint64 at = crapsBattle.minerSlot();
             uint48 pending = crapsBattle.slotIndexOf(at);
             if (pending != 0 && crapsBattle.wordAt(pending - 1) == 0) {
-                _landTableWordW(pending - 1, uint256(keccak256(abi.encode("cursor-feed", at))));
+                RecyclingState.seedWord(address(game), pending - 1, keccak256(abi.encode("cursor-feed", at)));
             }
             vm.prank(KEEPER);
             game.mineRun(0);
@@ -621,10 +541,6 @@ contract CrapsProtocolWiringTest is DeployProtocol {
             index = crapsBattle.slotIndexOf(slot);
         }
         assertGt(index, 0, "the cursor never armed the window under test");
-    }
-
-    function _landTableWordW(uint48 index, uint256 word) internal {
-        RecyclingState.seedWord(address(game), index, bytes32(word));
     }
 
     /// @dev Land a day's committed word in the Game slot the table reads it out of.

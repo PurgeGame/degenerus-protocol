@@ -7,7 +7,7 @@ import {FlipRoundLib} from "../libraries/FlipRoundLib.sol";
 /// @notice Test helper that exposes `FlipRoundLib.roundFlipToHundreds` and the threshold
 ///         gate wrapped around it at every call site, as external-pure passthroughs.
 ///         Enables direct empirical verification of:
-///           - EV-neutrality of the collapse: `E[rounded] ≈ floorWholeFlip(amount)`
+///           - EV-neutrality of the collapse: `E[rounded] ≈ amount`
 ///             (exact under an ideal uniform mod-100 draw; the uint32 % 100 bias is ~2e-8)
 ///           - Boundary cases at remainders {0, 1, 37, 50, 99} whole FLIP
 ///           - The `> FLIP_ROUND_THRESHOLD` gate: at or below 1,000 FLIP the award is
@@ -49,42 +49,5 @@ contract FlipRoundBernoulliTester {
         paid = amount > FlipRoundLib.FLIP_ROUND_THRESHOLD
             ? FlipRoundLib.roundFlipToHundreds(amount, entropy)
             : amount;
-    }
-
-    /// @notice The sub-threshold half of the policy, exposed on its own (FLIP has 0
-    ///         decimals, so the amount passes through unchanged).
-    /// @return floored `amount`, unchanged.
-    function floorWholeFlip(uint256 amount)
-        external
-        pure
-        returns (uint256 floored)
-    {
-        floored = amount;
-    }
-
-    /// @notice Decompose an award the way the primitive does, for boundary assertions.
-    /// @return hundreds Whole 100-FLIP units in `amount`.
-    /// @return remFlip The 0..99 whole-FLIP remainder the round-up probability keys on.
-    /// @return dustWei Always zero: whole-FLIP amounts leave no sub-token residue.
-    function decompose(uint256 amount)
-        external
-        pure
-        returns (uint256 hundreds, uint256 remFlip, uint256 dustWei)
-    {
-        hundreds = amount / FlipRoundLib.FLIP_ROUND_UNIT;
-        remFlip = amount % FlipRoundLib.FLIP_ROUND_UNIT;
-        dustWei = 0;
-    }
-
-    /// @notice Expose the [0..99] compare value consumed by the round-up gate.
-    /// @return slice `uint32(entropy) % 100` — compared against the whole-FLIP remainder.
-    function roundSlice(uint256 entropy) external pure returns (uint32 slice) {
-        slice = uint32(uint32(entropy) % 100);
-    }
-
-    /// @notice Expose the raw 32-bit pre-mod window for chi² independence testing.
-    /// @return raw32 `uint32(entropy)` — the full 32-bit window before the mod-100.
-    function roundRaw32(uint256 entropy) external pure returns (uint32 raw32) {
-        raw32 = uint32(entropy);
     }
 }

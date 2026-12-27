@@ -24,10 +24,6 @@ contract RngSweepTwinDailyLevel0 is RngSweepTwin {
         require(game.rngLocked(), "fixture: the daily lock is set");
     }
 
-    function _appliedTopic() internal pure override returns (bytes32) {
-        return T_DAILY_APPLIED;
-    }
-
     function _kinds() internal pure override returns (string[][] memory k) {
         k = new string[][](10);
         k[0] = _kind("TraitsGenerated(uint32,uint256,uint32)");
@@ -43,8 +39,7 @@ contract RngSweepTwinDailyLevel0 is RngSweepTwin {
     }
 
     /// @dev The standing guards and the daily window's guards for the state at the sweep.
-    function _pinDoors(uint8 point) internal override {
-        point;
+    function _pinDoors() internal override {
         bytes4[DOOR_COUNT] memory e = _standingGuards();
         _dailyGuards(e, game.rngLocked(), twinDailyApplied);
         _pinTable(e);
@@ -57,7 +52,7 @@ contract RngSweepTwinDailyLevel0 is RngSweepTwin {
             0x0d1e_2f30_4152_6374_8596_a7b8_c9da_ebfc_0d1e_2f30_4152_6374_8596_a7b8_c9da_ebfc
         ];
         for (uint256 i; i < words.length; ++i) {
-            _twin(words[i], 0);
+            _twin(words[i]);
         }
     }
 }

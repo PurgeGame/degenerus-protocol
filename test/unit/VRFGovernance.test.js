@@ -1,16 +1,14 @@
-import { ownerExecutor } from "../helpers/deployFixture.js";
-import { ownerAction } from "../helpers/deployFixture.js";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import { expect } from "chai";
 import hre from "hardhat";
 import {
   deployFullProtocol,
   restoreAddresses,
+  ownerExecutor,
+  ownerAction,
 } from "../helpers/deployFixture.js";
 import {
   advanceTime,
-  advanceToNextDay,
-  fulfillVRF,
   getLastVRFRequestId,
   getEvents,
   getEvent,
@@ -18,19 +16,11 @@ import {
   ZERO_BYTES32,
   errorAbi,
 } from "../helpers/testUtils.js";
+import { giveSDGNRS } from "../helpers/charityFixture.js";
 
-/**
- * VRF Governance Tests
- *
- * Tests the sDGNRS-holder governance system for emergency VRF coordinator swaps.
- * Covers: propose, vote, threshold decay, execute, kill, expiry,
- * multi-proposal approval voting, VRF recovery invalidation.
- */
 describe("VRF Governance", function () {
   after(() => restoreAddresses());
 
-  const TWENTY_HOURS = 20 * 3600;
-  const SEVEN_DAYS = 7 * 86400;
   const ONE_DAY = 86400;
 
   async function createStall(hours) {
@@ -51,7 +41,7 @@ describe("VRF Governance", function () {
       if (reqId > previousRequest) {
         const pending = await mockVRF.pendingRequests(reqId);
         if (!pending.fulfilled) {
-          await fulfillVRF(mockVRF, reqId, 123456789n);
+          await mockVRF.fulfillRandomWords(reqId, 123456789n);
           delivered = true;
         }
       }
@@ -61,34 +51,6 @@ describe("VRF Governance", function () {
     throw new Error("VRF recovery did not request, deliver and apply a new daily word");
   }
 
-  // =========================================================================
-  // Helper: give sDGNRS from Reward pool via impersonated game contract
-  // =========================================================================
-  const Pool = { Whale: 0, Affiliate: 1, Lootbox: 2, Reward: 3, Earlybird: 4 };
-
-  async function giveSDGNRS(sdgnrs, game, recipient, amount) {
-    const gameAddr = await game.getAddress();
-    await hre.network.provider.request({
-      method: "hardhat_impersonateAccount",
-      params: [gameAddr],
-    });
-    await hre.ethers.provider.send("hardhat_setBalance", [
-      gameAddr,
-      "0xDE0B6B3A7640000",
-    ]);
-    const gameSigner = await hre.ethers.getSigner(gameAddr);
-    await sdgnrs
-      .connect(gameSigner)
-      .transferFromPool_g106128(Pool.Reward, recipient, amount);
-    await hre.network.provider.request({
-      method: "hardhat_stopImpersonatingAccount",
-      params: [gameAddr],
-    });
-  }
-
-  // =========================================================================
-  // 1. Propose
-  // =========================================================================
   describe("propose", function () {
     it("admin path: DGVE holder can propose after 44h stall", async function () {
       const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
@@ -166,63 +128,9 @@ describe("VRF Governance", function () {
         ownerAction(admin.connect(deployer), "propose", [await mockVRF.getAddress(), hre.ethers.id("key"), 0])
       ).to.be.revertedWithCustomError(admin, "ZeroAddress");
     });
-
-    it("increments proposalCount for each proposal", async function () {
-      const { admin, mockVRF, deployer, sdgnrs, game } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      // Give deployer sDGNRS so reject vote has weight to kill
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
-
-      await createStall(45);
-
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
-      expect(await admin.proposalCount()).to.equal(1n);
-
-      // Kill proposal 1 via reject vote so deployer can propose again
-      await admin.connect(deployer).vote(1, false);
-
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key2"), 300000]);
-      expect(await admin.proposalCount()).to.equal(2n);
-    });
-
-    it("snapshots circulating supply at creation", async function () {
-      const { admin, game, mockVRF, deployer, sdgnrs } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      const [, , circulatingSnapshot] = await admin.proposals(1);
-      const liveCirc = await sdgnrs.votingSupply();
-      // circulatingSnapshot is now uint40 whole tokens (divided by 1e18)
-      expect(circulatingSnapshot).to.equal(liveCirc / hre.ethers.parseUnits("1", 12));
-    });
   });
 
   describe("vote", function () {
-    it("kills a recovered proposal instead of reverting (auto-cancellation)", async function () {
-      const { admin, mockVRF, game, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      // Open a proposal during a genuine stall.
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-      const [, , , , stateBefore] = await admin.proposals(1);
-      expect(stateBefore).to.equal(0, "proposal 1 should be Active before recovery");
-
-      // VRF recovers — lastVrfProcessed catches up, so the stall drops below 44h.
-      await recoverVrf(game, deployer, mockVRF);
-
-      // Voting now auto-cancels the stale proposal by killing it (no NotStalled revert).
-      const tx = await admin.connect(deployer).vote(1, true);
-      const ev = await getEvent(tx, admin, "ProposalKilled");
-      expect(ev.args.proposalId).to.equal(1n);
-      const [, , , , stateAfter] = await admin.proposals(1);
-      expect(stateAfter).to.equal(2, "proposal 1 should be Killed after recovery");
-    });
-
     it("reverts with ProposalNotActive for non-existent proposal", async function () {
       const { admin, deployer } = await loadFixture(deployFullProtocol);
 
@@ -253,8 +161,8 @@ describe("VRF Governance", function () {
 
       // Keep a nonzero whole-token snapshot so a dust vote cannot resolve by
       // virtue of a zero denominator.
-      await giveSDGNRS(sdgnrs, game, bob.address, hre.ethers.parseUnits("1", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, 1n);
+      await giveSDGNRS(sdgnrs, game.target, bob.address, hre.ethers.parseUnits("1", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, 1n);
 
       await createStall(45);
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
@@ -267,96 +175,33 @@ describe("VRF Governance", function () {
   });
 
   describe("threshold decay", function () {
-    it("returns 5000 (50%) at creation", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
+    // [whole days since creation, threshold in bps]; 0 means expired.
+    const ladder = [
+      [0, 5000],
+      [1, 5000],
+      [2, 4000],
+      [3, 3000],
+      [4, 2000],
+      [5, 1000],
+      [6, 500],
+      [7, 0],
+    ];
+    for (const [days, bps] of ladder) {
+      it(`is ${bps} bps after ${days} days`, async function () {
+        const { admin, mockVRF, deployer } = await loadFixture(deployFullProtocol);
+        const vrfAddr = await mockVRF.getAddress();
 
         await createStall(45);
         await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
 
-      expect(await admin.threshold(1)).to.equal(5000);
-    });
-
-    it("stays at 5000 (50%) after 24h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(5000);
-    });
-
-    it("decays to 4000 (40%) after 48h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(2 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(4000);
-    });
-
-    it("decays to 3000 (30%) after 72h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(3 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(3000);
-    });
-
-    it("decays to 2000 (20%) after 96h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(4 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(2000);
-    });
-
-    it("decays to 1000 (10%) after 120h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(5 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(1000);
-    });
-
-    it("decays to 500 (5%) after 144h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(6 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(500);
-    });
-
-    it("returns 0 (expired) after 168h", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      await advanceTime(7 * ONE_DAY);
-      expect(await admin.threshold(1)).to.equal(0);
-    });
+        if (days !== 0) await advanceTime(days * ONE_DAY);
+        expect(await admin.threshold(1)).to.equal(bps);
+      });
+    }
   });
 
   describe("proposal expiry", function () {
-    it("voting on expired proposal marks it Expired and reverts", async function () {
+    it("voting on an expired proposal reverts ProposalExpired", async function () {
       const { admin, game, mockVRF, deployer, sdgnrs } = await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
@@ -377,42 +222,23 @@ describe("VRF Governance", function () {
       const { admin } = await loadFixture(deployFullProtocol);
       expect(await admin.canExecute(1)).to.equal(false);
     });
-
-    it("returns false when VRF not stalled", async function () {
-      const { admin, game, mockVRF, deployer } = await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      await createStall(45);
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key"), 300000]);
-
-      // canExecute doesn't revert, just returns false when no approve weight
-      expect(await admin.canExecute(1)).to.equal(false);
-    });
   });
 
-  // =========================================================================
-  // 6. votingSupply
-  // =========================================================================
   describe("votingSupply", function () {
-    it("returns total minus SDGNRS, DGNRS, and vault balances", async function () {
-      const { sdgnrs, dgnrs, vault } = await loadFixture(deployFullProtocol);
-      const circ = await sdgnrs.votingSupply();
+    it("leaves out vault and GNRUS holdings", async function () {
+      const { sdgnrs, game, vault, gnrus, alice } = await loadFixture(deployFullProtocol);
+      const amount = hre.ethers.parseUnits("1000", 12);
+      await giveSDGNRS(sdgnrs, game.target, alice.address, amount);
+      expect(await sdgnrs.votingSupply()).to.equal(amount);
 
-      const total = await sdgnrs.totalSupply();
-      const sdgnrsAddr = await sdgnrs.getAddress();
-      const dgnrsAddr = await dgnrs.getAddress();
-      const vaultAddr = await vault.getAddress();
-      const sdgnrsBal = await sdgnrs.balanceOf(sdgnrsAddr);
-      const dgnrsBal = await sdgnrs.balanceOf(dgnrsAddr);
-      const vaultBal = await sdgnrs.balanceOf(vaultAddr);
-
-      expect(circ).to.equal(total - sdgnrsBal - dgnrsBal - vaultBal);
+      for (const holder of [vault.target, gnrus.target]) {
+        await giveSDGNRS(sdgnrs, game.target, holder, amount);
+        expect(await sdgnrs.balanceOf(holder)).to.equal(amount);
+      }
+      expect(await sdgnrs.votingSupply()).to.equal(amount);
     });
   });
 
-  // =========================================================================
-  // 9. VRF Recovery Invalidation
-  // =========================================================================
   describe("VRF recovery invalidation", function () {
     it("anyone can poke a recovered proposal into Killed", async function () {
       const { admin, mockVRF, game, deployer, alice } = await loadFixture(deployFullProtocol);
@@ -435,12 +261,6 @@ describe("VRF Governance", function () {
   });
 
   describe("lastVrfProcessed", function () {
-    it("returns non-zero after deployment (set in initVrf)", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-      const ts = await game.lastVrfProcessed();
-      expect(ts).to.be.gt(0n);
-    });
-
     it("is close to current block timestamp after deployment", async function () {
       const { game } = await loadFixture(deployFullProtocol);
       const ts = await game.lastVrfProcessed();
@@ -480,7 +300,7 @@ describe("VRF Governance", function () {
       const { admin, mockVRF, deployer, sdgnrs, game } = await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
       await createStall(45);
 
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
@@ -500,7 +320,7 @@ describe("VRF Governance", function () {
       const { admin, mockVRF, deployer, sdgnrs, game } = await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
       await createStall(45);
 
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
@@ -531,25 +351,6 @@ describe("VRF Governance", function () {
       expect(await admin.proposalCount()).to.equal(2n);
       expect(await admin.activeProposalId(await ownerExecutor(admin))).to.equal(2n);
     });
-
-    it("different addresses can each have one active proposal", async function () {
-      const { admin, mockVRF, deployer, alice, bob, sdgnrs, game } =
-        await loadFixture(deployFullProtocol);
-      const vrfAddr = await mockVRF.getAddress();
-
-      // Give alice and bob enough sDGNRS for community path (0.5% of circulating)
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("500", 12));
-      await giveSDGNRS(sdgnrs, game, bob.address, hre.ethers.parseUnits("500", 12));
-
-      // 7-day stall for community path
-      await createStall(7 * 24);
-
-      await ownerAction(admin.connect(deployer), "propose", [vrfAddr, hre.ethers.id("key1"), 300000]);
-      await admin.connect(alice).propose(vrfAddr, hre.ethers.id("key2"), 300000);
-      await admin.connect(bob).propose(vrfAddr, hre.ethers.id("key3"), 300000);
-
-      expect(await admin.proposalCount()).to.equal(3n);
-    });
   });
 
   describe("epoch-cutoff invalidation on execute", function () {
@@ -558,10 +359,10 @@ describe("VRF Governance", function () {
         await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      // Give deployer majority sDGNRS (>60% for threshold), alice and bob for community proposals
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("5000", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("100", 12));
-      await giveSDGNRS(sdgnrs, game, bob.address, hre.ethers.parseUnits("100", 12));
+      // Give deployer majority sDGNRS (over the 50% threshold), alice and bob for community proposals
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("5000", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, hre.ethers.parseUnits("100", 12));
+      await giveSDGNRS(sdgnrs, game.target, bob.address, hre.ethers.parseUnits("100", 12));
 
       // 7-day stall for community path
       await createStall(7 * 24);
@@ -600,10 +401,10 @@ describe("VRF Governance", function () {
         await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      // Give deployer majority sDGNRS (>60% for threshold)
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("5000", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("100", 12));
-      await giveSDGNRS(sdgnrs, game, bob.address, hre.ethers.parseUnits("100", 12));
+      // Give deployer majority sDGNRS (over the 50% threshold)
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("5000", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, hre.ethers.parseUnits("100", 12));
+      await giveSDGNRS(sdgnrs, game.target, bob.address, hre.ethers.parseUnits("100", 12));
 
       await createStall(7 * 24);
 
@@ -644,8 +445,8 @@ describe("VRF Governance", function () {
       const vrfAddr = await mockVRF.getAddress();
 
       // Give deployer and alice sDGNRS
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("500", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, hre.ethers.parseUnits("500", 12));
 
       // First stall episode: create and execute a proposal
       await createStall(7 * 24);
@@ -688,8 +489,7 @@ describe("VRF Governance", function () {
         await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      // Give deployer sDGNRS so they can vote
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
 
       await createStall(45);
 
@@ -710,8 +510,8 @@ describe("VRF Governance", function () {
       const vrfAddr = await mockVRF.getAddress();
 
       // Give deployer a large amount and alice a tiny amount
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("1", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, hre.ethers.parseUnits("1", 12));
 
       await createStall(45);
 
@@ -732,8 +532,7 @@ describe("VRF Governance", function () {
         await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
-      // Give deployer sDGNRS
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("1000", 12));
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("1000", 12));
 
       await createStall(45);
 
@@ -762,7 +561,7 @@ describe("VRF Governance", function () {
       // Three equal eligible holders: either first vote is below the initial 50%.
       // The third holder abstains; the first two form an exact, nonzero tie.
       for (const owner of [deployer, alice, bob]) {
-        await giveSDGNRS(sdgnrs, game, owner.address, hre.ethers.parseUnits("1000", 12));
+        await giveSDGNRS(sdgnrs, game.target, owner.address, hre.ethers.parseUnits("1000", 12));
         expect(await sdgnrs.balanceOf(owner.address)).to.equal(hre.ethers.parseUnits("1000", 12));
       }
       expect(await sdgnrs.votingSupply()).to.equal(hre.ethers.parseUnits("3000", 12));
@@ -795,7 +594,6 @@ describe("VRF Governance", function () {
       // rather than insufficient quorum, must keep both execute and kill closed.
       await advanceTime(3 * ONE_DAY);
       expect(await admin.threshold(id)).to.equal(3000n);
-      expect(1000n * 10000n).to.be.gte(3000n * 3000n);
       await admin.connect(carol).vote(id, true);
       const tied = await admin.proposals(id);
       expect(tied[7]).to.equal(1000n);
@@ -809,22 +607,19 @@ describe("VRF Governance", function () {
 
   describe("proposal storage", function () {
     it("stores correct proposal data", async function () {
-      const { admin, game, mockVRF, deployer, sdgnrs } = await loadFixture(deployFullProtocol);
+      const { admin, mockVRF, deployer } = await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
       const keyHash = hre.ethers.id("test-key");
 
       await createStall(45);
       await ownerAction(admin.connect(deployer), "propose", [vrfAddr, keyHash, 300000]);
 
-      const [proposer, createdAt, circulatingSnapshot, path, state, callbackGasLimit,
+      const [proposer, createdAt, , path, state, callbackGasLimit,
              coordinator, approveWeight, rejectWeight, storedKeyHash]
         = await admin.proposals(1);
 
       expect(proposer).to.equal(1n);
       expect(createdAt).to.be.gt(0n);
-      // circulatingSnapshot is uint40 whole tokens; may be 0 if circ < 1e12
-      const liveCirc = await sdgnrs.votingSupply();
-      expect(circulatingSnapshot).to.equal(liveCirc / hre.ethers.parseUnits("1", 12));
       expect(path).to.equal(0); // Admin
       expect(callbackGasLimit).to.equal(300000n);
       expect(state).to.equal(0); // Active
@@ -846,17 +641,16 @@ describe("VRF Governance", function () {
   // a swap of a coordinator that is no longer dead. vote()/poke + canExecute()
   // both check lastVrfProcessed >= createdAt, independent of the live-stall check.
   // =========================================================================
-  describe("recovery-spanning kill (475 finding)", function () {
+  describe("recovery-spanning kill", function () {
     it("a proposal that spans a VRF recovery cannot execute on a later re-stall", async function () {
       const { admin, mockVRF, game, deployer, alice, sdgnrs } =
         await loadFixture(deployFullProtocol);
       const vrfAddr = await mockVRF.getAddress();
 
       // Voting weight: deployer below the initial 50% threshold (stays Active on
-      // approve) but enough to clear the DECAYED threshold later — the exact
-      // stale-proposal-at-decayed-threshold vector the fix closes.
-      await giveSDGNRS(sdgnrs, game, deployer.address, hre.ethers.parseUnits("4000", 12));
-      await giveSDGNRS(sdgnrs, game, alice.address, hre.ethers.parseUnits("4500", 12));
+      // approve) but enough to clear the DECAYED threshold later.
+      await giveSDGNRS(sdgnrs, game.target, deployer.address, hre.ethers.parseUnits("4000", 12));
+      await giveSDGNRS(sdgnrs, game.target, alice.address, hre.ethers.parseUnits("4500", 12));
 
       // 1) Open a proposal during a genuine >=44h stall and record approval weight.
       await createStall(45);

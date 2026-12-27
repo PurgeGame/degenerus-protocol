@@ -11,7 +11,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 ///         an oversized product saturates instead of reverting).
 ///         Trusted-minter apps mint the exact amount. Only the vault owner can set the scale.
 contract WwxrpGameMintScaleTest is DeployProtocol {
-    address private owner;
     address private player;
     address private app;
 
@@ -19,10 +18,8 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
 
     function setUp() public {
         _deployProtocol();
-        owner = makeAddr("scale_vault_owner");
         player = makeAddr("scale_player");
         app = makeAddr("scale_app");
-        vm.mockCall(ContractAddresses.VAULT, abi.encodeWithSignature("isVaultOwner(address)", owner), abi.encode(true));
     }
 
     function _mintFrom(address minter, uint256 amount) private returns (uint256 minted) {
@@ -41,7 +38,6 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
     function testFuzz_ScaleAppliesToEveryPinnedGameMinter(uint64 scale, uint128 amount) public {
         vm.expectEmit(false, false, false, true, address(wwxrp));
         emit GameMintScaleSet(scale);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (scale)), 0);
         uint256 expected = uint256(amount) * scale;
         assertEq(_mintFrom(ContractAddresses.GAME, amount), expected, "Game scaled");
@@ -50,16 +46,13 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
     }
 
     function testZeroStopsGamePrintingButNotTrustedApps() public {
-        vm.startPrank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (0)), 0);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (app, true)), 0);
-        vm.stopPrank();
         assertEq(_mintFrom(ContractAddresses.GAME, 5), 0, "game prints nothing at 0");
         assertEq(_mintFrom(app, 5), 5, "trusted app mints the exact amount");
     }
 
     function testHugeRequestNeverReverts() public {
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (type(uint256).max)), 0);
         uint256 room = type(uint256).max - wwxrp.totalSupply();
         assertEq(_mintFrom(ContractAddresses.GAME, type(uint256).max), room, "saturates at the supply room");
@@ -69,7 +62,6 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
     function testFuzz_OverflowingProductSaturates(uint256 scale, uint256 amount) public {
         scale = bound(scale, 2, type(uint256).max);
         amount = bound(amount, type(uint256).max / scale + 1, type(uint256).max);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (scale)), 0);
         uint256 room = type(uint256).max - wwxrp.totalSupply();
         assertEq(_mintFrom(ContractAddresses.JACKPOTS, amount), room, "overflow saturates");
@@ -78,15 +70,12 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
     /// @dev Trusted apps and the vault are never scaled, at any scale; a pinned game minter that
     ///      is also registered as trusted is still scaled (the pinned branch is checked first).
     function testFuzz_OnlyPinnedGameMintsAreScaled(uint64 scale, uint128 amount) public {
-        vm.startPrank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (scale)), 0);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (app, true)), 0);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setTrustedMinter, (ContractAddresses.COINFLIP, true)), 0);
-        vm.stopPrank();
         assertEq(_mintFrom(app, amount), amount, "trusted app scaled");
         assertEq(_mintFrom(ContractAddresses.COINFLIP, amount), uint256(amount) * scale, "trusted pinned minter unscaled");
         uint256 before = wwxrp.balanceOf(player);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.vaultMintTo, (player, amount)), 0);
         assertEq(wwxrp.balanceOf(player) - before, amount, "vault mint scaled");
     }
@@ -94,13 +83,15 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
     /// @dev The largest unsaturated request mints exactly amount * scale; one more saturates.
     function testFuzz_SaturationBoundaryIsExact(uint256 scale) public {
         scale = bound(scale, 2, type(uint128).max);
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (scale)), 0);
         uint256 edge = type(uint256).max / scale;
         uint256 room = type(uint256).max - wwxrp.totalSupply();
         uint256 expected = edge * scale;
         if (expected > room) expected = room;
+        uint256 snap = vm.snapshotState();
         assertEq(_mintFrom(ContractAddresses.GAME, edge), expected, "edge request not exact");
+        assertTrue(vm.revertToState(snap));
+        assertEq(_mintFrom(ContractAddresses.GAME, edge + 1), room, "one more saturates");
     }
 
     function testOnlyVaultOwnerSetsAndThereIsNoCeiling() public {
@@ -108,7 +99,6 @@ contract WwxrpGameMintScaleTest is DeployProtocol {
         vm.expectRevert(abi.encodeWithSignature("NotVaultOwner()"));
         wwxrp.setGameMintScale(2);
         assertEq(wwxrp.gameMintScale(), 1, "unchanged");
-        vm.prank(owner);
         OwnerTargetCall.call(address(wwxrp), abi.encodeCall(wwxrp.setGameMintScale, (1e30)), 0);
         assertEq(wwxrp.gameMintScale(), 1e30, "any scale accepted");
         assertEq(_mintFrom(ContractAddresses.GAME, 3), 3e30, "scaled by the large multiplier");

@@ -4,15 +4,15 @@ import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {IDegenerusJackpots} from "../../contracts/interfaces/IDegenerusJackpots.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {TicketQueueStorage as TQ} from "../fuzz/helpers/TicketQueueStorage.sol";
-import {BafPairDraw, BafSchedule, CenturyBafScores} from "./AdvanceCenturyConsolidationGas.t.sol";
+import {BafPairDraw, BafSchedule, CenturyBafScores, coolBafEngine} from "./AdvanceCenturyConsolidationGas.t.sol";
 import {CenturyConsolidationSeeder} from "../helpers/CenturyConsolidationSeeder.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GlamsterdamFrameProbe} from "../helpers/GlamsterdamFrameProbe.sol";
@@ -24,7 +24,7 @@ import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 ///      claimablePool), the daily lock of a published session with the day's word recorded, and the
 ///      prize pools frozen as the daily lock leaves them (one hundredth of futurePool opening the
 ///      pending buffer).
-contract BafGroupGasHost is DegenerusGame, WalletSeed {
+contract BafGroupGasHost is NativeStageHost, WalletSeed {
     function seedBafStage(uint256 word, uint128 pool, uint32 positions, uint16 cursor, uint128 reserved) external {
         uint24 day = _wallDay();
         vaultFlipSettledDay = day; // This fixture begins after the earlier daily backstop checkpoint.
@@ -62,14 +62,6 @@ contract BafGroupGasHost is DegenerusGame, WalletSeed {
         claimablePool += reserved;
     }
 
-    function dailyWith(uint256 allowance) external returns (MineFlipGas.Result memory) {
-        (bool ok, bytes memory data) = ContractAddresses.GAME_ADVANCE_MODULE.delegatecall(
-            abi.encodeWithSignature("runDailyPhase_g2582(uint256)", allowance)
-        );
-        if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
-        return abi.decode(data, (MineFlipGas.Result));
-    }
-
     /// @dev Reference seam: the production queue sink with one logged ticket roll's arguments.
     function replayQueuedId(uint32 id, uint24 targetLevel, uint32 entries) external {
         _queueEntries(id, targetLevel, entries, true);
@@ -80,11 +72,6 @@ contract BafGroupGasHost is DegenerusGame, WalletSeed {
         rngWordCurrent = word;
         _recordDailyRng(rngRequestDay, word);
         jackpotWork.winner = cursor;
-    }
-
-    function bafWork() external view returns (uint8 kind, uint16 cursor, uint32 count, uint128 reserved) {
-        JackpotWork storage work = jackpotWork;
-        return (work.kind, work.winner, work.traits, work.paid);
     }
 
     function claimableOfProbe(uint32 id) external view returns (uint256) {
@@ -132,7 +119,6 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
     ///      plus the runDailyPhase_g2582 preamble and module hops before the group check.
     uint256 internal constant ONE_GROUP_ALLOWANCE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
         + GasBounds.DAILY_PHASE_TAIL + MineFlipGas.CHECK_RESERVE + 100_000;
-    bytes32 internal constant ADVANCE_SIG = keccak256("Advance(uint8,uint24)");
 
     BafGroupGasHost internal host;
     uint256 internal word;
@@ -148,8 +134,8 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
     function _pool() internal pure virtual returns (uint128);
 
     /// @dev Scatter rounds of the pool's schedule (the draw module's `_bafRounds`).
-    function _rounds() internal pure virtual returns (uint256) {
-        return BafSchedule.ROUNDS;
+    function _rounds() internal pure returns (uint256) {
+        return _bafRounds(_pool());
     }
 
     /// @dev Reserved ETH of earlier unfilled positions, returned to the pending pool by the last group.
@@ -165,7 +151,6 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
     function setUp() public {
         _deployProtocol();
         vm.warp((uint256(399) + ContractAddresses.DEPLOY_DAY_BOUNDARY) * 1 days + 82_620 + 3 hours);
-        assertEq(_rounds(), _bafRounds(_pool()), "the schedule's round count is the pool's");
         positions = 2 * _rounds() + 3;
         start = _group() * GROUP;
         end = start + GROUP < positions ? start + GROUP : positions;
@@ -292,7 +277,7 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
                 host.repointBafStage(words[k], uint16(g * GROUP));
                 (uint256 used, MineFlipGas.Result memory result, Vm.Log[] memory logs) = _measure(ONE_GROUP_ALLOWANCE);
                 assertTrue(result.progressed && !result.done, "one scatter group is admitted");
-                assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
+                assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
                 (, uint16 cursor,,) = host.bafWork();
                 assertEq(cursor, g * GROUP + GROUP, "exactly one group per admitted allowance");
                 assertLe(used, GasBounds.BAF_AWARD_GROUP, "cold BAF group exceeds its saved bound");
@@ -337,7 +322,7 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
     function _glamsterdamGroup(uint256 osakaTx) internal returns (GlamsterdamReprice.Result memory r) {
         bytes memory ret;
         (r,, ret) = _glamsterdamRecorded(
-            address(host), abi.encodeCall(BafGroupGasHost.dailyWith, (ONE_GROUP_ALLOWANCE)), osakaTx
+            address(host), abi.encodeCall(NativeStageHost.dailyWith, (ONE_GROUP_ALLOWANCE)), osakaTx
         );
         assertEq(abi.decode(ret, (MineFlipGas.Result)).rewardBasis, 1, "the recorded run pays one group");
         assertLe(_glamsterdamTotal(r), GasBounds.BAF_AWARD_GROUP,
@@ -350,34 +335,15 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
         if (!vm.envOr("FOUNDRY_ISOLATE", false)) used += 21_064;
     }
 
-    /// @dev Engine accounts the award stage touches start every measured call cold.
-    function _coolEngine() internal {
-        vm.cool(address(game));
-        vm.cool(ContractAddresses.GAME_ADVANCE_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_MODULE);
-        vm.cool(ContractAddresses.GAME_JACKPOT_DRAW_MODULE);
-        vm.cool(address(jackpots));
-        vm.cool(address(coinflip));
-    }
-
     function _measure(uint256 allowance)
         internal
         returns (uint256 used, MineFlipGas.Result memory result, Vm.Log[] memory logs)
     {
-        _coolEngine();
+        coolBafEngine(vm);
         vm.recordLogs();
         result = host.dailyWith{gas: 12_000_000}(allowance);
         used = _coldCallGas();
         logs = vm.getRecordedLogs();
-    }
-
-    function _lastStage(Vm.Log[] memory logs) internal pure returns (uint8 stage) {
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == ADVANCE_SIG) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
-            }
-        }
     }
 
     /// @dev "e ETH, r rolls on l levels (f far-future), w whale" for the group's award logs.
@@ -454,7 +420,7 @@ abstract contract BafAwardGroupFixture is DeployProtocol, GlamsterdamFrameProbe 
         emit log_named_uint("searched_distinct_owner_words", spreadOwners);
 
         assertTrue(result.progressed, "one group is admitted");
-        assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
+        assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
         assertEq(BafSchedule.chain(bytes32(0), logs), refDigest, "the measured call repeats the reference run");
         (BafSchedule.Award[] memory got, bool tagged) = BafSchedule.awardsOf(logs);
         assertTrue(tagged, "BAF award events carry level 100 and the BAF sentinel");
@@ -591,15 +557,11 @@ contract BafAwardHeadGroupGas is BafAwardGroupFixture {
 ///         position filled (no residue). 1,100 ETH schedules 96 rounds: the head group is group 24.
 contract BafAwardHeadWhaleGas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 96 / 4;
+        return _rounds() / 4;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 1100 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 96;
     }
 
     function test_HeadWhaleGroupCold() public {
@@ -649,7 +611,7 @@ contract BafAwardTailProbeGas is BafAwardGroupFixture {
         (uint256 used, MineFlipGas.Result memory result, Vm.Log[] memory logs) = _measure(ONE_GROUP_ALLOWANCE);
         emit log_named_uint("baf_tail_probe_cold_including_intrinsic", used);
         assertTrue(result.progressed && result.done, "the empty last group completes the stage");
-        assertEq(_lastStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
+        assertEq(_lastAdvanceStage(logs), STAGE_JACKPOT_BAF_AWARDS, "the BAF award stage ran");
         (BafSchedule.Award[] memory got,) = BafSchedule.awardsOf(logs);
         assertEq(got.length, 0, "an empty slot pays nothing");
         (uint8 kind,,,) = host.bafWork();
@@ -668,13 +630,13 @@ contract BafAwardTailProbeGas is BafAwardGroupFixture {
         (uint256 preambleTx,,) = _measure(400_000);
         vm.revertToState(seeded);
         bytes memory drawCall = abi.encodeCall(BafHeadDrawProbe.draws, (address(jackpots), word));
-        _coolEngine();
+        coolBafEngine(vm);
         (bool ok,) = address(drawProbe).call{gas: 12_000_000}(drawCall);
         assertTrue(ok, "the head draws run");
         uint256 drawsTx = _coldCallGas();
         vm.revertToState(seeded);
         (GlamsterdamReprice.Result memory preamble,,) = _glamsterdamRecorded(
-            address(host), abi.encodeCall(BafGroupGasHost.dailyWith, (400_000)), preambleTx
+            address(host), abi.encodeCall(NativeStageHost.dailyWith, (400_000)), preambleTx
         );
         vm.revertToState(seeded);
         (GlamsterdamReprice.Result memory draws,,) = _glamsterdamRecorded(address(drawProbe), drawCall, drawsTx);
@@ -705,15 +667,11 @@ contract BafAwardTailProbeGas is BafAwardGroupFixture {
 ///         48-round worst, four ETH credits and four 2-roll ticket legs.
 contract BafAwardScaled96Gas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 96 / 4 - 1;
+        return _rounds() / 4 - 1;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 900 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 96;
     }
 
     function test_Scaled96BandThreeGroupCold() public {
@@ -724,15 +682,11 @@ contract BafAwardScaled96Gas is BafAwardGroupFixture {
 /// @notice 96 rounds at P = 900 ETH on a band-2 group (lvl+2..lvl+5).
 contract BafAwardScaled96BandTwoGas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 96 / 8;
+        return _rounds() / 8;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 900 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 96;
     }
 
     function test_Scaled96BandTwoGroupCold() public {
@@ -745,15 +699,11 @@ contract BafAwardScaled96BandTwoGas is BafAwardGroupFixture {
 ///         two whale-pass legs.
 contract BafAwardScaled192Gas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 192 / 4 - 1;
+        return _rounds() / 4 - 1;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 2000 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 192;
     }
 
     function test_Scaled192BandThreeGroupCold() public {
@@ -765,15 +715,11 @@ contract BafAwardScaled192Gas is BafAwardGroupFixture {
 ///         four whale-pass legs.
 contract BafAwardScaled1536Gas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 1536 / 4 - 1;
+        return _rounds() / 4 - 1;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 128_000 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 1536;
     }
 
     function test_Scaled1536BandThreeGroupCold() public {
@@ -785,15 +731,11 @@ contract BafAwardScaled1536Gas is BafAwardGroupFixture {
 ///         halves and whale-pass halves) with the bracket close.
 contract BafAwardScaled1536HeadGas is BafAwardGroupFixture {
     function _group() internal pure override returns (uint256) {
-        return 1536 / 4;
+        return _rounds() / 4;
     }
 
     function _pool() internal pure override returns (uint128) {
         return 128_000 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 1536;
     }
 
     function test_Scaled1536HeadGroupCold() public {
@@ -828,10 +770,6 @@ contract BafAwardSweep96Gas is BafAwardGroupFixture {
 
     function _pool() internal pure override returns (uint128) {
         return 900 ether;
-    }
-
-    function _rounds() internal pure override returns (uint256) {
-        return 96;
     }
 
     function test_SweepFarBandGroupsCold() public {

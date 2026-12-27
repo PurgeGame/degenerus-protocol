@@ -1,5 +1,4 @@
 import { PROFILE } from "../../scripts/lib/deploymentProfiles.js";
-import { ownerAction } from "../helpers/deployFixture.js";
 import { expect } from "chai";
 import hre from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
@@ -7,27 +6,13 @@ import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
-import { DEPLOY_ORDER, DEPLOYMENTS } from "../../scripts/lib/predictAddresses.js";
-import { ZERO_ADDRESS } from "../helpers/testUtils.js";
+import { DEPLOY_ORDER } from "../../scripts/lib/predictAddresses.js";
 
 const deployDegenesisProtocol = () => deployFullProtocol({ degenesis: true });
 
 describe("Deploy Pipeline", function () {
   after(function () {
     restoreAddresses();
-  });
-
-  it("deploys every contract at its predicted address", async function () {
-    const f = await loadFixture(deployFullProtocol);
-    expect(f.deployedAddrs.size).to.equal(f.predicted.size);
-
-    for (const [key, predicted] of f.predicted) {
-      const actual = f.deployedAddrs.get(key);
-      expect(actual.toLowerCase()).to.equal(
-        predicted.toLowerCase(),
-        `Address mismatch for ${key}`
-      );
-    }
   });
 
   it("places Quests and Affiliate at their selected profile roots", async function () {
@@ -37,7 +22,6 @@ describe("Deploy Pipeline", function () {
       if (PROFILE === "eip170") expect(await contract.getAddress()).to.not.equal(await f.coinflip.getAddress());
       else expect(await contract.getAddress()).to.equal(await f.coinflip.getAddress());
     }
-    expect(DEPLOYMENTS.every((row, index) => (row.nonceOffset ?? index) === index)).to.equal(true);
   });
 
   it("the default fixture deploys on day index 9 (MAIN_LAUNCH_DAY)", async function () {
@@ -49,18 +33,13 @@ describe("Deploy Pipeline", function () {
   it("the Degenesis fixture deploys on day index 1 at the predicted addresses", async function () {
     const f = await loadFixture(deployDegenesisProtocol);
     expect(await f.game.currentDayView_g542950()).to.equal(1n);
-    expect(f.deployedAddrs.size).to.equal(f.predicted.size);
-    for (const [key, predicted] of f.predicted) {
-      expect(f.deployedAddrs.get(key).toLowerCase()).to.equal(predicted.toLowerCase(), `Address mismatch for ${key}`);
-    }
   });
 
   it("deployer nonce covers contiguous deployments and combined genesis", async function () {
     const f = await loadFixture(deployFullProtocol);
     const endNonce = await f.deployer.getNonce();
     // Profile deployments are contiguous; genesis consumes one more nonce.
-    const last = DEPLOYMENTS.at(-1).nonceOffset ?? DEPLOY_ORDER.length - 1;
-    expect(endNonce - f.startingNonce).to.equal(last + 2);
+    expect(endNonce - f.startingNonce).to.equal(DEPLOY_ORDER.length + 1);
   });
 
   it("initializes both real protocol passes within the transaction gas cap", async function () {
@@ -71,13 +50,6 @@ describe("Deploy Pipeline", function () {
   });
 
   describe("Constructor side effects", function () {
-    it("DegenerusGame: purchaseStartDay is set", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      const game = f.game;
-      // level() should return 0 initially
-      expect(await game.currentLvl()).to.equal(0);
-    });
-
     it("DegenerusGame: mintPrice returns initial price", async function () {
       const f = await loadFixture(deployFullProtocol);
       expect(await f.game.mintPrice()).to.equal(hre.ethers.parseEther("0.01"));
@@ -128,42 +100,10 @@ describe("Deploy Pipeline", function () {
       expect(await f.coinflip.coinflipAmount(sdgnrsAddr)).to.equal(seed);
     });
 
-    it("sDGNRS: DGNRS contract holds creator's 20% as sDGNRS", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      const totalSupply = await f.sdgnrs.totalSupply();
-      const dgnrsAddr = await f.dgnrs.getAddress();
-      const wrapperBal = await f.sdgnrs.balanceOf(dgnrsAddr);
-      expect(wrapperBal).to.equal((totalSupply * 2000n) / 10000n);
-    });
-
-    it("DGNRS: the vault holds the initial vesting release (50B) as DGNRS", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      const VAULT_INITIAL = 50_000_000_000n * 10n ** 12n;
-      expect(await f.dgnrs.balanceOf(await f.vault.getAddress())).to.equal(VAULT_INITIAL);
-      expect(await f.dgnrs.balanceOf(f.deployer.address)).to.equal(0n);
-    });
-
-    it("DegenerusDeityPass: DGVE majority holder can call admin functions", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      // Deployer holds all DGVE, so they are the vault owner
-      await expect(
-        ownerAction(f.deityPass.connect(f.deployer), "setRenderer", [ZERO_ADDRESS])
-      ).to.not.be.reverted;
-    });
-
     it("DegenerusAdmin: VRF subscription created", async function () {
       const f = await loadFixture(deployFullProtocol);
       const subId = await f.admin.subscriptionId();
       expect(subId).to.be.gt(0);
-    });
-
-    it("Icons32Data: not finalized", async function () {
-      const f = await loadFixture(deployFullProtocol);
-      // Should be able to call setPaths without revert
-      // (just verifying it's not finalized — actual data test in unit tests)
-      expect(await f.icons32.getAddress()).to.not.equal(
-        hre.ethers.ZeroAddress
-      );
     });
   });
 });

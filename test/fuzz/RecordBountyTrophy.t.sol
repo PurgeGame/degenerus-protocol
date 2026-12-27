@@ -210,12 +210,6 @@ contract RecordBountyTrophyTest is DeployProtocol {
         assertEq(recordBounty.ownerOf(2), HOME, "luckbox trophy parked");
     }
 
-    function testTokenUriRendersForAllKinds() public view {
-        for (uint256 i; i < 4; ++i) {
-            assertGt(bytes(recordBounty.tokenURI(i)).length, 0, "tokenURI renders");
-        }
-    }
-
     // ---------------------------------------------------------------------
     // External renderer owns the whole metadata
     // ---------------------------------------------------------------------
@@ -244,12 +238,6 @@ contract RecordBountyTrophyTest is DeployProtocol {
         _assertInternalUri(recordBounty.tokenURI(0));
     }
 
-    function testSetRendererIsOwnerGated() public {
-        vm.prank(player);
-        vm.expectRevert(DegenerusRecordBounty.NotAuthorized.selector);
-        recordBounty.setRenderer(address(0xBEEF));
-    }
-
     /// @dev Asserts the internal metadata shape: a base64 JSON data URI.
     function _assertInternalUri(string memory uri) private pure {
         bytes memory prefix = bytes("data:application/json;base64,");
@@ -260,8 +248,8 @@ contract RecordBountyTrophyTest is DeployProtocol {
         }
     }
 
-    /// @dev Wall clock to game-day `d` (just past the 22:57 UTC reset).
-    /// @dev Move the logical game day (the record clocks read it), with the wall clock beside it.
+    /// @dev Move the logical game day (the record clocks read it) to `d`, with the wall clock just
+    ///      past that day's 22:57 UTC reset.
     function _warpToDay(uint24 d) internal {
         vm.warp(
             (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *

@@ -24,10 +24,10 @@
 # TRACKED VARIABLES (the VRF-word storage set). Keep in lockstep with VRF_WORD_IDENTIFIERS
 # in rng_window_extract.py and with the enumerated slots in RngWindowFreezeHandler:
 #   rngWordCurrent          single retained daily/midday session payload (slot 3)
-#   rngWordByDay[day & 1]   the two authenticated ring words            (slot 10)
+#   rngWordByDay[day & 1]   the two authenticated ring words
 #   _nudgeCount             frozen daily nudge input in slot-0 bytes30..31
-#   rngRequestDay           pinned logical request/application identity (slot 5 low24)
-#   lootboxRngPacked        read-work flags, pending values and queue write counts (slot 30)
+#   rngRequestDay           pinned logical request/application identity
+#   lootboxRngPacked        read-work flags, pending values and queue write counts
 #   degenesisWord           bound copy of the active Degenesis cohort's daily word (derived from the ring
 #                           word by the exempt recorder; not a separate frozen slot, so not in FROZEN_SET)
 #
@@ -40,7 +40,8 @@
 # re-derives all three from the audited layout and fails on drift.
 #
 # FROZEN_SET declares the identifiers the runtime net must enumerate; the gate cross-checks
-# that RngWindowFreezeHandler references each. (dailyIdx — the non-VRF day cursor, slot 0
+# that RngWindowFreezeHandler reads each in its freeze checks; comments and snapshot-only reads
+# do not count. (dailyIdx — the non-VRF day cursor, slot 0
 # byte 3 — is a 4th enumerated slot in the handler but is read in hundreds of unrelated
 # places, so it is NOT tracked as a word variable here; the handler covers it directly.)
 # FROZEN_SET: rngRequestDay dailyFoilDraw rngWordCurrent rngWordByDay rngDayTags lootboxRngPacked _nudgeCount
@@ -71,9 +72,7 @@
 #   ACCESSOR        pure view getter / packed-field helper (no decision, no window sensitivity).
 #
 # COLUMNS (tab-separated): CLASS  IDENTIFIER  FUNCTION  FILE  MODE
-# Regenerate the body after a large refactor with:
-#   python3 scripts/lib/rng_window_extract.py | python3 scripts/lib/rng_window_classify.py
-# then hand-review every row before committing.
+# New rows are classified by hand: run the gate, then add a reviewed row for each access it reports.
 #
 # RECYCLING REVIEW: slot0 bit255 is session-publication readiness; normal seals clear it.
 # Word helpers and logical identity are tracked so transitive consumers remain visible.
@@ -226,6 +225,6 @@ GATE	rngFlagsAndNudges	_certifyRngComplete	storage/DegenerusGameStorage.sol	READ
 GATE	rngRequestDay	_certifyRngComplete	storage/DegenerusGameStorage.sol	READ	Only the active normal daily identity can receive its exactly-once completion timestamp; midday and terminal are excluded.
 ACCESSOR	rngDayTags	_latestDailyResultDay	storage/DegenerusGameStorage.sol	READ	Published authenticated result frontier owns claim retention; an unresolved request cannot expire retained results.
 ACCESSOR	dailyFoilDraw	_latestFoilDrawDay	storage/DegenerusGameStorage.sol	READ	Published authenticated result frontier owns claim retention; an unresolved request cannot expire retained results.
-EXEMPT-ADVANCE	rngRequestDay	_rollBoard	modules/DegenerusGameJackpotModule.sol	READ	Pinned request day selects the preceding sealed hero pool (the final live pool for a terminal request); RngWindowFreezeHandler snapshots slot5 low24, and DailyJackpotCommitmentFreeze perturbs late wagers against an independent recipient oracle.
+EXEMPT-ADVANCE	rngRequestDay	_rollBoard	modules/DegenerusGameJackpotModule.sol	READ	Pinned request day selects the preceding sealed hero pool (the final live pool for a terminal request); RngWindowFreezeHandler snapshots slot4 low24, and DailyJackpotCommitmentFreeze perturbs late wagers against an independent recipient oracle.
 GATE	rngFlagsAndNudges	_endingReason	storage/DegenerusGameStorage.sol	READ	Terminal latch in the warm header selects immutable ending metadata; no word or player input participates.
 GATE	rngFlagsAndNudges	_claimBingo	modules/GameBingo.sol	READ	Bingo claims close on the terminal latch (bit 13), set on the first step of the ending; no entropy is read and no nudge input changes.

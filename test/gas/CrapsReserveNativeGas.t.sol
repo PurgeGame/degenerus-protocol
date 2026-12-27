@@ -16,12 +16,12 @@ contract CrapsReserveNativeGasTest is CrapsHighReserveTest {
         // Settlement is capped at 32 seats per call: settle the first two batches of the 96 seats,
         // then measure the final batch, including the draw.
         for (uint256 i; i < 2; ++i) {
-            table.settleSlot(slot, WHOLE_FIELD);
+            table.settleSlot(slot);
             assertEq(CrapsLensReader.highRollerDrawOf(address(cold), slot).eligible, (i + 1) * 32);
             assertFalse(CrapsLensReader.highRollerDrawOf(address(cold), slot).resolved);
         }
         vm.cool(address(table));
-        table.settleSlot{gas: 16_000_000}(slot, WHOLE_FIELD);
+        table.settleSlot{gas: 16_000_000}(slot);
         assertTrue(CrapsLensReader.highRollerDrawOf(address(cold), slot).resolved, "reserve draw finalized");
         assertTrue(CrapsLensReader.highRollerDrawOf(address(cold), slot).won, "credit branch exercised");
         assertEq(CrapsLensReader.highRollerDrawOf(address(cold), slot).eligible, 96, "all 96 high seats sampled");

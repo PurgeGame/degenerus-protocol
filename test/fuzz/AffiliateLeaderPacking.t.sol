@@ -70,9 +70,9 @@ contract AffiliateLeaderPacking is DeployProtocol {
             uint256 k = r % 4;
             uint256 before = affiliate.affiliateScore(LVL, ids[k]);
             if ((r >> 72) % 3 == 0) {
-                _earnCombined(k, (1 + (r >> 8) % 4000) * 1, ((r >> 40) % 3000) * 1);
+                _earnCombined(k, 1 + (r >> 8) % 4000, (r >> 40) % 3000);
             } else {
-                _earn(k, (1 + (r >> 8) % 5000) * 1, (r >> 64) & 1 == 0);
+                _earn(k, 1 + (r >> 8) % 5000, (r >> 64) & 1 == 0);
             }
             uint256 afterScore = affiliate.affiliateScore(LVL, ids[k]);
             total += afterScore - before;
@@ -138,19 +138,5 @@ contract AffiliateLeaderPacking is DeployProtocol {
         assertTrue(uint256(vm.load(address(affiliate), _slot(SLOT_TOTAL))) >> 128 != leaderBits, "a new leader rewrites them");
         (leader,) = affiliate.affiliateTop(LVL);
         assertEq(leader, ids[1]);
-    }
-
-    /// @dev Cold gas of one ordinary earning that does not take the lead (A/B evidence).
-    function test_GasNonLeadingEarning() public {
-        _earn(0, 5000, true);
-        _earn(1, 100, true);
-        address buyer = _buyer();
-        vm.cool(address(affiliate));
-        vm.cool(address(coinflip));
-        vm.prank(address(game));
-        uint256 g = gasleft();
-        affiliate.payAffiliate(100, codes[1], uint32(uint160(buyer)), LVL, true, 0);
-        g -= gasleft();
-        emit log_named_uint("payAffiliate non-leading cold gas", g);
     }
 }

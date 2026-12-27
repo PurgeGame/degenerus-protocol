@@ -8,12 +8,6 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 
 contract AfkingDailyGasHost is AfkingStethHost {
-    function setCheckpoint(address player, uint24 day) external {
-        uint256 position = _subPosition1(_walletIdOf(player)) - 1;
-        uint256 lane = _subLaneAt(position);
-        _setSubLaneAt(position, _withSubCheckpoint(lane, day, _subCheckpointStreak(lane)));
-    }
-
     /// @dev The prepared cohort's word is published: the opening stage is next.
     function publish(uint256 word) external {
         _setRngComplete(false);

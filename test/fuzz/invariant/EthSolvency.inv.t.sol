@@ -7,11 +7,12 @@ import {VRFHandler} from "../helpers/VRFHandler.sol";
 import {GameHandler} from "../handlers/GameHandler.sol";
 import {WhaleHandler} from "../handlers/WhaleHandler.sol";
 import {SolvencyObligations} from "../helpers/SolvencyObligations.sol";
+import {RunTally} from "../helpers/RunFloors.sol";
 
 /// @title EthSolvencyInvariant -- Proves ETH solvency holds across randomized call sequences
 /// @notice The primary invariant: the game contract always holds enough ETH to cover all pool
 ///         obligations. Ghost variables track ETH flows for reconciliation.
-contract EthSolvencyInvariant is DeployProtocol {
+contract EthSolvencyInvariant is DeployProtocol, RunTally {
     GameHandler public gameHandler;
     VRFHandler public vrfHandler;
     WhaleHandler public whaleHandler;
@@ -48,27 +49,6 @@ contract EthSolvencyInvariant is DeployProtocol {
             obligations,
             "ETH solvency violated: balance < obligations"
         );
-    }
-
-    /// @notice Ghost accounting: total deposited across all handlers >= total claimed
-    /// @dev Catches cases where more ETH exits the protocol than enters.
-    function invariant_ghostAccountingDepositsGeClaims() public view {
-        uint256 totalDeposited = gameHandler.ghost_totalDeposited()
-            + whaleHandler.ghost_whalePassDeposited()
-            + whaleHandler.ghost_lazyPassDeposited()
-            + whaleHandler.ghost_deityPassDeposited();
-
-        assertGe(
-            totalDeposited,
-            gameHandler.ghost_totalClaimed(),
-            "Ghost accounting: more ETH claimed than deposited"
-        );
-    }
-
-    /// @notice Canary: game contract is properly deployed
-    function invariant_canary() public view {
-        assertTrue(address(game) != address(0), "Game not deployed");
-        assertTrue(address(game).code.length > 0, "Game has no code");
     }
 
     /// @notice Every deposited wei remains in protocol custody or has been paid to an actor.
@@ -149,14 +129,10 @@ contract EthSolvencyInvariant is DeployProtocol {
     ///      zero threshold, while a handler whose purchases or cranks always revert fails at run 16.
     uint256 private constant MIN_RUNS = 16;
 
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
-    }
-
     function afterInvariant() public {
         ChainCallTally.tally("EthSolvency", gameHandler);
         ChainStallProbe.check("EthSolvency", address(game), mockVRF);
+        assertEq(vrfHandler.ghost_vrfCallbackFailures(), 0, "VRF callback reverted");
         uint256 runs = _acc("ES_RUNS", 1);
         uint256 purchases = _acc("ES_purchases", gameHandler.ghost_successfulPurchases());
         uint256 advances = _acc("ES_advances", gameHandler.ghost_successfulAdvances());

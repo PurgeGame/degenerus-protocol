@@ -5,11 +5,11 @@ import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {GameSlots} from "../helpers/GameSlots.sol";
+import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
 
 /// @title AccountRuleBafSettle -- the BAF-level seal settles the vault's coinflips by ID
 /// @notice At an x0 level's last-purchase-day seal the advance calls
@@ -82,8 +82,8 @@ contract AccountRuleBafSettle is DeployProtocol {
             (uint24 lvl, , bool lastPurchaseDay_, , ) = game.purchaseInfo_g1027();
             if (lastPurchaseDay_ && lvl == 9) return;
             if (!game.jackpotPhase()) {
-                _seedNextPrizePool(_levelPrizePool(_level()) + 25 ether);
-                _buyTickets();
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), GameSlotKeys.level(address(game))) + 25 ether);
+                _buy4000Entries(buyer);
             }
             vm.recordLogs();
             _runFullDayUntilX0Latch();
@@ -109,7 +109,7 @@ contract AccountRuleBafSettle is DeployProtocol {
             _fulfillPending();
             if (!_mine()) { calls = i; break; }
             (uint24 lvl, , bool lastPurchaseDay_, bool locked, ) = game.purchaseInfo_g1027();
-            if (lastPurchaseDay_ && lvl == 9 && (!locked || (_jackpotFlags() == 1 && _requestInFlight()))) {
+            if (lastPurchaseDay_ && lvl == 9 && (!locked || (GameSlotKeys.jackpotFlags(address(game)) == 1 && _vrfRequestOpen()))) {
                 calls = i + 1;
                 break;
             }
@@ -137,46 +137,7 @@ contract AccountRuleBafSettle is DeployProtocol {
         return false;
     }
 
-    function _requestInFlight() private view returns (bool) {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return false;
-        (, , bool fulfilled) = mockVRF.pendingRequests(id);
-        return !fulfilled;
-    }
-
     function _fulfillPending() private {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 1;
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
-    }
-
-    function _buyTickets() private {
-        (, , , bool rngLocked_, uint256 priceWei) = game.purchaseInfo_g1027();
-        if (rngLocked_) return;
-        vm.prank(buyer);
-        game.purchaseOrderFor{value: (priceWei * 4000) / 400}(0, 4000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) private {
-        bytes32 slot = bytes32(GameSlots.PRIZE_POOLS_PACKED);
-        uint256 packed = uint256(vm.load(address(game), slot));
-        if ((packed & type(uint128).max) >= targetNext) return;
-        vm.store(address(game), slot, bytes32(((packed >> 128) << 128) | targetNext));
-    }
-
-    function _levelPrizePool(uint24 lvl) private view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    function _level() private view returns (uint24) {
-        return uint24(uint256(vm.load(address(game), bytes32(uint256(GameSlots.LEVEL)))) >> (GameSlots.LEVEL_OFFSET * 8));
-    }
-
-    function _jackpotFlags() private view returns (uint8) {
-        return uint8(uint256(vm.load(address(game), bytes32(uint256(GameSlots.JACKPOT_FLAGS)))) >> (GameSlots.JACKPOT_FLAGS_OFFSET * 8));
+        OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(simTime, mockVRF.lastRequestId()))) | 1);
     }
 }

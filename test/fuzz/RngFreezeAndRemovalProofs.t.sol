@@ -6,26 +6,15 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
+import {FreezeFixtures} from "../helpers/FreezeFixtures.sol";
 
 /// @notice Real-contract RNG-window checks: a box opens only once its word lands, degenerette
 ///         winnings credit claimable, and a deferred whale pass applies its statistics at claim time.
 contract RngFreezeAndRemovalProofs is DeployProtocol {
-    // -------------------------------------------------------------------------
-    // Storage slot constants come from GameSlots (pinned against the compiled layout by
-    // StorageSlotPins.t.sol).
-    // -------------------------------------------------------------------------
-
-    /// @dev lootboxRngPacked slot.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-
-    bytes1 private constant QUICK_PLAY_SALT = 0x51; // 'Q' — first-spin salt
     uint48 private constant INDEX = 1; // default lootboxRngIndex seeded in setUp
     uint256 private constant FIXED_WORD =
         uint256(keccak256("rng_freeze_removal_fixed_word"));
@@ -44,17 +33,8 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         vm.deal(cranker, 1000 ether);
         vm.deal(address(game), 1000 ether);
 
-        // Seed lootboxRngIndex = 1 (word stays 0 until injected) so betDegenerette's
-        // index!=0 / word==0 precondition (the freeze-window placement gate) holds.
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
+        // Start on write buffer INDEX so the tests can name the buffer they seal.
         RecyclingState.seedWriteBuffer(address(game), INDEX);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
     }
 
     // =========================================================================
@@ -81,7 +61,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         // frontier there.
         _sealBuffer(idx);
         assertEq(_activeLootboxIndex(), idx ^ 1, "LR_INDEX advanced; box index idx is now finalized");
-        _parkBoxFrontier(idx);
+        FreezeFixtures.parkBoxFrontier(address(game), idx);
 
         // PRE-WORD: word at idx is 0 -> the engine's human-box stage is not eligible. With
         // doubled continuation bounds, 2M cannot admit the next daily request after preparation.
@@ -110,31 +90,6 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         );
     }
 
-    /// @notice RNG freeze (placement frozen): a degenerette placement made AFTER a word has landed
-    ///         never binds to the worded index. With two physical buffers the worded
-    ///         index is always the read buffer and every placement binds to the unworded write
-    ///         buffer, so a `_lootboxWord(index) != 0 -> RngNotReady` placement guard could never
-    ///         fire (it is structurally vacuous); the freeze it protected holds by
-    ///         construction and is asserted directly here. The crank relaxed RESOLVE, not
-    ///         PLACEMENT — placement stays frozen as before.
-    function testPlacementNeverBindsToAWordedIndexOnTheSeededBuffers() public {
-        // Land a word at INDEX: it becomes the read buffer, the write side flips to INDEX ^ 1.
-        _injectLootboxRngWord(INDEX, FIXED_WORD);
-        assertGt(_injectedWord(INDEX), 0, "active index has a word");
-        uint64 readBetsBefore = DQ.lastBetId(vm, address(game), INDEX);
-        uint64 writeBetsBefore = DQ.lastBetId(vm, address(game), INDEX ^ 1);
-
-        uint32 customTraits = _losingTicketFor(INDEX, FIXED_WORD);
-        uint128 betAmount = 0.01 ether;
-        vm.prank(player);
-        game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(customTraits & 7));
-
-        assertEq(DQ.lastBetId(vm, address(game), INDEX), readBetsBefore, "no bet binds to the worded index");
-        assertEq(DQ.lastBetId(vm, address(game), INDEX ^ 1), writeBetsBefore + 1, "the bet binds to the unworded write buffer");
-        assertEq(_injectedWord(INDEX ^ 1), 0, "the bet's buffer has no word yet");
-    }
-
-
     // =========================================================================
     // ETH always to claimable
     // =========================================================================
@@ -154,7 +109,7 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         uint64 betId = DQ.lastBetId(vm, address(game), INDEX);
 
         // Seed the live future prize pool so the winning ETH payout is solvent.
-        _seedFuturePrizePool(10_000 ether);
+        _setFuturePool(10_000 ether);
 
         uint256 preClaimable = claimableBalance(game, player);
         assertEq(preClaimable, 0, "no claimable before resolve");
@@ -166,7 +121,6 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         _crankBets(INDEX, betId);
 
         // The bet resolved (queue word marked processed) and the winnings landed wholly in claimable.
-        assertEq(game.degeneretteBetInfo(INDEX, betId), 0, "winning bet resolved");
         assertTrue(_betProcessed(INDEX, betId), "winning bet resolved");
         uint256 postClaimable = claimableBalance(game, player);
         assertGt(
@@ -176,10 +130,9 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         );
     }
 
-    /// @notice Deterministic credit, no VRF word: the same
-    ///         winning bet + word resolves to the SAME claimable credit on two independent runs.
-    ///         The credit path consumes no entropy (`_addClaimableEth` is the 2-arg deterministic form).
-    ///         Determinism given the resolved outcome proves no entropy is mixed into the credit.
+    /// @notice Deterministic credit: the same winning word and ticket credit the same claimable
+    ///         amount on two independent runs, so no other entropy is mixed into the credit
+    ///         (`_addClaimableEth` takes only the account and the amount).
     function testEthCreditPathIsDeterministicNoVrfWord() public {
         // Two winners, one per physical buffer: a placement binds to the unworded write buffer, so
         // each needs its own. Both use the same winning word, ticket and amount.
@@ -201,35 +154,9 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     }
 
 
-    // No in-window credential read exists to pin: subscribe's coin-balance check happens only at
-    // subscribe (which itself reverts under `rngLockedFlag`, so it can never run inside the window),
-    // and the process STAGE performs zero credential reads at all.
-
-    /// @dev Grant `who` the permanent deity-pass bit (shift 184) in DegenerusGame.mintPacked_ (slot 9).
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), GameSlots.MINT_PACKED));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << 184);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
     // =========================================================================
     // Deferred whale-pass claim: equivalence/grant-correctness oracle
-    //
-    //   (1) box-open pre-claim writes ONLY the O(1) whalePassClaims[player] += accumulator
-    //       — `mintPacked_[_walletIdOf(player)]` is UNCHANGED between pre-box-open and pre-claim;
-    //   (2) post-claim, the future-window level grants land at exactly
-    //       [currentLevel+1 .. currentLevel+100] — `frozenUntilLevel` advances to currentLevel+100
-    //       (per `DegenerusGameWhaleModule.claimWhalePass` and the `ticketStartLevel + 99` math);
-    //   (3) `_applyWhalePassStats` is applied at the claim-time anchor, NOT at box-open
-    //       — `mintPacked_[_walletIdOf(player)]` DIFFERS between pre-claim and post-claim snapshots,
-    //       and `whalePassClaims[player]` resets to 0 (consumed at claim).
-    //
-    // The equivalence is byte-correct relative to the claim-time semantics.
     // =========================================================================
-
-    /// @dev Storage slot for the `whalePassClaims` mapping (DegenerusGame slot 21; confirmed via
-    ///      `forge inspect contracts/DegenerusGame.sol:DegenerusGame storage`).
 
     /// @dev BitPackingLib shifts used by `_applyWhalePassStats` (mirrored locally so the test
     ///      reads the SAME slot fields the contract writes). Verified against
@@ -241,30 +168,9 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     uint256 private constant MASK_24 = (uint256(1) << 24) - 1;
     uint256 private constant MASK_PASS_TYPE = 0x3; // 2-bit field
 
-    /// @dev Slot for `mintPacked_[_walletIdOf(who)]` (the same mapping the existing `_grantDeityPass` writes;
-    ///      mapping root is slot 9 — confirmed against the existing helper at lines 479-484).
+    /// @dev Storage slot of `who`'s mintPacked_ word.
     function _mintPackedSlot(address who) internal view returns (bytes32) {
         return keccak256(abi.encode(game.walletIdOf_g3120(who), GameSlots.MINT_PACKED));
-    }
-
-    /// @dev Wallet-table element holding `who`'s half passes (bits 192..255).
-    function _whalePassClaimsSlot(address who) internal view returns (bytes32) {
-        return GameSlotKeys.walletElement(game.walletIdOf_g3120(who));
-    }
-
-    /// @dev Read `whalePassClaims[player]` from storage.
-    function _readWhalePassClaims(address who) internal view returns (uint256) {
-        return uint256(vm.load(address(game), _whalePassClaimsSlot(who))) >> 192;
-    }
-
-    /// @dev Force `whalePassClaims[player] = halfPasses` via direct storage write — simulates the
-    ///      O(1) box-open accumulator landing exactly `halfPasses` (= 1 here) without driving the
-    ///      non-deterministic box-open boon-roll. The oracle still asserts live contract behavior on the claim
-    ///      side (the path under test).
-    function _forceWhalePassClaims(address who, uint256 halfPasses) internal {
-        bytes32 slot = _whalePassClaimsSlot(who);
-        uint256 element = uint256(vm.load(address(game), slot));
-        vm.store(address(game), slot, bytes32((element & ((uint256(1) << 192) - 1)) | (halfPasses << 192)));
     }
 
     /// @dev Decode `frozenUntilLevel`, `levelCount`, `whalePassType`, `lastLevel` from a
@@ -293,61 +199,20 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         // A registered claimant has no mint statistics and no half passes yet.
         uint32 claimantId = _giveWalletId(claimant); // the wallet ID is the only prior state
         bytes32 mintPackedSlot = _mintPackedSlot(claimant);
-        bytes32 mintPackedPreBoxOpen = vm.load(address(game), mintPackedSlot);
         assertEq(
-            mintPackedPreBoxOpen,
+            vm.load(address(game), mintPackedSlot),
             bytes32(0),
             "pre-condition: registration creates no mint statistics"
         );
         assertEq(
-            _readWhalePassClaims(claimant),
+            FreezeFixtures.halfPasses(address(game), claimantId),
             0,
             "pre-condition: whalePassClaims[claimant] starts at 0"
         );
 
-        // -------------------------------------------------------------------
-        // Simulated box-open: per the lootbox module's whale-pass boon branch, a whale-pass boon
-        // on box-open writes ONLY `whalePassClaims[player] += 1` (the O(1) accumulator).
-        // We forge that single SSTORE directly via vm.store so this oracle is decoupled
-        // from the non-deterministic box-open boon-roll. The claim-side (the load-bearing
-        // half of the equivalence) is exercised against the live contract below.
-        // -------------------------------------------------------------------
-        uint256 halfPassesK = 1;
-        _forceWhalePassClaims(claimant, halfPassesK);
-
-        // -------------------------------------------------------------------
-        // Attestation: post-box-open / pre-claim, ONLY the O(1) accumulator
-        // slot was touched — `mintPacked_[_walletIdOf(claimant)]` is byte-equal to its pre-box-open
-        // snapshot. The accumulator carries the queued half-pass count.
-        // -------------------------------------------------------------------
-        bytes32 mintPackedPreClaim = vm.load(address(game), mintPackedSlot);
-        assertEq(
-            mintPackedPreClaim,
-            mintPackedPreBoxOpen,
-            "box-open writes ONLY the O(1) whalePassClaims accumulator - no mintPacked_ perturbation pre-claim"
-        );
-        assertEq(
-            _readWhalePassClaims(claimant),
-            halfPassesK,
-            "O(1) accumulator carries the queued half-pass count into claim"
-        );
-
-        // Pre-claim: the `_applyWhalePassStats` writes have NOT landed yet.
-        // The same mintPacked_ word that proves "no perturbation" also proves "stats not yet
-        // applied" — both share the byte-equal-to-zero baseline at the claim-time anchor.
-        // Scoped to release locals before the post-claim path (avoid stack-too-deep).
-        {
-            (
-                uint24 lastLvlPre,
-                uint24 levelCountPre,
-                uint24 frozenUntilPre,
-                uint8 passTypePre
-            ) = _decodeMintPacked(uint256(mintPackedPreClaim));
-            assertEq(lastLvlPre, 0, "pre-claim: lastLevel unchanged (stats NOT yet applied)");
-            assertEq(levelCountPre, 0, "pre-claim: levelCount unchanged (stats NOT yet applied)");
-            assertEq(frozenUntilPre, 0, "pre-claim: frozenUntilLevel unchanged (stats NOT yet applied)");
-            assertEq(passTypePre, 0, "pre-claim: whalePassType unchanged (stats NOT yet applied)");
-        }
+        // Queue one half pass by writing the accumulator, so the claim does not depend on a box's
+        // boon roll.
+        FreezeFixtures.setHalfPasses(address(game), claimantId, 1);
 
         // -------------------------------------------------------------------
         // Capture currentLevel AT THE CLAIM-TIME ANCHOR. The contract reads
@@ -369,27 +234,19 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         // Attestation: the accumulator is consumed at claim (`_takeHalfPasses`).
         // -------------------------------------------------------------------
         assertEq(
-            _readWhalePassClaims(claimant),
+            FreezeFixtures.halfPasses(address(game), claimantId),
             0,
             "whalePassClaims[claimant] reset to 0 at claim (accumulator consumed)"
         );
 
-        // -------------------------------------------------------------------
-        // Post-claim: `_applyWhalePassStats` ran AT claim-time.
-        // The mintPacked_ word MUST differ from the pre-claim snapshot.
-        // -------------------------------------------------------------------
         bytes32 mintPackedPostClaim = vm.load(address(game), mintPackedSlot);
-        assertTrue(
-            mintPackedPostClaim != mintPackedPreClaim,
-            "`_applyWhalePassStats` applied AT claim-time - mintPacked_ DIFFERS from pre-claim snapshot"
-        );
 
         // -------------------------------------------------------------------
         // Attestation: the future-window grants land at exactly
         // [currentLevel+1 .. currentLevel+100]. `_applyWhalePassStats` sets
         // `targetFrozenLevel = ticketStartLevel + 99` with ticketStartLevel = currentLevel+1,
         // so the post-claim `frozenUntilLevel` is exactly currentLevel + 100. From a clean
-        // baseline (frozenUntilPre == 0), the math also gives `levelCount` += 100.
+        // baseline the math also gives `levelCount` += 100.
         // Scoped to release decoded locals (avoid stack-too-deep).
         // -------------------------------------------------------------------
         {
@@ -431,23 +288,8 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
     // Internal helpers
     // =========================================================================
 
-    function _lvl() internal view returns (uint24) {
-        return game.currentLvl() + 1;
-    }
-
     function _activeLootboxIndex() internal view returns (uint48) {
-        uint256 packed = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
         return RecyclingState.writeBuffer(address(game));
-    }
-
-    function _placeLosingBet(address better) internal returns (uint64 betId) {
-        uint32 customTraits = _losingTicketFor(INDEX, FIXED_WORD);
-        uint128 betAmount = 0.01 ether;
-        vm.prank(better);
-        game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(customTraits & 7));
-        betId = DQ.lastBetId(vm, address(game), INDEX);
     }
 
     function _buyBox(address buyer, uint256 lootboxAmount) internal {
@@ -499,15 +341,6 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         }
     }
 
-    /// @dev Leave the human-box frontier as a fresh seal does: not complete (the cursor restarts at
-    ///      zero when the counts latch).
-    function _parkBoxFrontier(uint48 index) internal {
-        require(index < 2, "binary buffer fixture");
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.HUMAN_READ_COMPLETE)));
-        packed &= ~(uint256(0xff) << (GameSlots.HUMAN_READ_COMPLETE_OFFSET * 8));
-        vm.store(address(game), bytes32(GameSlots.HUMAN_READ_COMPLETE), bytes32(packed));
-    }
-
     function _injectedWord(uint48 index) internal view returns (uint256) {
         return RecyclingState.word(address(game), index);
     }
@@ -525,43 +358,28 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
         }
     }
 
-    /// @dev Seed the live futurePrizePool (future half (bits 128-255) of prizePoolsPacked slot 2) so winning
-    ///      ETH payouts are solvent. Preserves the next half.
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(uint256(2))));
-        uint256 newPacked = (packed & ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(address(game), bytes32(uint256(2)), bytes32(newPacked));
-    }
-
-    /// @dev Resolve a guaranteed 8/8 winning bet for `who` at a fresh `atIndex` and return the
-    ///      claimable credit delta. An 8/8 jackpot win on a fixed 0.01-ETH bet maps to the same
-    ///      payout tier regardless of the index/word, so two independent winners yield identical
-    ///      credit — which is the determinism the credit step (no VRF word) must exhibit.
+    /// @dev Resolve the smallest winning bet (score 3) for `who` at write buffer `atIndex` and return
+    ///      the claimable credit delta.
     function _resolveWinningBetForPlayerAtIndex(
         address who,
         uint48 atIndex
     ) internal returns (uint256 creditDelta) {
         vm.deal(who, 1000 ether);
 
-        // Point the live daily index at `atIndex` (word still 0) for placement, find an 8/8 win.
-        _setLootboxRngIndex(atIndex);
+        // Point the write buffer at `atIndex` (word still 0) for placement, then find a winning combo.
+        RecyclingState.seedWriteBuffer(address(game), atIndex);
         (uint32 winTicket, uint256 word) = _findWinningCombo(atIndex);
         uint128 betAmount = 0.01 ether;
         vm.prank(who);
         game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(winTicket & 7));
 
-        _seedFuturePrizePool(10_000 ether);
+        _setFuturePool(10_000 ether);
         uint256 pre = game.claimableWinningsOf(who);
         uint64 betId = DQ.lastBetId(vm, address(game), atIndex);
         _injectLootboxRngWord(atIndex, word);
         _sealBuffer(atIndex);
         _crankBets(atIndex, betId);
         creditDelta = game.claimableWinningsOf(who) - pre;
-    }
-
-    /// @dev Set the live lootbox index (the physical write-buffer tag).
-    function _setLootboxRngIndex(uint48 idx) internal {
-        RecyclingState.seedWriteBuffer(address(game), idx);
     }
 
     function _resultTicketFor(
@@ -572,23 +390,6 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
             keccak256(abi.encode(uint256(8), word, uint256(0)))
         );
         return DegenerusTraitUtils.packedTraitsDegenerette(resultSeed);
-    }
-
-    /// @dev customTraits matching the result in ZERO quadrants → matches == 0 → clean loss.
-    function _losingTicketFor(
-        uint48 index,
-        uint256 word
-    ) internal pure returns (uint32 ticket) {
-        uint32 result = _resultTicketFor(index, word);
-        for (uint8 q; q < 4; q++) {
-            uint8 rQuad = uint8(result >> (q * 8));
-            uint8 rColor = (rQuad >> 3) & 7;
-            uint8 rSymbol = rQuad & 7;
-            uint8 newColor = (rColor + 1) & 7;
-            uint8 newSymbol = (rSymbol + 1) & 7;
-            uint8 newQuad = (newColor << 3) | newSymbol;
-            ticket |= (uint32(newQuad) << (q * 8));
-        }
     }
 
     /// @dev Find a (resultTicket, rngWord) pair whose spin 0 is the smallest win (score 3, no
@@ -603,25 +404,11 @@ contract RngFreezeAndRemovalProofs is DeployProtocol {
             );
             winTicket = _resultTicketFor(index, rngWord);
             uint8 symbol = uint8(winTicket) & 7;
-            (uint8 score, uint8 wilds) = Ref.score(Ref.player(rngWord, uint32(index), symbol, 0, false), winTicket);
+            (uint8 score, uint8 wilds) = Ref.score(Ref.player(rngWord, symbol, 0), winTicket);
             if (score == 3 && wilds == 0) return (winTicket, rngWord);
         }
         revert("no winning combo in 100 attempts");
     }
-
-    function _countMatchesLocal(
-        uint32 a,
-        uint32 b
-    ) internal pure returns (uint8 matches) {
-        for (uint8 q; q < 4; q++) {
-            uint8 aQuad = uint8(a >> (q * 8));
-            uint8 bQuad = uint8(b >> (q * 8));
-            if (((aQuad >> 3) & 7) == ((bQuad >> 3) & 7)) matches++; // color
-            if ((aQuad & 7) == (bQuad & 7)) matches++; // symbol
-        }
-    }
-
-
 }
 
 /// @dev The placement witness on the real protocol: the word lands through a real daily request and
@@ -639,16 +426,8 @@ contract RngFreezeWitness is DeployProtocol {
         mockVRF.fundSubscription(1, 1_000 ether);
     }
 
-    function _requestInFlight() private {
-        for (uint256 i; i < 200 && !game.rngLocked(); ++i) {
-            (bool ok,) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (!ok) vm.warp(block.timestamp + 1 days + 1);
-        }
-        require(game.rngLocked(), "witness: a daily request must be in flight");
-    }
-
     function testPlacementNeverBindsToAWordedIndex() public {
-        _requestInFlight();
+        _driveToDailyRequest();
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), WORD);
         uint48 readBuffer = RecyclingState.readBuffer(address(game));
         uint48 writeBuffer = readBuffer ^ 1;

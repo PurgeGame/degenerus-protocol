@@ -55,7 +55,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
         rival = makeAddr("record_rival");
         operator = makeAddr("record_operator");
         // Wall clock at day 2 so deposits target day 3 (clear of the day-1/2 seeds).
-        _warpToDay(2);
+        _warpToRequestedDay(2);
         playerId = _giveWalletId(player);
         vm.prank(player);
         game.setOperatorApproval(0, operator, true);
@@ -138,7 +138,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     /// @notice A category untouched since launch accrues on the deploy-seeded clock:
     ///         the very first hit on day 12 pays 5% + 11 days at 0.5%.
     function testFirstClaimAccruesFromDeploy() public {
-        _warpToDay(12);
+        _warpToRequestedDay(12);
         uint256 pool = coinflip.recordPool();
         uint256 expected = (pool * (SHARE_FLOOR_BPS + 11 * SHARE_PER_DAY_BPS)) / 10_000;
 
@@ -180,7 +180,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testShareAccruesPerDay() public {
         _arm(RECORD_KIND_SPIN, player, 10 ether);
 
-        _warpToDay(12); // 10 days after the day-2 bootstrap
+        _warpToRequestedDay(12); // 10 days after the day-2 bootstrap
         uint256 pool = coinflip.recordPool();
         uint256 expected = (pool * (SHARE_FLOOR_BPS + 10 * SHARE_PER_DAY_BPS)) /
             10_000;
@@ -196,7 +196,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testShareClampsAtCeiling() public {
         _arm(RECORD_KIND_SPIN, player, 10 ether);
 
-        _warpToDay(202); // 200 days unhit, far past the day-140 cap
+        _warpToRequestedDay(202); // 200 days unhit, far past the day-140 cap
         uint256 pool = coinflip.recordPool();
         uint256 expected = (pool * SHARE_CEIL_BPS) / 10_000;
 
@@ -212,10 +212,10 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testBareRatchetDoesNotRestampClock() public {
         _arm(RECORD_KIND_SPIN, player, 10 ether);
 
-        _warpToDay(12);
+        _warpToRequestedDay(12);
         _arm(RECORD_KIND_SPIN, rival, 11 ether); // +10%: ratchet only
 
-        _warpToDay(22); // 20 days since bootstrap, 10 since the ratchet
+        _warpToRequestedDay(22); // 20 days since bootstrap, 10 since the ratchet
         uint256 pool = coinflip.recordPool();
         uint256 expected = (pool * (SHARE_FLOOR_BPS + 20 * SHARE_PER_DAY_BPS)) /
             10_000;
@@ -233,7 +233,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     function testClaimResetsOwnClock() public {
         _arm(RECORD_KIND_SPIN, player, 10 ether);
 
-        _warpToDay(32);
+        _warpToRequestedDay(32);
         _arm(RECORD_KIND_SPIN, rival, 12 ether); // claims 5% + 30 days' accrual
 
         uint256 pool = coinflip.recordPool();
@@ -252,7 +252,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
         _arm(RECORD_KIND_SPIN, player, 10 ether);
         _arm(RECORD_KIND_LUCKBOX, player, 10 ether);
 
-        _warpToDay(12); // both clocks at 10 unhit days
+        _warpToRequestedDay(12); // both clocks at 10 unhit days
         uint256 pool = coinflip.recordPool();
         uint256 spinShare = (pool * (SHARE_FLOOR_BPS + 10 * SHARE_PER_DAY_BPS)) /
             10_000;
@@ -315,7 +315,7 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
         assertEq(coinflip.biggestFlipEver(), claimAmount, "claim ratchets the record");
         assertEq(
             coinflip.coinflipAmount(rival),
-            ((claimAmount + expected) / 1) * 1,
+            claimAmount + expected,
             "stake carries the deposit plus the claimed share (whole-FLIP stake lane)"
         );
         assertEq(coinflip.recordPool(), pool - expected, "pool paid the share");
@@ -376,20 +376,9 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
     // Helpers
     // ---------------------------------------------------------------------
 
-    /// @dev Wall clock just inside GameTimeLib day `d`.
-    function _warpToDay(uint24 d) internal {
-        _setRequestedFixtureDay(d);
-        vm.warp(
-            (uint256(d - 1) + ContractAddresses.DEPLOY_DAY_BOUNDARY) *
-                1 days +
-                82_620 +
-                1
-        );
-    }
-
     /// @dev Resolve day `epoch` as the GAME, wall clock at `epoch`.
     function _resolveDay(uint24 epoch, bool win) internal {
-        _warpToDay(epoch);
+        _warpToRequestedDay(epoch);
         uint256 word = uint256(keccak256(abi.encodePacked("record_word", epoch)));
         word = win ? (word | 1) : (word & ~uint256(1));
         vm.prank(GAME);
@@ -407,13 +396,5 @@ contract BigRecordPoolTest is DegenesisDeployProtocol {
         uint32 id = _giveWalletId(who);
         vm.prank(GAME);
         return coinflip.armRecord(kind, id, candidate);
-    }
-
-    /// @dev Mint wallet FLIP and self-deposit it (direct — arms the flip record).
-    function _selfDeposit(address who, uint256 amount) internal {
-        vm.prank(GAME);
-        coin.mintForGame_g152734(who, amount);
-        vm.prank(who);
-        coinflip.playCoinflip(0, amount);
     }
 }

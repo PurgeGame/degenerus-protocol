@@ -5,7 +5,6 @@ import {RecyclingState} from "../../helpers/RecyclingState.sol";
 
 import "forge-std/Test.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
-import {DegenerusAdmin} from "../../../contracts/DegenerusAdmin.sol";
 import {MockVRFCoordinator} from "../../../contracts/mocks/MockVRFCoordinator.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
@@ -16,8 +15,6 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 /// Seated rounds and foil packs have different derivations and are excluded by this
 /// campaign's ticket-only, one-buyer fixture. Encountering either fails the oracle.
 abstract contract RngIndexDrainOracle is Test {
-    uint256 internal constant SLOT_LOOTBOX_MAPPING = GameSlots.RNG_DAY_TAGS;
-    uint256 internal constant SLOT_LR_INDEX = GameSlots.LOOTBOX_RNG_PACKED;
     uint256 private constant SLOT_BUCKETS = GameSlots.LVL_TRAIT_ENTRY;
     uint256 private constant SLOT_OWNERS = GameSlots.WALLETS;
     uint256 private constant SLOT_TICKET_CURSOR = GameSlots.TICKET_CURSOR;
@@ -47,14 +44,6 @@ abstract contract RngIndexDrainOracle is Test {
         uint256 unsupported;
     }
 
-    function _lrIndexOf(DegenerusGame subject) internal view returns (uint48) {
-        return RecyclingState.writeBuffer(address(subject));
-    }
-
-    function _wordAt(DegenerusGame subject, uint48 index) internal view returns (uint256) {
-        return RecyclingState.word(address(subject), index);
-    }
-
     function _roundOf(DegenerusGame subject) private view returns (uint32) {
         return uint32(uint256(vm.load(address(subject), bytes32(SLOT_TICKET_CURSOR))) >> 96);
     }
@@ -75,7 +64,7 @@ abstract contract RngIndexDrainOracle is Test {
     function _snapshotDrain(DegenerusGame subject) internal view returns (DrainSnapshot memory snap) {
         uint24 lvl = subject.currentLvl();
         snap.firstLevel = lvl == 0 ? 0 : lvl - 1;
-        snap.index = _lrIndexOf(subject);
+        snap.index = RecyclingState.writeBuffer(address(subject));
         snap.round = _roundOf(subject);
         // One advance cannot move the active window beyond level+2. Include its trailing
         // level as well, so the same oracle sees current and frozen future-pool batches.
@@ -200,7 +189,6 @@ abstract contract RngIndexDrainOracle is Test {
 contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
     DegenerusGame public game;
     MockVRFCoordinator public vrf;
-    DegenerusAdmin public admin;
     address public immutable actor = address(0xD10A0);
 
     uint256 public ghost_drainBeforeSwapViolations;
@@ -210,22 +198,15 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
     uint256 public ghost_dailyDrainBranchEntered;
     uint256 public ghost_entriesChecked;
     uint256 public ghost_buyerEntriesChecked;
-    uint256 public ghost_gameOverBranchEntered;
-    uint256 public calls_advance;
-    uint256 public calls_purchase;
-    uint256 public calls_fulfillVrf;
-    uint256 public calls_warp;
 
-    constructor(DegenerusGame game_, MockVRFCoordinator vrf_, DegenerusAdmin admin_) {
+    constructor(DegenerusGame game_, MockVRFCoordinator vrf_) {
         game = game_;
         vrf = vrf_;
-        admin = admin_;
         vm.deal(actor, 1000 ether);
         vrf.fundSubscription(1, 1000e18);
     }
 
     function purchase(uint256 qty) external {
-        ++calls_purchase;
         if (game.gameOver()) return;
         // Small paid buys keep this campaign below the genesis prize target and
         // avoid unrelated level transitions; quantity remains fuzzed, including dust.
@@ -237,8 +218,7 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
     }
 
     function advance() external {
-        ++calls_advance;
-        if (game.gameOver()) { ++ghost_gameOverBranchEntered; return; }
+        if (game.gameOver()) return;
         DrainSnapshot memory snap = _snapshotDrain(game);
         // The engine keeps admitting chunks while the allowance covers the next declared bound:
         // an unbounded call can drain a cohort and then seal the next request in
@@ -259,7 +239,7 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
         }
         if (!ok) return;
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 committedWord = _wordAt(game, snap.index ^ 1);
+        uint256 committedWord = RecyclingState.word(address(game), snap.index ^ 1);
         DrainResult memory result = _checkDrain(game, snap, logs, committedWord, actor);
         ghost_bindingMismatches += result.mismatches;
         ghost_unsupportedConsumers += result.unsupported;
@@ -268,12 +248,11 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
             ghost_entriesChecked += result.entries;
             ghost_buyerEntriesChecked += result.trackedEntries;
             if (committedWord == 0) ++ghost_zeroEntropyConsumptions;
-            if (_lrIndexOf(game) != snap.index) ++ghost_drainBeforeSwapViolations;
+            if (RecyclingState.writeBuffer(address(game)) != snap.index) ++ghost_drainBeforeSwapViolations;
         }
     }
 
     function fulfillVrf(uint256 randomWord) external {
-        ++calls_fulfillVrf;
         uint256 id = vrf.lastRequestId();
         if (id == 0) return;
         (,, bool fulfilled) = vrf.pendingRequests(id);
@@ -282,7 +261,6 @@ contract RngIndexDrainHandler is RngIndexDrainOracle, ChainCallJudge {
     }
 
     function warpTime(uint256 delta) external {
-        ++calls_warp;
         vm.warp(block.timestamp + bound(delta, 1 hours, 2 days));
     }
 }

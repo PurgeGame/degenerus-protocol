@@ -16,8 +16,6 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
 
     function writeBuffer() external view returns (uint48) { return _rngWriteBuffer(); }
 
-    function readBuffer() external view returns (uint48) { return _rngReadBuffer(); }
-
     function boxWriteCount() external view returns (uint256) {
         return (lootboxRngPacked >> LR_BOX_COUNT_SHIFT) & LR_COUNT_MASK;
     }
@@ -108,7 +106,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     }
 
     /// @dev The single-box resolvers, delegatecalled with a caller-chosen committed word.
-    function direct(address player, uint32 id, uint256 amount, uint256 rngWord) external {
+    function direct(uint32 id, uint256 amount, uint256 rngWord) external {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
             abi.encodeWithSignature(
                 "resolveLootboxDirect(uint32,uint256,uint256,uint16)", id, amount, rngWord, uint16(0)
@@ -117,7 +115,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }
     }
 
-    function afkingBox(address player, uint32 id, uint256 amount, uint256 rngWord) external {
+    function afkingBox(uint32 id, uint256 amount, uint256 rngWord) external {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
             abi.encodeWithSignature(
                 "resolveAfkingBox(uint32,uint256,uint256,uint16)", id, amount, rngWord, uint16(0)
@@ -127,7 +125,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     }
 
     /// @dev Reserve-funded sDGNRS redemption leg; the caller seeds the Game reserve and pranks SDGNRS.
-    function redemption(address player, uint32 id, uint256 amount, uint256 rngWord, uint32 batchId)
+    function redemption(uint32 id, uint256 amount, uint256 rngWord, uint32 batchId)
         external
     {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
@@ -146,10 +144,6 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
 
     function evMultiplier(uint256 score) external pure returns (uint256) {
         return _lootboxEvMultiplierFromScore(score);
-    }
-
-    function seedDegenesisCredit(address buyer, uint256 credit) external {
-        degenesisCredit[_walletIdOf(buyer)] = credit;
     }
 
     function seedBoost(address player, uint8 tier) external {

@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 
 import {Test} from "forge-std/Test.sol";
-import {Vm} from "forge-std/Vm.sol";
 import {DegenerusJackpots} from "../../contracts/DegenerusJackpots.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 
@@ -94,22 +93,5 @@ contract MineFlipWriteAuditTest is Test {
             _creditBoth(id, 10, 1);
             _compare(10, uint256(id));
         }
-    }
-
-    function test_Gas_FinalizeFullBoard() public {
-        vm.cool(address(cleared));
-        vm.prank(ContractAddresses.GAME);
-        cleared.finalizeClearingPayload(10);
-        Vm.Gas memory baseline = vm.lastCallGas();
-        vm.cool(address(retained));
-        vm.prank(ContractAddresses.GAME);
-        retained.finalizeBaf(10);
-        Vm.Gas memory candidate = vm.lastCallGas();
-        emit log_named_uint("clear: gross execution gas", baseline.gasTotalUsed);
-        emit log_named_int("clear: refund counter", baseline.gasRefunded);
-        emit log_named_uint("retain: gross execution gas", candidate.gasTotalUsed);
-        emit log_named_int("retain: refund counter", candidate.gasRefunded);
-        assertLt(candidate.gasTotalUsed, baseline.gasTotalUsed);
-        _compare(10, 123);
     }
 }

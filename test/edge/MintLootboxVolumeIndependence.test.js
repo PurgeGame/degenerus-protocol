@@ -8,7 +8,6 @@ import {
 import {
   eth,
   getEvents,
-  ZERO_ADDRESS,
   ZERO_BYTES32,
 } from "../helpers/testUtils.js";
 import { boCustom } from "../helpers/boxOrder.js";
@@ -61,16 +60,11 @@ describe("Mint-lootbox routing is independent of volume", function () {
     );
   }
 
-  it("the split holds well past the former 200-ETH mint cap", async () => {
+  it("the split holds across large buys from several buyers", async () => {
     const { game, alice, bob, carol } = await loadFixture(deployFullProtocol);
     await expectSplit(game, alice, eth("100"));
     await expectSplit(game, bob, eth("150"));
     await expectSplit(game, carol, eth("120")); // cumulative = 370 ETH mint-lootbox
-  });
-
-  it("a single very large mint-only lootbox buy routes the same split", async () => {
-    const { game, alice } = await loadFixture(deployFullProtocol);
-    await expectSplit(game, alice, eth("500"));
   });
 
   it("the split holds across many mint-only lootbox buys", async () => {

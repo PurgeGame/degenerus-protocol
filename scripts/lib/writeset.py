@@ -43,8 +43,6 @@ from collections import defaultdict
 
 from writeset_layout import Layout, Types
 
-import os
-DEBUG = bool(os.environ.get("WS_DEBUG"))
 U256 = 1 << 256
 MASK = U256 - 1
 TOP = frozenset({("top",)})
@@ -81,6 +79,14 @@ def S(path, lo=0, hi=0):
 # ----------------------------------------------------------------------------------------------
 # abstract value helpers
 # ----------------------------------------------------------------------------------------------
+
+def root_of(label: str) -> str:
+    """The declared variable a label belongs to (a namespace member for ns(...) labels)."""
+    m = re.match(r"(ns\(\w+\)\.\w+)", label)
+    if m:
+        return m.group(1)
+    return re.split(r"[\[.~]", label)[0]
+
 
 def norm(v):
     """Merge data atoms, cap constants and slot intervals (keeps values finite)."""
@@ -227,9 +233,8 @@ def bound_type(v, tstr):
     for a in v:
         if a[0] == "c":
             out.add(("c", a[1] & lim))
-        elif a[0] == "d":
-            hi = lim if a[2] is None else min(a[2], lim)
-            out.add(("d", min(a[1], hi), hi))
+        elif a[0] == "d" and a[2] is not None and a[1] >> bits == a[2] >> bits:
+            out.add(("d", a[1] & lim, a[2] & lim))
         else:
             out.add(("d", 0, lim))
     return norm(frozenset(out))
@@ -242,16 +247,13 @@ def arith(op, x, y):
     y = y or DATA
     cx, cy = const_of(x), const_of(y)
     if cx is not None and cy is not None:
-        try:
-            r = {"+": cx + cy, "add": cx + cy, "-": cx - cy, "sub": cx - cy, "*": cx * cy, "mul": cx * cy,
-                 "/": cx // cy if cy else 0, "div": cx // cy if cy else 0, "%": cx % cy if cy else 0,
-                 "mod": cx % cy if cy else 0, "&": cx & cy, "and": cx & cy, "|": cx | cy, "or": cx | cy,
-                 "^": cx ^ cy, "xor": cx ^ cy, "<<": cx << cy if cy < 512 else 0,
-                 "shl": cy << cx if cx < 512 else 0, ">>": cx >> cy if cy < 512 else 0,
-                 "shr": cy >> cx if cx < 512 else 0, "**": pow(cx, cy, U256) if cy < 4096 else 0,
-                 "exp": pow(cx, cy, U256) if cy < 4096 else 0}.get(op)
-        except Exception:
-            r = None
+        r = {"+": cx + cy, "add": cx + cy, "-": cx - cy, "sub": cx - cy, "*": cx * cy, "mul": cx * cy,
+             "/": cx // cy if cy else 0, "div": cx // cy if cy else 0, "%": cx % cy if cy else 0,
+             "mod": cx % cy if cy else 0, "&": cx & cy, "and": cx & cy, "|": cx | cy, "or": cx | cy,
+             "^": cx ^ cy, "xor": cx ^ cy, "<<": cx << cy if cy < 512 else 0,
+             "shl": cy << cx if cx < 512 else 0, ">>": cx >> cy if cy < 512 else 0,
+             "shr": cy >> cx if cx < 512 else 0, "**": pow(cx, cy, U256) if cy < 4096 else 0,
+             "exp": pow(cx, cy, U256) if cy < 4096 else 0}.get(op)
         if r is not None:
             return C(r)
     if op in ("+", "add"):
@@ -373,8 +375,6 @@ def hash_words(words):
             elif a[0] == "s":
                 out.add(("d", 0, None))
         if not out:
-            if all(const_of(w) is not None for w in words):
-                return C(int.from_bytes(keccak(b"".join(const_of(w).to_bytes(32, "big") for w in words)), "big"))
             return DATA
         return frozenset(out)
     if len(words) == 1:
@@ -403,7 +403,7 @@ class Inst:
 
 
 class Program:
-    def __init__(self, out: dict, tree=None, deployments=None, sources_text=None):
+    def __init__(self, out: dict, tree=None, deployments=None):
         self.out = out
         self.nodes = {}
         self.parent = {}
@@ -414,8 +414,6 @@ class Program:
             self._index(unit["ast"], None)
         self.lines = {}
         self.snips = {}
-        if sources_text:
-            self.texts.update(sources_text)
         self.tree = tree
         self.types = Types()
         self.types.add(out.get("struct_layouts", {}).get("types"))
@@ -427,7 +425,7 @@ class Program:
                 self.contracts_by_name[n["name"]].append(nid)
                 sl = out["contracts"].get(path, {}).get(n["name"], {}).get("storageLayout")
                 if sl is not None:
-                    self.layouts[nid] = Layout(sl, self.types, n["name"])
+                    self.layouts[nid] = Layout(sl, self.types)
         # override closure: function id -> every function id it overrides (transitively)
         self._over = {}
         self.insts = {}
@@ -473,17 +471,15 @@ class Program:
         start, _, fidx = (int(x) for x in n["src"].split(":"))
         path = self.file_of.get(fidx, "?")
         if path not in self.lines:
-            text = self.texts.get(path)
-            if text is None and self.tree is not None:
+            text = b""
+            if self.tree is not None:
                 try:
                     text = (self.tree / path).read_bytes()
                 except OSError:
-                    text = b""
-            if isinstance(text, str):
-                text = text.encode()
-            self.texts[path] = text or b""
+                    pass
+            self.texts[path] = text
             offs = [0]
-            for i, ch in enumerate(text or b""):
+            for i, ch in enumerate(text):
                 if ch == 10:
                     offs.append(i + 1)
             self.lines[path] = offs
@@ -589,7 +585,6 @@ class Resolver:
         self.p = prog
         self.t = prog.types
         self.memo = {}
-        self.namespaces = {}         # (container key) -> {root: (struct type, label)}
 
     def container_layout(self, key):
         inst = self.p.insts.get(key)
@@ -641,14 +636,9 @@ class Resolver:
             if tid is None:
                 raise KeyError(f"struct {sid} has no layout")
             label = f"ns({tid.split('(')[1].split(')')[0]})"
-            self.namespaces.setdefault(container, {})[n] = (tid, label)
             if cl is not None:
                 cl.namespaces[n] = (tid, label)
             return ("static", n, tid, label), steps
-        ns = (cl.namespaces if cl is not None else {})
-        for r0, (tid, label) in ns.items():
-            if r0 <= n < r0 + self.t.nslots(tid):
-                return ("abs", n, n), steps
         return ("abs", n, n), steps
 
     def _resolve(self, how, atom, container, code_cid):
@@ -815,13 +805,29 @@ class Resolver:
 # ----------------------------------------------------------------------------------------------
 
 STRUCT_TID = re.compile(r"t_struct\$_\w+?_\$(\d+)")
-BUILTIN_DATA = {"gasleft", "blockhash", "blobhash", "addmod", "mulmod", "sha256", "ripemd160"}
 YUL_ENV_DATA = {"gas", "callvalue", "calldataload", "calldatasize", "returndatasize", "codesize",
                 "extcodesize", "extcodehash", "timestamp", "number", "chainid", "selfbalance", "balance",
                 "basefee", "blobbasefee", "blobhash", "prevrandao", "difficulty", "coinbase", "gasprice",
                 "msize", "pc", "gaslimit", "blockhash"}
 YUL_ARITH = {"add", "sub", "mul", "div", "sdiv", "mod", "smod", "exp", "lt", "gt", "slt", "sgt", "eq",
              "iszero", "and", "or", "xor", "byte", "shl", "shr", "sar", "addmod", "mulmod", "signextend"}
+
+
+def _dicts(n):
+    """Every dict in the AST under n, parents before children."""
+    if isinstance(n, dict):
+        yield n
+        for v in n.values():
+            yield from _dicts(v)
+    elif isinstance(n, list):
+        for v in n:
+            yield from _dicts(v)
+
+
+def _lhs_names(lhs):
+    """The declarations an assignment's left side names directly (each component of a tuple)."""
+    parts = [lhs] if lhs.get("nodeType") == "Identifier" else lhs.get("components") or []
+    return [p.get("referencedDeclaration") for p in parts if p is not None and p.get("nodeType") == "Identifier"]
 
 
 def tstr(n):
@@ -871,10 +877,10 @@ def default_value(d):
 
 
 class Summary:
-    __slots__ = ("key", "returns", "effects", "callees", "done", "mem_out")
+    __slots__ = ("key", "returns", "effects", "callees", "mem_out")
 
     def __init__(self, key):
-        self.key, self.returns, self.effects, self.callees, self.done = key, (), set(), set(), False
+        self.key, self.returns, self.effects, self.callees = key, (), set(), set()
         self.mem_out = {}
 
 
@@ -911,10 +917,7 @@ class Analyzer:
         self.active = set()
         self.consts = {}
         self.imms = defaultdict(dict)        # code contract id -> {decl id: value}
-        self.extra_insts = []
         self.entry_keys = []
-        self.depth = 0
-        self.max_depth = 0
         self._ctor_scan()
 
     # -- constants and immutables --------------------------------------------------------------
@@ -950,31 +953,25 @@ class Analyzer:
                         self._scan_ctor_body(inst, key, m)
 
     def _scan_ctor_body(self, inst, key, ctor):
-        def walk(n):
-            if isinstance(n, dict):
-                if n.get("nodeType") == "Assignment":
-                    lhs = n["leftHandSide"]
-                    d = self.p.nodes.get(lhs.get("referencedDeclaration")) if lhs.get("nodeType") == "Identifier" else None
-                    if d is not None and d.get("mutability") == "immutable":
-                        rhs = n["rightHandSide"]
-                        if rhs.get("nodeType") == "FunctionCall" and rhs["expression"].get("nodeType") == "NewExpression":
-                            tn = rhs["expression"]["typeName"]
-                            ncid = tn.get("referencedDeclaration") or (tn.get("pathNode") or {}).get("referencedDeclaration")
-                            nkey = f"{key}.{d['name']}"
-                            if nkey not in self.p.insts:
-                                self.p.insts[nkey] = Inst(nkey, ncid, [nkey])
-                                self.extra_insts.append(nkey)
-                            self._imm_add(inst.cid, d, frozenset({("a", nkey)}), key)
-                        else:
-                            ev = FnEval(self, None, ctor, (inst.cid, key, None, True), None)
-                            v = ev.rv(rhs)
-                            self._imm_add(inst.cid, d, v if not isinstance(v, tuple) else join(v), key)
-                for v in n.values():
-                    walk(v)
-            elif isinstance(n, list):
-                for v in n:
-                    walk(v)
-        walk(ctor["body"])
+        for n in _dicts(ctor["body"]):
+            if n.get("nodeType") != "Assignment":
+                continue
+            lhs = n["leftHandSide"]
+            d = self.p.nodes.get(lhs.get("referencedDeclaration")) if lhs.get("nodeType") == "Identifier" else None
+            if d is None or d.get("mutability") != "immutable":
+                continue
+            rhs = n["rightHandSide"]
+            if rhs.get("nodeType") == "FunctionCall" and rhs["expression"].get("nodeType") == "NewExpression":
+                tn = rhs["expression"]["typeName"]
+                ncid = tn.get("referencedDeclaration") or (tn.get("pathNode") or {}).get("referencedDeclaration")
+                nkey = f"{key}.{d['name']}"
+                if nkey not in self.p.insts:
+                    self.p.insts[nkey] = Inst(nkey, ncid, [nkey])
+                self._imm_add(inst.cid, d, frozenset({("a", nkey)}), key)
+            else:
+                ev = FnEval(self, None, ctor, (inst.cid, key, None, True), None)
+                v = ev.rv(rhs)
+                self._imm_add(inst.cid, d, v if not isinstance(v, tuple) else join(v), key)
 
     def _imm_add(self, cid, d, v, key):
         cur = self.imms[cid].get(d["id"], NONE)
@@ -997,14 +994,11 @@ class Analyzer:
             s.returns = None            # recursion: callers take TOP
             return s
         self.active.add(key)
-        self.depth += 1
-        self.max_depth = max(self.max_depth, self.depth)
         try:
             fn = self.p.nodes[fid]
             ev = FnEval(self, key, fn, (cid, container, fsel, static), args)
             s = ev.run()
         finally:
-            self.depth -= 1
             self.active.discard(key)
         self.memo[key] = s
         return s
@@ -1063,7 +1057,6 @@ class FnEval:
         for r in rparams:
             if self.maydef is None or r["id"] in self.maydef:
                 self.env.setdefault(r["id"], default_value(r))
-        prev = None
         for rnd in range(MAX_ROUNDS):
             self.rets = [NONE] * len(rparams)
             snap = dict(self.env)
@@ -1078,11 +1071,6 @@ class FnEval:
                 if self.env == snap:
                     break
         else:
-            diff = [k for k in self.env if self.env[k] != snap.get(k)]
-            if DEBUG:
-                for k in diff[:5]:
-                    print("NOFIX", fn.get("name"), k, sorted(map(str, snap.get(k, NONE)))[:6], "->",
-                          sorted(map(str, self.env[k]))[:6], file=sys.stderr)
             self.effects.add(("TOP", self.container, f"no fixpoint in {fn.get('name')}", self.p.site(fn)))
         self.pairs = Paths(self).run(fn) if self.lowsites else {}
         self.pairs.update(Guards(self).run(fn))
@@ -1096,7 +1084,6 @@ class FnEval:
         s.mem_out = {i: norm(frozenset(v)) for i, v in self.mem_out.items()}
         s.effects = self.effects
         s.callees = self.callees
-        s.done = True
         return s
 
     def _walk_all(self):
@@ -1300,8 +1287,6 @@ class FnEval:
                 self.stmt(cl["block"])
         elif t in ("Break", "Continue", "PlaceholderStatement"):
             pass
-        elif t == "ExpressionStatement":
-            self.ev(n["expression"])
         else:
             self.note("TOP", self.container, f"statement {t} not modelled", self.p.site(n))
 
@@ -1852,8 +1837,6 @@ class FnEval:
             for a in args:
                 self.rv(a)
             return DATA
-        if m in ("encode", "encodePacked", "decode") and base.get("nodeType") == "Identifier":
-            return self.abi(m, args, n)
         for a in args:
             self.rv(a)
         self.ev(base)
@@ -2373,7 +2356,7 @@ def _abi_type(p):
     return t
 
 
-def analyze_profile(prog: Program, log=None):
+def analyze_profile(prog: Program):
     """{entry name: row} for every external function of every deployed instance."""
     sys.setrecursionlimit(1 << 20)
     an = Analyzer(prog)
@@ -2396,8 +2379,6 @@ def analyze_profile(prog: Program, log=None):
             rows[name] = {"entry": name, "instance": key, "contract": prog.nodes[inst.cid]["name"],
                           "selector": sel, "mutability": fn.get("stateMutability") or "view",
                           "site": prog.site(fn), "effects": eff, "contexts": len(seen)}
-            if log:
-                log(f"{name}: {len(eff)} effects, {len(seen)} contexts")
     return an, res, rows
 
 
@@ -2567,6 +2548,10 @@ class DefAssign:
             return da
         if t == "DoWhileStatement":
             a = self.stmt(n["body"], da)
+            if any(x.get("nodeType") in ("Break", "Continue") for x in _dicts(n["body"])):
+                # such a path skips the rest of the body: only what held before the loop is certain
+                self.expr(n["condition"], da)
+                return da
             if a is None:
                 return da
             return self.expr(n["condition"], a)
@@ -2595,10 +2580,8 @@ class DefAssign:
                 ps = {p["id"] for p in (cl.get("parameters") or {}).get("parameters", [])}
                 outs.append(self.stmt(cl["block"], da | ps))
             res = None
-            first = True
             for o in outs:
-                res = o if first else self.meet(res, o)
-                first = False
+                res = self.meet(res, o)
             return res
         return da
 
@@ -2738,58 +2721,43 @@ def loop_counters(fn):
     out = {}
     changes = defaultdict(list)
 
-    def walk(n, inloop=None):
-        if isinstance(n, dict):
-            t = n.get("nodeType")
-            if t == "ForStatement":
-                ini = n.get("initializationExpression") or {}
-                cond = n.get("condition") or {}
-                if (ini.get("nodeType") == "VariableDeclarationStatement" and len(ini.get("declarations") or []) == 1
-                        and ini["declarations"][0] is not None and cond.get("nodeType") == "BinaryOperation"
-                        and cond.get("operator") in ("<", "<=")
-                        and cond["leftExpression"].get("nodeType") == "Identifier"
-                        and cond["leftExpression"].get("referencedDeclaration") == ini["declarations"][0]["id"]):
-                    iv = ini.get("initialValue")
-                    c0 = 0
-                    ts = tstr(iv) if iv else ""
-                    if iv is None or ts.startswith("int_const "):
-                        try:
-                            c0 = int(ts.split(" ", 1)[1]) if iv is not None else 0
-                        except ValueError:
-                            c0 = None
-                    else:
+    for n in _dicts(fn.get("body")):
+        t = n.get("nodeType")
+        if t == "ForStatement":
+            ini = n.get("initializationExpression") or {}
+            cond = n.get("condition") or {}
+            if (ini.get("nodeType") == "VariableDeclarationStatement" and len(ini.get("declarations") or []) == 1
+                    and ini["declarations"][0] is not None and cond.get("nodeType") == "BinaryOperation"
+                    and cond.get("operator") in ("<", "<=")
+                    and cond["leftExpression"].get("nodeType") == "Identifier"
+                    and cond["leftExpression"].get("referencedDeclaration") == ini["declarations"][0]["id"]):
+                iv = ini.get("initialValue")
+                c0 = 0
+                ts = tstr(iv) if iv else ""
+                if iv is None or ts.startswith("int_const "):
+                    try:
+                        c0 = int(ts.split(" ", 1)[1]) if iv is not None else 0
+                    except ValueError:
                         c0 = None
-                    if c0 is not None:
-                        did = ini["declarations"][0]["id"]
-                        out[did] = (c0, cond["operator"], cond["rightExpression"], _tight_body(n, did))
-            if t == "Assignment" and n["leftHandSide"].get("nodeType") == "Identifier":
-                rhs = n["rightHandSide"]
-                step = n["operator"] == "+=" and tstr(rhs) == "int_const 1"
-                changes[n["leftHandSide"].get("referencedDeclaration")].append(step)
-            if t == "UnaryOperation" and n.get("operator") in ("++", "--", "delete") and \
-                    n["subExpression"].get("nodeType") == "Identifier":
-                changes[n["subExpression"].get("referencedDeclaration")].append(n["operator"] == "++")
-            if t == "InlineAssembly":
-                refs = {r["src"]: r["declaration"] for r in n.get("externalReferences", [])}
-
-                def yw(y):
-                    if isinstance(y, dict):
-                        if y.get("nodeType") == "YulAssignment":
-                            for v in y["variableNames"]:
-                                if v["src"] in refs:
-                                    changes[refs[v["src"]]].append(False)
-                        for x in y.values():
-                            yw(x)
-                    elif isinstance(y, list):
-                        for x in y:
-                            yw(x)
-                yw(n.get("AST"))
-            for v in n.values():
-                walk(v)
-        elif isinstance(n, list):
-            for v in n:
-                walk(v)
-    walk(fn.get("body"))
+                else:
+                    c0 = None
+                if c0 is not None:
+                    did = ini["declarations"][0]["id"]
+                    out[did] = (c0, cond["operator"], cond["rightExpression"], _tight_body(n, did))
+        if t == "Assignment":
+            step = n["operator"] == "+=" and tstr(n["rightHandSide"]) == "int_const 1"
+            for d in _lhs_names(n["leftHandSide"]):
+                changes[d].append(step)
+        if t == "UnaryOperation" and n.get("operator") in ("++", "--", "delete") and \
+                n["subExpression"].get("nodeType") == "Identifier":
+            changes[n["subExpression"].get("referencedDeclaration")].append(n["operator"] == "++")
+        if t == "InlineAssembly":
+            refs = {r["src"]: r["declaration"] for r in n.get("externalReferences", [])}
+            for y in _dicts(n.get("AST")):
+                if y.get("nodeType") == "YulAssignment":
+                    for v in y["variableNames"]:
+                        if v["src"] in refs:
+                            changes[refs[v["src"]]].append(False)
     return {d: v for d, v in out.items() if all(changes.get(d, [True]))}
 
 
@@ -2801,24 +2769,16 @@ def lowcall_sites(fn):
     """Low-level calls of fn whose target and payload are plain locals: {call node id: (target
     decl, payload decl)}."""
     out = {}
-
-    def walk(n):
-        if isinstance(n, dict):
-            if n.get("nodeType") == "FunctionCall":
-                cal = n["expression"]
-                if cal.get("nodeType") == "FunctionCallOptions":
-                    cal = cal["expression"]
-                if cal.get("nodeType") == "MemberAccess" and cal.get("memberName") in ("call", "delegatecall", "staticcall"):
-                    b = cal["expression"]
-                    a = (n.get("arguments") or [None])[0]
-                    if b.get("nodeType") == "Identifier" and a is not None and a.get("nodeType") == "Identifier":
-                        out[n["id"]] = (b.get("referencedDeclaration"), a.get("referencedDeclaration"))
-            for v in n.values():
-                walk(v)
-        elif isinstance(n, list):
-            for v in n:
-                walk(v)
-    walk(fn.get("body"))
+    for n in _dicts(fn.get("body")):
+        if n.get("nodeType") == "FunctionCall":
+            cal = n["expression"]
+            if cal.get("nodeType") == "FunctionCallOptions":
+                cal = cal["expression"]
+            if cal.get("nodeType") == "MemberAccess" and cal.get("memberName") in ("call", "delegatecall", "staticcall"):
+                b = cal["expression"]
+                a = (n.get("arguments") or [None])[0]
+                if b.get("nodeType") == "Identifier" and a is not None and a.get("nodeType") == "Identifier":
+                    out[n["id"]] = (b.get("referencedDeclaration"), a.get("referencedDeclaration"))
     return out
 
 
@@ -2849,7 +2809,6 @@ class Paths:
         return t.startswith("address") or t.startswith("contract ") or t == "bool" or t.split(" ")[0] == "bytes"
 
     def run(self, fn):
-        self.declared = set()
         self.walk(fn.get("body"), [dict()])
         return {k: sorted(v, key=str) for k, v in self.out.items()}
 
@@ -2924,23 +2883,12 @@ class Paths:
 
     def assigned_in(self, n):
         out = set()
-
-        def w(x):
-            if isinstance(x, dict):
-                if x.get("nodeType") == "Assignment":
-                    lhs = x["leftHandSide"]
-                    for idn in ([lhs] if lhs.get("nodeType") == "Identifier" else lhs.get("components") or []):
-                        if idn is not None and idn.get("nodeType") == "Identifier":
-                            out.add(idn.get("referencedDeclaration"))
-                if x.get("nodeType") == "InlineAssembly":
-                    for r in x.get("externalReferences", []):
-                        out.add(r["declaration"])
-                for v in x.values():
-                    w(v)
-            elif isinstance(x, list):
-                for v in x:
-                    w(v)
-        w(n)
+        for x in _dicts(n):
+            if x.get("nodeType") == "Assignment":
+                out.update(_lhs_names(x["leftHandSide"]))
+            if x.get("nodeType") == "InlineAssembly":
+                for r in x.get("externalReferences", []):
+                    out.add(r["declaration"])
         return out
 
     def split(self, cond, envs):
@@ -2990,40 +2938,18 @@ class Paths:
     def scan(self, x, envs):
         """Record the low-level calls inside an expression; any tracked local assigned inside a
         nested expression is no longer followed."""
-        if x is None:
-            return
-
-        def w(y):
-            if isinstance(y, dict):
-                if y.get("nodeType") == "FunctionCall" and y["id"] in self.ev.lowsites:
-                    td, pd = self.ev.lowsites[y["id"]]
-                    rec = self.out.setdefault(y["id"], set())
+        for y in _dicts(x):
+            if y.get("nodeType") == "FunctionCall" and y["id"] in self.ev.lowsites:
+                td, pd = self.ev.lowsites[y["id"]]
+                rec = self.out.setdefault(y["id"], set())
+                for e in envs:
+                    rec.add((e.get(td), e.get(pd)))
+            if y.get("nodeType") == "Assignment":
+                lhs = y["leftHandSide"]
+                if lhs.get("nodeType") == "Identifier":
                     for e in envs:
-                        rec.add((e.get(td), e.get(pd)))
-                if y.get("nodeType") == "Assignment":
-                    lhs = y["leftHandSide"]
-                    if lhs.get("nodeType") == "Identifier":
-                        for e in envs:
-                            if lhs.get("referencedDeclaration") in e:
-                                e[lhs["referencedDeclaration"]] = None
-                for v in y.values():
-                    w(v)
-            elif isinstance(y, list):
-                for v in y:
-                    w(v)
-        w(x)
-
-
-def _ids(n, acc):
-    if isinstance(n, dict):
-        if "id" in n:
-            acc.add(n["id"])
-        for v in n.values():
-            _ids(v, acc)
-    elif isinstance(n, list):
-        for v in n:
-            _ids(v, acc)
-    return acc
+                        if lhs.get("referencedDeclaration") in e:
+                            e[lhs["referencedDeclaration"]] = None
 
 
 def _is_inc(st, did):
@@ -3047,27 +2973,19 @@ def _tight_body(loop, did):
     body = loop.get("body") or {}
     le = loop.get("loopExpression")
     stmts = body.get("statements") if body.get("nodeType") in ("Block", "UncheckedBlock") else None
-    steps_in_body = []
+    steps_in_body = [
+        n for n in _dicts(body)
+        if (n.get("nodeType") == "UnaryOperation" and n.get("operator") in ("++", "--")
+            and n["subExpression"].get("referencedDeclaration") == did)
+        or (n.get("nodeType") == "Assignment" and did in _lhs_names(n["leftHandSide"]))]
 
-    def count(n):
-        if isinstance(n, dict):
-            if (n.get("nodeType") == "UnaryOperation" and n.get("operator") in ("++", "--")
-                    and n["subExpression"].get("referencedDeclaration") == did) or \
-               (n.get("nodeType") == "Assignment" and n["leftHandSide"].get("referencedDeclaration") == did):
-                steps_in_body.append(n)
-            for v in n.values():
-                count(v)
-        elif isinstance(n, list):
-            for v in n:
-                count(v)
-    count(body)
+    def ids(nodes):
+        return frozenset(d["id"] for n in nodes for d in _dicts(n) if "id" in d)
+
     if le is not None and not steps_in_body:
-        return frozenset(_ids(body, set()))
+        return ids([body])
     if le is None and stmts and len(steps_in_body) == 1 and _is_inc(stmts[-1], did):
-        acc = set()
-        for st in stmts[:-1]:
-            _ids(st, acc)
-        return frozenset(acc)
+        return ids(stmts[:-1])
     return frozenset()
 
 
@@ -3097,8 +3015,7 @@ class Guards:
         stmts = body.get("statements") or []
         params = {p["id"] for p in fn["parameters"]["parameters"]}
         assigned = Paths(self.ev).assigned_in(body)
-        if params & assigned:
-            params -= assigned
+        params -= assigned
         cons_sel, cons_pair = {}, {}
         out = {}
         for i, st in enumerate(stmts):
@@ -3274,19 +3191,11 @@ class Guards:
 
     def _lowcalls(self, st):
         out = []
-
-        def w(n):
-            if isinstance(n, dict):
-                if n.get("nodeType") == "FunctionCall":
-                    cal = n["expression"]
-                    if cal.get("nodeType") == "FunctionCallOptions":
-                        cal = cal["expression"]
-                    if cal.get("nodeType") == "MemberAccess" and cal.get("memberName") in ("call", "delegatecall", "staticcall"):
-                        out.append(n)
-                for v in n.values():
-                    w(v)
-            elif isinstance(n, list):
-                for v in n:
-                    w(v)
-        w(st)
+        for n in _dicts(st):
+            if n.get("nodeType") == "FunctionCall":
+                cal = n["expression"]
+                if cal.get("nodeType") == "FunctionCallOptions":
+                    cal = cal["expression"]
+                if cal.get("nodeType") == "MemberAccess" and cal.get("memberName") in ("call", "delegatecall", "staticcall"):
+                    out.append(n)
         return out

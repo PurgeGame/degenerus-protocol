@@ -1,52 +1,29 @@
 import { expect } from "chai";
-import hre from "hardhat";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
 import {
-  eth,
   advanceToNextDay,
   getLastVRFRequestId,
-  ZERO_BYTES32,
 } from "../helpers/testUtils.js";
-
-const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
+import {
+  buyFullTickets,
+  heavyPurchases,
+} from "../helpers/jackpotDrive.js";
 
 // Active random-sequence and turbo regression checks. Current delayed-VRF,
 // gap-credit and cross-midnight assertions are in BackfillIdempotency.test.js.
 
-async function buyFullTickets(game, buyer, n, totalEth) {
-  return game.connect(buyer).purchaseOrderFor(
-    0,
-    BigInt(n) * 400n,
-    0n,
-    ZERO_BYTES32,
-    MintPaymentKind.DirectEth,false, 
-    { value: eth(totalEth) }
-  );
-}
-
-async function heavyPurchases(game, buyers) {
-  for (const buyer of buyers) {
-    try {
-      await game
-        .connect(buyer)
-        .purchaseWhalePass(0, 1, hre.ethers.ZeroHash, { value: eth(2.4) });
-    } catch {}
-    await buyFullTickets(game, buyer, 500, 5);
-  }
-}
-
-describe("LastPurchaseDayRace (turbo + gap-day backfill)", function () {
+describe("LastPurchaseDayRace (stress + turbo)", function () {
   this.timeout(900_000);
 
   after(() => restoreAddresses());
 
   describe("stress (no panic ever)", function () {
     it("survives 30 randomised advance/mint/skip cycles without panic", async function () {
-      const { game, deployer, mockVRF, advanceModule, alice, bob, carol, dan, eve, others } =
+      const { game, deployer, mockVRF, alice, bob, carol, dan, eve, others } =
         await loadFixture(deployFullProtocol);
 
       const allBuyers = [alice, bob, carol, dan, eve, ...others.slice(0, 14)];
@@ -65,18 +42,25 @@ describe("LastPurchaseDayRace (turbo + gap-day backfill)", function () {
         seed = (seed * 1664525 + 1013904223) >>> 0;
         return seed;
       };
+      // The low bits of a power-of-two-modulus LCG cycle with a very short
+      // period, so bounded choices come from the high bits.
+      const pick = (n) => (rand() >>> 16) % n;
+      const isPanic = (e) => {
+        const msg = (e && (e.shortMessage || e.message)) || "";
+        return msg.includes("0x11") || msg.toLowerCase().includes("panic");
+      };
 
       for (let cycle = 0; cycle < 30; cycle++) {
-        const action = rand() % 4;
+        const action = pick(4);
         try {
           if (action === 0) {
             // Mint by a random buyer.
-            const buyer = allBuyers[rand() % allBuyers.length];
-            const ethAmt = 0.1 + (rand() % 50) / 10;
+            const buyer = allBuyers[pick(allBuyers.length)];
+            const ethAmt = 0.1 + pick(50) / 10;
             await buyFullTickets(game, buyer, 50, ethAmt);
           } else if (action === 1) {
             // Skip 1-5 days (gap accumulation).
-            const days = 1 + (rand() % 5);
+            const days = 1 + pick(5);
             for (let d = 0; d < days; d++) await advanceToNextDay();
           } else if (action === 2) {
             // mineFlip (fulfil VRF first if pending).
@@ -84,14 +68,16 @@ describe("LastPurchaseDayRace (turbo + gap-day backfill)", function () {
             if (reqId > 0n) {
               try {
                 await mockVRF.fulfillRandomWords(reqId, BigInt(rand()) || 1n);
-              } catch {}
+              } catch (e) {
+                if (isPanic(e)) throw e;
+              }
             }
-            const caller = allBuyers[rand() % allBuyers.length];
+            const caller = allBuyers[pick(allBuyers.length)];
             try {
               await game.connect(caller).mineRun(0, { gasLimit: 16_777_216 });
             } catch (e) {
               const msg = (e && (e.shortMessage || e.message)) || "";
-              if (msg.includes("0x11") || msg.toLowerCase().includes("panic")) {
+              if (isPanic(e)) {
                 panicked = true;
                 panicLog = `cycle=${cycle} action=advance ${msg.slice(0, 80)}`;
                 break;
@@ -100,16 +86,18 @@ describe("LastPurchaseDayRace (turbo + gap-day backfill)", function () {
             }
           } else {
             // Heavy purchase burst.
-            const subset = allBuyers.slice(0, 3 + (rand() % 5));
+            const subset = allBuyers.slice(0, 3 + pick(5));
             for (const b of subset) {
               try {
                 await buyFullTickets(game, b, 200, 2);
-              } catch {}
+              } catch (e) {
+                if (isPanic(e)) throw e;
+              }
             }
           }
         } catch (e) {
           const msg = (e && (e.shortMessage || e.message)) || "";
-          if (msg.includes("0x11") || msg.toLowerCase().includes("panic")) {
+          if (isPanic(e)) {
             panicked = true;
             panicLog = `cycle=${cycle} setup ${msg.slice(0, 80)}`;
             break;

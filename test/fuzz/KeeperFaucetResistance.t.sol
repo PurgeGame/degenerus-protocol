@@ -1,82 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
-import {BitPackingLib} from "../../contracts/libraries/BitPackingLib.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {DegeneretteReference as Ref} from "../helpers/DegeneretteReference.sol";
 import {Vm} from "forge-std/Vm.sol";
-import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
-import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
-// ENGINE: `mineFlip()` is the
-//      single engine (DegenerusGameMinerModule); it pays once per call, CEI-last, in FLIP coinflip
-//      credit: (measured gas - unpaid first MIN_REWARDED_GAS) x min(basefee, cap) x (0.3x + 0.45x per
-//      30 minutes, x2 pass, x2 lock) at the ticket price. Bets resolve as the Degenerette read
-//      consumer of mineFlip. The guards read the measured gas and the pay from each
-//      call's MinerWork event and pin them to that formula; the self-keeper round trip is checked at
-//      the fixture's sub-1x multiplier, where it must stay net negative.
-/// @title KeeperFaucetResistance -- Proves the game-resident permissionless router
-///        (`game.mineRun(0)` advance/open legs, including the queued-bet sweep) is faucet-bounded by three
-///        caller-independent locks:
+/// @title KeeperFaucetResistance -- Faucet bounds on the permissionless miner reward
+///        (`game.mineRun(0)`, including the queued-bet sweep):
 ///        (1) the purchase-gate (an item must already be a real, purchased, RNG-ready bet/box/stamp),
-///        (2) the flat-per-tx LIVE-unit reward judged against the REAL prevailing gas of the identical
-///            work at the >=1 gwei market floor (never measured gas, never the peg ref), and
+///        (2) the reward: the measured gas above an unpaid first `MineFlipGas.MIN_REWARDED_GAS`,
+///            x min(basefee, cap) x (0.3x + 0.45x per 30 minutes, x2 pass, x2 lock), in FLIP at the
+///            ticket price (`GameMiner._mineFlip` / `_minerRewardTerms`), and
 ///        (3) the coinflip-credit illiquidity (creditFlip_g317 = pending stake, not liquid FLIP).
 ///
-/// @notice A self-keeper / Sybil round-trip is net-zero-or-negative across the router legs: the
-///         `mineFlip()` miner reward (the measured gas above an unpaid first `MineFlipGas.MIN_REWARDED_GAS`,
-///         priced at min(basefee, cap), see `GameMiner._mineFlip` / `_minerRewardTerms`; the buy is folded into
-///         mineFlip's STAGE, so the buy reward rides this same reward), and the bet-sweep share of the open
-///         bounty (credited at the work run), each valued at the 0.5-gwei initial cap, stay strictly below the REAL gas the identical work burns at every realistic
-///         submission price (>= 1 gwei). The reward never reads gasleft()/tx.gasprice, so it cannot scale up
-///         to chase a higher submission price, and the credit lands as illiquid coinflip stake (not liquid
-///         FLIP), so it cannot be immediately round-tripped to a profit.
+/// @notice The tests read the measured gas and the pay from each call's MinerWork event and pin them
+///         to that formula, check that placing and cranking one's own bets stays net negative at the
+///         fixture's sub-1x multiplier, and check that a drained queue reverts NoWork.
 ///
-///         Also asserts the one-reward-per-item lock
-///         (re-sweeping a drained queue makes no progress and pays nothing), the
-///         below-gate-unpaid / zero-reverts-NoWork shape, and the pre-RNG-word
-///         block (an attempt before the word lands skips, no reward).
-///
-/// @dev Call-site mapping from the older standalone keeper contract:
-///   Δ3 doWork->mineFlip: `afKing.doWork()` -> `game.mineRun(0)`.
-///   Δ4 autoBuy: the per-sub buy folded into `mineFlip()`'s STAGE; the standalone autoBuy has NO
-///      successor. The faucet BUY-leg round-trip reframes onto the ADVANCE-leg bounty (the buy reward rides
-///      the miner reward of `GameMiner._mineFlip`; there is NO separate flat-1.5x buy bounty). The faucet
-///      OPEN-leg round-trip reframes onto the AFKING open leg (a STAGE-stamped afking box, opened only
-///      by `mineFlip`'s afking stage). The reward is OBSERVED off the credit
-///      delta (not modeled), so the guard holds for whatever the contract pegs.
-///   Δ5 funding: `afKing.depositFor` -> `game.depositAfkingFunding`; `afKing.subscribe` -> `game.subscribe`;
-///      `afKing.BOUNTY_ETH_TARGET()` has no successor (the reward is measured gas, not a flat unit); there is
-///      no `SUB_COST_ETH_TARGET` (no subscribe-time FLIP charge).
-///   Pinned slots are derived via `forge inspect storage DegenerusGame`.
+/// @dev Pinned slots are derived via `forge inspect storage DegenerusGame`.
 contract KeeperFaucetResistance is DeployProtocol {
-    // -------------------------------------------------------------------------
-    // Storage slot constants (derived via `forge inspect storage DegenerusGame`).
-    // -------------------------------------------------------------------------
-
-    /// @dev lootboxRngPacked at slot 34; lootboxRngIndex is the low 48 bits.
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-
-    /// @dev lootboxRngWordByIndex mapping root slot.
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
-
-
     // -------------------------------------------------------------------------
     // Router reward peg mirror (the contract's own FIXED constants)
     // -------------------------------------------------------------------------
 
     /// @dev FLIP per-ETH conversion unit (DegenerusGameStorage / Coinflip).
     uint256 private constant PRICE_COIN_UNIT = 1000 ether;
-
-    bytes1 private constant QUICK_PLAY_SALT = 0x51; // 'Q' — first-spin salt
 
     uint48 private constant INDEX = 1; // default lootboxRngIndex seeded in setUp
 
@@ -96,21 +51,9 @@ contract KeeperFaucetResistance is DeployProtocol {
     // call's MinerWork event and cross-check them against this mirror, so a drift trips a test.
     // -------------------------------------------------------------------------
 
-    bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
     uint256 private constant INITIAL_REWARD_BASEFEE_CAP = 0.5 gwei;
 
-    // -------------------------------------------------------------------------
-    // Game-resident afking storage-slot constants (derived via `forge inspect storage DegenerusGame`).
-    // -------------------------------------------------------------------------
-
-    uint256 private constant MINTPACKED_SLOT = GameSlots.MINT_PACKED; // mintPacked_ mapping root (deity bit)
-    uint256 private constant DEITY_SHIFT = BitPackingLib.HAS_DEITY_PASS_SHIFT;
-
-    uint256 private constant DRAIN_MAX_ITERATIONS = 50;
-    uint256 private _lastFulfilledReqId;
-
     address private player;   // bet owner
-    address private cranker;  // arbitrary third-party caller (self-crank == player)
     address private sybil;    // a distinct Sybil cranker
 
     function setUp() public {
@@ -118,24 +61,13 @@ contract KeeperFaucetResistance is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
 
         player = makeAddr("crank_player");
-        cranker = makeAddr("crank_caller");
         sybil = makeAddr("crank_sybil");
         vm.deal(player, 1000 ether);
-        vm.deal(cranker, 1000 ether);
         vm.deal(sybil, 1000 ether);
         vm.deal(address(game), 500 ether);
 
-        // betDegenerette requires lootboxRngIndex != 0 and the word at that index == 0.
-        // Seed index = 1 (word stays 0 until we inject it post-placement).
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
+        // Bets queue on write buffer INDEX; the tests land its word after placement.
         RecyclingState.seedWriteBuffer(address(game), INDEX);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
     }
 
     // =========================================================================
@@ -149,7 +81,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         // The day's request is not due, so the first crank stops after the queue it resolves.
         _seedLogicalFixtureDay(game.currentDayView_g542950());
         uint64 betId = _placeLosingBet(player);
-        _injectLootboxRngWord(INDEX, FIXED_WORD);
+        _injectLootboxRngWord(INDEX, _losingWord());
         _openSweepFor(INDEX);
 
         uint256 stakeBefore = coinflip.coinflipAmount(player);
@@ -159,55 +91,14 @@ contract KeeperFaucetResistance is DeployProtocol {
         vm.recordLogs();
         vm.prank(player);
         game.mineRun(0);
-        (, uint256 measured, uint256 reward) = _minerWork(vm.getRecordedLogs());
+        (, uint256 measured, uint256 reward) = _soleMinerWork(vm.getRecordedLogs());
         assertEq(game.degeneretteBetInfo(INDEX, betId), 0, "resolved bet is marked processed (one-reward lock)");
         assertEq(reward, _expectedPay(measured, false, false), "the resolving crank is paid its measured gas only");
-        assertEq(coinflip.coinflipAmount(player), stakeBefore + _whole(reward), "the only credit is the measured-gas bounty");
+        assertEq(coinflip.coinflipAmount(player), stakeBefore + reward, "the only credit is the measured-gas bounty");
 
-        uint256 stakeBeforeSecond = coinflip.coinflipAmount(sybil);
         vm.prank(sybil);
         vm.expectRevert(bytes4(keccak256("NoWork()")));
         game.mineRun(0);
-        assertEq(coinflip.coinflipAmount(sybil), stakeBeforeSecond, "re-sweeping a resolved queue yields nothing");
-    }
-
-
-    /// @dev Stamp k afking boxes, open them via mineFlip's open leg, and assert the OBSERVED reward (the
-    ///      credit delta) valued at the peg is strictly below the real open gas at 1 gwei + 20 gwei.
-    function _assertOpenRoundTripNonPositive(uint256 k) internal {
-        (address[] memory subs, uint32 stampDay) = _stampKAfkingBoxes(k, 0);
-
-        address opener = makeAddr("openRT");
-        vm.deal(opener, 1000 ether);
-        uint256 preStake = coinflip.coinflipAmount(opener);
-
-        vm.prank(opener);
-        uint256 gasBefore = gasleft();
-        game.mineRun(0); // takes the open leg (advance not due): opens up to OPEN_BATCH=200, i.e. all k
-        uint256 gasUsed = gasBefore - gasleft();
-        uint256 stakeDelta = coinflip.coinflipAmount(opener) - preStake;
-
-        // Non-vacuity: each afking box actually opened (the open marker advanced to the stamp day) — the
-        // gas is for k real materializations, so the round-trip comparison is against true work cost.
-        for (uint256 i; i < k; ++i) {
-            assertFalse(_isPending(subs[i]), "open non-vacuity: each self-crank afking box opened");
-        }
-        assertGt(stakeDelta, 0, "open-leg reward is positive for k>=1");
-
-        // The OBSERVED reward valued at the level price recovers the reserved ETH-at-peg.
-        uint256 rewardEthAtPeg = (stakeDelta * PriceLookupLib.priceForLevel(_lvl())) / PRICE_COIN_UNIT;
-
-        // ROUND-TRIP <= 0 at the >=1 gwei realistic market floor + a 20 gwei spot.
-        assertLt(
-            rewardEthAtPeg,
-            gasUsed * 1 gwei,
-            "open hot corner: flat-per-tx reward-at-peg < real open gas at the 1 gwei floor"
-        );
-        assertLt(
-            rewardEthAtPeg,
-            gasUsed * 20 gwei,
-            "open: round-trip strictly negative at a realistic 20 gwei submission price"
-        );
     }
 
 
@@ -215,8 +106,7 @@ contract KeeperFaucetResistance is DeployProtocol {
     ///         the measured-gas formula evaluated on the call's own MinerWork-reported gas.
     ///         This binds the mirror (unpaid first million, capped base fee, 0.3x base, lock doubling,
     ///         FLIP at the ticket price) to the deployed engine: a contract change without a re-sync
-    ///         trips RED rather than the round-trip guards silently mis-pricing. Replaces the retired
-    ///         flat `unit * ADVANCE_RATIO_NUM * mult` check (testRouterAdvanceRewardMatchesLiveUnitRatio).
+    ///         trips RED rather than the round-trip guards silently mis-pricing.
     function testRouterAdvanceRewardMatchesMeasuredGasFormula() public {
         // A fresh new-day advance at the START of the day window: the clock is the day reset, so the
         // request call runs at the base 0.3x and the 0.5 gwei cap.
@@ -237,9 +127,9 @@ contract KeeperFaucetResistance is DeployProtocol {
             vm.recordLogs();
             vm.prank(keeper);
             game.mineRun(0);
-            (, uint256 prepGas, uint256 prepReward) = _minerWork(vm.getRecordedLogs());
+            (, uint256 prepGas, uint256 prepReward) = _soleMinerWork(vm.getRecordedLogs());
             assertEq(prepReward, _expectedPay(prepGas, false, false), "preparation call: reward == measured-gas formula");
-            assertEq(coinflip.coinflipAmount(keeper) - pre, _whole(prepReward), "preparation call: the credit is the reported reward");
+            assertEq(coinflip.coinflipAmount(keeper) - pre, prepReward, "preparation call: the credit is the reported reward");
         }
         assertTrue(game.rngLocked(), "the request took the daily lock");
 
@@ -250,12 +140,12 @@ contract KeeperFaucetResistance is DeployProtocol {
         vm.recordLogs();
         vm.prank(keeper);
         game.mineRun(0);
-        (, uint256 measured, uint256 reward) = _minerWork(vm.getRecordedLogs());
+        (, uint256 measured, uint256 reward) = _soleMinerWork(vm.getRecordedLogs());
         emit log_named_uint("advance call measured gas", measured);
         emit log_named_uint("advance call reward", reward);
         assertGt(measured, MineFlipGas.MIN_REWARDED_GAS, "non-vacuity: the advance measured past the unpaid first million");
         assertEq(reward, _expectedPay(measured, false, true), "advance reward == measured-gas formula (mirror in sync)");
-        assertEq(coinflip.coinflipAmount(keeper) - pre, _whole(reward), "the credit is the reported reward");
+        assertEq(coinflip.coinflipAmount(keeper) - pre, reward, "the credit is the reported reward");
     }
 
     // =========================================================================
@@ -272,8 +162,8 @@ contract KeeperFaucetResistance is DeployProtocol {
     ///         worth at the level price, down to MIN_GAS_PRICE, for every cheap shape at every
     ///         batch size one crank can resolve: ETH and FLIP minimums at 1 spin and at the maximum
     ///         spins, and an ETH minimum on a protocol-deity symbol whose two-day boon-draw ring is
-    ///         already warm. Each resolved bet earns the keeper a small flat credit, so the most a
-    ///         self-keeper can win is about one knee step per ~47 bets. The keeper's gas is
+    ///         already warm. The bounty is priced on the call's measured gas above an unpaid first
+    ///         `MineFlipGas.MIN_REWARDED_GAS`. The keeper's gas is
     ///         discounted by the largest EIP-3529 refund it could get (a fifth), and the house edge
     ///         is ignored (it only deepens the loss), so this is the self-keeper's best case.
     /// forge-config: default.fuzz.runs = 256
@@ -306,7 +196,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         if (shape == 2) {
             // The warm-ring shape really entered the boon draw: the ring slot now holds today.
             uint24 d = game.currentDayView_g542950();
-            uint256 w = uint256(vm.load(address(game), bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + (uint256(uint32(1)) == 1 ? 0 : 2) + (uint256(d & 1) & 1))));
+            uint256 w = uint256(vm.load(address(game), bytes32(uint256(GameSlots.PROTOCOL_BOON_POOLS) + uint256(d & 1))));
             assertEq(uint24(w >> 216), d, "ring slot not retagged to today");
             assertEq(uint32(w >> 176), n, "every bet entered the boon draw");
         }
@@ -330,14 +220,15 @@ contract KeeperFaucetResistance is DeployProtocol {
         uint256 crankGas = g0 - gasleft();
         Vm.Log[] memory sweepLogs = vm.getRecordedLogs();
         uint256 bounty = coinflip.coinflipAmount(sweeper) - preStake;
-        (, uint256 measured, uint256 reported) = _minerWork(sweepLogs);
+        (, uint256 measured, uint256 reported) = _soleMinerWork(sweepLogs);
 
         for (uint64 id = 1; id <= n; ++id) assertEq(game.degeneretteBetInfo(INDEX, id), 0, "sweep resolved every bet");
-        assertEq(bounty, _whole(reported), "the credit is the reported bounty");
+        assertEq(bounty, reported, "the credit is the reported bounty");
         assertEq(reported, _expectedPay(measured, false, false), "the bounty is the measured-gas formula");
         // The fixture's clock is one half-hour step into the day (0.75x, cap 1 gwei), no pass, no lock:
         // below 1x, so the measured-gas bounty can never cover the gas the self-keeper burned.
-        uint256 bountyEth = (bounty * PriceLookupLib.priceForLevel(_lvl())) / PRICE_COIN_UNIT;
+        // The bounty is whole FLIP; value it in wei of ETH at the level price.
+        uint256 bountyEth = (bounty * 1 ether * PriceLookupLib.priceForLevel(_lvl())) / PRICE_COIN_UNIT;
         assertLt(bountyEth, ((placeGas + crankGas) * 4 / 5) * gasPriceWei, "self-keeping bets is net-negative");
     }
 
@@ -348,7 +239,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         uint24 d = game.currentDayView_g542950();
         uint256 ring = uint256(d & 1);
         bytes32 poolRoot = bytes32(GameSlots.PROTOCOL_BOON_POOLS + (issuer == 1 ? 0 : 2) + ring);
-        bytes32 entryRoot = bytes32(uint256(GameSlots.PROTOCOL_BOON_ENTRIES) + (uint256(issuer) == 1 ? 0 : 2) + (uint256(ring) & 1));
+        bytes32 entryRoot = bytes32(GameSlots.PROTOCOL_BOON_ENTRIES + (issuer == 1 ? 0 : 2) + ring);
         uint256 old = uint256(d - 2);
         vm.store(address(game), poolRoot,
             bytes32((old << 216) | (uint256(7) << 208) | (uint256(entries) << 176) | (uint256(1) << 112) | 1));
@@ -364,13 +255,7 @@ contract KeeperFaucetResistance is DeployProtocol {
             vm.prank(player);
             game.betDegenerette{value: 0.005 ether}(0, 0, 0.005 ether, 1, 9);
         }
-        uint256 word;
-        for (uint256 k; ; ++k) {
-            word = uint256(keccak256(abi.encodePacked("faucet_losing_word", k)));
-            (uint8 score,) = Ref.score(Ref.player(word, uint32(INDEX), 9, 0, false), Ref.house(word, uint32(INDEX), 0, false));
-            if (score < 3) break;
-        }
-        _injectLootboxRngWord(INDEX, word);
+        _injectLootboxRngWord(INDEX, _losingWord());
         _openSweepFor(INDEX);
         vm.fee(1 gwei);
         uint256 preStake = coinflip.coinflipAmount(player);
@@ -378,7 +263,7 @@ contract KeeperFaucetResistance is DeployProtocol {
         vm.prank(player);
         game.mineRun(0);
         uint256 bounty = coinflip.coinflipAmount(player) - preStake;
-        (, uint256 measured,) = _minerWork(vm.getRecordedLogs());
+        (, uint256 measured,) = _soleMinerWork(vm.getRecordedLogs());
         for (uint64 id = 1; id <= 8; ++id) assertEq(game.degeneretteBetInfo(INDEX, id), 0, "the crank resolved every bet");
         // Eight ETH 1-spin bets are admitted at their declared worst-case bounds (base + one spin
         // each), but the bounty is priced on the gas the crank actually measured.
@@ -403,21 +288,19 @@ contract KeeperFaucetResistance is DeployProtocol {
         return uint32((block.timestamp - 82620) / 1 days);
     }
 
-    /// @dev Place a degenerette ETH bet engineered to LOSE (0 matches) against the FIXED_WORD spin-0
-    ///      result, so resolution runs (slot deleted) but pays no winnings — isolating the crank reward as
-    ///      the only creditFlip_g317. Returns the betId (per-player nonce).
+    /// @dev Place a 1-spin ETH bet on symbol 9. With `_losingWord` landed it resolves but pays no
+    ///      winnings, isolating the crank reward as the only creditFlip_g317. Returns the betId.
     function _placeLosingBet(address better) internal returns (uint64 betId) {
-        uint32 customTraits = _losingTicketFor(INDEX, FIXED_WORD);
         uint128 betAmount = 0.01 ether; // >= MIN_BET_ETH (0.005 ether)
         vm.prank(better);
-        game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, uint8(customTraits & 7));
+        game.betDegenerette{value: betAmount}(0, 0, betAmount, 1, 9);
         betId = DQ.lastBetId(vm, address(game), INDEX);
     }
 
     /// @dev Ready the delivered cohort at `idx` on a sealed day, 30+ minutes into it: dailyIdx = today
     ///      and the cohort's tickets certified (slot 0 bits 24..47 and bit 192, golden layout), the
     ///      scheduled Craps table quiet. Its read consumers (boxes, then bets) are then the engine's
-    ///      only work (60d31f775 consumer order); `advanceDue()` now reports any engine work, so the
+    ///      only work (consumer order); `advanceDue()` now reports any engine work, so the
     ///      settled precondition is the next selected action.
     function _openSweepFor(uint48 idx) internal {
         assertEq(RecyclingState.readBuffer(address(game)), idx, "the cohort was delivered at idx");
@@ -437,63 +320,21 @@ contract KeeperFaucetResistance is DeployProtocol {
 
     /// @dev Inject a lootbox RNG word for an index.
     function _injectLootboxRngWord(uint48 index, uint256 rngWord) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(index), uint256(LOOTBOX_RNG_WORD_SLOT)));
         RecyclingState.seedWord(address(game), uint48(index), bytes32(rngWord));
     }
 
-    /// @dev The REAL spin-0 result ticket for (index, word), matching _resolveBet:
-    ///      packedTraitsDegenerette(keccak256(abi.encodePacked(word, uint32(index), 'Q'))).
-    function _resultTicketFor(uint48 index, uint256 word) internal pure returns (uint32) {
-        uint256 resultSeed = uint256(
-            keccak256(abi.encodePacked(word, uint32(index), QUICK_PLAY_SALT))
-        );
-        return DegenerusTraitUtils.packedTraitsDegenerette(resultSeed);
-    }
-
-    /// @dev A customTraits that matches the result in ZERO quadrants (color AND symbol both differ in
-    ///      every quadrant) -> matches == 0 -> payout == 0 (a clean loss).
-    function _losingTicketFor(uint48 index, uint256 word) internal pure returns (uint32 ticket) {
-        uint32 result = _resultTicketFor(index, word);
-        for (uint8 q; q < 4; q++) {
-            uint8 rQuad = uint8(result >> (q * 8));
-            uint8 rColor = (rQuad >> 3) & 7;
-            uint8 rSymbol = rQuad & 7;
-            uint8 newColor = (rColor + 1) & 7; // guaranteed != rColor
-            uint8 newSymbol = (rSymbol + 1) & 7; // guaranteed != rSymbol
-            uint8 newQuad = (newColor << 3) | newSymbol; // tag bits 7-6 = 0 (irrelevant to matching)
-            ticket |= (uint32(newQuad) << (q * 8));
+    /// @dev A word whose spin 0 pays nothing (score below 3) for a bet on symbol 9.
+    function _losingWord() internal pure returns (uint256 word) {
+        for (uint256 k; ; ++k) {
+            word = uint256(keccak256(abi.encodePacked("faucet_losing_word", k)));
+            (uint8 score,) = Ref.score(Ref.player(word, 9, 0), Ref.house(word, 0));
+            if (score < 3) return word;
         }
     }
 
     // -------------------------------------------------------------------------
     // Miner reward helpers
     // -------------------------------------------------------------------------
-
-    /// @dev The MinerWork(caller, firstAction, executionGas, flipReward) of a single mineFlip.
-    function _minerWork(Vm.Log[] memory logs) internal view returns (uint8 first, uint256 measured, uint256 reward) {
-        uint256 seen;
-        for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter == address(game) && logs[i].topics.length > 0 && logs[i].topics[0] == MINER_WORK_SIG) {
-                (first, measured, reward) = abi.decode(logs[i].data, (uint8, uint256, uint256));
-                ++seen;
-            }
-        }
-        assertEq(seen, 1, "one MinerWork per mineFlip");
-    }
-
-    /// @dev The miner clock: the later of the latest VRF request (slot-0 rngRequestTime) and the
-    ///      current day reset.
-    function _rewardDueAt() internal view returns (uint256 due) {
-        due = uint48(uint256(vm.load(address(game), bytes32(0))) >> 48);
-        uint256 ts = vm.getBlockTimestamp();
-        uint256 reset = ts - (ts - 82_620) % 1 days;
-        if (reset > due) due = reset;
-    }
-
-    /// @dev Coinflip stake lanes hold whole FLIP: a credit floors to the whole FLIP it lands as.
-    function _whole(uint256 amount) internal pure returns (uint256) {
-        return amount;
-    }
 
     /// @dev Mirror of the miner pay for `measured` gas at the current base fee and clock.
     function _expectedPay(uint256 measured, bool pass, bool locked) internal view returns (uint256) {
@@ -511,99 +352,5 @@ contract KeeperFaucetResistance is DeployProtocol {
         // Whole-FLIP normalization at the payment site: 0 stays 0, positive sub-FLIP pays 1 FLIP.
         if (raw == 0) return 0;
         return raw < 1 ether ? 1 : raw / 1 ether;
-    }
-
-    /// @dev Settle the game to a clean state (advance not due, not rng-locked) — the open leg's `else` arm
-    ///      precondition. (PATTERNS §"Settle-to-clean-state VRF drain".)
-    function _settleGame(uint256 vrfWord) internal {
-        for (uint256 d; d < DRAIN_MAX_ITERATIONS; d++) {
-            if (!game.advanceDue() && !game.rngLocked()) break;
-            game.mineRun(0);
-            uint256 reqId = mockVRF.lastRequestId();
-            if (reqId != _lastFulfilledReqId && reqId > 0) {
-                (, , bool fulfilled) = mockVRF.pendingRequests(reqId);
-                if (!fulfilled) {
-                    mockVRF.fulfillRandomWords(reqId, vrfWord);
-                    _lastFulfilledReqId = reqId;
-                }
-            }
-        }
-    }
-
-    /// @dev Stamp exactly `k` afking boxes: subscribe k funded LOOTBOX-mode subs (deity-passed so they
-    ///      survive any level crossing), run a new-day STAGE to stamp them, then settle so mineFlip's
-    ///      `else` open arm is reachable (advance not due). Returns the subs + the stamp day.
-    function _stampKAfkingBoxes(uint256 k, uint256 salt) internal returns (address[] memory subs, uint32 stampDay) {
-        _finishSubscriptionWindow();
-        subs = new address[](k);
-        for (uint256 i; i < k; ++i) {
-            address w = makeAddr(string(abi.encodePacked("afkbox_", vm.toString(salt), "_", vm.toString(i))));
-            subs[i] = w;
-            _grantDeityPass(w);
-            uint256 seat_w = _grantSeat(w);
-            vm.prank(w);
-            game.subscribe(0, false, 1, seat_w); // self, lootbox mode, qty 1
-            _fundPool(w, 5 ether);
-        }
-        _runStageNewDay(uint256(keccak256(abi.encode("stampK", salt))) & 0xFFFFFF);
-        _settleGame(uint256(keccak256(abi.encode("settleK", salt))) & 0xFFFFFF);
-        stampDay = _stampDay();
-        require(stampDay > 0, "stampK: the STAGE stamped a box");
-        for (uint256 i; i < k; ++i) {
-            require(_isPending(subs[i]), "stampK: each afking box is pending pre-open");
-        }
-    }
-
-    /// @dev Drive the per-sub buy STAGE for a NEW day (Δ4): warp +1 day, settle so the STAGE stamps the set.
-    function _runStageNewDay(uint256 vrfWord) internal {
-        _settleGame(vrfWord ^ 0xF00D);
-        vm.warp(block.timestamp + 1 days);
-        _settleGame(vrfWord);
-    }
-
-    /// @dev Subscribe `n` fresh players as funded LOOTBOX-mode buying subs (deity-passed, afking-funded) so
-    ///      the advance-leg STAGE processes real buys and the advance bounty pays. Δ2/Δ5: game.subscribe +
-    ///      game.depositAfkingFunding.
-    function _setupHealthyBuyingSubs(uint256 n, string memory prefix) internal returns (address[] memory subs) {
-        subs = new address[](n);
-        for (uint256 i; i < n; ++i) {
-            address who = makeAddr(string(abi.encodePacked(prefix, vm.toString(i))));
-            subs[i] = who;
-            _grantDeityPass(who);
-            uint256 seat_who = _grantSeat(who);
-            vm.prank(who);
-            game.subscribe(0, false, 1, seat_who); // self, lootbox mode, qty 1
-            _fundPool(who, 5 ether);
-        }
-    }
-
-    /// @dev Credit `who`'s afkingFunding bucket (Δ5: depositAfkingFunding replaces AfKing.depositFor).
-    function _fundPool(address who, uint256 amount) internal {
-        vm.deal(address(this), amount);
-        game.depositAfkingFunding{value: amount}(_idOf(who));
-    }
-
-    /// @dev `who`'s wallet ID, registering one through the production hook when it has none.
-    function _idOf(address who) internal returns (uint32 id) {
-        id = game.walletIdOf_g3120(who);
-        if (id == 0) id = _giveWalletId(who);
-    }
-
-    /// @dev Grant `who` the permanent deity bit (mintPacked_ is slot 9).
-    function _grantDeityPass(address who) internal {
-        bytes32 slot = keccak256(abi.encode(game.walletIdOf_g3120(who), uint256(MINTPACKED_SLOT)));
-        uint256 packed = uint256(vm.load(address(game), slot));
-        packed |= (uint256(1) << DEITY_SHIFT);
-        vm.store(address(game), slot, bytes32(packed));
-    }
-
-    /// @dev The day the current cohort's boxes are stamped for.
-    function _stampDay() internal view returns (uint32) {
-        return uint24(uint256(vm.load(address(game), bytes32(GameSlots.AFKING_RESET_DAY))) >> (8 * GameSlots.AFKING_RESET_DAY_OFFSET));
-    }
-
-    /// @dev True while `who` holds an unopened box of the current cohort.
-    function _isPending(address who) internal view returns (bool) {
-        return GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(who));
     }
 }

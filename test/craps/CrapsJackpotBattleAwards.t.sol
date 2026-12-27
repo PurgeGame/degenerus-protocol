@@ -3,7 +3,6 @@ pragma solidity 0.8.38;
 
 import {CrapsPins, MockCoinflip} from "./CrapsPins.sol";
 import {CrapsViews} from "./CrapsViews.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CrapsPreferenceLib} from "../../contracts/libraries/CrapsPreferenceLib.sol";
 
 contract CrapsJackpotBattleAwardsTest is CrapsPins {
@@ -41,11 +40,5 @@ contract CrapsJackpotBattleAwardsTest is CrapsPins {
         assertEq(c.preferredBoardOf(game.walletIdOf_g3120(winner)), 5 << 27);
         uint256 word = uint256(c.extsload_g2807007(keccak256(abi.encode(uint256(game.walletIdOf_g3120(winner)), CrapsPreferenceLib.PASS_SLOT))));
         assertNotEq(word & CrapsPreferenceLib.INITIALIZED, 0);
-    }
-
-    function test_GasQualifiedBattleAwards() public {
-        uint256 beforeGas = gasleft();
-        c.payProgressiveAt(KEY, winner, 360_000, 1_200_000);
-        emit log_named_uint("BATTLE_RIU_AWARD_GAS_MOCK_COINFLIP", beforeGas - gasleft());
     }
 }

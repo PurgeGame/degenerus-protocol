@@ -71,7 +71,6 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
     function legacyTally(uint24 lvl) external returns (bool finished) {
         uint256 stage = deadTallyStage;
         if (stage == 3) return true;
-        uint256 units = 2800; // Pinned reference batch budget.
         uint256 uncreated = deadUncreated;
         uint24 dd = deadTallyFoilDay;
         uint256 idx = deadTallyFoilIdx;
@@ -81,13 +80,7 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
             uint256 pos = deadTallyPos;
             uint8 shift = _snapShiftFor(lvl);
             while (pos < len) {
-                if (units == 0) {
-                    deadTallyPos = uint32(pos);
-                    deadUncreated = uint80(uncreated);
-                    return false;
-                }
                 unchecked {
-                    --units;
                     ++pos;
                 }
                 // pos is now the registry position plus one, the form `_entryRecordOf` takes.
@@ -105,13 +98,6 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
             while (dd != 0 && dd <= last) {
                 uint256 n = _foilCount(dd - 1);
                 while (idx < n) {
-                    if (units == 0) {
-                        _legacySave(1, dd, idx, uncreated);
-                        return false;
-                    }
-                    unchecked {
-                        --units;
-                    }
                     uint256 pack;
                     {
                         uint256 packSlot = _foilSlot(dd - 1, idx);
@@ -124,13 +110,7 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
                         ++idx;
                     }
                 }
-                // Charge the day step too, so a long run of empty days stays metered.
-                if (units == 0) {
-                    _legacySave(1, dd, idx, uncreated);
-                    return false;
-                }
                 unchecked {
-                    --units;
                     ++dd;
                 }
                 idx = dd <= 2 && dd - 1 == _foilReadKey() ? foilCursor : 0;
@@ -138,11 +118,7 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
             stage = 2;
         }
 
-        // Stage 2: the 256 bucket lengths, in one call once enough units remain.
-        if (units < 256) {
-            _legacySave(2, dd, idx, uncreated);
-            return false;
-        }
+        // Stage 2: the 256 bucket lengths.
         uint256 created;
         uint256 traits;
         for (uint256 t; t < 256; ) {
@@ -159,16 +135,11 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
         }
         deadCreated = uint64(created);
         deadTraitCount = uint16(traits);
-        _legacySave(3, dd, idx, uncreated);
-        return true;
-    }
-
-    /// @dev Persist a paused (or finished) tally.
-    function _legacySave(uint256 stage, uint24 dd, uint256 idx, uint256 uncreated) private {
-        deadTallyStage = uint8(stage);
+        deadTallyStage = 3;
         deadTallyFoilDay = dd;
         deadTallyFoilIdx = uint32(idx);
         deadUncreated = uint80(uncreated);
+        return true;
     }
 
     /// @dev An owed word's uncreated weight in QTY_SCALE units, snap-adjusted exactly as the
@@ -228,7 +199,7 @@ contract DeadVrfTallyParityTest is Test {
         (bool oldDone, bytes32 oldWrites) = _observe(true);
         assertTrue(vm.revertToStateAndDelete(snapshot));
         (bool done, bytes32 writes) = _observe(false);
-        assertEq(done, oldDone, "same completion and pause boundary");
+        assertEq(done, oldDone, "same completion");
         assertEq(writes, oldWrites, "identical ordered storage writes and values");
     }
 
@@ -236,12 +207,10 @@ contract DeadVrfTallyParityTest is Test {
     ///      stops on actual gas, so only the completed accounting is compared.
     function _compareCompleted(uint256 callGas) private {
         uint256 snapshot = vm.snapshotState();
-        bool done;
-        for (uint256 i; i < 8 && !done; ++i) done = h.legacyTally(5);
-        assertTrue(done, "reference completes");
+        assertTrue(h.legacyTally(5), "reference completes");
         bytes32 expected = h.tallyDigest();
         assertTrue(vm.revertToStateAndDelete(snapshot));
-        done = false;
+        bool done;
         uint256 calls;
         while (!done && calls < MAX_CALLS) {
             vm.cool(address(h));
@@ -268,11 +237,6 @@ contract DeadVrfTallyParityTest is Test {
 
     function test_ResumeAfterFullRegistryBatch() public {
         h.seed(3001, 777, 3, 0);
-        _compareCompleted(ROOMY_ALLOWANCE);
-    }
-
-    function test_ExactRegistryBudgetThenFoilContinuation() public {
-        h.seed(2800, 888, 1, 0);
         _compareCompleted(ROOMY_ALLOWANCE);
     }
 

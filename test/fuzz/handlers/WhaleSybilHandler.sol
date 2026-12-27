@@ -27,22 +27,13 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
     uint256 public ghost_sybilDeposited;
     uint256 public ghost_whaleSuccessful;
     uint256 public ghost_sybilSuccessful;
-    uint256 public ghost_whaleFailed;
-    uint256 public ghost_sybilFailed;
     uint256 public ghost_totalClaimed;
     uint256 public ghost_advances; // successful mineFlip calls
     uint256 public ghost_vrfFulfillments; // VRF words delivered
     uint256 public ghost_claims; // claimWinnings calls that paid out
 
     // Pool tracking
-    uint256 public ghost_maxGameBalance; // Game-held ETH + stETH backing
     uint256 public ghost_minObligationRatio; // basis points: backing * 10000 / obligations
-
-    // --- Call counters ---
-    uint256 public calls_whaleBuy;
-    uint256 public calls_sybilBuy;
-    uint256 public calls_claimWinnings;
-    uint256 public calls_advanceGame;
 
     // This activity runs inside the first fuzz call, never during fixture setup.
     // Keep a failed required prefix observable even with fail_on_revert=false.
@@ -188,8 +179,6 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
         uint256 actorSeed,
         uint256 qty
     ) external useWhale(actorSeed) {
-        calls_whaleBuy++;
-
         if (game.gameOver()) return;
 
         qty = bound(qty, 1, 5);
@@ -213,11 +202,7 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
                     ghost_whaleDeposited += cost;
                     ghost_whaleSuccessful++;
                     _trackBalance();
-                } catch {
-                    ghost_whaleFailed++;
-                }
-            } else {
-                ghost_whaleFailed++;
+                } catch {}
             }
         }
     }
@@ -225,8 +210,6 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
     /// @notice Sybil minimum-cost ticket purchase
     /// @param actorSeed Seed for sybil selection
     function sybilPurchase(uint256 actorSeed) external useSybil(actorSeed) {
-        calls_sybilBuy++;
-
         if (game.gameOver()) return;
 
         // Buy minimum: 1/4 ticket (qty=100)
@@ -245,36 +228,20 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
             ghost_sybilDeposited += cost;
             ghost_sybilSuccessful++;
             _trackBalance();
-        } catch {
-            ghost_sybilFailed++;
-        }
+        } catch {}
     }
 
     /// @notice Claim winnings for a whale
     /// @param actorSeed Seed for whale selection
     function whaleClaimWinnings(uint256 actorSeed) external useWhale(actorSeed) {
-        calls_claimWinnings++;
-
         uint256 balBefore = currentActor.balance;
 
         vm.prank(currentActor);
         try game.claimClaimable(0) {
             uint256 balAfter = currentActor.balance;
             if (balAfter > balBefore) {
-                uint256 beforeClaimed = ghost_totalClaimed;
                 ghost_totalClaimed += balAfter - balBefore;
                 ghost_claims++;
-                uint256 deposits = ghost_whaleDeposited + ghost_sybilDeposited;
-                if (beforeClaimed <= deposits && ghost_totalClaimed > deposits) {
-                    // A concrete witness for the old false-positive bound: these
-                    // payouts also draw on prizes funded before this handler began.
-                    emit log_string("WhaleSybil opening-backed claim");
-                    emit log_named_uint("initial backing", ghost_initialBacking);
-                    emit log_named_uint("new deposits", deposits);
-                    emit log_named_uint("total claimed", ghost_totalClaimed);
-                    emit log_named_uint("remaining backing", SolvencyObligations.backing(game));
-                    emit log_named_uint("remaining obligations", SolvencyObligations.obligations(game));
-                }
             }
         } catch {}
     }
@@ -282,19 +249,12 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
     /// @notice Advance game
     /// @param actorSeed Seed for actor selection (uses whales or sybils alternately)
     function mineFlip(uint256 actorSeed) external {
-        calls_advanceGame++;
-
         if (game.gameOver()) return;
 
         // Alternate between whale and sybil callers
-        address caller;
-        if (actorSeed % 2 == 0 && whales.length > 0) {
-            caller = whales[bound(actorSeed, 0, whales.length - 1)];
-        } else if (sybils.length > 0) {
-            caller = sybils[bound(actorSeed, 0, sybils.length - 1)];
-        } else {
-            return;
-        }
+        address caller = actorSeed % 2 == 0
+            ? whales[bound(actorSeed, 0, whales.length - 1)]
+            : sybils[bound(actorSeed, 0, sybils.length - 1)];
 
         vm.prank(caller);
         (bool mrOk,) = _mine(address(game), 0, OK_IDLE_WAIT, 1);
@@ -325,10 +285,6 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
     /// @dev Track Game-held ETH + stETH backing vs obligations for solvency ratio
     function _trackBalance() private {
         uint256 gameBacking = SolvencyObligations.backing(game);
-        if (gameBacking > ghost_maxGameBalance) {
-            ghost_maxGameBalance = gameBacking;
-        }
-
         // Canonical obligation set (freeze-window pending buffer included; dead post-GO live
         // pools excluded) -- SolvencyObligations. _trackBalance only runs right after a successful
         // purchase (gameOver is false there), but using the shared helper keeps the ratio honest

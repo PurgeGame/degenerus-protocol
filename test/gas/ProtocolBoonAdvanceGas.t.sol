@@ -2,11 +2,10 @@
 pragma solidity 0.8.38;
 
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
-import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {DegenerusGameLens} from "../../contracts/DegenerusGameLens.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {ProtocolBoonDrawSeeder} from "./helpers/ProtocolBoonDrawSeeder.sol";
 import {Vm} from "forge-std/Vm.sol";
 
@@ -35,18 +34,7 @@ contract ProtocolDrawGasSeeder is DegenerusGameStorage {
 
 /// @dev Retains the complete facade for callback/view dependencies while exposing
 ///      the exact native phase selected by Miner. No production cost is mocked.
-contract ProtocolDailyGasHost is DegenerusGame {
-    function publishOnly() external {
-        _callPhase(ContractAddresses.GAME_RNG_MODULE, abi.encodeWithSignature("publishRng_g4514()"));
-    }
-    function applyOnly() external {
-        _callPhase(ContractAddresses.GAME_ADVANCE_MODULE, abi.encodeWithSignature("applyDailyWord_g1652()"));
-    }
-    function _callPhase(address target, bytes memory data) private {
-        (bool ok, bytes memory reason) = target.delegatecall(data);
-        if (!ok) assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
-    }
-}
+contract ProtocolDailyGasHost is NativeStageHost {}
 
 contract ProtocolBoonAdvanceGasTest is DeployProtocol {
     function setUp() public {

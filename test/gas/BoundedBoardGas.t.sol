@@ -15,10 +15,9 @@ contract BoundedBoardHost is DegenerusGameJackpotModule {
                 }
             }
         }
-        _sealBenchmarkHero();
+        _sealHeroWagers(101);
         if (recycled) dailyFoilDraw[1] = _packFoilDraw(0x01020304, 1, 99, 123);
     }
-    function _sealBenchmarkHero() private { _sealHeroWagers(101); }
     function drawn() external view returns (bool present, uint32 traits) {
         (present, traits,) = _foilDrawFor(101);
     }

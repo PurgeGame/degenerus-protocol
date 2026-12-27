@@ -2,10 +2,12 @@
 pragma solidity 0.8.38;
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {RecyclingState} from "../helpers/RecyclingState.sol";
+import {GameStateSeeds} from "../helpers/GameStateSeeds.sol";
 
 import {Vm, VmSafe} from "forge-std/Vm.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {NativeStageHost} from "../helpers/NativeStageHost.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 import {FreshWordLeg} from "./PurchaseDailyWorstCase.t.sol";
@@ -15,27 +17,14 @@ import {RequestCostCoordinator} from "../helpers/RequestCostCoordinator.sol";
 import {GlamsterdamFrameProbe} from "../helpers/GlamsterdamFrameProbe.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
 import {SourceConstant} from "../helpers/SourceConstant.sol";
+import {_countSig} from "../helpers/LogHelpers.sol";
 
 /// @dev Last-purchase-day state one level below `lvl`; the real request pre-increments the level.
 ///      A Decimator event of `decEntrants` entrants is open for `lvl` (sealing is constant work
 ///      regardless of the entrant population).
-contract ConsolidationLevelSeeder is DegenerusGame {
+contract ConsolidationLevelSeeder is DegenerusGame, GameStateSeeds {
     function seed(uint24 lvl, uint128 nextPool, uint128 futurePool, uint40 decEntrants) external {
-        uint24 day = _wallDay();
-        level = lvl - 1;
-        purchaseStartDay = day - 8;
-        dailyIdx = day - 1;
-        dailyComplete = true;
-        lastDailyCompletedAt = uint48(block.timestamp - 1 days);
-        lastDailyRequestWallDay = _wallDay() - 1;
-        lastPurchaseDay = true;
-        ticketsFullyProcessed = true;
-        subsFullyProcessed = true;
-        _afkingResetDay = day;
-        currentPrizePool = 0;
-        _setPrizePools(nextPool, futurePool);
-        _setLevelPrizePool(lvl - 2, (uint256(nextPool) * 8) / 10);
-        _setLevelPrizePool(lvl - 1, (uint256(nextPool) * 9) / 10);
+        _seedLastPurchaseDay(lvl, nextPool, futurePool);
         yieldAccumulator = 18.25 ether + uint256(nextPool) / 400;
         if (decEntrants != 0) {
             _setDecWindowOpen(true);
@@ -90,8 +79,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
     /// @dev Both words are even; the winning cases queue one reverse flip, which turns the coin.
     uint256 internal constant WIN_WORD = 4;
     uint256 internal constant SKIP_WORD = 2;
-    // WWXRP incinerator storage: `_incinHeader` slot 6, `_incinEntry` slot 7 (cum, player).
-    uint256 internal constant INCIN_HEADER_SLOT = PeripheralSlots.WW_INCIN_HEADER;
+    // WWXRP incinerator storage: the `_incinEntry` mapping root (cum, player).
     uint256 internal constant INCIN_ENTRY_SLOT = PeripheralSlots.WW_INCIN_ENTRY;
     // DegenerusGameStorage.VRF_FUND_MIN_GAS and BoundedCall's value-call overhead (private), read
     // from the sources: the funding call admits its minimum, the minimum's EIP-150 share and the
@@ -161,7 +149,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
             vm.recordLogs();
             MineFlipGas.Result memory r = host.dailyWith{gas: 12_000_000}(9_000_000);
             assertTrue(r.progressed, "the daily phase progresses");
-            uint8 stage = _stageOf(vm.getRecordedLogs());
+            uint8 stage = _lastAdvanceStage(vm.getRecordedLogs());
             if (stage == STAGE_PURCHASE_BATTLE || stage == 22) continue;
             assertEq(stage, STAGE_ENTERED_JACKPOT, "consolidation follows the battle");
             vm.revertToState(snap);
@@ -187,11 +175,11 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         uint32 hi = count - 1;
         while (lo < hi) {
             uint32 mid = lo + (hi - lo) / 2;
-            _storeIncinEntry(bracket, mid);
+            _storeIncinEntry(mid);
             if ((uint256(mid) + 1) * 1 ether > roll) hi = mid;
             else lo = mid + 1;
         }
-        _storeIncinEntry(bracket, lo);
+        _storeIncinEntry(lo);
         winner = 0x1C1E0000 + lo;
         (uint256 score, uint32 entries) = wwxrp.incineratorInfo(bracket);
         assertEq(score, total, "incinerator header layout");
@@ -201,7 +189,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         assertEq(cum, (uint256(lo) + 1) * 1 ether, "incinerator entry layout");
     }
 
-    function _storeIncinEntry(uint24, uint32 index) private {
+    function _storeIncinEntry(uint32 index) private {
         bytes32 base = keccak256(abi.encode(uint256(index), INCIN_ENTRY_SLOT));
         vm.store(address(wwxrp), base, bytes32(((uint256(0x1C1E0000) + index) << 192) | ((uint256(index) + 1) * 1 ether)));
     }
@@ -215,15 +203,6 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
             address(vault), address(coin), address(gnrus), address(dgnrs)
         ];
         for (uint256 i; i < accounts.length; ++i) vm.cool(accounts[i]);
-    }
-
-    function _stageOf(Vm.Log[] memory logs) private pure returns (uint8 stage) {
-        stage = 255;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].topics.length != 0 && logs[i].topics[0] == keccak256("Advance(uint8,uint24)")) {
-                (stage,) = abi.decode(logs[i].data, (uint8, uint24));
-            }
-        }
     }
 
     function _housePasses(Vm.Log[] memory logs) private pure returns (uint256 passes) {
@@ -270,22 +249,22 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         emit log_named_uint("house_high_passes", _housePasses(logs));
 
         assertTrue(result.progressed && result.done, "the consolidation completes in one call");
-        assertEq(_stageOf(logs), STAGE_ENTERED_JACKPOT, "the jackpot phase is entered");
+        assertEq(_lastAdvanceStage(logs), STAGE_ENTERED_JACKPOT, "the jackpot phase is entered");
         assertTrue(game.jackpotPhase(), "jackpot phase flag set");
         (uint8 kind,,,) = host.bafWork();
         assertEq(kind, x0 && win ? 7 : 0, "a winning x0 flip arms the BAF award stage");
-        assertEq(_countTopic(logs, keccak256("BafSkipped(uint24,uint24)")), x0 && !win ? 1 : 0, "a losing x0 flip skips");
-        uint256 resolved = _countTopic(logs, keccak256("IncineratorResolved(uint24,uint32,uint256,uint256,uint256)"));
+        assertEq(_countSig(logs, keccak256("BafSkipped(uint24,uint24)")), x0 && !win ? 1 : 0, "a losing x0 flip skips");
+        uint256 resolved = _countSig(logs, keccak256("IncineratorResolved(uint24,uint32,uint256,uint256,uint256)"));
         assertEq(resolved, lvl % 100 == 0 && !win ? 1 : 0, "a skipped century resolves the incinerator");
         if (resolved != 0) _checkIncinerator(logs);
         assertEq(
-            _countTopic(logs, keccak256("DecimatorResolved(uint24,uint256,uint256,uint64)")),
+            _countSig(logs, keccak256("DecimatorResolved(uint24,uint256,uint256,uint64)")),
             _decEntrants() != 0 ? 1 : 0,
             "an entered Decimator event seals"
         );
-        assertEq(_countTopic(logs, keccak256("YieldSurplusDistributed(uint256)")), 1, "surplus distributes");
-        assertEq(_countTopic(logs, keccak256("GrowthRoundSealed(uint24,bool)")), 1, "growth round seals");
-        assertEq(_countTopic(logs, keccak256("LevelQuestRolled(uint24,uint24,uint8,uint256)")), 0, "level quest rolled at the request");
+        assertEq(_countSig(logs, keccak256("YieldSurplusDistributed(uint256)")), 1, "surplus distributes");
+        assertEq(_countSig(logs, keccak256("GrowthRoundSealed(uint24,bool)")), 1, "growth round seals");
+        assertEq(_countSig(logs, keccak256("LevelQuestRolled(uint24,uint24,uint8,uint256)")), 0, "level quest rolled at the request");
         assertEq(_dailyLegLogs(logs), 0, "consolidation pays no award");
         assertLt(used, GasBounds.POOL_CONSOLIDATION, "consolidation exceeds its declared bound");
 
@@ -310,7 +289,7 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
     }
 
     function _consolidationCall() internal pure returns (bytes memory) {
-        return abi.encodeCall(CenturyNativeGasHost.dailyWith, (uint256(9_000_000)));
+        return abi.encodeCall(NativeStageHost.dailyWith, (uint256(9_000_000)));
     }
 
     /// @dev The level-entry funding call included: a source-shaped live subscription below the
@@ -335,9 +314,9 @@ abstract contract PoolConsolidationFixture is FreshWordLeg, GlamsterdamFrameProb
         string memory label = string.concat(_label(), "_funded");
         emit log_named_uint(string.concat("consolidation_", label, "_cold_including_intrinsic"), used);
         assertTrue(result.progressed && result.done, "the consolidation completes in one call");
-        assertEq(_stageOf(logs), STAGE_ENTERED_JACKPOT, "the jackpot phase is entered");
-        assertEq(_countTopic(logs, keccak256("VrfFunded(uint24,uint256,uint256)")), 1, "funding outcome");
-        assertEq(_countTopic(logs, keccak256("YieldSurplusDistributed(uint256)")), 1, "surplus distributes");
+        assertEq(_lastAdvanceStage(logs), STAGE_ENTERED_JACKPOT, "the jackpot phase is entered");
+        assertEq(_countSig(logs, keccak256("VrfFunded(uint24,uint256,uint256)")), 1, "funding outcome");
+        assertEq(_countSig(logs, keccak256("YieldSurplusDistributed(uint256)")), 1, "surplus distributes");
         assertLt(used, GasBounds.POOL_CONSOLIDATION, "consolidation exceeds its declared bound");
 
         // Cold measurements first: the stand-in's reference run and its paused run.

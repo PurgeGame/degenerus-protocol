@@ -63,7 +63,7 @@ contract WalletHalfPassLaneAfterWord is DeployProtocol {
         vm.warp(block.timestamp + 1 days);
         mockVRF.fundSubscription(1, 1_000 ether);
         vm.deal(address(game), 1_000 ether);
-        _complete();
+        _mineToIdle();
         requestDay = game.currentDayView_g542950() + 1;
         _makeDeity();
         for (uint256 i; i < N; ++i) {
@@ -157,19 +157,9 @@ contract WalletHalfPassLaneAfterWord is DeployProtocol {
         for (uint256 i; i < 800; ++i) {
             if (!game.rngLocked() && !game.rngComplete() && _drawSealed()) return true;
             _answerStale(1);
-            if (!_step()) return false;
+            if (!_mineLadder()) return false;
         }
         return false;
-    }
-
-    /// @dev One mining call at the smallest allowance of a fixed ladder that makes progress, so the
-    ///      session takes several calls and a writer can land between them.
-    function _step() private returns (bool ok) {
-        uint256[5] memory ladder = [uint256(2_000_000), 3_500_000, 6_000_000, 10_000_000, 16_700_000];
-        for (uint256 r; r < ladder.length; ++r) {
-            (ok,) = address(game).call{gas: ladder[r]}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
-            if (ok) return true;
-        }
     }
 
     function _drawSealed() private view returns (bool) {
@@ -320,7 +310,7 @@ contract WalletHalfPassLaneAfterWord is DeployProtocol {
             }
             _answerStale(1);
             vm.recordLogs();
-            bool ok = _step();
+            bool ok = _mineLadder();
             Vm.Log[] memory logs = vm.getRecordedLogs();
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
@@ -439,18 +429,5 @@ contract WalletHalfPassLaneAfterWord is DeployProtocol {
         (,, bool fulfilled) = mockVRF.pendingRequests(id);
         if (fulfilled || game.rngLocked()) return;
         mockVRF.fulfillRandomWords(id, salt == 0 ? 777 : (uint256(keccak256(abi.encode(id, salt))) | 2));
-    }
-
-    function _complete() private {
-        for (uint256 i; i < 500; ++i) {
-            uint256 id = mockVRF.lastRequestId();
-            if (id != 0) {
-                (,, bool fulfilled) = mockVRF.pendingRequests(id);
-                if (!fulfilled) mockVRF.fulfillRandomWords(id, 0xC0FFEE);
-            }
-            if (game.rngComplete() && !game.advanceDue() && !game.rngLocked()) return;
-            game.mineRun{gas: 15_000_000}(0);
-        }
-        revert("fixture: engine did not reach idle");
     }
 }

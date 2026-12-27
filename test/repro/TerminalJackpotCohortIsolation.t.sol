@@ -2,6 +2,7 @@
 pragma solidity 0.8.38;
 
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
+import {Vm} from "forge-std/Vm.sol";
 
 import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {TicketQueueStorage as RingStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
@@ -60,8 +61,7 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
         // word; an unanswered request has the nonzero waiting payload and no ready bit.
         lootboxRngPacked = 2;
         if (locked && preFreezeWord > 1) {
-            uint256 finalWord = preFreezeWord;
-            rngWordCurrent = finalWord; _setRngComplete(false);
+            rngWordCurrent = preFreezeWord; _setRngComplete(false);
         } else {
             rngWordCurrent = RNG_WORD_WAITING;
         }
@@ -112,51 +112,37 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
 
         rngWordCurrent = RNG_WORD_WAITING;
         _recordDailyRng(day, 0);
-        vrfRequestId = 777;
-        _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
+        _setRngRequest(777);
         _setRngSessionPublished(false);
         rngRequestTime = uint48(block.timestamp - 14 days);
 
         lootboxRngPacked = 1;
-        rngFlagsAndNudges = (rngFlagsAndNudges & ~(uint16(1) << 12)) | (uint16((uint48(0) + 1) & 1) << 12);
+        rngFlagsAndNudges |= uint16(1) << 12;
         // The outstanding request has no delivered payload; its paid cohort remains queued.
-        _setRngSessionPublished(false);
         ticketCursor = 0;
         ticketLevel = 0;
         _seedQueue(_tqReadKey(lvl + 1), readPlayer, entries);
     }
 
     function seedFoilWrite(uint24 lvl, address player) external {
-        uint80 ownerBits = (uint80(_seedWallet(player)) << OWNER_IDX_SHIFT);
-        uint256 id = uint32(ownerBits >> OWNER_IDX_SHIFT);
-        _appendFoil(true, (id << 192) | (uint256(lvl) << 160) | uint256(uint160(player)));
-        foilRecord[lvl & 3][_seedWallet(player)] = (uint256(20000) << _FOIL_MULT_SHIFT)
+        uint32 id = _seedWallet(player);
+        _foilAppend(_foilWriteKey(), (uint256(id) << 192) | (uint256(lvl) << 160) | uint256(uint160(player)));
+        foilRecord[lvl & 3][id] = (uint256(20000) << _FOIL_MULT_SHIFT)
             | (uint256(100) << _FOIL_SCORE_SHIFT) | (uint256(lvl) << _FOIL_LEVEL_SHIFT);
-    }
-
-    /// @dev Append a pack to the write or read foil cohort at that cohort's count.
-    function _appendFoil(bool write, uint256 pack) private {
-        uint24 key = write ? _foilWriteKey() : _foilReadKey();
-        uint32 position = uint32(_foilCount(key));
-        uint256 slot = _foilSlot(key, position);
-        assembly ("memory-safe") { sstore(slot, pack) }
-        if (write) foilWriteCount = position + 1;
-        else foilReadCount = position + 1;
     }
 
     function setFoilParity(bool writeSlot) external { ticketWriteSlot = writeSlot; foilWriteSlot = writeSlot; }
 
     function seedFoilRead(uint24 lvl, address player, bool processed) external {
-        uint80 ownerBits = (uint80(_seedWallet(player)) << OWNER_IDX_SHIFT);
-        _appendFoil(false, (uint256(uint32(ownerBits >> OWNER_IDX_SHIFT)) << 192)
-            | (uint256(lvl) << 160) | uint256(uint160(player)));
+        uint32 id = _seedWallet(player);
+        _foilAppend(_foilReadKey(), (uint256(id) << 192) | (uint256(lvl) << 160) | uint256(uint160(player)));
         uint256 record = (uint256(20000) << _FOIL_MULT_SHIFT) | (uint256(100) << _FOIL_SCORE_SHIFT);
         if (processed) {
             _seedBucket(lvl, 0, player, 16);
             record |= _FOIL_READY;
             foilCursor = 1;
         }
-        foilRecord[lvl & 3][_seedWallet(player)] = record | (uint256(lvl) << _FOIL_LEVEL_SHIFT);
+        foilRecord[lvl & 3][id] = record | (uint256(lvl) << _FOIL_LEVEL_SHIFT);
     }
 
     function foilCursorState() external view returns (uint256) { return foilCursor; }
@@ -272,7 +258,9 @@ contract TerminalJackpotCohortIsolation is DeployProtocol {
         vm.deal(address(game), 100 ether);
 
         uint256 requests = mockVRF.lastRequestId();
+        vm.recordLogs();
         _finishHardEnding();
+        _assertOnlyCurrentLevelClaims(vm.getRecordedLogs());
         assertEq((uint256(game.extsload_g2807007(bytes32(0))) >> 254) & 1, 0, "hard ending revokes callback authority");
         assertEq(mockVRF.lastRequestId(), requests, "hard ending requests no new entropy");
         assertEq(_holderEntryCount(LEVEL, committedBuyer), 0, "unfinished read tickets stay uncreated");
@@ -281,7 +269,31 @@ contract TerminalJackpotCohortIsolation is DeployProtocol {
         assertEq(_totalQueuedOwed(LEVEL, frozenBuyer), ENTRIES, "write claim weight retained");
         assertEq(_holderEntryCount(LEVEL, currentLevelWinner), 256, "created current inventory retained");
         assertEq(claimableBalance(game, nextLevelWinner), 0, "other level receives no payout");
+    }
 
+    /// @dev The hard ending draws nothing: it fixes one pot for the latched level, which holders
+    ///      claim ticket by ticket. Trait 0, position 0 names the current-level sentinel's ticket.
+    function _assertOnlyCurrentLevelClaims(Vm.Log[] memory logs) private {
+        bytes32 topic = keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)");
+        uint256 found;
+        while (found < logs.length && (logs[found].emitter != address(game) || logs[found].topics[0] != topic)) {
+            ++found;
+        }
+        assertLt(found, logs.length, "the ending fixed a deterministic payout");
+        assertEq(uint256(logs[found].topics[1]), LEVEL, "the payout is fixed for the current level");
+        (uint256 pot, uint256 created, uint256 uncreated, uint256 traits) =
+            abi.decode(logs[found].data, (uint256, uint256, uint256, uint256));
+        assertEq(created, 256, "one level's created tickets share the pot");
+
+        uint256[] memory refs = new uint256[](1);
+        uint32 nextId = game.walletIdOf_g3120(nextLevelWinner);
+        vm.expectRevert(bytes4(keccak256("E()")));
+        game.claimDeadVrf(nextId, refs);
+
+        game.claimDeadVrf(game.walletIdOf_g3120(currentLevelWinner), refs);
+        uint256 share = (pot * created * 100) / (created * 100 + uncreated) / traits;
+        assertGt(share, 0, "the ticket is worth something");
+        assertEq(claimableBalance(game, currentLevelWinner), share, "the current-level ticket claims its share");
     }
 
     function testPurchaseTerminalFreezesUnsnappedNextLevelBeforeRequest() public {

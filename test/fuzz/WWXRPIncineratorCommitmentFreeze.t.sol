@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {CenturyRequestFixture} from "./CenturyRefillCommitmentFreeze.t.sol";
+import {WwxrpDrawFixture} from "./helpers/WwxrpDrawFixture.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
@@ -14,12 +15,11 @@ import {RngTags} from "../../contracts/libraries/RngTags.sol";
 ///         that real request and its delivery, act in the window, and show that an entry made
 ///         after the request does not join the bracket and that nothing done in the window
 ///         moves the resolved draw.
-contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
+contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture, WwxrpDrawFixture {
     uint24 private constant BRACKET = 100;
     bytes32 private constant RESOLVED = keccak256("IncineratorResolved(uint24,uint32,uint256,uint256,uint256)");
 
     uint256[4] private landedByKind;
-    uint256 private lastActed;
 
     struct Draw {
         bool found;
@@ -98,13 +98,11 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         assertTrue(_inBracket(quiet.winnerId), "quiet winner entered before the request");
 
         _rewind(snap, clock);
-        uint256 acted = _perturb(round + 1);
+        _perturb(round + 1);
         _deliver(word);
-        acted += _perturb(round + 11);
+        _perturb(round + 11);
         Draw memory busy = _resolve(true, round + 1);
-        uint256 between = lastActed;
         assertGt(landedByKind[0], 0, "vacuous: no late entry landed in the window");
-        assertGt(acted + between, 0, "vacuous: no in-window action landed");
         assertTrue(busy.found, "resolved with the actions");
         assertEq(busy.winnerId, quiet.winnerId, "in-window actions moved the incinerator winner");
         assertEq(busy.record, quiet.record, "in-window actions moved the incinerator draw");
@@ -122,13 +120,6 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     // ──────────────────────────────────────────────────────────────────────
     // Helpers
     // ──────────────────────────────────────────────────────────────────────
-
-    function _enter(address who, uint256 amount) private returns (bool ok) {
-        vm.prank(who);
-        try wwxrp.enterDraw(0, amount) {
-            ok = true;
-        } catch {}
-    }
 
     /// @dev The bracket's header and every entry.
     function _bracketState() private view returns (bytes32 acc) {
@@ -167,13 +158,11 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
     ///      before each of the first eight mining calls. Returns the record.
     function _resolve(bool busy, uint256 seed) private returns (Draw memory d) {
         vm.recordLogs();
-        uint256 n;
         for (uint256 i; i < 600 && !d.found && game.rngLocked(); ++i) {
-            if (busy && i < 8) n += _between(seed, i);
-            _step();
+            if (busy && i < 8) _between(seed, i);
+            _mineLadderOrRevert();
             _drain(d);
         }
-        lastActed = n;
     }
 
     /// @dev The early return keeps the optimizer from inlining this into `_resolve`'s loop, where the
@@ -184,8 +173,8 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         _scan(logs, d);
     }
 
-    function _between(uint256 seed, uint256 i) private returns (uint256) {
-        return _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
+    function _between(uint256 seed, uint256 i) private {
+        _perturb(uint256(keccak256(abi.encode(seed, "between", i))));
     }
 
     /// @dev The incinerator record among `logs`, if one was emitted (kept out of `_resolve` to
@@ -201,8 +190,8 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
         }
     }
 
-    /// @dev One seeded action of each kind through real doors. Returns how many landed.
-    function _perturb(uint256 seed) private returns (uint256 landed) {
+    /// @dev One seeded action of each kind through real doors, counting those that land.
+    function _perturb(uint256 seed) private {
         for (uint256 k; k < 4; ++k) {
             uint256 s = uint256(keccak256(abi.encode(seed, k)));
             bool ok;
@@ -225,10 +214,7 @@ contract WWXRPIncineratorCommitmentFreezeTest is CenturyRequestFixture {
                 // A cohort member buys tickets, which moves its activity score.
                 ok = _buyTickets(cohort[(s >> 8) % COHORT], 400 * (1 + (s >> 16) % 8));
             }
-            if (ok) {
-                ++landed;
-                ++landedByKind[k];
-            }
+            if (ok) ++landedByKind[k];
         }
     }
 }

@@ -6,6 +6,7 @@ import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {IDegenerusGame, MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
@@ -243,19 +244,7 @@ abstract contract ChainPinBase is DeployProtocol {
     }
 
     function _fulfillPending() internal {
-        uint256 reqId = mockVRF.lastRequestId();
-        if (reqId == 0) return;
-        (,, bool fulfilled) = mockVRF.pendingRequests(reqId);
-        if (fulfilled) return;
-        uint256 word = uint256(keccak256(abi.encode(simTime, reqId))) | 1;
-        try mockVRF.fulfillRandomWords(reqId, word) {} catch {}
-    }
-
-    function _requestInFlight() internal view returns (bool) {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return false;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        return !fulfilled;
+        OpenVrfRequest.answer(mockVRF, uint256(keccak256(abi.encode(simTime, mockVRF.lastRequestId()))) | 1);
     }
 
     function _settle() internal {
@@ -288,7 +277,7 @@ abstract contract ChainPinBase is DeployProtocol {
         vm.warp(simTime);
         for (uint256 i;; ++i) {
             require(i < MAX_MINE_CALLS, "harness: every driven day drains before its cap");
-            if (crossAt != 0 && !crossedMidnight && game.currentLvl() == crossAt && _requestInFlight()) {
+            if (crossAt != 0 && !crossedMidnight && game.currentLvl() == crossAt && _vrfRequestOpen()) {
                 crossedMidnight = true;
                 simTime += 1 days;
                 vm.warp(simTime);
@@ -310,18 +299,6 @@ abstract contract ChainPinBase is DeployProtocol {
     // ---------------------------------------------------------------------
     // Buys and pool helpers
     // ---------------------------------------------------------------------
-
-    function _levelPrizePool(uint24 lvl) internal view returns (uint256) {
-        uint256 v = GamePoolSlots.read(address(game), lvl);
-        return v < 50 ether ? 50 ether : v;
-    }
-
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        uint256 mask = (uint256(1) << 128) - 1;
-        if ((packed & mask) >= targetNext) return;
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32((packed & ~mask) | targetNext));
-    }
 
     function _setNextPrizePool(uint256 value) internal {
         uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
@@ -436,7 +413,7 @@ abstract contract ChainPinBase is DeployProtocol {
             if (game.currentLvl() >= targetLevel) return;
             if (!game.jackpotPhase()) {
                 _fundSdgnrsFlip();
-                _seedNextPrizePool(_levelPrizePool(game.currentLvl()) + 25 ether);
+                _raiseNextPool(GamePoolSlots.latchTarget(address(game), game.currentLvl()) + 25 ether);
                 _buyTickets();
                 _tryCoinflipDeposit();
             }
@@ -468,7 +445,7 @@ abstract contract ChainPinBase is DeployProtocol {
             if (extras) _extraBuys();
             if (!jp) {
                 if (normalX0 && x0PurchaseDays == 0) _setNextPrizePool(1 ether);
-                else _seedNextPrizePool(_levelPrizePool(lvl) + 25 ether);
+                else _raiseNextPool(GamePoolSlots.latchTarget(address(game), lvl) + 25 ether);
                 _tryCoinflipDeposit();
             }
             if (normalX0) ++x0PurchaseDays;
@@ -486,7 +463,7 @@ abstract contract ChainPinBase is DeployProtocol {
 
     /// @dev Buy a lootbox and fire a mid-day request, or finish the read session until the miner sends its own.
     function _middayRequest() internal {
-        if (_requestInFlight()) return;
+        if (_vrfRequestOpen()) return;
         if (_settleReadsUntilRequest()) return;
         vm.prank(buyer);
         game.purchaseOrderFor{value: 2 ether}(
@@ -601,24 +578,21 @@ contract ChainPinAdvanceDriven is ChainPinBase {
 
     function _f10(uint256 poolWei) internal {
         uint256 cur = sdgnrs.poolBalance(sDGNRS.Pool.Affiliate);
-        if (poolWei < cur) {
-            vm.prank(address(game));
-            sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Affiliate, address(0xdead), cur - poolWei);
-        } else {
-            poolWei = cur;
-        }
+        vm.prank(address(game));
+        sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Affiliate, address(0xdead), cur - poolWei);
         uint256 start = sdgnrs.poolBalance(sDGNRS.Pool.Affiliate);
         assertEq(start, poolWei, "fixture: pool set");
         _driveTurbo(1, 0);
         assertTrue(allocationSeen[1], "the bump recorded the level pot");
         emit log_named_uint("affiliate pool before", start);
-        emit log_named_uint("top reward paid", rewardSeen[1] ? rewardPaid[1] : 0);
+        emit log_named_uint("top reward paid", rewardPaid[1]);
         emit log_named_uint("level pot", allocation[1]);
-        uint256 paid = rewardSeen[1] ? rewardPaid[1] : 0;
+        assertTrue(rewardSeen[1], "the bump reported the top affiliate reward");
+        uint256 paid = rewardPaid[1];
         uint256 after_ = sdgnrs.poolBalance(sDGNRS.Pool.Affiliate);
         assertEq(after_, start - paid, "F10: the pool fell by exactly the reported amount");
         assertEq(allocation[1], (start - paid) * 250 / 10_000, "F10: the pot is sized off the real remainder");
-        if (rewardSeen[1]) assertEq(paid, start * 50 / 10_000, "top affiliate reward");
+        assertEq(paid, start * 50 / 10_000, "top affiliate reward");
     }
 
     function test_F10_emptyAffiliatePool() public {

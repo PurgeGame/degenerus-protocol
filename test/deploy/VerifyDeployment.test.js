@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Interface } from "ethers";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
+import { addressesFile, restoreAddressesFile, startSource as checkedInSource } from "../helpers/contractAddressesFile.js";
 import { deployFullProtocol, restoreAddresses } from "../helpers/deployFixture.js";
 import { wireIcons32 } from "../../scripts/lib/deployHelpers.js";
 import { PROFILE } from "../../scripts/lib/deploymentProfiles.js";
@@ -16,16 +17,6 @@ import { verifyDeployment } from "../../scripts/lib/verifyDeployment.js";
 
 const root = new URL("../..", import.meta.url).pathname;
 const { getCreateAddress } = hre.ethers;
-
-// The fixture patches contracts/ContractAddresses.sol. Mocha loads every test file before running
-// any, so this is the copy the run started with; it serves as the checked-in copy and is put back
-// when the file's tests end, pass or fail, and when the process exits.
-const addressesFile = join(root, "contracts/ContractAddresses.sol");
-const checkedInSource = readFileSync(addressesFile, "utf8");
-function restoreAddressesFile() {
-  if (readFileSync(addressesFile, "utf8") !== checkedInSource) writeFileSync(addressesFile, checkedInSource);
-}
-process.once("exit", restoreAddressesFile);
 
 // A fresh deployment as scripts/deploy.js leaves it: Degenesis timing (the Game is deployed on the
 // day DEPLOY_DAY_BOUNDARY names), Icons32Data wired and its bootstrap closed.
@@ -136,7 +127,6 @@ describe("Deployment verifier", function () {
     }
     // the mock coordinator has no lane table or config; the real-coordinator checks are skipped explicitly
     expect(results.filter((r) => r.status === "SKIP").map((r) => r.id)).to.deep.equal(["0", "5.real"]);
-    if (process.env.VERIFY_TEST_VERBOSE) console.log(lines.join("\n"));
     // every distinct deployed address is compared, and the immutable values are printed
     expect(lines.some((l) => /immutables [1-9]\d* \d+\+\d+=0x/.test(l))).to.equal(true);
     expect(lines.filter((l) => l.startsWith("INFO") && l.includes(" | 0x")).length).to.be.greaterThan(30);

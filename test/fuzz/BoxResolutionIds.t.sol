@@ -41,13 +41,14 @@ contract BoxResolutionIdsTest is AccountFixture {
         return true;
     }
 
-    function _queued() private {
-        uint24 searchLvl = game.currentLvl() + 1;
-        uint256 searchEntry = uint256(accountId) | (uint256(10) << 32) | (uint256(1) << 77);
+    function test_QueuedFlipCreditNeedsNoAddressLookup() public {
+        uint24 lvl = game.currentLvl() + 1;
+        // One 0.01 ETH box (10 units, quantity 1) for the account.
+        uint256 entry = uint256(accountId) | (uint256(10) << 32) | (uint256(1) << 77);
         uint256 word;
         for (uint256 k = 1; k < 500; ++k) {
             uint256 snap = vm.snapshotState();
-            bool creditOnly = _creditOnly(searchEntry, k, searchLvl);
+            bool creditOnly = _creditOnly(entry, k, lvl);
             vm.revertToState(snap);
             if (creditOnly) {
                 word = k;
@@ -55,9 +56,6 @@ contract BoxResolutionIdsTest is AccountFixture {
             }
         }
         assertGt(word, 0, "fixture: a credit-only box word");
-        uint24 lvl = game.currentLvl() + 1;
-        // One 0.01 ETH box (10 units, quantity 1) for the account.
-        uint256 entry = uint256(accountId) | (uint256(10) << 32) | (uint256(1) << 77);
         vm.record();
         vm.recordLogs();
         ext.x_delegate(
@@ -77,8 +75,6 @@ contract BoxResolutionIdsTest is AccountFixture {
         }
         assertEq(count, 1, "one resolution event");
     }
-
-    function test_QueuedFlipCreditNeedsNoAddressLookup() public { _queued(); }
 
     function test_AutomaticSpinsEmitAccountIdWithoutAddressLookup() public {
         vm.record();
@@ -111,7 +107,7 @@ contract BoxResolutionIdsTest is AccountFixture {
         uint256 word = 2;
         for (;; ++word) {
             (uint8 score,) = Ref.score(
-                Ref.player(word, uint32(BET_INDEX), 3, 0, false), Ref.house(word, uint32(BET_INDEX), 0, false)
+                Ref.player(word, 3, 0), Ref.house(word, 0)
             );
             if (score == 1) break;
         }

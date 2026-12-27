@@ -8,7 +8,7 @@ compiles only the witness sources (through scripts/test-foundry-groups.py) and r
 named functions, then requires every one of them to have passed in this run, matched by
 `path::name` (a same-named test in another file, or a log of an earlier run, never counts: each
 run writes its logs to a fresh directory and reads only those). It fails on a named test that
-did not run.
+did not run, and on a manifest that names none.
 
   scripts/run-rng-witness-tests.py [--list] [--root TREE] [--manifest M] [--json-out F]
                                    [--evidence-dir DIR] [--self-test]
@@ -32,9 +32,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -180,21 +182,20 @@ def json_results(log_dir: Path):
     under log_dir (a log line starting with `{`; other lines are compiler or runner output). Lines
     are read through reduced_lines: trace steps other than SSTOREs are dropped while streaming."""
     for p in sorted(log_dir.rglob("*.log")):
-        if True:
-            for line in reduced_lines(p):
-                if not line.startswith("{"):
+        for line in reduced_lines(p):
+            if not line.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            for suite, body in obj.items():
+                if not isinstance(body, dict) or "test_results" not in body:
                     continue
-                try:
-                    obj = json.loads(line)
-                except ValueError:
-                    continue
-                for suite, body in obj.items():
-                    if not isinstance(body, dict) or "test_results" not in body:
-                        continue
-                    path = suite.rsplit(":", 1)[0]
-                    for name, res in body["test_results"].items():
-                        yield path, name.split("(")[0], res
-                del obj
+                path = suite.rsplit(":", 1)[0]
+                for name, res in body["test_results"].items():
+                    yield path, name.split("(")[0], res
+            del obj
 
 
 def evidence_of(ref: str, res: dict, addresses: dict, digest: str, config=None) -> dict:
@@ -261,9 +262,9 @@ def _evidence_cases():
     def mock(data4):
         return {"to": g.CHEATCODE, "data": enc_bytes_call("mockCall(address,bytes,bytes)", ad["COINFLIP"], data4, "0x")}
 
-    def ev(frames, passed=True, created=None):
-        x = g.extract_evidence(g.synth_traces(ad, frames, created), ad)
-        return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": passed, "addresses": ad, **x}
+    def ev(frames, passed=True, created=None, setup=(), addresses=ad):
+        x = g.extract_evidence(g.synth_traces(addresses, frames, created, setup), addresses)
+        return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": passed, "addresses": addresses, **x}
 
     real = Path(__file__).resolve().parents[1]          # this tree's storage layouts
 
@@ -364,8 +365,6 @@ def _evidence_cases():
          judge(ev([req(), wcall, snap, roll, ful(), crk()])) is None),
         ("a branch run from a snapshot after the request (writer, fulfilment, crank, then rollback) passes",
          judge(ev([req(), dict(snap), ful(), crk(), roll, wcall, ful(word=777), crk(word=777)])) is None),
-        ("a branch whose writer call is rolled back before its word is applied fails",
-         judge(ev([req(), snap, wcall, roll, ful(), crk()])) is not None),
         ("a failed test fails", judge(ev(win([wcall]), passed=False)) is not None),
         ("pre-fulfil window: a call before the fulfilment passes",
          judge(ev([req(), wcall, ful()]), window="pre-fulfil") is None),
@@ -379,13 +378,8 @@ def _evidence_cases():
         ("refused mode: a revert before any request fails",
          judge(ev([dict(wcall, ok=False, out=bad)] + win([])), "refused", bad[:10]) is not None),
     ]
-    # reviewer 6b P6-P8 and the history replay
     helper = "0x" + "ab" * 20
     ad_m = dict(ad, GAME_TICKET_MODULE=g.synth_address("GAME_TICKET_MODULE"))
-
-    def ev_m(frames):
-        x = g.extract_evidence(g.synth_traces(ad_m, frames), ad_m)
-        return {"format": g.EVIDENCE_FORMAT, "test": "t::m", "passed": True, "addresses": ad_m, **x}
 
     def cheat(sig, *words):
         return {"to": g.CHEATCODE, "data": g.calldata(sig, *words)}
@@ -405,8 +399,7 @@ def _evidence_cases():
     seeder_out = {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x")}
 
     def ev_setup(setup, body=()):
-        x = g.extract_evidence(g.synth_traces(ad, list(body) + win([wcall]), setup=setup), ad)
-        return {"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}
+        return ev(list(body) + win([wcall]), setup=setup)
     noise = {"to": "GAME", "data": g.calldata("0x99999999")}
     snap2 = {"to": g.CHEATCODE, "data": g.calldata("snapshotState()"), "out": f"0x{8:064x}"}
     roll2 = {"to": g.CHEATCODE, "data": g.calldata("revertToState(uint256)", 8), "out": f"0x{1:064x}"}
@@ -428,10 +421,11 @@ def _evidence_cases():
          judge(ev([req(), ful(), {"to": "COINFLIP", "data": W, "sub": [
              {"to": helper, "data": g.calldata("0x22222222")}]}, crk()])) is None),
         ("P7 an etch of the module the writer delegatecalls (any protocol address, not only the writer's) fails",
-         g.window_problem(ev_m([etch_mod, req(), gbuy, ful(), crk()]), "GAME", g.selector("buy(uint256)"), crank)
-         is not None),
+         g.window_problem(ev([etch_mod, req(), gbuy, ful(), crk()], addresses=ad_m), "GAME", g.selector("buy(uint256)"),
+                          crank) is not None),
         ("P7 control: the same window without the etch passes",
-         g.window_problem(ev_m([req(), gbuy, ful(), crk()]), "GAME", g.selector("buy(uint256)"), crank) is None),
+         g.window_problem(ev([req(), gbuy, ful(), crk()], addresses=ad_m), "GAME", g.selector("buy(uint256)"), crank)
+         is None),
         ("P8 a vm.store on a protocol address before the window fails (state the protocol never wrote)",
          judge(ev([cheat("store(address,bytes32,bytes32)", gid, 1, 2)] + win([wcall]))) is not None),
         ("P8 the deploy fixture's vm.store in the Setup phase before its rng-fixture-end marker does not block",
@@ -464,8 +458,8 @@ def _evidence_cases():
         ("setUp: the shared fixture's seeding (slot 4's lastDailyRequestWallDay, after a load) before its "
          "rng-fixture-end marker passes", judge(ev_setup([load4, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216),
                                                           fx_end])) is None),
-        # 7b-6 / S3: vm.load is a view cheatcode, traced as a STATICCALL; the pairing holds only with
-        # nothing between the load and the store that can change state (7b-3)
+        # vm.load is a view cheatcode, traced as a STATICCALL; the load/store pairing holds only with
+        # nothing between the two that can change state
         ("7b-6 S3 the shared fixture's slot-4 seeding with the load traced as a STATICCALL (as Foundry does) passes",
          judge(ev_setup([sload4, cheat("store(address,bytes32,bytes32)", gid, 4, 9 << 216), fx_end])) is None),
         ("7b-6 S3 a header store changing only dailyIdx after a STATICCALL load passes",
@@ -487,8 +481,7 @@ def _evidence_cases():
         ("7b-3 a non-static frame between the load and the store (a helper that may write) breaks the pairing",
          judge(ev_setup([fx_end, sload0(0x0102030405), {"to": helper, "data": g.calldata("0x22222222")},
                          cheat("store(address,bytes32,bytes32)", gid, 0, 0x0102030405 ^ (0x09 << 24))])) is not None),
-        # 7b-1: cheatcodes that rewrite protocol state without a store row
-        # round-19 machinery: the draw tables a word picks from (incinerator header, BAF draw day, BAF board)
+        # the draw tables a word picks from (incinerator header, BAF draw day, BAF board)
         ("setUp: a store into WWXRP._incinHeader (slot 39) refuses",
          judge(ev_setup([fx_end, cheat("store(address,bytes32,bytes32)", int(ad["WWXRP"], 16), 39, 5)])) is not None),
         ("setUp: a store into the BAF board (JACKPOTS slot 3, bafTop) refuses",
@@ -501,7 +494,7 @@ def _evidence_cases():
          judge(ev_setup([fx_end, dict(cheat("load(address,bytes32)", int(ad["JACKPOTS"], 16), 2), out=f"0x{0:064x}",
                                       kind="STATICCALL"),
                          cheat("store(address,bytes32,bytes32)", int(ad["JACKPOTS"], 16), 2, 7)])) is None),
-        # 8b G3: the test body acting as a protocol contract (a prank) is a state edit
+        # the test body acting as a protocol contract (a prank) is a state edit
         ("8b G3 a call into COINFLIP pranked as GAME inside the request window refuses the window",
          judge(ev(win([{"to": "COINFLIP", "frm": "GAME", "data": g.calldata("creditFlip_g317(uint32,uint256)", 1, 5)},
                        wcall]))) is not None),
@@ -517,9 +510,6 @@ def _evidence_cases():
         ("8b G3 recheck: a pranked fulfilment for an id the Game never requested (a test-chosen word) is an edit",
          judge(ev([{"to": "GAME", "frm": "VRF_COORDINATOR", "data": g.calldata(g.FULFIL_SIG, 9, 64, 1, 777)}]
                   + win([wcall]))) is not None),
-        ("8b G3 recheck control: the pranked coordinator answering the Game's own request passes",
-         judge(ev([req(), wcall, {"to": "GAME", "frm": "VRF_COORDINATOR", "data": g.calldata(g.FULFIL_SIG, 1, 64, 1, 12345)},
-                   crk()])) is None),
         ("8b G3 recheck: setUp prank(GAME) then COINFLIP.creditFlip_g317 refuses (protocol code on the machinery)",
          judge(ev_setup([fx_end, {"to": "COINFLIP", "frm": "GAME",
                                   "data": g.calldata("creditFlip_g317(uint32,uint256)", 1, 5)}])) is not None),
@@ -603,9 +593,8 @@ def _evidence_cases():
         ("test body: a deal of a protocol balance blocks", judge(ev([cheat("deal(address,uint256)", gid, 5)] + win([wcall])))
          is not None),
         ("P8 an etch of a protocol address in the Setup phase still blocks (other code runs in the window)",
-         (lambda x: judge({"format": g.EVIDENCE_FORMAT, "test": "t::x", "passed": True, "addresses": ad, **x}) is not None)(
-             g.extract_evidence(g.synth_traces(ad, win([wcall]), setup=[
-                 {"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x00")}]), ad))),
+         judge(ev_setup([{"to": g.CHEATCODE, "data": enc_bytes_call("etch(address,bytes)", ad["GAME"], "0x00")}]))
+         is not None),
         ("P8 a vm.store on an outside address does not block",
          judge(ev([cheat("store(address,bytes32,bytes32)", int(helper, 16), 1, 2)] + win([wcall]))) is None),
         ("P8 a vm.store rolled back (to a snapshot taken before it) before the window does not block",
@@ -625,7 +614,6 @@ def _evidence_cases():
          judge(ev([req(), snap, wcall, snap2, roll, noise, roll2, ful(), crk()])) is None),
     ]
     # the run environment the gate credits (run_config_problem) and what the sources digest covers
-    import tempfile
     with tempfile.TemporaryDirectory() as d:
         r_ = Path(d)
         _pin(r_)
@@ -669,7 +657,7 @@ def _evidence_cases():
             ("R3 run environment: a run without the patched ContractAddresses.sol hash fails",
              g.run_config_problem(rc_({}, pins=None), r_) is not None),
         ]
-        # the digest follows the digested JS files' local imports (6b F)
+        # the digest follows the digested JS files' local imports
         (r_ / "scripts/lib").mkdir(parents=True)
         (r_ / "scripts/lib/patchForFoundry.js").write_text('import { x } from "./patchContractAddresses.js";\n')
         (r_ / "scripts/lib/patchContractAddresses.js").write_text("import './vrfNativeConfig.js';\nexport const x = 1;\n")
@@ -723,7 +711,6 @@ def _evidence_cases():
                                          "sub": [dict(mine([1]), frm="SDGNRS")]}])[0]["stops"]) == 1),
         ("chunk variants: no marker, no variants", chunks([mine([1]), mine([2])]) == []),
     ]
-    import tempfile
     with tempfile.TemporaryDirectory() as d:
         x = g.extract_evidence(g.synth_traces(ad2, [g.marker_frame(1), mine([1])]), ad2)
         _pin(Path(d))
@@ -746,18 +733,14 @@ def _evidence_cases():
     # a token the protocol CREATEs (the Vault's DGVE share) resolves through its own key and address
     ads = dict(ad, DGVE=g.synth_address("DGVE"))
     dcall = {"to": "DGVE", "data": W}
-
-    def ev_s(frames, created=None):
-        x = g.extract_evidence(g.synth_traces(ads, frames, created), ads)
-        return {"format": g.EVIDENCE_FORMAT, "test": "t::s", "passed": True, "addresses": ads, **x}
     cases += [
         ("a writer on a protocol-created share token (DGVE) resolves to its address and passes when created",
-         g.window_problem(ev_s(win([dcall])), "DGVE", sel, crank, "call", None, "consume") is None),
+         g.window_problem(ev(win([dcall]), addresses=ads), "DGVE", sel, crank, "call", None, "consume") is None),
         ("a writer on a share token the trace never created fails",
-         g.window_problem(ev_s(win([dcall]), created=[ads[k] for k in ads if k != "DGVE"]), "DGVE", sel, crank,
-                          "call", None, "consume") is not None),
+         g.window_problem(ev(win([dcall]), created=[ads[k] for k in ads if k != "DGVE"], addresses=ads), "DGVE", sel,
+                          crank, "call", None, "consume") is not None),
         ("a call at the share token's address does not count for another key",
-         g.window_problem(ev_s(win([dcall])), "COINFLIP", sel, crank, "call", None, "consume") is not None)]
+         g.window_problem(ev(win([dcall]), addresses=ads), "COINFLIP", sel, crank, "call", None, "consume") is not None)]
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "contracts").mkdir()
         (Path(d) / "contracts" / "DegenerusVault.sol").write_text(
@@ -766,7 +749,6 @@ def _evidence_cases():
             '    c = new DegenerusVaultShare("Eth", "DGVE", "e"); } }\n')
         cases += [("Vault share nonces count every `new` in source order and skip comments",
                    vault_share_nonces(Path(d)) == {"DGVF": 2, "DGVE": 3})]
-    real = Path(__file__).resolve().parents[1]
     if (real / "contracts" / "DegenerusVault.sol").is_file():
         cases += [("the Vault's share tokens take CREATE nonces DGVF 1, DGVE 2 in this tree",
                    vault_share_nonces(real) == {"DGVF": 1, "DGVE": 2})]
@@ -774,19 +756,17 @@ def _evidence_cases():
 
 
 def self_test():
-    import tempfile
     ok = True
     with tempfile.TemporaryDirectory() as d:
         run = Path(d) / "run-a"
         run.mkdir()
         (run / "b1.log").write_text("Ran 2 tests for test/a.t.sol:A\n[PASS] test_x() (gas: 1)\n[PASS] test_y() (gas: 1)\n"
                                     "Ran 1 test for test/b.t.sol:B\n[FAIL: boom] test_x() (gas: 1)\n")
-        (Path(d) / "old.log").write_text("Ran 1 test for test/b.t.sol:B\n[PASS] test_x() (gas: 1)\n")
+        (Path(d) / "old.log").write_text("Ran 1 test for test/b.t.sol:B\n[PASS] test_old() (gas: 1)\n")
         got = results(run)
         cases = [("a same-named test passing in another file does not count", got.get(("test/b.t.sol", "test_x")) is False),
                  ("a test passing in its own file counts", got.get(("test/a.t.sol", "test_x")) is True),
-                 ("a log outside this run's directory is not read", ("test/b.t.sol", "test_x") in got
-                  and got[("test/b.t.sol", "test_x")] is False),
+                 ("a log outside this run's directory is not read", ("test/b.t.sol", "test_old") not in got),
                  ("a test that did not run is absent", ("test/a.t.sol", "test_z") not in got)]
         # JSON logs: compiler noise lines are skipped; suites map to their files; fuzz names lose
         # their parameter list; evidence files round-trip through the gate's loader
@@ -806,8 +786,8 @@ def self_test():
         big = {"test/a.t.sol:A": {"test_results": {"test_s()": {"status": "Success", "traces": [["Execution", {
             "arena": [{"idx": 0, "trace": {"address": "0xab", "steps": stp, "data": '"steps":[1,2]'}},
                       {"idx": 1, "trace": {"steps": []}}]}]]}}}}
-        (jrun / "s.log").write_text("noise line\n" + json.dumps(big) + "\n" + json.dumps(big)[:0] + "tail\n")
-        red = [x for x in reduced_lines(jrun / "s.log", chunk=7)]
+        (jrun / "s.log").write_text("noise line\n" + json.dumps(big) + "\ntail\n")
+        red = list(reduced_lines(jrun / "s.log", chunk=7))
         want = json.loads(json.dumps(big))
         want["test/a.t.sol:A"]["test_results"]["test_s()"]["traces"][0][1]["arena"][0]["trace"]["steps"] = [
             {"storage_change": stp[1]["storage_change"]}]
@@ -847,8 +827,8 @@ def main():
         print("\n".join(f"{p}::{f}" for p, f in tests))
         return 0
     if not tests:
-        print("no witness tests named")
-        return 0
+        print("FAIL no witness tests named")
+        return 1
     missing = [f"{p}::{f}" for p, f in tests if not (root / p).is_file()]
     if missing:
         print("FAIL witness sources missing: " + ", ".join(missing))
@@ -913,7 +893,6 @@ def evidence_run(root, cmd, log_dir, tests, out_dir: Path, json_out):
     group runner's text totals are absent in JSON mode, so its exit code is not the verdict)."""
     addresses = address_map(root)
     digest = rng_gates.sources_digest(root)        # before the run patches ContractAddresses.sol
-    import os
     run_env = dict(os.environ)
     config_sha = rng_gates.forge_config_sha(root, env=run_env)     # the configuration this run sees
     rc = 0

@@ -38,7 +38,7 @@ contract SubscriptionUpdateGasTest is DeployProtocol {
         vm.startStateDiffRecording();
         _subscribeRaw(tickets, quantity, seat);
         uint256 gasUsed = vm.snapshotGasLastCall("subscription-update", label);
-        (, uint256 reads, uint256 writes) = _digest(vm.stopAndReturnStateDiff());
+        (uint256 reads, uint256 writes) = _countAccesses(vm.stopAndReturnStateDiff());
         emit log_named_string("scenario", label);
         emit log_named_uint("execution_gas", gasUsed);
         emit log_named_uint("sloads", reads);
@@ -80,34 +80,13 @@ contract SubscriptionUpdateGasTest is DeployProtocol {
         assertEq(GameSlotKeys.subQuantity(address(game), playerId), 2);
     }
 
-    function _digest(Vm.AccountAccess[] memory accounts)
-        private view returns (bytes32 state, uint256 reads, uint256 writes)
+    function _countAccesses(Vm.AccountAccess[] memory accounts)
+        private pure returns (uint256 reads, uint256 writes)
     {
-        uint256 n;
-        for (uint256 i; i < accounts.length; ++i) n += accounts[i].storageAccesses.length;
-        Vm.StorageAccess[] memory unique = new Vm.StorageAccess[](n);
-        uint256 count;
         for (uint256 i; i < accounts.length; ++i) {
             for (uint256 j; j < accounts[i].storageAccesses.length; ++j) {
-                Vm.StorageAccess memory access = accounts[i].storageAccesses[j];
-                if (access.isWrite) ++writes; else ++reads;
-                uint256 k;
-                while (k < count && (unique[k].account != access.account || unique[k].slot != access.slot)) ++k;
-                if (k == count) unique[count++] = access;
+                if (accounts[i].storageAccesses[j].isWrite) ++writes; else ++reads;
             }
-        }
-        for (uint256 i = 1; i < count; ++i) {
-            Vm.StorageAccess memory access = unique[i]; uint256 j = i;
-            while (j != 0 && (uint160(unique[j-1].account) > uint160(access.account)
-                || (unique[j-1].account == access.account && unique[j-1].slot > access.slot))) {
-                unique[j] = unique[j-1]; --j;
-            }
-            unique[j] = access;
-        }
-        for (uint256 i; i < count; ++i) {
-            Vm.StorageAccess memory access = unique[i];
-            bytes32 value = vm.load(access.account, access.slot);
-            if (value != access.previousValue) state = keccak256(abi.encode(state, access.account, access.slot, value));
         }
     }
 }

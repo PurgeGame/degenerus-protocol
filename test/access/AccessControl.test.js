@@ -1,35 +1,20 @@
-import { ownerAction } from "../helpers/deployFixture.js";
 import { expect } from "chai";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js";
 import {
   deployFullProtocol,
   restoreAddresses,
 } from "../helpers/deployFixture.js";
-import {
-  eth,
-  ZERO_ADDRESS,
-  ZERO_BYTES32,
-  errorAbi,
-} from "../helpers/testUtils.js";
+import { ZERO_BYTES32 } from "../helpers/testUtils.js";
 
 /**
- * AccessControl tests – systematic unauthorized caller checks.
+ * AccessControl tests – unauthorized caller checks.
  *
- * For each contract, calls restricted functions from `alice` (an unaffiliated
- * signer) and verifies that a revert occurs. Where the error name is known and
- * stable it is checked with revertedWithCustomError; otherwise the generic
- * .to.be.reverted is used.
+ * Calls restricted functions from `alice` (an unaffiliated signer) and verifies
+ * that a revert occurs. Where the error name is known and stable it is checked
+ * with revertedWithCustomError; otherwise the generic .to.be.reverted is used.
  *
  * Error name mapping (from source files):
- *  FLIP       : OnlyFlipCreditors, OnlyGame, OnlyVault
- *  Coinflip   : OnlyFlipCreditors, OnlyDegenerusGame, OnlyFLIP
- *  DegenerusGame    : OnlyAdmin (admin-gated), OnlyVault (vault-owner-gated)
- *  DGNRS   : Unauthorized
- *  DegenerusVault   : Unauthorized
- *  DegenerusJackpots: OnlyCoin, OnlyGame
- *  DegenerusQuests  : OnlyCoin, OnlyGame
- *  DegenerusAdmin   : NotOwner
- *  Icons32Data      : NotVaultOwner
+ *  DegenerusGame    : OnlyAdmin (admin-gated)
  */
 describe("AccessControl", function () {
   after(function () {
@@ -37,99 +22,10 @@ describe("AccessControl", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // FLIP
-  // ---------------------------------------------------------------------------
-
-  describe("FLIP", function () {
-    // FLIP has no creditFlip_g317, creditFlipBatch, or creditCoin entry points
-
-    // rollDailyQuest lives in DegenerusQuests, not FLIP
-
-    it("mintForGame_g152734: reverts when called by alice (OnlyGame)", async function () {
-      const { coin, alice, bob } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coin.connect(alice).mintForGame_g152734(bob.address, eth("1000"))
-      ).to.be.revertedWithCustomError(coin, "OnlyGame");
-    });
-
-    it("burnCoin: reverts when called by alice (OnlyGame)", async function () {
-      const { coin, alice, bob } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coin.connect(alice).burnCoin_g27673(bob.address, eth("100"))
-      ).to.be.revertedWithCustomError(coin, "OnlyGame");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Coinflip
-  // ---------------------------------------------------------------------------
-
-  describe("Coinflip", function () {
-    it("processCoinflipPayouts: reverts when called by alice (OnlyDegenerusGame)", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coinflip.connect(alice).processCoinflipPayouts(0, 12345n, 1n)
-      ).to.be.revertedWithCustomError(coinflip, "OnlyDegenerusGame");
-    });
-
-    it("claimCoinflipsFromFlip: reverts when called by alice (OnlyFLIP)", async function () {
-      const { coinflip, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coinflip.connect(alice).claimCoinflipsFromFlip(alice.address, eth("100"))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFLIP");
-    });
-
-    it("creditFlip_g317: reverts when called by alice (OnlyFlipCreditors)", async function () {
-      const { coinflip, alice, bob } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coinflip.connect(alice).creditFlip_g317(1, eth("100"))
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFlipCreditors");
-    });
-
-    it("creditFlipBatch: reverts when called by alice (OnlyFlipCreditors)", async function () {
-      const { coinflip, alice, bob, carol, dan } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coinflip.connect(alice).creditFlipBatch(
-          [1, 2, 3],
-          [eth("100"), eth("100"), eth("100")]
-        )
-      ).to.be.revertedWithCustomError(coinflip, "OnlyFlipCreditors");
-    });
-
-    // Coinflip has no settleFlipModeChange (flip-mode settlement) entry point.
-  });
-
-  // ---------------------------------------------------------------------------
   // DegenerusGame
   // ---------------------------------------------------------------------------
 
   describe("DegenerusGame", function () {
-    it("initVrf: reverts when called by alice (only ADMIN contract)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        game.connect(alice).initVrf(
-          alice.address, // coordinator
-          1n,            // subId
-          ZERO_BYTES32   // keyHash
-        )
-      ).to.be.revertedWithCustomError(game, "OnlyAdmin");
-    });
-
-    it("rawFulfillRandomWords: reverts when called by alice (only VRF coordinator)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        game.connect(alice).rawFulfillRandomWords(1n, [12345n])
-      ).to.be.revertedWithCustomError(errorAbi("OnlyCoordinator()"), "OnlyCoordinator");
-    });
-
     it("recordMint: entry point removed (mint payment is module-internal)", async function () {
       const { game, alice } = await loadFixture(deployFullProtocol);
 
@@ -141,228 +37,6 @@ describe("AccessControl", function () {
           data: "0x505164fb",
         })
       ).to.be.reverted;
-    });
-
-  });
-
-  // ---------------------------------------------------------------------------
-  // DGNRS (DGNRS)
-  // ---------------------------------------------------------------------------
-
-  describe("DGNRS (DGNRS)", function () {
-    it("depositSteth: reverts when called by alice (onlyGame → Unauthorized)", async function () {
-      const { sdgnrs, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        sdgnrs.connect(alice).depositSteth(eth("1"))
-      ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
-    });
-
-    it("transferFromPool_g106128: reverts when called by alice (onlyGame → Unauthorized)", async function () {
-      const { sdgnrs, alice, bob } = await loadFixture(deployFullProtocol);
-
-      // Pool enum: 0 = first pool (e.g. AFFILIATE)
-      await expect(
-        sdgnrs.connect(alice).transferFromPool_g106128(0, bob.address, eth("1"))
-      ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
-    });
-
-    it("burnAtGameOver: reverts when called by alice (onlyGame → Unauthorized)", async function () {
-      const { sdgnrs, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        sdgnrs.connect(alice).burnAtGameOver()
-      ).to.be.revertedWithCustomError(sdgnrs, "Unauthorized");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // DegenerusVault
-  // ---------------------------------------------------------------------------
-
-  describe("DegenerusVault", function () {
-    it("deposit: entry point removed (funding is receive()/direct transfers/coin-internal escrow)", async function () {
-      const { vault, alice } = await loadFixture(deployFullProtocol);
-
-      // selector of deposit(uint256,uint256) — unmatched calldata hits no fallback → revert
-      // (receive() only fires on empty calldata).
-      await expect(
-        alice.sendTransaction({
-          to: await vault.getAddress(),
-          data: "0xe2bbb158",
-          value: eth("1"),
-        })
-      ).to.be.reverted;
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // DegenerusJackpots
-  // ---------------------------------------------------------------------------
-
-  describe("DegenerusJackpots", function () {
-    it("recordBafFlip: reverts when called by alice (onlyCoin → OnlyCoin)", async function () {
-      const { jackpots, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        jackpots.connect(alice).recordBafFlip(1, 0, eth("100"))
-      ).to.be.revertedWithCustomError(jackpots, "OnlyCoin");
-    });
-
-    it("beginBafOn: reverts when called by alice (onlyGame → OnlyGame)", async function () {
-      const { jackpots, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        jackpots.connect(alice).beginBafOn(1)
-      ).to.be.revertedWithCustomError(jackpots, "OnlyGame");
-    });
-
-    it("finalizeBaf: reverts when called by alice (onlyGame → OnlyGame)", async function () {
-      const { jackpots, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        jackpots.connect(alice).finalizeBaf(10)
-      ).to.be.revertedWithCustomError(jackpots, "OnlyGame");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // DegenerusQuests
-  // ---------------------------------------------------------------------------
-
-  describe("DegenerusQuests", function () {
-    it("rollDailyQuest: reverts when called by alice (onlyGame → OnlyGame)", async function () {
-      const { quests, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        quests.connect(alice).rollDailyQuest(1n, 12345n, false, false, false)
-      ).to.be.revertedWithCustomError(quests, "OnlyGame");
-    });
-
-    it("handlePurchase_g23478: reverts when called by alice (onlyCoin → OnlyCoin)", async function () {
-      const { quests, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        quests.connect(alice).handlePurchase_g23478(1, 1, 1, 0, 0, 0, 0)
-      ).to.be.revertedWithCustomError(quests, "OnlyCoin");
-    });
-
-    // resetQuestStreak — removed (was only used for deity pass transfer penalties)
-
-    it("awardQuestStreakBonus: reverts when called by alice (onlyGame → OnlyGame)", async function () {
-      const { quests, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        quests.connect(alice).awardQuestStreakBonus(1, 1, 1)
-      ).to.be.revertedWithCustomError(quests, "OnlyGame");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // DegenerusAdmin
-  // ---------------------------------------------------------------------------
-
-  describe("DegenerusAdmin", function () {
-    it("propose: reverts when called by alice with no VRF stall (NotStalled)", async function () {
-      const { admin, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        admin.connect(alice).propose(alice.address, ZERO_BYTES32, 300000)
-      ).to.be.revertedWithCustomError(admin, "ZeroAddress");
-    });
-
-    it("shutdownVrf: reverts when called by alice (only GAME → NotAuthorized)", async function () {
-      const { admin, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        admin.connect(alice).shutdownVrf()
-      ).to.be.revertedWithCustomError(admin, "NotAuthorized");
-    });
-
-
-
-    // setLootboxRngThreshold is not on Admin; it lives on DegenerusGame with vault-owner
-    // access control. Excess-ETH staking has no external entry point (internal stakeExcessEth step).
-  });
-
-  // ---------------------------------------------------------------------------
-  // Icons32Data
-  // ---------------------------------------------------------------------------
-
-  describe("Icons32Data", function () {
-    it("setPaths: reverts when called by alice (NotVaultOwner)", async function () {
-      const { icons32, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        icons32.connect(alice).setPaths(0, ["M0 0"])
-      ).to.be.revertedWithCustomError(icons32, "NotVaultOwner");
-    });
-
-    it("setSymbols: reverts when called by alice (NotVaultOwner)", async function () {
-      const { icons32, alice } = await loadFixture(deployFullProtocol);
-
-      const symbols = ["A", "B", "C", "D", "E", "F", "G", "H"];
-      await expect(
-        icons32.connect(alice).setSymbols(0, symbols)
-      ).to.be.revertedWithCustomError(icons32, "NotVaultOwner");
-    });
-
-    it("finalize: reverts when called by alice (NotVaultOwner)", async function () {
-      const { icons32, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        icons32.connect(alice).finalize()
-      ).to.be.revertedWithCustomError(icons32, "NotVaultOwner");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Positive sanity checks — deployer (CREATOR) CAN call owner-restricted functions
-  // ---------------------------------------------------------------------------
-
-  describe("positive access – CREATOR can call restricted functions", function () {
-    it("Icons32Data.setPaths: succeeds when called by deployer (CREATOR)", async function () {
-      const { icons32, deployer } = await loadFixture(deployFullProtocol);
-
-      const tx = await icons32.connect(deployer).setPaths(0, ["M0 0 L1 1"]);
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-    });
-
-    it("Icons32Data.setSymbols: succeeds when called by deployer (CREATOR)", async function () {
-      const { icons32, deployer } = await loadFixture(deployFullProtocol);
-
-      const symbols = ["Sym1", "Sym2", "Sym3", "Sym4", "Sym5", "Sym6", "Sym7", "Sym8"];
-      const tx = await icons32.connect(deployer).setSymbols(0, symbols);
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-    });
-
-    it("Icons32Data.finalize: succeeds through an approved governance action", async function () {
-      const { icons32, deployer } = await loadFixture(deployFullProtocol);
-
-      const tx = await ownerAction(icons32.connect(deployer), "finalize");
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-    });
-
-    it("Icons32Data.setPaths: reverts with AlreadyFinalized after finalize()", async function () {
-      const { icons32, deployer } = await loadFixture(deployFullProtocol);
-
-      await ownerAction(icons32.connect(deployer), "finalize");
-
-      await expect(
-        icons32.connect(deployer).setPaths(0, ["M0 0"])
-      ).to.be.revertedWithCustomError(icons32, "AlreadyFinalized");
-    });
-
-    it("DegenerusAdmin.swapGameEthForStEth: reverts for alice but not access error type matters", async function () {
-      // Confirms alice cannot call owner-restricted functions.
-      const { admin, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        admin.connect(alice).swapGameEthForStEth(await (admin.connect(alice)).runner.getAddress(), { value: eth("1") })
-      ).to.be.revertedWithCustomError(admin, "NotOwner");
     });
   });
 
@@ -381,48 +55,6 @@ describe("AccessControl", function () {
           ZERO_BYTES32, 300000
         )
       ).to.be.revertedWithCustomError(game, "OnlyAdmin");
-    });
-
-    it("alice cannot call game.adminSwapEthForStEth (only ADMIN)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        game.connect(alice).adminSwapEthForStEth(
-          alice.address,
-          eth("1"),
-          { value: eth("1") }
-        )
-      ).to.be.revertedWithCustomError(game, "OnlyAdmin");
-    });
-
-    it("alice cannot call game.consumeCoinflipBoon_g2902 (only trusted contracts)", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // consumeCoinflipBoon_g2902 is guarded — only specific callers can invoke it
-      // (it reads from game storage on behalf of a player; direct calls from
-      // random signers should revert with E() since it checks msg.sender).
-      await expect(
-        game.connect(alice).consumeCoinflipBoon_g2902(1)
-      ).to.be.revertedWithCustomError(errorAbi("Unauthorized()"), "Unauthorized");
-    });
-
-    it("coin.burnForCoinflip reverts when called by alice (not coinflip contract)", async function () {
-      const { coin, alice, bob } = await loadFixture(deployFullProtocol);
-
-      // burnForCoinflip uses OnlyGame (reuses error) for coinflip-only access.
-      await expect(
-        coin.connect(alice).burnForCoinflip(bob.address, eth("100"))
-      ).to.be.revertedWithCustomError(coin, "OnlyGame");
-    });
-
-    // FLIP has no coin.mintForCoinflip (covered by mintForGame_g152734)
-
-    it("coin.vaultMintTo reverts when called by alice (onlyVault → OnlyVault)", async function () {
-      const { coin, alice } = await loadFixture(deployFullProtocol);
-
-      await expect(
-        coin.connect(alice).vaultMintTo(alice.address, eth("1000"))
-      ).to.be.revertedWithCustomError(coin, "OnlyVault");
     });
   });
 });

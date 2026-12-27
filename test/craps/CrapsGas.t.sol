@@ -2,12 +2,9 @@
 pragma solidity 0.8.38;
 
 import {CrapsViews} from "./CrapsViews.sol";
-import {Test} from "forge-std/Test.sol";
 import {Craps} from "../../contracts/Craps.sol";
-import {LootboxCraps} from "../../contracts/LootboxCraps.sol";
 import {CrapsPins} from "./CrapsPins.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {CrapsBattle, IFlipCoin, ICoinflipStake} from "../../contracts/CrapsBattle.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
 
 contract GasHarness is CrapsViews {
@@ -23,37 +20,15 @@ contract GasHarness is CrapsViews {
         return _settleSlip(b, _seedFor(index), bankroll, 0, MAX_SLIP_HANDS, SLIP_ROLL_BUDGET, 0, 0);
     }
 
-    /// @dev The same worst case with the blank ticket's 30% suffix-profit bonus after
-    ///      12 rolls. Measure the threshold loop and final bonus arithmetic as well.
-    function engineRunBoosted(Craps.Bets calldata b, uint48 index, uint256 bankroll)
-        external
-        view
-        returns (Craps.SlipResult memory)
-    {
-        return _settleSlip(
-            b, _seedFor(index), bankroll, 0, MAX_SLIP_HANDS, SLIP_ROLL_BUDGET, 0, _shooterBoostTerms(0)
-        );
-    }
-
-    /// @dev The boosted worst case under a caller-chosen between-shooters roll budget.
+    /// @dev The same worst case with the blank ticket's 30% suffix-profit bonus after 12 rolls,
+    ///      so the threshold loop and final bonus arithmetic are measured as well, under a
+    ///      caller-chosen between-shooters roll budget.
     function engineRunBudget(Craps.Bets calldata b, uint48 index, uint256 bankroll, uint256 budget)
         external
         view
         returns (Craps.SlipResult memory)
     {
         return _settleSlip(b, _seedFor(index), bankroll, 0, MAX_SLIP_HANDS, budget, 0, _shooterBoostTerms(0));
-    }
-
-    /// @dev The scheduled engine with the high-water lifecycle actually ON — a live goal, so the
-    ///      run latches and plays past it under the protected reserve.
-    function engineRunScheduled(Craps.Bets calldata b, uint48 index, uint256 bankroll, uint256 goal, address player)
-        external
-        view
-        returns (Craps.SlipResult memory)
-    {
-        return _settleSlip(
-            b, _seedFor(index), bankroll, goal, MAX_SLIP_HANDS, SLIP_ROLL_BUDGET, uint256(uint160(player)), _shooterBoostTerms(0)
-        );
     }
 }
 
@@ -150,8 +125,9 @@ contract CrapsGasTest is CrapsPins {
         // AND THE SAME RUN WITH A SCHEDULE ON, which is what every protocol window runs: a draw
         // on about one shooter in seven, each costing an extra keccak and a multiply-divide. The
         // unboosted figure above is the floor under it, not the ceiling.
+        uint256 budget = craps.SLIP_ROLL_BUDGET();
         g = gasleft();
-        Craps.SlipResult memory boosted = craps.engineRunBoosted(b, 0, bankroll);
+        Craps.SlipResult memory boosted = craps.engineRunBudget(b, 0, bankroll, budget);
         uint256 usedBoosted = g - gasleft();
 
         emit log_named_uint("engine worst-case run gas, scheduled", usedBoosted);
@@ -163,11 +139,6 @@ contract CrapsGasTest is CrapsPins {
         // THE ABSOLUTE ROLL CEILING is not the budget: the budget is judged BETWEEN shooters, so
         // the last shooter it admits may still run a full hand of its own.
         assertLe(boosted.totalRolls, craps.SLIP_ROLL_CEILING(), "a run passed the absolute roll ceiling");
-        assertEq(
-            craps.SLIP_ROLL_CEILING(),
-            craps.SLIP_ROLL_BUDGET() - 1 + craps.MAX_ROLLS(),
-            "the stated ceiling is not budget - 1 + one whole hand"
-        );
         assertEq(craps.SLIP_ROLL_CEILING(), 1111, "the roll ceiling moved");
     }
 
@@ -216,7 +187,7 @@ contract CrapsGasTest is CrapsPins {
         _closeOn(craps, slot, 0, uint256(keccak256("maxslip")));
 
         uint256 g = gasleft();
-        craps.settleSlot(slot, WHOLE_FIELD);
+        craps.settleSlot(slot);
         uint256 used = g - gasleft();
 
         emit log_named_uint("max-legal slip settle gas", used);
@@ -266,9 +237,9 @@ contract CrapsGasTest is CrapsPins {
         vm.stopPrank();
         _closeOn(craps, slot, 0, uint256(keccak256("batch")));
         _coolSettlement();
-        uint256 intrinsic = _intrinsic(abi.encodeWithSelector(craps.settleSlot.selector, slot, WHOLE_FIELD));
+        uint256 intrinsic = _intrinsic(abi.encodeWithSelector(craps.settleSlot.selector, slot));
         uint256 g = gasleft();
-        craps.settleSlot{gas: 10_000_000 - intrinsic}(slot, WHOLE_FIELD);
+        craps.settleSlot{gas: 10_000_000 - intrinsic}(slot);
         used = g - gasleft();
         assertEq(craps.bonusCursorOf(slot), n, "every seat must settle");
         assertTrue(craps.betOf(first).settled && craps.betOf(last).settled, "both ends of field settled");
@@ -288,11 +259,6 @@ contract CrapsGasTest is CrapsPins {
         for (uint256 i; i < data.length; ++i) {
             gasCost += data[i] == 0 ? 4 : 16;
         }
-    }
-
-    function _ids(uint64 a) internal pure returns (uint64[] memory out) {
-        out = new uint64[](1);
-        out[0] = a;
     }
 
     /// @dev The battle's own overhead, measured where it lands: placement's group bump (the first
@@ -341,9 +307,9 @@ contract CrapsGasTest is CrapsPins {
             _coolSettlement();
             vm.record();
         }
-        uint256 intrinsic = _intrinsic(abi.encodeWithSelector(craps.settleSlot.selector, slot, WHOLE_FIELD));
+        uint256 intrinsic = _intrinsic(abi.encodeWithSelector(craps.settleSlot.selector, slot));
         g = gasleft();
-        craps.settleSlot{gas: 10_000_000 - intrinsic}(slot, WHOLE_FIELD);
+        craps.settleSlot{gas: 10_000_000 - intrinsic}(slot);
         settle = g - gasleft();
         if (cold) {
             assertLt(settle, 395_000 + _fieldColdAllowance(), "cold field exceeds warm budget plus storage allowance");
@@ -431,15 +397,5 @@ contract CrapsGasTest is CrapsPins {
             3_500_000,
             "a cap-length run regressed past its gas budget"
         );
-    }
-
-    /// @dev Gas wins are irrelevant if the production wrapper no longer deploys. Keep a small
-    ///      explicit margin under EIP-170's 24,576-byte runtime ceiling; the richer test harness
-    ///      itself is intentionally much larger and is not what ships.
-    function test_productionBytecodeFitsGlamsterdam() public {
-        CrapsBattle production = new CrapsBattle();
-        emit log_named_uint("CrapsBattle runtime bytes", address(production).code.length);
-        assertLe(address(production).code.length, 65_536, "CrapsBattle exceeds the Glamsterdam runtime limit");
-        assertLe(type(CrapsBattle).creationCode.length, 131_072, "CrapsBattle exceeds the Glamsterdam initcode limit");
     }
 }

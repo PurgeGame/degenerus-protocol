@@ -2,21 +2,9 @@
 pragma solidity 0.8.38;
 
 import {RedemptionCloseTools} from "../fuzz/helpers/RedemptionCloseTools.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {claimableBalance} from "../helpers/ClaimableBalance.sol";
-
-/// @notice Coinflip surface mirror (interface-only) so the submit FLIP leg (settled backing read
-///         + backing withdraw) is mockable without importing the coinflip contract. With
-///         redeemableFlipBacking forced to 0 the escrowed slice is 0, so the claim-time FLIP leg
-///         is skipped and the focus stays on the live claim's reserve settlement.
-interface IFlipCoinflipPlayerMock {
-    function previewClaimCoinflips(address player) external view returns (uint256);
-    function redeemableFlipBacking() external returns (uint256 backing);
-    function withdrawRedeemedFlip(uint256 base) external;
-}
 
 /// @title RedemptionLootboxReserveLeg -- live redemption legs settle from the Game reserve alone.
 ///
@@ -26,9 +14,9 @@ interface IFlipCoinflipPlayerMock {
 ///         redemption reserve. The pinned set, run through the REAL module chain:
 ///
 ///         1. LootboxModule.resolveRedemptionLootbox -- the delegatecall target of the Game's
-///            5-ETH-chunk loop.
-///         2. BoonModule.checkAndClearExpiredBoon -- a nested delegatecall dispatch inside
-///            `_resolveLootboxCommon`, reached whenever the claimant has boon state.
+///            stub; it resolves the whole leg as one order of boxes.
+///         2. BoonModule.rollBoxBoons -- a nested delegatecall after the order's boxes roll,
+///            which also runs the expired-boon cleanup when the claimant has boon state.
 ///
 ///         The Game holds exactly the reserve; no ETH moves between the Game and sDGNRS.
 
@@ -37,11 +25,7 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
     //                          CONSTANTS / SLOTS
     // =====================================================================
 
-    /// @dev balancesPacked (DegenerusGame) at slot 7. Low 128 bits = claimable.
-    uint256 internal constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED;
-    /// @dev claimablePool in the upper 128 bits of slot 1.
-    uint256 internal constant GAME_SLOT1 = 1;
-    /// @dev boonPacked (DegenerusGame) mapping(uint32 => BoonPacked{slot0, slot1}) at slot 47.
+    /// @dev boonPacked (DegenerusGame) mapping(uint32 => BoonPacked{slot0, slot1}).
     uint256 internal constant SLOT_BOON_PACKED = GameSlots.BOON_PACKED;
     /// @dev BoonPacked.slot0 bit layout (coinflip fields).
     uint256 internal constant BP_COINFLIP_DAY_SHIFT = 0;
@@ -62,70 +46,19 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
         _giveWalletId(player);
         vm.deal(player, 1 ether);
 
-        // Fund the game with ETH backing and credit claimable[SDGNRS] so the batch close
-        // can move the 175% MAX into the Game reserve.
-        vm.deal(address(game), 1000 ether);
-        _setGameClaimableSdgnrs(1000 ether);
-        _setGameClaimablePool(uint128(1000 ether));
+        // The lootbox module delegatecall target stays real: that dispatch is the regression
+        // under pin.
+        _backSdgnrsWithoutFlip();
 
         // Fund the player with sDGNRS via the Reward pool (game is the authorized caller).
         vm.startPrank(address(game));
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, player, PLAYER_FUNDING);
         vm.stopPrank();
-
-        // Mock ONLY the coinflip surface (FLIP settle leg + backing preview). The lootbox
-        // module delegatecall target is deliberately REAL — that dispatch is the regression
-        // under pin.
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.previewClaimCoinflips.selector),
-            abi.encode(uint256(0))
-        );
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.redeemableFlipBacking.selector),
-            abi.encode(uint256(0))
-        );
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.withdrawRedeemedFlip.selector),
-            abi.encode()
-        );
     }
 
     // =====================================================================
     //                       SEEDING / READER HELPERS
     // =====================================================================
-
-    function _setGameClaimableSdgnrs(uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(game.walletIdOf_g3120(address(sdgnrs))), GAME_CLAIMABLE_SLOT));
-        uint256 word = uint256(vm.load(address(game), slot));
-        word = (word & (type(uint256).max << 128)) | uint128(amount);
-        vm.store(address(game), slot, bytes32(word));
-    }
-
-    function _setGameClaimablePool(uint128 amount) internal {
-        uint256 slot1Val = uint256(vm.load(address(game), bytes32(uint256(GAME_SLOT1))));
-        slot1Val = (slot1Val & type(uint128).max) | (uint256(amount) << 128);
-        vm.store(address(game), bytes32(uint256(GAME_SLOT1)), bytes32(slot1Val));
-    }
-
-    /// @dev Session word pinned for the settlement cohort (any word > 1).
-    uint256 internal constant SETTLEMENT_WORD = 0x5E771E;
-
-    /// @dev Resolve a day's pool by pranking the game contract (deterministic roll), mirroring the
-    ///      Game's resolve hook: the resolve and the settlement-cohort word pin happen together.
-    function _resolveDay(uint32 id, uint16 roll) internal { _resolveTestBatch(id, roll); }
-
-    /// @dev Seed the Game's published, not-yet-complete read session for `word` with its ticket
-    ///      stage done: the redemption consumer stage (stage 1), the only stage in which a live
-    ///      claim settles (the Game's resolve hook pins `word` for the cohort in the same step).
-    function _openSettlementStage(uint256 word) internal {
-        RecyclingState.seedWord(address(game), RecyclingState.readBuffer(address(game)), bytes32(word));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(0)));
-        vm.store(address(game), bytes32(0), bytes32(slot0 | (uint256(1) << 192))); // ticketsFullyProcessed
-        assertEq(game.rngConsumerStage_g379(), 1, "fixture: redemption consumer stage open");
-    }
 
     /// @dev The Redemption-stage worker, called as the Game the way mineFlip dispatches it,
     ///      settling the whole cohort. A refused claim would park instead of settling.
@@ -135,9 +68,8 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
         assertFalse(sdgnrs.redemptionSettlementPending_g153837(), "fixture: cohort cleared");
     }
 
-    /// @dev Give `who` live boon state: an unexpired coinflip boon (slot0). The claim-time
-    ///      lootbox resolution then takes the nested BoonModule delegatecall
-    ///      (checkAndClearExpiredBoon via the any-bits gate).
+    /// @dev Give `who` live boon state: an unexpired coinflip boon (slot0). The boon draw inside
+    ///      the nested BoonModule delegatecall then runs checkAndClearExpiredBoon (any-bits gate).
     function _injectBoonState(address who) internal {
         bytes32 base = keccak256(abi.encode(uint256(_giveWalletId(who)), SLOT_BOON_PACKED));
         uint24 day = game.currentDayView_g542950();
@@ -161,7 +93,7 @@ contract RedemptionLootboxReserveLeg is RedemptionCloseTools {
         assertGt(uint256(owedBase), 0, "precondition: burn must record a positive claim base");
 
         vm.warp(block.timestamp + 1 days);
-        _resolveDay(dayD, 175);
+        _resolveTestBatch(dayD, 175);
 
         uint256 totalRolledEth = (uint256(owedBase) * 175) / 100;
         ethDirect = totalRolledEth / 2;

@@ -25,26 +25,12 @@ export const PROTOCOL_START_NONCE = MOCK_COUNT + 1; // = 3
 // (DEPLOY_TS_DEGENESIS) or 8 days later on day index 9 (DEPLOY_TS_LEGACY, its default).
 const DEPLOY_TIMESTAMP = 86400;
 
-/**
- * Patch ContractAddresses.sol with predicted addresses for Foundry's
- * DEFAULT_TEST_CONTRACT deployer.
- *
- * @returns {{ predicted, external, dayBoundary, deployTimestamp, FOUNDRY_TEST_CONTRACT, PROTOCOL_START_NONCE }}
- */
+/** Patch ContractAddresses.sol with addresses predicted for the FOUNDRY_TEST_CONTRACT deployer. */
 export function patchForFoundry() {
-  // Compute mock addresses at nonces 1-2
-  const mockAddrs = {};
-  const mockNames = [
-    "MockVRFCoordinator",
-    "MockStETH",
-  ];
-  for (let i = 0; i < MOCK_COUNT; i++) {
-    const addr = ethers.getCreateAddress({
-      from: FOUNDRY_TEST_CONTRACT,
-      nonce: i + 1,
-    });
-    mockAddrs[mockNames[i]] = addr;
-  }
+  const mockAddrs = {
+    MockVRFCoordinator: ethers.getCreateAddress({ from: FOUNDRY_TEST_CONTRACT, nonce: 1 }),
+    MockStETH: ethers.getCreateAddress({ from: FOUNDRY_TEST_CONTRACT, nonce: 2 }),
+  };
 
   const predicted = predictAddresses(
     FOUNDRY_TEST_CONTRACT,
@@ -65,15 +51,7 @@ export function patchForFoundry() {
 
   patchContractAddresses(predicted, external, dayBoundary, vrfKeyHash);
 
-  return {
-    predicted,
-    external,
-    mockAddrs,
-    dayBoundary,
-    deployTimestamp: DEPLOY_TIMESTAMP,
-    FOUNDRY_TEST_CONTRACT,
-    PROTOCOL_START_NONCE,
-  };
+  return { predicted, external, mockAddrs, dayBoundary };
 }
 
 // CLI entry point
@@ -81,10 +59,10 @@ const scriptPath = process.argv[1];
 if (scriptPath && scriptPath.endsWith("patchForFoundry.js")) {
   const result = patchForFoundry();
   console.log("Foundry ContractAddresses patched:");
-  console.log(`  Deployer:       ${result.FOUNDRY_TEST_CONTRACT}`);
-  console.log(`  Protocol nonce: ${result.PROTOCOL_START_NONCE}`);
+  console.log(`  Deployer:       ${FOUNDRY_TEST_CONTRACT}`);
+  console.log(`  Protocol nonce: ${PROTOCOL_START_NONCE}`);
   console.log(`  Day boundary:   ${result.dayBoundary}`);
-  console.log(`  Timestamp:      ${result.deployTimestamp}`);
+  console.log(`  Timestamp:      ${DEPLOY_TIMESTAMP}`);
   console.log(
     `  First contract: ${result.predicted.get("ICONS_32")} (ICONS_32)`
   );

@@ -3,8 +3,8 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {CrapsViews} from "../../craps/CrapsViews.sol";
+import {CrapsWindowInputs} from "../helpers/CrapsWindowInputs.sol";
 import {MockFlip, MockCoinflip, MockGame} from "../../craps/CrapsPins.sol";
-import {Craps} from "../../../contracts/Craps.sol";
 import {CrapsBattle} from "../../../contracts/CrapsBattle.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {CrapsPriceLib} from "../../../contracts/libraries/CrapsPriceLib.sol";
@@ -32,10 +32,9 @@ import {GameSlots} from "../../helpers/GameSlots.sol";
 ///      door's preconditions first, so a fuzz step is almost always a real state transition. The
 ///      few residual reverts (a race the vetting cannot see) are absorbed by
 ///      `fail_on_revert = false` without polluting the run.
-contract CrapsFlowHandler {
+contract CrapsFlowHandler is CrapsWindowInputs {
     Vm internal constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    CrapsViews public immutable craps;
     MockFlip internal immutable flip;
     MockCoinflip internal immutable coinflip;
     MockGame internal immutable game;
@@ -43,8 +42,6 @@ contract CrapsFlowHandler {
     /// @dev The game-side storage slots the words live in — the same numbers `CrapsPins` pins.
     uint256 internal constant WORD_SLOT = 3;
     uint256 internal constant DAY_WORD_SLOT = GameSlots.RNG_WORD_BY_DAY;
-
-    uint256 internal constant PERIODS = 7;
 
     // ── Actors ──────────────────────────────────────────────────────────────
     address[] public actors;
@@ -62,12 +59,9 @@ contract CrapsFlowHandler {
     uint256[] public ghost_betIds;
 
     uint256 public ghost_entries;
-    uint256 public ghost_dayTickets;
     uint256 public ghost_highSeats;
     uint256 public ghost_settledFields;
     uint256 public ghost_scheduledSettles;
-    uint256 public ghost_customBattles;
-    uint256 public ghost_donations;
     uint256 public ghost_repeatSettleCreditDelta;
     uint256 public ghost_keeps;
     /// @dev Craps steps that REVERTED — see `CrapsRngSealHandler.ghost_keepReverts`.
@@ -82,12 +76,10 @@ contract CrapsFlowHandler {
         for (uint256 i = 0; i < 5; ++i) {
             address a = address(uint160(0xA110 + i));
             actors.push(a);
-            game.setScore(a, 400 + i * 900);
             // Every actor already holds a Game wallet ID, as one that bought elsewhere does; the
             // non-paying doors refuse a wallet without one.
             game.registerWallet_g9539(a, true);
         }
-        game.setScore(creator, 5_000);
         game.registerWallet_g9539(creator, true);
     }
 
@@ -95,50 +87,6 @@ contract CrapsFlowHandler {
 
     function _actor(uint256 seed) internal view returns (address) {
         return actors[seed % actors.length];
-    }
-
-    function _dayStart() internal view returns (uint256) {
-        return block.timestamp - ((block.timestamp - 82_620) % 1 days);
-    }
-
-    function _closeOf(uint256 period) internal view returns (uint256) {
-        if (period + 1 == PERIODS) return 1 days - craps.EVENT_LEAD();
-        uint256 base = period == 0 ? craps.BONUS_EVENT_CLOSE() : period * craps.BONUS_PERIOD();
-        return base + craps.BONUS_CLOCK_ALIGN();
-    }
-
-    function _boundOf(uint24 day, uint256 period) internal pure returns (uint64) {
-        return uint64(uint256(day) * 8 + period + 1);
-    }
-
-    function _board(uint256 seed) internal pure returns (Craps.Bets memory b) {
-        uint24 count = uint24(seed % 8);
-        uint24 first = count > 3 ? 3 : count;
-        uint24 rest = count - first;
-        uint24 second = rest > 3 ? 3 : rest;
-        uint24 third = rest - second;
-        uint256 shape = (seed >> 3) % 5;
-        if (shape == 0) {
-            b.place4 = first;
-            b.place10 = second;
-            b.place5 = third;
-        } else if (shape == 1) {
-            b.passLine = first;
-            b.place4 = second;
-            b.place10 = third;
-        } else if (shape == 2) {
-            b.dontPass = first;
-            b.place4 = second;
-            b.place10 = third;
-        } else if (shape == 4) {
-            b.dontPass = count > 5 ? 5 : count;
-            b.place6 = count - b.dontPass;
-        } else {
-            b.place6 = first;
-            b.hard8 = second;
-            b.place8 = third;
-        }
-        // The low three seed bits now exercise every legal placed count, including zero.
     }
 
     function _setWord(uint48 index, uint256 word) internal {
@@ -200,7 +148,7 @@ contract CrapsFlowHandler {
         if (craps.dailyWordAt(d) == 0) return;
         vm.warp(_dayStart() + 1 days - craps.EVENT_LEAD());
         for (uint256 p = 0; p < PERIODS; ++p) {
-            uint64 bound = _boundOf(d, p);
+            uint64 bound = _windowSlot(d, p);
             if (craps.slotIndexOf(bound) == 0) {
                 try craps.armWindow(bound) returns (uint48 index) {
                     _setWord(index, uint256(keccak256(abi.encode("sweep", wordSeed, bound))) | 1);
@@ -210,7 +158,7 @@ contract CrapsFlowHandler {
         }
         _landWords(wordSeed);
         for (uint256 p = 0; p < PERIODS; ++p) {
-            uint64 bound = _boundOf(d, p);
+            uint64 bound = _windowSlot(d, p);
             uint48 idx = craps.slotIndexOf(bound);
             if (idx == 0 || craps.wordAt(idx - 1) == 0) continue;
             CrapsViews.Battle memory b = craps.battleOf(craps.keyOfSlot(bound));
@@ -229,7 +177,7 @@ contract CrapsFlowHandler {
         bool found;
         for (uint256 i = 0; i < PERIODS; ++i) {
             uint256 cand = (p + i) % PERIODS;
-            if (elapsed < _closeOf(cand) && craps.slotIndexOf(_boundOf(d, cand)) == 0) {
+            if (elapsed < _closeOf(cand) && craps.slotIndexOf(_windowSlot(d, cand)) == 0) {
                 p = cand;
                 found = true;
                 break;
@@ -270,7 +218,6 @@ contract CrapsFlowHandler {
         vm.prank(who);
         try craps.playCraps(_board(boardSeed), mult) returns (uint256) {
             ++ghost_entries;
-            ++ghost_dayTickets;
             if (high) ++ghost_highSeats;
         } catch {}
     }
@@ -369,7 +316,6 @@ contract CrapsFlowHandler {
         try craps.createBattle(
             played, bankMult, goalMult, 2, uint40(block.timestamp + 2 hours), false, 0
         ) returns (uint64 slot) {
-            ++ghost_customBattles;
             address who = _actor(actorSeed);
             vm.prank(who);
             try craps.enterBattle(slot, _board(boardSeed), 1) returns (uint256 betId) {
@@ -389,13 +335,11 @@ contract CrapsFlowHandler {
         uint24 d = craps.currentDayIndex();
         if (craps.dailyWordAt(d) == 0) return;
         uint256 p = periodSeed % PERIODS;
-        if (craps.slotIndexOf(_boundOf(d, p)) != 0) return;
+        if (craps.slotIndexOf(_windowSlot(d, p)) != 0) return;
         if (block.timestamp - _dayStart() >= _closeOf(p)) return;
         address who = _actor(actorSeed);
         vm.prank(who);
-        try craps.donate(false, p, uint24(1 + (granules % 5))) {
-            ++ghost_donations;
-        } catch {}
+        try craps.donate(false, p, uint24(1 + (granules % 5))) {} catch {}
     }
 
     /// @dev Land a word on every armed-but-wordless window of the open day. Maintenance arms
@@ -405,7 +349,7 @@ contract CrapsFlowHandler {
     function _landWords(uint256 wordSeed) internal {
         uint24 d = craps.currentDayIndex();
         for (uint256 p = 0; p < PERIODS; ++p) {
-            uint64 bound = _boundOf(d, p);
+            uint64 bound = _windowSlot(d, p);
             uint48 idx = craps.slotIndexOf(bound);
             if (idx == 0) continue;
             if (craps.wordAt(idx - 1) == 0) {
@@ -421,7 +365,7 @@ contract CrapsFlowHandler {
         if (craps.dailyWordAt(d) == 0) return;
         _landWords(wordSeed);
         for (uint256 p = 0; p < PERIODS; ++p) {
-            uint64 bound = _boundOf(d, p);
+            uint64 bound = _windowSlot(d, p);
             if (craps.slotIndexOf(bound) != 0) continue;
             uint256 close = _closeOf(p);
             if (block.timestamp - _dayStart() < close) vm.warp(_dayStart() + close);
@@ -447,13 +391,13 @@ contract CrapsFlowHandler {
         // `slot` may be a scheduled window's or a custom battle's — `ghost_slots` tracks both —
         // so this settles through the unrestricted test door. Production settles every armed
         // field only through mineFlip's read stage, in cohort order, which `keep` drives.
-        try craps.settleSlot(slot, type(uint64).max) {} catch {
+        try craps.settleSlot(slot) {} catch {
             return;
         }
         ++ghost_settledFields;
         if (slot < 1 << 40) ++ghost_scheduledSettles;
         uint256 before = coinflip.totalCredited();
-        try craps.settleSlot(slot, type(uint64).max) {} catch {}
+        try craps.settleSlot(slot) {} catch {}
         ghost_repeatSettleCreditDelta += coinflip.totalCredited() - before;
     }
 
@@ -504,13 +448,5 @@ contract CrapsFlowHandler {
 
     function slotCount() external view returns (uint256) {
         return ghost_slots.length;
-    }
-
-    function openedDayAt(uint256 i) external view returns (uint24) {
-        return ghost_openedDays[i];
-    }
-
-    function slotAt(uint256 i) external view returns (uint64) {
-        return ghost_slots[i];
     }
 }

@@ -3,6 +3,8 @@ pragma solidity 0.8.38;
 
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
 /// @title WalletSeed — test-side wallet-table registration and decoding for storage harnesses
 /// @notice Harnesses that extend Game storage (directly or through a module) mix this in to
@@ -17,6 +19,21 @@ abstract contract WalletSeed is DegenerusGameStorage {
         _setSubLaneAt(position, uint256(id) | (tickets ? SUB_TICKETS_BIT : 0));
         _setSubscriberCount(count + 1);
         _setSubMetaLane(id, position + 1);
+    }
+
+    /// @dev Make the seat the subscriber draw picks on `word` a fresh wallet with a live run span.
+    ///      The caller sets the AFKing endpoint day.
+    function _seedSeatDrawWinner(uint256 word) internal returns (uint32 winner) {
+        while (_subscribers.length < 2) {
+            _seedSubscriber(_seedWallet(address(uint160(0x5EA70000 + _subscribers.length))), false);
+        }
+        uint256 len = _subscribers.length;
+        uint256 boxes = _subBoxCount;
+        uint256 idx = 1 + EntropyLib.hash2(RngTags.SUBSCRIBER_DRAW, word) % (len - 1);
+        uint256 position = idx < boxes ? idx : SUBSCRIBER_CAP - (idx - boxes);
+        winner = _seedWallet(address(uint160(0x5EA7F000)));
+        _setSubLaneAt(position, uint256(winner));
+        _setSubMetaLane(winner, (position + 1) | (uint256(1) << SUB_META_RUN_START_SHIFT));
     }
 
     function _clearSubscriberSet() internal {
@@ -74,6 +91,33 @@ abstract contract WalletSeed is DegenerusGameStorage {
     function _halfPassesOf(address owner) internal view returns (uint256) {
         uint32 id = _walletIdOf(owner);
         return id == 0 ? 0 : _halfPassCount(id);
+    }
+
+    /// @dev Zero every entry-owed record queued on `key`, then release the queue root.
+    function _consumeQueue(uint24 key) internal {
+        uint256[] storage q = ticketQueue[_ticketQueueStorageKey(key)];
+        uint256 n = _ticketQueueLength(key);
+        for (uint256 i; i < n; ++i) _setEntryOwed(key, _tqPositionAt(q, i), 0);
+        _releaseTicketQueue(key);
+    }
+
+    /// @dev Append a pack to foil cohort `key` at that cohort's count.
+    function _foilAppend(uint24 key, uint256 pack) internal {
+        uint256 i = _foilCount(key);
+        uint256 s = _foilSlot(key, i);
+        assembly ("memory-safe") { sstore(s, pack) }
+        if (key == _foilWriteKey()) foilWriteCount = uint32(i + 1);
+        else foilReadCount = uint32(i + 1);
+    }
+
+    /// @dev Ordered digest of `lvl`'s bucket lengths and lane owners, with the total entry count.
+    function _bucketsDigest(uint24 lvl) internal view returns (bytes32 out, uint256 count) {
+        for (uint256 t; t < 256; ++t) {
+            uint256 n = _bucketLength(lvl, t);
+            count += n;
+            out = keccak256(abi.encode(out, t, n));
+            for (uint256 i; i < n; ++i) out = keccak256(abi.encode(out, _bucketOwnerAt(lvl, uint8(t), i)));
+        }
     }
 
     /// @dev Register `owner` and append its ID to the packed deity lanes.

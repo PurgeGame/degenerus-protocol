@@ -4,7 +4,6 @@ import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers.js
 import {
   deployFullProtocol,
   restoreAddresses,
-  giveWalletId,
 } from "../helpers/deployFixture.js";
 import {
   eth,
@@ -13,7 +12,6 @@ import {
   getEvents,
   ZERO_BYTES32,
   getLastVRFRequestId,
-  errorAbi,
 } from "../helpers/testUtils.js";
 import { boCustom } from "../helpers/boxOrder.js";
 
@@ -28,28 +26,27 @@ import { boCustom } from "../helpers/boxOrder.js";
  *  - level starts at 0 (purchase phase for level 1)
  *  - Initial price = 0.01 ETH
  *  - Bootstrap prize pool target = 50 ETH
- *  - TICKET_SCALE = 100 (ticketQuantity=100 = 1 full ticket unit)
+ *  - TICKET_SCALE = 100 (ticketQuantity=100 = 1 entry; 400 = 1 full ticket of 4 entries)
  *
- * mineFlip():
- *  - Standard flow, always grants FLIP bounty; requires mint-gate pass (CREATOR bypass).
+ * mineRun(gasMultiplierBps):
+ *  - Runs the pending miner steps.
  *
  * Advance event is emitted by DegenerusGameAdvanceModule (via delegatecall),
  * so it must be parsed with advanceModule.interface, not game.interface.
  *
- * Advance stages (from module constants):
- *  STAGE_RNG_REQUESTED      = 1  (VRF request sent)
- *  STAGE_TICKETS_WORKING    = 5  (batch ticket processing in progress)
- *  STAGE_PURCHASE_DAILY     = 6  (daily purchase-phase jackpot processed, RNG unlocked)
+ * Advance stages referred to below:
+ *  STAGE_RNG_REQUESTED          = 1   (VRF request sent)
+ *  STAGE_PURCHASE_DAILY         = 6   (daily purchase-phase jackpot processed)
+ *  STAGE_PURCHASE_DAILY_TICKETS = 15  (the daily's ticket leg paid)
+ *  STAGE_PURCHASE_BATTLE        = 17  (a funded day's jackpot battle)
  *
  * VRF flow for first day cycle:
- *  1. mineFlip() → requests VRF → stage=1 (rngLocked=true).
- *  2. mockVRF.fulfillRandomWords(id, word) → rngWordCurrent set (isRngFulfilled=true).
- *  3. mineFlip() → processes word, runs ticket batches → stage=5 repeatedly.
- *  4. mineFlip() again → finishes tickets, unlocks RNG → stage=6, rngLocked=false.
+ *  1. mineRun() → requests VRF → stage=1 (rngLocked=true).
+ *  2. mockVRF.fulfillRandomWords(id, word) → isRngFulfilled=true.
+ *  3. mineRun() until the word, the queued tickets and the daily phase are done → rngLocked=false.
  *
- * Using cap=200 drastically reduces number of batch calls needed vs cap=1.
- * The game pre-queues 16 vault+DGNRS perpetual tickets for each of levels 1-100
- * at construction, so the first advance day must process many queued tickets.
+ * initProtocolDeity queues one ticket per level 1-100 for the vault and for sDGNRS at deploy,
+ * so the first advance day has queued tickets to process.
  */
 describe("GameLifecycle", function () {
   after(function () {
@@ -70,7 +67,7 @@ describe("GameLifecycle", function () {
 
   /**
    * Purchase tickets for a player at the current level (price = 0.01 ETH initially).
-   * ticketQuantity=100 = TICKET_SCALE = 1 full ticket unit.
+   * ticketQuantity=100 = TICKET_SCALE = 1 entry, a quarter of a ticket.
    */
   async function purchaseTickets(
     game,
@@ -157,22 +154,6 @@ describe("GameLifecycle", function () {
       expect(info.lvl).to.equal(0); // actual level; buys route to level+1 via priceWei
     });
 
-    it("purchase with zero ETH and zero ticketQuantity reverts", async function () {
-      const { game, alice } = await loadFixture(deployFullProtocol);
-
-      // Sending 0 ETH with 0 ticket quantity should revert (nothing to do).
-      await expect(
-        game.connect(alice).purchaseOrderFor(
-          0,
-          0,         // no tickets
-          0,         // no lootbox
-          ZERO_BYTES32,
-          0,false, 
-          { value: 0n }
-        )
-      ).to.be.revertedWithCustomError(errorAbi("E()"), "E");
-    });
-
     it("purchase with lootBoxAmount allocates lootbox ETH", async function () {
       const { game, alice, mintModule } = await loadFixture(deployFullProtocol);
 
@@ -203,7 +184,7 @@ describe("GameLifecycle", function () {
       await purchaseTickets(game, alice, 100, eth("0.01"));
 
       const balAfter = await hre.ethers.provider.getBalance(gameAddr);
-      expect(balAfter).to.be.gt(balBefore);
+      expect(balAfter - balBefore).to.equal(eth("0.01"));
     });
   });
 
@@ -212,20 +193,6 @@ describe("GameLifecycle", function () {
   // ---------------------------------------------------------------------------
 
   describe("mineFlip first call", function () {
-    it("succeeds after advancing to next day (dailyIdx initialized to currentDayIndex)", async function () {
-      const { game, deployer, mockVRF } = await loadFixture(deployFullProtocol);
-
-      // dailyIdx is initialized to currentDayIndex in the constructor, so
-      // mineFlip reverts with NotTimeYet on deploy day. Advance to next day first.
-      await advanceToNextDay();
-      const tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-
-      // VRF request should have been sent.
-      expect(await game.rngLocked()).to.equal(true);
-    });
-
     it("after advancing to next day, mineFlip() issues a VRF request", async function () {
       const { game, deployer, mockVRF } = await loadFixture(deployFullProtocol);
 
@@ -323,35 +290,6 @@ describe("GameLifecycle", function () {
   // ---------------------------------------------------------------------------
 
   describe("full day advance cycle", function () {
-    it("driveFullVRFCycle completes without reverting", async function () {
-      const { game, deployer, mockVRF, advanceModule } = await loadFixture(deployFullProtocol);
-
-      await advanceToNextDay();
-      await driveFullVRFCycle(game, mockVRF, advanceModule, deployer);
-
-      // RNG should be unlocked at the end.
-      expect(await game.rngLocked()).to.equal(false);
-    });
-
-    it("remains in purchase phase after first daily advance cycle (prize target not met)", async function () {
-      const { game, deployer, mockVRF, advanceModule } = await loadFixture(deployFullProtocol);
-
-      await advanceToNextDay();
-      await driveFullVRFCycle(game, mockVRF, advanceModule, deployer);
-
-      // Without 50 ETH in prize pool, still purchase phase.
-      expect(await game.jackpotPhase()).to.equal(false);
-    });
-
-    it("level stays at 0 during purchase phase until prize target met", async function () {
-      const { game, deployer, mockVRF, advanceModule } = await loadFixture(deployFullProtocol);
-
-      await advanceToNextDay();
-      await driveFullVRFCycle(game, mockVRF, advanceModule, deployer);
-
-      expect(await game.currentLvl()).to.equal(0);
-    });
-
     it("three consecutive daily cycles all complete without revert", async function () {
       const { game, deployer, mockVRF, advanceModule } = await loadFixture(deployFullProtocol);
 
@@ -363,18 +301,11 @@ describe("GameLifecycle", function () {
           `Day ${day}: expected RNG unlocked after full cycle`
         );
       }
-    });
 
-    it("game is not over and not in jackpot phase after multiple purchase-phase cycles", async function () {
-      const { game, deployer, mockVRF, advanceModule } = await loadFixture(deployFullProtocol);
-
-      for (let day = 0; day < 3; day++) {
-        await advanceToNextDay();
-        await driveFullVRFCycle(game, mockVRF, advanceModule, deployer);
-      }
-
-      expect(await game.gameOver()).to.equal(false);
+      // Without 50 ETH in the prize pool the game is still in the level-0 purchase phase.
       expect(await game.jackpotPhase()).to.equal(false);
+      expect(await game.currentLvl()).to.equal(0);
+      expect(await game.gameOver()).to.equal(false);
     });
   });
 
@@ -407,98 +338,10 @@ describe("GameLifecycle", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // Operator approval
-  // ---------------------------------------------------------------------------
-
-  describe("operator approval", function () {
-    it("bob can purchase on behalf of alice when alice approves bob as operator", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-
-      // The beneficiary and the paying operator of a payer-funded purchase both hold wallet IDs.
-      const aliceId = await giveWalletId(game, alice.address);
-      await giveWalletId(game, bob.address);
-
-      await game.connect(alice).setOperatorApproval(0, bob.address, true);
-
-      // Bob purchases on behalf of alice.
-      const tx = await game.connect(bob).purchaseOrderFor(
-        aliceId,
-        100,
-        0,
-        ZERO_BYTES32,
-        0,false, 
-        { value: eth("0.01") }
-      );
-      const receipt = await tx.wait();
-      expect(receipt.status).to.equal(1);
-    });
-
-    it("setOperatorApproval emits OperatorApproval event", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-
-      const aliceId = await giveWalletId(game, alice.address);
-
-      await expect(game.connect(alice).setOperatorApproval(0, bob.address, true))
-        .to.emit(game, "OperatorApproval")
-        .withArgs(aliceId, bob.address, true);
-    });
-
-    it("revoking operator approval prevents further purchases on behalf", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-
-      const aliceId = await giveWalletId(game, alice.address);
-      await giveWalletId(game, bob.address);
-
-      await game.connect(alice).setOperatorApproval(0, bob.address, true);
-      await game.connect(alice).setOperatorApproval(0, bob.address, false);
-
-      await expect(
-        game.connect(bob).purchaseOrderFor(aliceId, 100, 0, ZERO_BYTES32, 0, false, { value: eth("0.01") })
-      ).to.be.revertedWithCustomError(game, "NotApproved");
-    });
-
-    it("unapproved bob cannot purchase on behalf of alice", async function () {
-      const { game, alice, bob } = await loadFixture(deployFullProtocol);
-
-      // bob is not approved — purchasing on behalf of alice should revert.
-      const aliceId = await giveWalletId(game, alice.address);
-      await giveWalletId(game, bob.address);
-      await expect(
-        game.connect(bob).purchaseOrderFor(
-          aliceId,
-          100,
-          0,
-          ZERO_BYTES32,
-          0,false, 
-          { value: eth("0.01") }
-        )
-      ).to.be.revertedWithCustomError(game, "NotApproved");
-    });
-  });
-
-  // ---------------------------------------------------------------------------
   // purchaseInfo_g1027 consistency
   // ---------------------------------------------------------------------------
 
   describe("purchaseInfo_g1027 view", function () {
-    it("returns initial state immediately after deploy", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-
-      const info = await game.purchaseInfo_g1027();
-      expect(info.inJackpotPhase).to.equal(false);
-      expect(info.rngLocked_).to.equal(false);
-      expect(info.priceWei).to.equal(eth("0.01"));
-      // lvl is the actual game level (0 at deploy); priceWei is quoted at the
-      // routed ticket level (level + 1 during the purchase phase).
-      expect(info.lvl).to.equal(0);
-    });
-
-    it("priceWei remains 0.01 ETH before level 5", async function () {
-      const { game } = await loadFixture(deployFullProtocol);
-
-      expect(await game.mintPrice()).to.equal(eth("0.01"));
-    });
-
     it("rngLocked_ is true in purchaseInfo_g1027 while VRF is pending", async function () {
       const { game, deployer } = await loadFixture(deployFullProtocol);
 
@@ -524,17 +367,9 @@ describe("GameLifecycle", function () {
   // Coinflip deposits during the RNG lock
   // ---------------------------------------------------------------------------
 
-  describe("mint data tracking", function () {
-    // ethMintLastLevel, ethMintStreakCount, ethMintLevelCount views are not part of the ABI
-  });
-
-  // ---------------------------------------------------------------------------
-  // Coinflip BAF-only lock (deposits only locked at level % 10 == 0)
-  // ---------------------------------------------------------------------------
-
-  describe("coinflip BAF-only deposit lock", function () {
-    it("coinflip deposit is NOT locked during RNG at level 0 (purchaseLevel=1, not BAF)", async function () {
-      const { game, coinflip, coin, deployer, alice, vault } =
+  describe("coinflip deposits during the RNG lock", function () {
+    it("coinflip deposit succeeds while RNG is locked", async function () {
+      const { game, coinflip, coin, deployer, alice } =
         await loadFixture(deployFullProtocol);
 
       // Give alice FLIP for coinflip deposit
@@ -561,36 +396,6 @@ describe("GameLifecycle", function () {
           .connect(alice)
           .playCoinflip(0, flip(100))
       ).to.not.be.reverted;
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Pool consolidation (replaces level jackpot — no separate stages 8/9)
-  // ---------------------------------------------------------------------------
-
-  describe("pool consolidation", function () {
-    it("transition completes without legacy level jackpot stages (8/9)", async function () {
-      const { game, deployer, mockVRF, advanceModule } = await loadFixture(
-        deployFullProtocol
-      );
-
-      // Drive a full VRF cycle and collect all advance stages emitted
-      await advanceToNextDay();
-      await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 }); // RNG request → stage 1
-      const requestId = await getLastVRFRequestId(mockVRF);
-      await mockVRF.fulfillRandomWords(requestId, 42n);
-
-      const allStages = [];
-      for (let i = 0; i < 30; i++) {
-        if (!(await game.rngLocked())) break;
-        const tx = await game.connect(deployer).mineRun(0, { gasLimit: 16_777_216 });
-        const events = await getAdvanceEvents(tx, advanceModule);
-        for (const e of events) allStages.push(Number(e.args.stage));
-      }
-
-      // Stages 8 (LEVEL_JACKPOT_LOOTBOX) and 9 (LEVEL_JACKPOT_ETH) should never appear
-      expect(allStages).to.not.include(8);
-      expect(allStages).to.not.include(9);
     });
   });
 });

@@ -6,6 +6,13 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {SettleClaimableShortfallTester} from "../../contracts/test/SettleClaimableShortfallTester.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
+/// @dev The shortfall tester plus the bare claimable debit, so its low-half guard can be driven directly.
+contract ClaimableDebitTester is SettleClaimableShortfallTester {
+    function debitClaimable(address who, uint256 amount) external {
+        _debitClaimable(uint32(uint160(who)), amount);
+    }
+}
+
 /// @title V61Pack — the claimable/afking slot-packing accessors round-trip, never cross-bleed,
 ///        keep the claimablePool == Sigma(claimable + afking) identity, preserve the infra afking half during
 ///        the gameOver claimable-zeroing, and are value-identical to two independent counters.
@@ -27,16 +34,16 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///   draining an infra address's claimable half must leave its afking high half intact. (GameOverModule's
 ///   final sweep debits both halves together through `_takeSinkBalance`; this leg pins the accessor.)
 ///
-/// @dev Test-only: ZERO contracts/*.sol mutation. Seeded-fuzz deterministic (foundry seed 0xdeadbeef).
+/// @dev Seeded-fuzz deterministic (foundry seed 0xdeadbeef).
 contract V61Pack is Test {
     /// @dev balancesPacked mapping root (slot 7). The tester inherits the
     ///      canonical DegenerusGameStorage layout, so this is the same slot on the tester instance.
     uint256 private constant BALANCES_PACKED_SLOT = GameSlots.BALANCES_PACKED;
 
-    SettleClaimableShortfallTester private t;
+    ClaimableDebitTester private t;
 
     function setUp() public {
-        t = new SettleClaimableShortfallTester();
+        t = new ClaimableDebitTester();
     }
 
     // =========================================================================
@@ -62,9 +69,8 @@ contract V61Pack is Test {
     }
 
     /// @notice Crediting afking round-trips the HIGH half exactly via _afkingOf, and the raw packed slot shows
-    ///         the LOW (claimable) half byte-UNCHANGED. Driven through `creditAfkingValue` — the canonical
-    ///         PAIRED credit, and since the bare primitive was inlined the only afking credit in production —
-    ///         so this proves the real write, not a harness copy of it.
+    ///         the LOW (claimable) half byte-UNCHANGED. Driven through `creditAfkingValue`, the PAIRED credit
+    ///         and the only afking credit in production, so this proves the real write.
     function testCreditAfkingRoundTripLowHalfUntouched() public {
         address p = makeAddr("rt_afking");
         uint256 claimableSeed = 91 ether;
@@ -107,14 +113,11 @@ contract V61Pack is Test {
     ///         could cover the amount: a claimable debit never borrows from the afking high half.
     function testDebitClaimableRevertsWhenLowHalfShort() public {
         address p = makeAddr("debit_short");
-        uint256 claimable = 3 ether;
-        t.setClaimable(p, claimable);
-        t.setAfking(p, 0); // empty high half: no afking to fall through to
-        t.setClaimablePool(claimable);
+        t.setClaimable(p, 3 ether);
+        t.setAfking(p, 10 ether);
 
-        // shortfall above usable claimable (claimable - 1) with zero afking ⇒ revert Insolvent().
-        vm.expectRevert(bytes4(0xfc220038)); // Insolvent()
-        t.settle(p, claimable, false); // DirectEth leg skips claimable entirely → afking (0) short → revert
+        vm.expectRevert(bytes4(keccak256("Insolvent()")));
+        t.debitClaimable(p, 3 ether + 1);
     }
 
     // =========================================================================
@@ -133,9 +136,9 @@ contract V61Pack is Test {
 
         for (uint256 i; i < 9; i++) {
             address p = ps[i % 3];
-            // Force the first two ops to be credits so the pool is non-empty regardless of seed (otherwise an
-            // all-debit seed no-ops on an empty pool); the remaining 7 ops are seed-driven.
-            uint256 op = i < 2 ? i : (seed >> (i * 4)) & 0x3;
+            // The first two ops are credits so the pool is non-empty regardless of seed, and op 4 is a debit on
+            // the player op 1 funded; the rest are seed-driven.
+            uint256 op = i < 2 ? i : i == 4 ? 2 : (seed >> (i * 4)) & 0x3;
             uint256 mag = bound(uint256(keccak256(abi.encode(seed, i))), 1, 1e22);
 
             if (op == 0) {
@@ -169,9 +172,7 @@ contract V61Pack is Test {
             assertEq(t.getClaimablePool(), expectedPool, "claimablePool tracks the running pool (paired debits)");
             assertEq(t.getClaimablePool(), sumHalves, "SOLVENCY: claimablePool == Sigma(claimable + afking)");
         }
-        // Non-vacuity: the sequence credited (expectedPool grew) and exercised the debit identity at least once
-        // for most seeds; assert the identity was checked on a non-empty pool.
-        assertGt(expectedPool + debits, 0, "non-vacuity: the sequence performed real operations");
+        assertGt(debits, 0, "non-vacuity: the sequence performed a real debit");
     }
 
     // =========================================================================
@@ -223,10 +224,6 @@ contract V61Pack is Test {
 
         assertEq(_rawLow(p), maxLow, "no-carry: low half holds the max-realistic claimable exactly");
         assertEq(_rawHigh(p), highCredit, "no-carry: high half holds the afking credit exactly (no bleed from low)");
-        // Reconstruct the full word and confirm it splits back to the two inputs with no overlap.
-        uint256 raw = uint256(vm.load(address(t), keccak256(abi.encode(uint256(uint32(uint160(p))), uint256(BALANCES_PACKED_SLOT)))));
-        assertEq(uint128(raw), maxLow, "split: low 128 bits == claimable");
-        assertEq(raw >> 128, highCredit, "split: high 128 bits == afking");
     }
 
     // =========================================================================

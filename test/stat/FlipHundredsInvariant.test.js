@@ -5,64 +5,20 @@
 // rounding inputs; they do not substitute copied arithmetic for contract execution.
 
 import { expect } from "chai";
-import fs from "node:fs";
 import path from "node:path";
+import { bodyOf } from "../helpers/sourceBody.js";
 
 const SRC = (rel) => path.resolve(process.cwd(), rel);
 const JACKPOT = SRC("contracts/modules/DegenerusGameJackpotDrawModule.sol");
-const LOOTBOX = SRC("contracts/modules/DegenerusGameLootboxModule.sol");
-const DEGENESIS = SRC("contracts/modules/DegenerusGameDegenesisModule.sol");
 const DEGENERETTE = SRC("contracts/modules/DegenerusGameDegeneretteModule.sol");
 const CRAPS_ENGINE = SRC("contracts/CrapsEngine.sol");
 
-// Brace-match function-body extractor (copied from
-// test/unit/JackpotTicketRollSilentColdBust.test.js).
-function extractBody(source, signature) {
-  const fnIdx = source.indexOf(signature);
-  if (fnIdx < 0) return null;
-  let depth = 0;
-  let bodyStart = -1;
-  let bodyEnd = -1;
-  for (let i = fnIdx; i < source.length; i++) {
-    if (source[i] === "{") {
-      if (depth === 0) bodyStart = i;
-      depth++;
-    } else if (source[i] === "}") {
-      depth--;
-      if (depth === 0) {
-        bodyEnd = i;
-        break;
-      }
-    }
-  }
-  if (bodyStart < 0 || bodyEnd < 0) return null;
-  return source.slice(bodyStart, bodyEnd + 1);
-}
-
-// Strip `//` line comments so structural greps do not self-invalidate on comment prose.
-function stripLineComments(body) {
-  return body
-    .split("\n")
-    .map((line) => {
-      const idx = line.indexOf("//");
-      return idx >= 0 ? line.slice(0, idx) : line;
-    })
-    .join("\n");
-}
-
-function bodyOf(file, signature) {
-  const source = fs.readFileSync(file, "utf8");
-  const body = extractBody(source, signature);
-  expect(body, `\`${signature}\` body not found in ${file}`).to.not.equal(null);
-  return stripLineComments(body);
-}
-
-describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gate", function () {
+describe("FlipHundredsInvariant (stat-suite) — 100-FLIP granule call sites", function () {
   this.timeout(60_000);
 
 
 
-  describe("§3a budget-split sites carry the exact integer unit math", function () {
+  describe("budget-split sites carry the exact integer unit math", function () {
     it("[01a] site 1 `_awardDailyCoinToTraitWinners` rounds its own budget to whole 100-FLIP shares", function () {
       const body = bodyOf(JACKPOT, "function _awardDailyCoinToTraitWinners(");
       expect(
@@ -77,23 +33,10 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
         /c\.amount\s*=\s*\(\s*units\s*\/\s*c\.cap\s*\)\s*\*\s*FlipRoundLib\.FLIP_ROUND_UNIT\s*;/.test(body),
         "site 1 must pay each winner the same whole-unit share"
       ).to.equal(true);
-      expect(
-        /\bextra\b|\bextraStart\b|\bbaseUnits\b/.test(body),
-        "site 1 must carry no extra-unit machinery"
-      ).to.equal(false);
-      expect(
-        /_coinDrawPlan\s*\(/.test(body),
-        "site 1 runs its own split — no shared coin/Craps plan remains to defer to"
-      ).to.equal(false);
-      expect(
-        /_finishJackpotBattle\s*\(/.test(body),
-        "site 1 credits winners directly — no shared coin/Craps payout remains to settle through"
-      ).to.equal(false);
     });
 
-    it("[01b] `_playJackpotBattle` does no FLIP rounding of its own", function () {
+    it("[01b] `_runPurchaseJackpotBattle` does no FLIP rounding of its own", function () {
       const body = bodyOf(JACKPOT, "function _runPurchaseJackpotBattle(");
-      expect(/_coinDrawPlan\s*\(/.test(body), "the jackpot battle must not re-grow the shared coin/Craps plan").to.equal(false);
       expect(/FlipRoundLib/.test(body), "the jackpot battle performs no local FLIP rounding of its own").to.equal(false);
       expect(/JackpotBattleFieldLib\.prepare\s*\(\s*winners\s*\)/.test(body), "the draw passes its winners to the field library").to.equal(true);
     });
@@ -114,7 +57,7 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
 
 
 
-  describe("§3b big-leg truncate carries no RNG", function () {
+  describe("big-leg truncate carries no RNG", function () {
     it("[02a] site 3 `payGoldenTicket` truncates `flipCredit` to a whole unit", function () {
       const body = bodyOf(JACKPOT, "function payGoldenTicket(");
       expect(
@@ -148,15 +91,8 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
     });
   });
 
-  describe("§3c small-award sites carry the threshold-gated collapse", function () {
+  describe("small-award sites carry the threshold-gated collapse", function () {
     const SITES = [
-      { n: 4, file: DEGENESIS, sig: "function _degenesisOutcome(", seed: "seed", tag: "DEGENESIS_ROUND" },
-      {
-        n: 5,
-        file: LOOTBOX,
-        sig: "function _settleLootboxRoll(",
-        seed: "rollSeed", tag: "BOX_ROUND",
-      },
       { n: 6, file: DEGENERETTE, sig: "function _resolveBetWork(", seed: "c\\.rngWord", tag: "BET_ROUND" },
       // Site 7's collapse lives in `_flipSpinChain`, the helper both FLIP-spin entry
       // points delegate to (`resolveFlipSpinsFromBox` for the lootbox roll and the
@@ -214,9 +150,9 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
     });
   });
 
-  describe("Anti-grind: the caller-composed aggregate is NEVER rounded (§4)", function () {
-    it("[04a] `sweepDegeneretteBets` flushes through the shared `_flushOwner`, which mints `acc.flipMint` raw — no collapse at the flush", function () {
-      // Bets resolve ONLY through the permissionless in-order sweep `sweepDegeneretteBets`
+  describe("Anti-grind: the caller-composed aggregate is NEVER rounded", function () {
+    it("[04a] `_runDegeneretteWork` flushes through the shared `_flushOwner`, which mints `acc.flipMint` raw — no collapse at the flush", function () {
+      // Bets resolve ONLY through the permissionless in-order sweep `_runDegeneretteWork`
       // (reached via `game.mineRun`'s Degenerette stage), which loops queued bets
       // into a shared ResolveAcc and delegates the per-owner payout to `_flushOwner` (called
       // once per owner-run and once at the end of the call). The entry-point body itself
@@ -224,7 +160,7 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
       const entry = bodyOf(DEGENERETTE, "function _runDegeneretteWork(");
       expect(
         /_flushOwner\s*\(\s*(?:c\.)?acc\s*\)\s*;/.test(entry),
-        "sweepDegeneretteBets must settle through the shared per-owner flush"
+        "_runDegeneretteWork must settle through the shared per-owner flush"
       ).to.equal(true);
 
       const body = bodyOf(DEGENERETTE, "function _flushOwner(");
@@ -254,7 +190,7 @@ describe("FlipHundredsInvariant (stat-suite) — seven-site 100-FLIP granule gat
   describe("Negative gates: the paths deliberately left ragged", function () {
 
 
-    it("[05b] the degenerette affiliate `refFlip` credit is untouched (owner-ruled out of scope)", function () {
+    it("[05b] the degenerette affiliate `refFlip` credit is not rounded", function () {
       const body = bodyOf(DEGENERETTE, "function _resolveBetWork(");
       const refIdx = body.indexOf("uint256 refFlip");
       expect(refIdx, "`refFlip` affiliate credit not found").to.be.greaterThan(

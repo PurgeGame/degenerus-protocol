@@ -22,9 +22,8 @@ contract TerminalCoordinatorFixture {
 
 contract TerminalCoinflipFixture {
     uint256 public settlements;
-    uint24 public settledDay;
     function getCoinflipDayResult(uint24) external pure returns (uint16, bool) { return (0, false); }
-    function processCoinflipPayouts(uint8, uint256, uint24 day) external { ++settlements; settledDay = day; }
+    function processCoinflipPayouts(uint8, uint256, uint24) external { ++settlements; }
 }
 
 /// @dev Answers the payout's game-over hooks and balance reads with nothing.

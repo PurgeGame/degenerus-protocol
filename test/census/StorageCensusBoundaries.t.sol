@@ -21,8 +21,6 @@ import {GameFunding} from "../helpers/GameFunding.sol";
 abstract contract CensusBoundaryBase is StorageCensus {
     uint256 internal constant N = 16;
     uint256 internal constant NO_BUY = type(uint256).max;
-    address[] internal cast;
-    DegenerusGameLens internal lens;
 
     function _baseSetUp() internal {
         _deployProtocol();
@@ -33,7 +31,6 @@ abstract contract CensusBoundaryBase is StorageCensus {
             cast.push(p);
             vm.deal(p, 50_000 ether);
         }
-        _censusRegisterProtocol();
         censusOn = false;
     }
 
@@ -47,21 +44,8 @@ abstract contract CensusBoundaryBase is StorageCensus {
         censusOn = false;
     }
 
-    function _warpDay(uint24 d, uint256 secs) internal {
-        vm.warp(uint256(d - 1) * 1 days + GameTimeLib.JACKPOT_RESET_TIME + secs);
-    }
-
     function _today() internal view returns (uint24) {
         return game.currentDayView_g542950();
-    }
-
-    function _act(string memory label, uint256 i, address to, uint256 value, bytes memory data)
-        internal
-        returns (bool ok, bytes memory ret)
-    {
-        address p = cast[i];
-        if (p.balance < value + 1 ether) vm.deal(p, p.balance + value + 100 ether);
-        return _ctx(label, false, p, to, value, data);
     }
 
     function _buy(uint256 i, uint256 tickets, uint256 box) internal {
@@ -98,19 +82,6 @@ abstract contract CensusBoundaryBase is StorageCensus {
         for (uint256 k; k < maxDays && game.currentLvl() < lvl && !game.gameOver(); ++k) _day(divisor);
     }
 
-    function _seedNextPrizePool(uint256 targetNext) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        if (uint128(packed) >= targetNext) return;
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED),
-            bytes32((packed & ~uint256(type(uint128).max)) | targetNext));
-    }
-
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED)));
-        if (packed >> 128 >= targetFuture) return;
-        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32(uint256(uint128(packed)) | (targetFuture << 128)));
-    }
-
     /// @dev Teleport a live game (level >= 2) to `lvl` (WwxrpIncinerator.t.sol's `_jumpLevel`): level,
     ///      the two trait-buffer level stamps, and retire every skipped level's queues.
     function _jumpLevel(uint24 lvl) internal {
@@ -131,18 +102,6 @@ abstract contract CensusBoundaryBase is StorageCensus {
     function _fundLender() internal {
         vm.deal(address(sdgnrs), address(sdgnrs).balance + 100 ether);
         GameFunding.credit(2, 500 ether);
-    }
-
-    /// @dev Borrow for player i due at `due`, when the lens quotes an eligible loan.
-    function _borrow(uint256 i, uint24 due) internal returns (bool ok) {
-        uint32 id = game.walletIdOf_g3120(cast[i]);
-        if (id == 0) return false;
-        DegenerusGameLens.LoanQuote memory q;
-        try lens.previewBorrow(address(game), id, due, type(uint256).max) returns (DegenerusGameLens.LoanQuote memory r) {
-            q = r;
-        } catch {}
-        if (!q.eligible || q.principal < 0.05 ether) return false;
-        (ok,) = _act("borrow", i, address(game), 0, abi.encodeCall(game.borrow, (id, due, type(uint256).max, uint256(0))));
     }
 }
 
@@ -174,8 +133,8 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
         _on("century");
         for (uint256 day; day < 80 && game.currentLvl() <= 101 && !game.gameOver(); ++day) {
             uint24 lvl = game.currentLvl();
-            _seedNextPrizePool(49.9 ether + day * 10 ether);
-            _seedFuturePrizePool(200 ether);
+            _raiseNextPool(49.9 ether + day * 10 ether);
+            _raiseFuturePool(200 ether);
             uint24 d = _today() + 1;
             _warpDay(d, 10 minutes);
             _cMineAll(3000, d);
@@ -236,10 +195,6 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
         _off();
     }
 
-    function _purchaseInfo() internal view returns (uint24, bool, bool, bool, uint256) {
-        return game.purchaseInfo_g1027();
-    }
-
     // ------------------------------------------------------------------ BAF bracket, fire and skip
 
     /// @notice Level 9's last purchase day (the BAF draw is armed) across into level 10 and 11,
@@ -249,7 +204,7 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
         vm.pauseGasMetering();
         for (uint256 i; i < N; ++i) _flipFloat(i, 2_000_000);
         for (uint256 k; k < 120 && !game.gameOver(); ++k) {
-            (uint24 pl,, bool lastDay,,) = _purchaseInfo();
+            (uint24 pl,, bool lastDay,,) = game.purchaseInfo_g1027();
             if (pl == 9 && lastDay) break;
             // Coinflip activity before the bracket builds BAF scores (claims record them).
             uint256 i = k % N;
@@ -520,14 +475,7 @@ contract StorageCensusDegenesisBoundaryTest is CensusBoundaryBase {
         for (uint256 k; k < 8; ++k) {
             uint256 i = (c * 5 + k * 3) % N;
             uint256 amount = (100 + uint256(keccak256(abi.encode(c, k))) % 4900) * 0.0001 ether;
-            uint256 credit = game.degenesisCreditOf(cast[i]);
-            if (credit < amount) {
-                uint256 spend = ((amount - credit) * 4 + 0.001 ether - 1) / 0.001 ether * 0.001 ether;
-                if (spend < 0.01 ether) spend = 0.01 ether;
-                _act("purchase", i, address(game), spend, abi.encodeCall(game.purchaseOrderFor,
-                    (uint32(0), 0, BoxOrderLib.boCustom(spend), bytes32(0), MintPaymentKind.DirectEth, false)));
-            }
-            _act("buyDegenesisBox", i, address(game), amount, abi.encodeCall(game.purchaseDegenesisBox, (uint32(0), amount)));
+            _degenesisOrder(i, amount);
         }
         _warpDay(d, 13 hours);
         _cMineAll(3000, 300 + c);

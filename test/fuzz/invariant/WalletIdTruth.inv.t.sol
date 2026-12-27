@@ -7,8 +7,8 @@ import {PeripheralSlots} from "../../helpers/PeripheralSlots.sol";
 import {console} from "forge-std/console.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {DeployProtocol} from "../helpers/DeployProtocol.sol";
+import {EnvCounters} from "../helpers/RunFloors.sol";
 import {WalletIdTruthHandler} from "../handlers/WalletIdTruthHandler.sol";
-import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {GameSlots, GameSlotKeys, CrapsSlots} from "../../helpers/GameSlots.sol";
 import {GameFunding} from "../../helpers/GameFunding.sol";
@@ -24,7 +24,7 @@ import {GameFunding} from "../../helpers/GameFunding.sol";
 ///         - authorized actions accept only owners or approved operators, except explicit gift
 ///           and permissionless credit doors; claims never allocate an account.
 /// @dev Campaign size: the repo `[invariant]` default (256 runs x 128 depth).
-contract WalletIdTruthInvariant is DeployProtocol {
+contract WalletIdTruthInvariant is DeployProtocol, EnvCounters {
     WalletIdTruthHandler public handler;
     address[] internal seeded;
 
@@ -36,7 +36,7 @@ contract WalletIdTruthInvariant is DeployProtocol {
         // Every WalletRegistered from Game construction on reaches the handler's ghost list.
         vm.recordLogs();
         _deployProtocol();
-        vm.warp(block.timestamp + 1 days);
+        _openGame();
         mockVRF.fundSubscription(1, 1_000_000 ether);
         for (uint256 i; i < N_SEEDED; ++i) {
             address a = address(uint160(0x1D7A0000 + i));
@@ -56,6 +56,11 @@ contract WalletIdTruthInvariant is DeployProtocol {
         handler = new WalletIdTruthHandler(game, mockVRF, seeded);
         targetContract(address(handler));
         targetSelector(StdInvariant.FuzzSelector({addr: address(handler), selectors: _selectors()}));
+    }
+
+    /// @dev Takes a fresh deployment to the game the campaign starts on; a variant suite overrides it.
+    function _openGame() internal virtual {
+        vm.warp(block.timestamp + 1 days);
     }
 
     function invariant_walletIdTruth() public view {
@@ -108,7 +113,7 @@ contract WalletIdTruthInvariant is DeployProtocol {
                 " calls=", vm.toString(vm.envOr(string.concat(_counterKey("WID_C_"), k), uint256(0))),
                 " ok=", vm.toString(vm.envOr(string.concat(_counterKey("WID_OK_"), k), uint256(0))),
                 " regs=", vm.toString(vm.envOr(string.concat(_counterKey("WID_R_"), k), uint256(0))),
-                " reverts:", _revList(k)
+                " reverts:", _revList("WID", k)
             ));
         }
         _assertCoverage(runs, n);
@@ -138,26 +143,6 @@ contract WalletIdTruthInvariant is DeployProtocol {
             assertGt(vm.envOr(string.concat(_counterKey("WID_R_"), vm.toString(uint256(regs[i]))), uint256(0)), 0,
                 string.concat("vacuous: door never registered a wallet ID: ", handler.actionName(regs[i])));
         }
-    }
-
-    /// @dev Process-environment key for a campaign counter; a variant sharing the process overrides it.
-    function _counterKey(string memory k) internal pure virtual returns (string memory) {
-        return k;
-    }
-
-    function _revList(string memory k) internal view returns (string memory out) {
-        string memory list = vm.envOr(string.concat(_counterKey("WID_RVL_"), k), string(""));
-        if (bytes(list).length == 0) return "";
-        string[] memory parts = vm.split(list, " ");
-        for (uint256 i; i < parts.length; ++i) {
-            if (bytes(parts[i]).length == 0) continue;
-            out = string.concat(out, " ", parts[i], "x",
-                vm.toString(vm.envOr(string.concat(_counterKey("WID_RV_"), k, "_", parts[i]), uint256(0))));
-        }
-    }
-
-    function _bump(string memory key, uint256 add) internal {
-        vm.setEnv(key, vm.toString(vm.envOr(key, uint256(0)) + add));
     }
 
     function _selectors() internal pure returns (bytes4[] memory s) {
@@ -221,7 +206,7 @@ contract WalletIdTruthInvariant is DeployProtocol {
             try game.mineRun(0) {} catch (bytes memory reason) {
                 if (bytes4(reason) == NO_WORK) return;
                 if (bytes4(reason) == RNG_NOT_READY && _fulfillLast(salt * 1000 + i + 500)) continue;
-                return;
+                assembly ("memory-safe") { revert(add(reason, 32), mload(reason)) }
             }
         }
     }
@@ -572,6 +557,8 @@ contract WalletIdTruthInvariantDegenesis is WalletIdTruthInvariant {
     }
 
     function afterInvariant() public override {
+        ChainCallTally.tally("WalletIdTruthDegenesis", handler);
+        ChainStallProbe.check("WalletIdTruthDegenesis", address(game), mockVRF);
         uint256 runs = vm.envOr("WIDD_RUNS", uint256(0)) + 1;
         vm.setEnv("WIDD_RUNS", vm.toString(runs));
         uint256 bought = vm.envOr("WIDD_BOX_OK", uint256(0)) + handler.oks(2);

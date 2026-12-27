@@ -24,8 +24,8 @@ where
 Deterministic ordering (path, line).
 
 Scope: the files named in SCOPE_FILES (env override, comma-separated, relative to
-CONTRACTS_DIR). Default = the crank set: the advance module, the game facade and its
-storage base, and every module the advance module reaches by delegatecall.
+CONTRACTS_DIR). Default = the game facade and its storage base, every file under modules/,
+the craps table and jackpot battle sources, and BoundedCall.
 
 Text-level analysis, not a compiler pass. Comment and string content is masked before
 matching so prose mentions never count; brace depth gives the enclosing function; the
@@ -38,6 +38,8 @@ from pathlib import Path
 import re
 import sys
 
+from rng_window_extract import strip_comments_and_strings
+
 CONTRACTS_DIR = os.environ.get("CONTRACTS_DIR", "contracts")
 
 DEFAULT_SCOPE = [
@@ -47,34 +49,6 @@ DEFAULT_SCOPE = [
     "libraries/JackpotBattleFieldLib.sol",
     "DegenerusGame.sol",
     "storage/DegenerusGameStorage.sol",
-    "modules/DegenerusGameAdvanceModule.sol",
-    "modules/DegenerusGameRngModule.sol",
-    "modules/DegenerusGameTicketModule.sol",
-    "modules/DegenerusGameJackpotDrawModule.sol",
-    "modules/DegenerusGameJackpotDrawUtils.sol",
-    "modules/DegenerusGameRngUtils.sol",
-    "modules/DegenerusGameJackpotModule.sol",
-    "modules/DegenerusGameMintModule.sol",
-    "modules/GamePurchase.sol",
-    "modules/GamePurchaseBoon.sol",
-    "modules/GamePurchaseBox.sol",
-    "modules/GameHooks.sol",
-    "modules/DegenerusGameMintStreakUtils.sol",
-    "modules/DegenerusGamePayoutUtils.sol",
-    "modules/DegenerusGameGameOverModule.sol",
-    "modules/GameAfkingModule.sol",
-    "modules/DegenerusGameLootboxModule.sol",
-    "modules/DegenerusGameBoonModule.sol",
-    "modules/DegenerusGameWhaleModule.sol",
-    "modules/DegenerusGameFoilPackModule.sol",
-    "modules/DegenerusGameFoilCore.sol",
-    "modules/DegenerusGameFoilUserModule.sol",
-    "modules/DegenerusGameFoilWorkerModule.sol",
-    "modules/DegenerusGamePassModule.sol",
-    "modules/DegenerusGameEndgameModule.sol",
-    "modules/DegenerusGameDecimatorModule.sol",
-    "modules/DegenerusGameDegeneretteModule.sol",
-    "modules/DegenerusGameDegenesisModule.sol",
 ]
 
 # New consolidated components cannot silently escape the source census.
@@ -84,69 +58,6 @@ DEFAULT_SCOPE = sorted(set(DEFAULT_SCOPE) | {"modules/" + p.name for p in Path(C
 SCOPE_FILES = DEFAULT_SCOPE
 if os.environ.get("SCOPE_FILES"):
     SCOPE_FILES = [s.strip() for s in os.environ["SCOPE_FILES"].split(",") if s.strip()]
-
-# Extra files scanned ONLY for interface-typed instance declarations (so `coinflip.x()` in a
-# module resolves to `ICoinflip.x` even though the declaration lives in the storage base).
-DECL_FILES = SCOPE_FILES
-
-
-def strip_comments_and_strings(src: str) -> str:
-    out = []
-    i, n = 0, len(src)
-    state = "code"
-    while i < n:
-        c = src[i]
-        if state == "code":
-            if src.startswith("//", i):
-                state = "line"
-                out.append("  ")
-                i += 2
-                continue
-            if src.startswith("/*", i):
-                state = "block"
-                out.append("  ")
-                i += 2
-                continue
-            if c == '"':
-                state = "dq"
-                out.append('"')
-                i += 1
-                continue
-            if c == "'":
-                state = "sq"
-                out.append("'")
-                i += 1
-                continue
-            out.append(c)
-            i += 1
-        elif state == "line":
-            if c == "\n":
-                state = "code"
-                out.append(c)
-            else:
-                out.append(" ")
-            i += 1
-        elif state == "block":
-            if src.startswith("*/", i):
-                state = "code"
-                out.append("  ")
-                i += 2
-                continue
-            out.append("\n" if c == "\n" else " ")
-            i += 1
-        elif state in ("dq", "sq"):
-            q = '"' if state == "dq" else "'"
-            if c == "\\":
-                out.append("  ")
-                i += 2
-                continue
-            if c == q:
-                state = "code"
-                out.append(q)
-            else:
-                out.append(" ")
-            i += 1
-    return "".join(out)
 
 
 FN_RE = re.compile(
@@ -162,6 +73,7 @@ LOWLEVEL_RE = re.compile(r"\.(call|delegatecall|staticcall)\s*(?:\{[^}]*\}\s*)?\
 SELECTOR_RE = re.compile(r"\b(I[A-Za-z][A-Za-z0-9_]*)\s*\.\s*([a-zA-Z_][A-Za-z0-9_]*)\s*\.\s*selector\b")
 YUL_RE = re.compile(r"\b(call|staticcall|delegatecall)\s*\(")
 NEW_RE = re.compile(r"\bnew\s+([A-Z][A-Za-z0-9_]*)\s*(?:\{[^}]*\}\s*)?\(")
+BOUNDED_RE = re.compile(r"\bBoundedCall\.(callRemaining|callValueRemaining|staticcallRemaining|staticWordRemaining)\s*\(")
 
 
 def enclosing_functions(masked: str):
@@ -173,7 +85,7 @@ def enclosing_functions(masked: str):
     lines = masked.split("\n")
     for ln, line in enumerate(lines, 1):
         m = FN_RE.search(line)
-        if m and depth <= 1 + len(stack) * 0 and pending is None:
+        if m and depth <= 1 and pending is None:
             name = m.group(2) or m.group(3) or m.group(1)
             pending = name
         current = stack[-1][1] if stack else ""
@@ -232,7 +144,7 @@ def load(relpath: str):
 
 def main():
     instances = {}  # name -> Iface
-    for rel in DECL_FILES:
+    for rel in SCOPE_FILES:
         p = os.path.join(CONTRACTS_DIR, rel)
         if not os.path.exists(p):
             continue
@@ -256,33 +168,38 @@ def main():
         asm = assembly_lines(masked)
         lines = masked.split("\n")
         raw_lines = raw.split("\n")
-        for ln, line in enumerate(lines, 1):
+        # Matching runs over whole texts, so a call wrapped across lines is still one match.
+        sol = "\n".join("" if ln in asm else line for ln, line in enumerate(lines, 1))
+        yul = "\n".join(line if ln in asm else "" for ln, line in enumerate(lines, 1))
+        by_line = {}
+
+        def add(text, pos, callee):
+            ln = text.count("\n", 0, pos) + 1
+            by_line.setdefault(ln, []).append((pos - text.rfind("\n", 0, pos) - 1, callee))
+
+        for m in YUL_RE.finditer(yul):
+            add(yul, m.start(), f"yul:{m.group(1)}")
+        for m in CAST_CALL_RE.finditer(sol):
+            add(sol, m.start(), f"{m.group(1)}.{m.group(3)}")
+        if inst_re:
+            for m in inst_re.finditer(sol):
+                add(sol, m.start(), f"{instances[m.group(1)]}.{m.group(2)}")
+        for m in BOUNDED_RE.finditer(sol):
+            add(sol, m.start(), "bounded:" + m.group(1))
+        for m in LOWLEVEL_RE.finditer(sol):
+            kind = m.group(1)
+            # Selector-bound delegatecall: look ahead within the statement for I*.fn.selector.
+            ln = sol.count("\n", 0, m.start()) + 1
+            col = m.start() - sol.rfind("\n", 0, m.start()) - 1
+            window = "\n".join(lines[ln - 1 : min(len(lines), ln + 3)])
+            sm = SELECTOR_RE.search(window[col:]) if kind == "delegatecall" else None
+            add(sol, m.start(), f"delegatecall:{sm.group(1)}.{sm.group(2)}" if sm else f"lowlevel:{kind}")
+        for m in NEW_RE.finditer(sol):
+            add(sol, m.start(), f"new:{m.group(1)}")
+
+        for ln, found in sorted(by_line.items()):
             fn = fn_at.get(ln, "")
-            found = []
-            if ln in asm:
-                for m in YUL_RE.finditer(line):
-                    found.append((m.start(), f"yul:{m.group(1)}"))
-            else:
-                for m in CAST_CALL_RE.finditer(line):
-                    found.append((m.start(), f"{m.group(1)}.{m.group(3)}"))
-                if inst_re:
-                    for m in inst_re.finditer(line):
-                        found.append((m.start(), f"{instances[m.group(1)]}.{m.group(2)}"))
-                for m in re.finditer(r"\bBoundedCall\.(callRemaining|callValueRemaining|callBoolRemaining|staticcallRemaining|staticWordRemaining)\s*\(", line):
-                    found.append((m.start(), "bounded:" + m.group(1)))
-                for m in LOWLEVEL_RE.finditer(line):
-                    kind = m.group(1)
-                    # Selector-bound delegatecall: look ahead within the statement for I*.fn.selector.
-                    window = "\n".join(lines[ln - 1 : min(len(lines), ln + 3)])
-                    sm = SELECTOR_RE.search(window[m.start() :]) if kind == "delegatecall" else None
-                    if sm:
-                        found.append((m.start(), f"delegatecall:{sm.group(1)}.{sm.group(2)}"))
-                    else:
-                        found.append((m.start(), f"lowlevel:{kind}"))
-                for m in NEW_RE.finditer(line):
-                    found.append((m.start(), f"new:{m.group(1)}"))
-            if not found:
-                continue
+            line = lines[ln - 1]
             # Wrapping: the statement head (previous lines up to ';' or '{' + this line prefix).
             head = ""
             k = ln - 2

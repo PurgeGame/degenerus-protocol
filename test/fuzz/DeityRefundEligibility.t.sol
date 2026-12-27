@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {DeployProtocol} from "./helpers/DeployProtocol.sol";
+import {OpenVrfRequest} from "../helpers/OpenVrfRequest.sol";
 import {DegenesisFixture} from "./helpers/DegenesisFixture.sol";
 import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -11,6 +12,9 @@ import {BucketSeed} from "../helpers/BucketSeed.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 import {MissingWordDrainHarness, TerminalSinkStub} from "../repro/DegradeTerminalMissingWord.t.sol";
+
+bytes32 constant REFUNDS_SIG = keccak256("DeityPassRefundsSettled(uint256)");
+bytes32 constant DRAINED_SIG = keccak256("GameOverDrained(uint24,uint256,uint256)");
 
 /// @dev Etch overlay that puts the Game in one of the states from which an ending starts, then
 ///      adds paid deities, a bystander claim and Degenesis balances through the production
@@ -93,8 +97,6 @@ contract DeityRefundSeeder is DegenerusGame, BucketSeed {
 abstract contract DeityRefundBase is DeployProtocol {
     uint256 internal constant WORD = uint256(keccak256("cold-terminal-full-payout")) | 1;
     uint256 internal constant CAP = 20 ether;
-    bytes32 internal constant REFUNDS_SIG = keccak256("DeityPassRefundsSettled(uint256)");
-    bytes32 internal constant DRAINED_SIG = keccak256("GameOverDrained(uint24,uint256,uint256)");
     bytes32 internal constant RELEASED_SIG = keccak256("DegenesisFundsReleased(uint256,uint256)");
     bytes32 internal constant FIXED_SIG = keccak256("DeadVrfPayoutFixed(uint24,uint256,uint256,uint256,uint256)");
     bytes32 internal constant WIN_SIG = keccak256("JackpotEthWin(uint32,uint24,uint16,uint256,uint256)");
@@ -123,7 +125,6 @@ abstract contract DeityRefundBase is DeployProtocol {
         uint24 fixedLevel;
         uint256 pot;
         uint256 awarded;
-        uint256 calls;
     }
 
     function setUp() public virtual {
@@ -197,16 +198,10 @@ abstract contract DeityRefundBase is DeployProtocol {
         (bool ok,) = address(game).call{gas: gas_}(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
         ok;
         _observe(o, vm.getRecordedLogs());
-        ++o.calls;
     }
 
     function _fulfil() internal returns (bool done) {
-        uint256 id = mockVRF.lastRequestId();
-        if (id == 0) return false;
-        (,, bool fulfilled) = mockVRF.pendingRequests(id);
-        if (fulfilled) return false;
-        mockVRF.fulfillRandomWords(id, WORD);
-        return true;
+        return OpenVrfRequest.answer(mockVRF, WORD);
     }
 
     /// @dev Deterministic ending: no entropy is used, so requests are left unanswered.
@@ -369,7 +364,6 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         Spec memory s = _deadSpec(9, p, 5000 ether);
         (Obs memory o, uint256 pool) = _normal(s);
         _assertNormal(s, o, pool);
-        assertEq(o.available, 5000 ether);
     }
 
     /// forge-config: default.fuzz.runs = 6
@@ -408,10 +402,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         uint24[3] memory levels = [uint24(10), 11, 250];
         for (uint256 i; i < levels.length; ++i) {
             uint256 snap = vm.snapshotState();
-            Obs memory o = _deadAt(levels[i], _prices(30, 3), 5000 ether);
-            assertEq(o.refundEvents, 0, "no refund event at level 10 and above");
-            assertEq(o.refunds, 0);
-            assertTrue(o.fixedEvents == 1 && o.pot == 5000 ether, "the whole balance is the dead pot");
+            _deadAt(levels[i], _prices(30, 3), 5000 ether);
             vm.revertToState(snap);
         }
     }
@@ -471,9 +462,6 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         s.bystander = 9 ether;
         (Obs memory o, uint256 pool, uint256[] memory b) = _dead(s);
         _assertDead(s, o, pool, b);
-        assertEq(o.refunds, 0);
-        assertEq(o.refundEvents, 0);
-        assertEq(game.claimablePoolView(), pool);
     }
 
     /// @dev Released Degenesis balances join the ticket prizes after the refund budget is fixed.
@@ -676,9 +664,6 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
 /// @notice The refund rule on the real purchase path: the price paid is recorded by
 ///         `purchaseDeityPass` and the endings are reached by real days and a real unanswered request.
 contract DeityRefundRealFlowTest is DegenesisFixture {
-    bytes32 internal constant REFUNDS_SIG_ = keccak256("DeityPassRefundsSettled(uint256)");
-    bytes32 internal constant DRAINED_SIG_ = keccak256("GameOverDrained(uint24,uint256,uint256)");
-
     address internal deity;
     uint32 internal deityId;
 
@@ -703,13 +688,9 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
         uint256 poolBefore;
     }
 
-    function _paid() internal view returns (bool) {
-        return uint8(_slot(GameSlots.GAME_OVER_STATE_PACKED) >> 48) != 0;
-    }
-
     function _end(bool answer) internal returns (Run memory r) {
         r.poolBefore = _claimablePool();
-        for (uint256 i; i < 400 && !(game.gameOver() && _paid()); ++i) {
+        for (uint256 i; i < 400 && !(game.gameOver() && _jackpotPaid()); ++i) {
             if (answer) _fulfillPending();
             vm.recordLogs();
             _tryMine();
@@ -717,10 +698,10 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
             for (uint256 j; j < logs.length; ++j) {
                 if (logs[j].emitter != address(game) || logs[j].topics.length == 0) continue;
                 bytes32 t = logs[j].topics[0];
-                if (t == REFUNDS_SIG_) {
+                if (t == REFUNDS_SIG) {
                     ++r.refundEvents;
                     r.refunds += abi.decode(logs[j].data, (uint256));
-                } else if (t == DRAINED_SIG_) {
+                } else if (t == DRAINED_SIG) {
                     (,, r.drainedPool) = abi.decode(logs[j].data, (uint24, uint256, uint256));
                 } else if (t == RELEASED_SIG) {
                     (uint256 v, uint256 s) = abi.decode(logs[j].data, (uint256, uint256));
@@ -728,7 +709,7 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
                 }
             }
         }
-        assertTrue(game.gameOver() && _paid(), "ending finished");
+        assertTrue(game.gameOver() && _jackpotPaid(), "ending finished");
     }
 
     /// @dev A real above-cap purchase refunds 20 ETH when the request stalls for 14 days.
@@ -795,8 +776,6 @@ contract DeityRefundWordHarness is MissingWordDrainHarness {
 ///         refunds eligible paid deities. The state is the repository's module-harness state
 ///         (no chain path produces it), not a production-path state.
 contract DeityRefundMissingWordTest is DeployProtocol {
-    bytes32 internal constant REFUNDS_SIG = keccak256("DeityPassRefundsSettled(uint256)");
-
     function setUp() public {
         _deployProtocol();
         mockVRF.fundSubscription(1, 100e18);

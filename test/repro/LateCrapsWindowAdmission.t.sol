@@ -2,7 +2,6 @@
 pragma solidity 0.8.38;
 import {LogicalDaysFixture} from "../fuzz/helpers/LogicalDaysFixture.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {Vm} from "forge-std/Vm.sol";
 
 /// @notice A scheduled window stops taking entries the moment its period ends by the clock, even
 ///         while it is still opened, unarmed and inside an open schedule. Every state here is
@@ -105,16 +104,7 @@ contract LateCrapsWindowAdmissionTest is LogicalDaysFixture {
         vm.warp(vm.getBlockTimestamp() + (1 days - elapsed) + offset);
         uint256 request = _requestLogical();
         mockVRF.fulfillRandomWords(request, 779);
-        vm.recordLogs();
-        _finishLogical();
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bytes32 topic = keccak256("CrapsBonusOpened(bytes32,uint48,uint256,uint128,uint128,uint256,uint256)");
-        uint256 seen;
-        for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(crapsBattle) || logs[i].topics[0] != topic) continue;
-            seen |= 1 << (uint256(logs[i].topics[2]) % crapsBattle.BONUS_SLOTS_PER_DAY());
-        }
-        assertEq(seen, 0x7E, "all six windows open");
+        assertEq(_finishLogicalOpenings(), 0x7E, "all six windows open");
         day = crapsBattle.currentDayIndex();
         assertTrue(game.dailyScheduleOpen_g214(), "scheduled admissions open");
     }
@@ -148,7 +138,7 @@ contract LateCrapsWindowAdmissionTest is LogicalDaysFixture {
         id = _giveWalletId(who);
         uint256 units;
         for (uint256 p; p < 6; ++p) {
-            (uint128 bankroll,,, uint256 bounty,,) = crapsBattle.bonusTermsFor(day, p);
+            (uint128 bankroll,,, uint256 bounty,) = crapsBattle.bonusTermsFor(day, p);
             units += uint256(bankroll) + bounty;
         }
         vm.prank(ContractAddresses.GAME);

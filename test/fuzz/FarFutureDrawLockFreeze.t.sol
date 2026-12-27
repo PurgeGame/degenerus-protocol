@@ -3,6 +3,7 @@ pragma solidity 0.8.38;
 
 import {Vm} from "forge-std/Vm.sol";
 import {BafBracketFixture, BafStageHost} from "../helpers/BafStageHost.sol";
+import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
 import {TicketQueueStorage as TQ} from "./helpers/TicketQueueStorage.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
@@ -43,19 +44,60 @@ contract FarWriteHost is BafStageHost {
     }
 }
 
+/// @dev The far-queue digest and the fresh-account writers of the two far-lane freeze tests.
+abstract contract FarLaneWriters is DeployProtocol {
+    uint24 internal constant FAR_BIT = uint24(1) << 22;
+    bytes4 internal constant RNG_LOCKED = bytes4(keccak256("RngLocked()"));
+
+    /// @dev Lengths and lane ids of the far-future queues the draws read (levels lvl+2..lvl+100).
+    function _farDigest(uint24 lvl) internal view returns (bytes32 digest) {
+        for (uint24 t = lvl + 2; t <= lvl + 100; ++t) {
+            uint256 len = TQ.length(address(game), t | FAR_BIT);
+            digest = keccak256(abi.encode(digest, t, len));
+            for (uint256 i; i < len; ++i) {
+                digest = keccak256(abi.encode(digest, TQ.ownerIdAt(address(game), t | FAR_BIT, i)));
+            }
+        }
+    }
+
+    /// @dev A fresh account's whale, lazy and deity passes would each add far lanes: the lock refuses them.
+    function _refusePasses(address stranger) internal {
+        _refused(stranger, 50 ether, RNG_LOCKED, "a new whale pass is refused by the lock",
+            abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
+        _refused(stranger, 10 ether, RNG_LOCKED, "a new lazy pass is refused by the lock",
+            abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0)));
+        _refused(stranger, 100 ether, RNG_LOCKED, "a new deity pass is refused by the lock",
+            abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(9), bytes32(0)));
+    }
+
+    /// @dev Near tickets for a fresh account land on the near write side.
+    function _buyNear(address stranger) internal {
+        vm.prank(stranger);
+        (bool nearOk,) = address(game).call{value: 5 ether}(abi.encodeWithSignature(
+            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
+            uint32(0), uint256(400), uint256(0), bytes32(0), uint8(0), false));
+        assertTrue(nearOk, "near tickets for a fresh account land under the lock");
+    }
+
+    function _refused(address who, uint256 value, bytes4 sel, string memory what, bytes memory call_) internal {
+        vm.prank(who);
+        (bool ok, bytes memory err) = address(game).call{value: value}(call_);
+        assertFalse(ok, what);
+        assertEq(bytes4(err), sel, what);
+    }
+}
+
 /// @title FarFutureDrawLockFreeze -- the far-future draws of a daily request ignore later writes.
 /// @notice The purchase-phase jackpot battle's award walk and the BAF far-future sampling read the
 ///         far-future ticket queues while the daily lock is held. A new far lane reverts under the
 ///         lock, a top-up changes only the owed word, and near purchases write the other side, so
 ///         the lane ids and lengths those draws read cannot move after the request.
-contract FarFutureBafLockFreeze is BafBracketFixture {
+contract FarFutureBafLockFreeze is BafBracketFixture, FarLaneWriters {
     uint24 private constant LVL = 20;
     uint256 private word;
     bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
     uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
         + GasBounds.DAILY_PHASE_TAIL + 150_000;
-    uint24 private constant FAR_BIT = uint24(1) << 22;
-    bytes4 private constant RNG_LOCKED = bytes4(keccak256("RngLocked()"));
 
     FarWriteHost private fhost;
     address private topper = address(0x70B9E4);
@@ -68,7 +110,6 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         uint256 rounds;
         uint256 farFilled;
         uint256 topperCandidates;
-        uint256 refused;
         uint256 toppedUp;
         uint256 attacks;
     }
@@ -95,7 +136,6 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         topperId = game.walletIdOf_g3120(topper);
         vm.prank(ContractAddresses.COINFLIP);
         jackpots.recordBafFlip(topperId, LVL, 1_000_000_000 ether);
-        host.seedPools(40 ether, 200 ether, 0, LVL - 1, 35 ether);
         host.seedFrozen(true, 0, 2 ether);
     }
 
@@ -115,7 +155,6 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
 
         assertTrue(vm.revertToStateAndDelete(armed));
         Run memory hit = _run(true);
-        assertEq(hit.refused, 4 * hit.attacks, "every new far lane was refused by the lock, at every call");
         assertEq(hit.toppedUp, hit.attacks, "the top-up on the existing lanes landed before every call");
         assertGt(hit.attacks, 1, "the writers ran between award calls");
         assertEq(hit.rounds, base.rounds, "same rounds");
@@ -126,14 +165,14 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         // Control: with the lock released the same new whale pass lands and adds far lanes, so
         // the refusals above are the lock's.
         fhost.setLock(false);
-        bytes32 farBefore = _farDigest();
+        bytes32 farBefore = _farDigest(LVL);
         address control = address(0xF00DC0);
         vm.deal(control, 1_000 ether);
         vm.prank(control);
         (bool ok, bytes memory err) = address(game).call{value: 50 ether}(
             abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
         assertTrue(ok, string.concat("unlocked, a new whale pass lands: ", vm.toString(err)));
-        assertTrue(_farDigest() != farBefore, "unlocked, the new whale pass adds far lanes");
+        assertTrue(_farDigest(LVL) != farBefore, "unlocked, the new whale pass adds far lanes");
     }
 
     function _run(bool attack) private returns (Run memory r) {
@@ -156,18 +195,7 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
                 }
             }
         }
-        r.farDigest = _farDigest();
-    }
-
-    /// @dev Lengths and lane ids of the far-future queues the draws read (levels LVL+2..LVL+100).
-    function _farDigest() private view returns (bytes32 digest) {
-        for (uint24 t = LVL + 2; t <= LVL + 100; ++t) {
-            uint256 len = TQ.length(address(game), t | FAR_BIT);
-            digest = keccak256(abi.encode(digest, t, len));
-            for (uint256 i; i < len; ++i) {
-                digest = keccak256(abi.encode(digest, TQ.ownerIdAt(address(game), t | FAR_BIT, i)));
-            }
-        }
+        r.farDigest = _farDigest(LVL);
     }
 
     /// @dev Writers before one award call: a fresh account's whale, lazy and deity passes and a
@@ -177,22 +205,12 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
         ++r.attacks;
         address stranger = address(uint160(0xF00D0000 + r.attacks));
         vm.deal(stranger, 1_000 ether);
-        r.refused += _refusedLocked(stranger, 50 ether,
-            abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
-        r.refused += _refusedLocked(stranger, 10 ether,
-            abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0)));
-        r.refused += _refusedLocked(stranger, 100 ether,
-            abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(9), bytes32(0)));
+        _refusePasses(stranger);
         uint32 claimer = host.seedWallet(address(uint160(0xC1A100 + r.attacks)));
         fhost.giveHalfPasses(claimer, 8);
-        r.refused += _refusedLocked(host.walletKeyOf(claimer), 0,
+        _refused(host.walletKeyOf(claimer), 0, RNG_LOCKED, "a half-pass claim is refused by the lock",
             abi.encodeWithSignature("claimWhalePass(uint32)", claimer));
-        // Near tickets for a fresh account land on the near write side.
-        vm.prank(stranger);
-        (bool nearOk,) = address(game).call{value: 5 ether}(abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            uint32(0), uint256(400), uint256(0), bytes32(0), uint8(0), false));
-        assertTrue(nearOk, "near tickets for a fresh account land under the lock");
+        _buyNear(stranger);
         // A top-up on lanes the topper already holds.
         uint256 before = fhost.farLane(topperId, probe) & 0x3fffffff;
         vm.prank(topper);
@@ -200,14 +218,6 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
             abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
         assertTrue(ok, "the topper's whale pass lands under the lock");
         if ((fhost.farLane(topperId, probe) & 0x3fffffff) > before) ++r.toppedUp;
-        vm.getRecordedLogs();
-    }
-
-    function _refusedLocked(address who, uint256 value, bytes memory call_) private returns (uint256) {
-        vm.deal(who, who.balance + value);
-        vm.prank(who);
-        (bool ok, bytes memory err) = address(game).call{value: value}(call_);
-        return !ok && bytes4(err) == RNG_LOCKED ? 1 : 0;
     }
 }
 
@@ -216,9 +226,7 @@ contract FarFutureBafLockFreeze is BafBracketFixture {
 ///         lanes (fresh accounts buying passes) and to top up lanes (a holder of every far lane
 ///         buying another whale pass) after the request, after the word, and between every two
 ///         battle steps.
-contract FarFutureBattleLockFreeze is PurchaseBattleStagesBase {
-    uint24 private constant FAR_BIT = uint24(1) << 22;
-    bytes4 private constant RNG_LOCKED = bytes4(keccak256("RngLocked()"));
+contract FarFutureBattleLockFreeze is PurchaseBattleStagesBase, FarLaneWriters {
     bytes32 private constant BATTLE_STARTED = keccak256("JackpotBattleStarted(uint64,uint24,uint256,uint256,uint256)");
     address private constant TOPPER = address(0x70B9E5);
     uint256 private strangers;
@@ -297,15 +305,8 @@ contract FarFutureBattleLockFreeze is PurchaseBattleStagesBase {
         w.digest = keccak256(abi.encode(w.digest, round, board, cursor));
     }
 
-    function _farState() private view returns (bytes32 digest) {
-        uint24 pl = game.currentLvl() + 1;
-        for (uint24 t = pl + 1; t <= pl + 99; ++t) {
-            uint256 len = TQ.length(address(game), t | FAR_BIT);
-            digest = keccak256(abi.encode(digest, t, len));
-            for (uint256 i; i < len; ++i) {
-                digest = keccak256(abi.encode(digest, TQ.ownerIdAt(address(game), t | FAR_BIT, i)));
-            }
-        }
+    function _farState() private view returns (bytes32) {
+        return _farDigest(game.currentLvl());
     }
 
     /// @dev The holder's owed far-future entries summed over its 100 lane positions.
@@ -324,31 +325,14 @@ contract FarFutureBattleLockFreeze is PurchaseBattleStagesBase {
     function _attackWriters() private {
         address stranger = address(uint160(0xF00D0000 + strangers++));
         vm.deal(stranger, 1_000 ether);
-        _refused(stranger, 50 ether, RNG_LOCKED, "a new whale pass is refused by the lock",
-            abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
-        _refused(stranger, 10 ether, RNG_LOCKED, "a new lazy pass is refused by the lock",
-            abi.encodeWithSignature("purchaseLazyPass(uint32,bytes32)", uint32(0), bytes32(0)));
-        _refused(stranger, 100 ether, RNG_LOCKED, "a new deity pass is refused by the lock",
-            abi.encodeWithSignature("purchaseDeityPass(uint32,uint8,bytes32)", uint32(0), uint8(9), bytes32(0)));
-        vm.prank(stranger);
-        (bool nearOk,) = address(game).call{value: 5 ether}(abi.encodeWithSignature(
-            "purchaseOrderFor(uint32,uint256,uint256,bytes32,uint8,bool)",
-            uint32(0), uint256(400), uint256(0), bytes32(0), uint8(0), false));
-        assertTrue(nearOk, "near tickets for a fresh account land under the lock");
+        _refusePasses(stranger);
+        _buyNear(stranger);
         uint256 before = _topperOwed();
         vm.prank(TOPPER);
         (bool ok, bytes memory err) = address(game).call{value: 10 ether}(
             abi.encodeWithSignature("purchaseWhalePass(uint32,uint256,bytes32)", uint32(0), uint256(1), bytes32(0)));
         assertTrue(ok, string.concat("the holder's top-up lands under the lock: ", vm.toString(err)));
         assertGt(_topperOwed(), before, "the top-up added to the lanes the holder owns");
-        vm.getRecordedLogs();
-    }
-
-    function _refused(address who, uint256 value, bytes4 sel, string memory what, bytes memory call_) private {
-        vm.prank(who);
-        (bool ok, bytes memory err) = address(game).call{value: value}(call_);
-        assertFalse(ok, what);
-        assertEq(bytes4(err), sel, what);
     }
 }
 
@@ -388,6 +372,93 @@ contract F2BafHost is BafStageHost {
     }
 }
 
+/// @dev The award-stage drive and the door bookkeeping shared by the two suites that act between
+///      the calls of a level-20 BAF.
+abstract contract BafDoorFixture is BafBracketFixture {
+    uint24 internal constant LVL = 20;
+    uint256 internal word;
+    bytes32 internal constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
+    bytes32 internal constant RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
+    bytes32 internal constant CONSOLATION = keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)");
+    uint256 internal constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
+        + GasBounds.DAILY_PHASE_TAIL + 150_000;
+    /// @dev Window kinds: after the request before the word is consumed; between award calls.
+    uint8 internal constant W_PRE = 0;
+    uint8 internal constant W_AWARD = 1;
+
+    uint256[12][2] internal _landed;
+    uint256[12][2] internal _refused;
+    bytes4[12][2] internal _refusal;
+
+    struct Run {
+        bytes32 awardDigest;
+        bytes32 boardDigest;
+        uint256 rounds;
+        uint256 nextBracket;
+        uint256 closingBracket;
+        uint256 consolations;
+    }
+
+    /// @dev The call that consumes the word (consolidation, BAF reservation), then the award calls
+    ///      until the stage ends; with `doors`, the doors run before each of them.
+    function _run(bool doors) internal returns (Run memory r) {
+        if (doors) _doors(r, W_PRE, 0);
+        vm.recordLogs();
+        host.daily(9_500_000);
+        _digest(r, vm.getRecordedLogs());
+        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
+        for (uint256 calls; host.workView().kind == 7; ++calls) {
+            assertLt(calls, 40, "BAF completes");
+            if (doors) _doors(r, W_AWARD, calls + 1);
+            vm.recordLogs();
+            host.daily(ONE);
+            _digest(r, vm.getRecordedLogs());
+        }
+    }
+
+    function _doors(Run memory r, uint8 w, uint256 round) internal virtual;
+    function _digest(Run memory r, Vm.Log[] memory logs) internal virtual;
+    function _doorCount() internal pure virtual returns (uint8);
+    function _doorName(uint8 d) internal pure virtual returns (string memory);
+
+    /// @dev One door call. It lands when it succeeds and, where `effect` is set, logs that topic.
+    function _door(Run memory r, uint8 w, uint8 d, address caller, address target, uint256 value, bytes memory data,
+        bytes32 effect) internal returns (bool landed)
+    {
+        vm.recordLogs();
+        vm.prank(caller);
+        (bool ok, bytes memory err) = target.call{value: value}(data);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        landed = ok && effect == bytes32(0);
+        for (uint256 j; j < logs.length; ++j) {
+            if (logs[j].topics.length == 0) continue;
+            if (ok && logs[j].topics[0] == effect) landed = true;
+            if (logs[j].emitter != address(jackpots)) continue;
+            if (logs[j].topics[0] == CONSOLATION) ++r.consolations;
+            if (logs[j].topics[0] != RECORDED) continue;
+            uint256 lvl = uint256(logs[j].topics[2]);
+            if (lvl == LVL) ++r.closingBracket;
+            else if (lvl == LVL + 10) ++r.nextBracket;
+        }
+        if (landed) {
+            ++_landed[w][d];
+        } else {
+            ++_refused[w][d];
+            _refusal[w][d] = ok ? bytes4(0xffffffff) : bytes4(err);
+        }
+    }
+
+    function _doorTable() internal {
+        for (uint8 d; d < _doorCount(); ++d) {
+            for (uint8 w; w < 2; ++w) {
+                emit log(string.concat(_doorName(d), " | window ", vm.toString(uint256(w)), " | landed ",
+                    vm.toString(_landed[w][d]), " | refused ", vm.toString(_refused[w][d]), " | last refusal ",
+                    vm.toString(abi.encodePacked(_refusal[w][d]))));
+            }
+        }
+    }
+}
+
 /// @title F2DoorsAfterBafRequest -- FLIP doors through the BAF award stage.
 /// @notice After the level-x0 request (the level is promoted and the lock is held), before the
 ///         call that consumes the word and again between every award call, claims, deposits, a
@@ -398,20 +469,11 @@ contract F2BafHost is BafStageHost {
 ///         bracket's board, its winners and its prizes equal the door-free run at every chunk.
 ///         The word sits in storage from the start (the fixture seeds the session with it); none
 ///         of the doors reads it.
-contract F2DoorsAfterBafRequest is BafBracketFixture {
-    uint24 private constant LVL = 20;
-    uint256 private word;
-    bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
-    bytes32 private constant RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
+contract F2DoorsAfterBafRequest is BafDoorFixture {
     bytes32 private constant SWEPT = keccak256("AccountSwept(uint32,uint32,uint256,uint256)");
     bytes32 private constant DIRECT = keccak256("DirectAction(address,bytes4,uint256)");
     bytes32 private constant TRANSFER = keccak256("Transfer(address,address,uint256)");
     bytes4 private constant NOT_DECIMATOR_WINDOW = bytes4(keccak256("NotDecimatorWindow()"));
-    uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
-        + GasBounds.DAILY_PHASE_TAIL + 150_000;
-    /// @dev Window kinds: after the request before the word is consumed; between award calls.
-    uint8 private constant W_PRE = 0;
-    uint8 private constant W_AWARD = 1;
     uint8 private constant DOOR_COUNT = 12;
 
     address private actor = address(0xAC70F);
@@ -426,18 +488,8 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
     uint32 private carrierId;
     uint32 private heldId;
 
-    uint256[12][2] private _landed;
-    uint256[12][2] private _refused;
-    bytes4[12][2] private _refusal;
     uint256 private _awardWindows;
     bool private _rebuyOn;
-
-    struct Run {
-        bytes32 awardDigest;
-        uint256 rounds;
-        uint256 nextBracket;
-        uint256 closingBracket;
-    }
 
     function setUp() public {
         word = uint256(keccak256("f2-baf-doors")) | 1;
@@ -502,6 +554,7 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
 
         assertTrue(vm.revertToStateAndDelete(armed));
         Run memory hit = _run(true);
+        emit log_named_uint("award windows", _awardWindows);
         _doorTable();
         assertGt(hit.nextBracket, 0, "credits recorded after the request landed in the next bracket");
         assertEq(hit.closingBracket, 0, "no credit was recorded in the closing bracket");
@@ -536,24 +589,7 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         assertEq(failures, 0, "every door landed (the burn refused by its window gate) before the word was consumed and before every award call");
     }
 
-    /// @dev The call that consumes the word (consolidation, BAF reservation), then the award calls
-    ///      until the stage ends; with `doors`, the doors run before each of them.
-    function _run(bool doors) private returns (Run memory r) {
-        if (doors) _doors(r, W_PRE, 0);
-        vm.recordLogs();
-        host.daily(9_500_000);
-        _digest(r, vm.getRecordedLogs());
-        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
-        for (uint256 calls; host.workView().kind == 7; ++calls) {
-            assertLt(calls, 40, "BAF completes");
-            if (doors) _doors(r, W_AWARD, calls + 1);
-            vm.recordLogs();
-            host.daily(ONE);
-            _digest(r, vm.getRecordedLogs());
-        }
-    }
-
-    function _digest(Run memory r, Vm.Log[] memory logs) private pure {
+    function _digest(Run memory r, Vm.Log[] memory logs) internal pure override {
         for (uint256 j; j < logs.length; ++j) {
             if (logs[j].emitter != ContractAddresses.GAME || logs[j].topics.length == 0) continue;
             r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, logs[j].data));
@@ -561,71 +597,46 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         }
     }
 
-    function _door(Run memory r, uint8 w, uint8 d, address caller, address target, bytes memory data, bytes32 effect)
-        private
-        returns (bool landed)
-    {
-        vm.recordLogs();
-        vm.prank(caller);
-        (bool ok, bytes memory err) = target.call(data);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        landed = ok && effect == bytes32(0);
-        for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].topics.length == 0) continue;
-            if (ok && logs[j].topics[0] == effect) landed = true;
-            if (logs[j].emitter != address(jackpots) || logs[j].topics[0] != RECORDED) continue;
-            uint256 lvl = uint256(logs[j].topics[2]);
-            if (lvl == LVL) ++r.closingBracket;
-            else if (lvl == LVL + 10) ++r.nextBracket;
-        }
-        if (landed) {
-            ++_landed[w][d];
-        } else {
-            ++_refused[w][d];
-            _refusal[w][d] = ok ? bytes4(0xffffffff) : bytes4(err);
-        }
-    }
-
-    function _doors(Run memory r, uint8 w, uint256 round) private {
+    function _doors(Run memory r, uint8 w, uint256 round) internal override {
         if (w == W_AWARD) ++_awardWindows;
-        _door(r, w, 0, actor, address(coinflip),
+        _door(r, w, 0, actor, address(coinflip), 0,
             abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100 + round)), 0);
-        _door(r, w, 1, actor, address(coinflip),
+        _door(r, w, 1, actor, address(coinflip), 0,
             abi.encodeWithSignature("playCoinflip(uint32,uint256)", victimId, uint256(0)), 0);
-        _door(r, w, 2, actor, address(coinflip),
+        _door(r, w, 2, actor, address(coinflip), 0,
             abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max), 0);
-        _door(r, w, 3, actor, address(coin),
+        _door(r, w, 3, actor, address(coin), 0,
             abi.encodeWithSignature("transfer(address,uint256)", victim, uint256(10)), 0);
-        _door(r, w, 4, actor, address(coin),
+        _door(r, w, 4, actor, address(coin), 0,
             abi.encodeWithSignature("decimatorBurn(uint32,uint256,uint32)", uint32(0), uint256(2_000), uint32(0)), 0);
-        _door(r, w, 5, actor, address(game), abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)), 0);
+        _door(r, w, 5, actor, address(game), 0, abi.encodeWithSignature("redeemFlip(uint32,uint256)", uint32(0), uint256(400)), 0);
         // The victim holds only the actor's small transfers: the pull settles its winning days.
-        _door(r, w, 6, spender, address(coin),
+        _door(r, w, 6, spender, address(coin), 0,
             abi.encodeWithSignature("transferFrom(address,address,uint256)", victim, actor, uint256(50 + round)), TRANSFER);
         bool enable = !_rebuyOn;
-        if (_door(r, w, 7, toggler, address(coinflip),
+        if (_door(r, w, 7, toggler, address(coinflip), 0,
             abi.encodeWithSignature("setCoinflipAutoRebuy(uint32,bool,uint256)", uint32(0), enable, uint256(0)), 0)) {
             _rebuyOn = enable;
         }
-        _door(r, w, 8, carrier, address(coinflip),
+        _door(r, w, 8, carrier, address(coinflip), 0,
             abi.encodeWithSignature("setCoinflipAutoRebuyTakeProfit(uint32,uint256)", uint32(0), uint256(1_000 + round)), 0);
-        _door(r, w, 9, carrier, address(coinflip),
+        _door(r, w, 9, carrier, address(coinflip), 0,
             abi.encodeWithSignature("claimCoinflipCarry(uint32,uint256)", uint32(0), uint256(100)), 0);
         uint32[] memory swept = new uint32[](1);
         swept[0] = heldId;
-        _door(r, w, 10, spender, address(game), abi.encodeWithSignature("sweepAccounts(uint32[])", swept), SWEPT);
+        _door(r, w, 10, spender, address(game), 0, abi.encodeWithSignature("sweepAccounts(uint32[])", swept), SWEPT);
         bytes memory play = abi.encodeWithSignature("playCoinflip(uint32,uint256)", uint32(0), uint256(100));
         address[] memory owners = new address[](1);
         owners[0] = ContractAddresses.CREATOR;
-        _door(r, w, 11, ContractAddresses.CREATOR, address(ownerGovernance), abi.encodeCall(ownerGovernance.directAction,
+        _door(r, w, 11, ContractAddresses.CREATOR, address(ownerGovernance), 0, abi.encodeCall(ownerGovernance.directAction,
             (abi.encodeCall(vault.playerAction, (address(coinflip), play, 0)), owners)), DIRECT);
-        if (round == 0) {
-            emit log_named_uint("last BAF resolved day", jackpots.getLastBafResolvedDay());
-            emit log_named_uint("game day", game.currentDayView_g542950());
-        }
     }
 
-    function _doorName(uint8 d) private pure returns (string memory) {
+    function _doorCount() internal pure override returns (uint8) {
+        return DOOR_COUNT;
+    }
+
+    function _doorName(uint8 d) internal pure override returns (string memory) {
         if (d == 0) return "playCoinflip self";
         if (d == 1) return "playCoinflip zero gift";
         if (d == 2) return "claimCoinflips";
@@ -639,17 +650,6 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
         if (d == 10) return "sweepAccounts";
         return "OWNER_GOVERNANCE.directAction";
     }
-
-    function _doorTable() private {
-        emit log_named_uint("award windows", _awardWindows);
-        for (uint8 d; d < DOOR_COUNT; ++d) {
-            for (uint8 w; w < 2; ++w) {
-                emit log(string.concat(_doorName(d), " | window ", vm.toString(uint256(w)), " | landed ",
-                    vm.toString(_landed[w][d]), " | refused ", vm.toString(_refused[w][d]), " | last refusal ",
-                    vm.toString(abi.encodePacked(_refusal[w][d]))));
-            }
-        }
-    }
 }
 
 /// @title BafAwardIgnoresMidStageClaims -- claims after the x0 request do not reach the draw.
@@ -661,18 +661,9 @@ contract F2DoorsAfterBafRequest is BafBracketFixture {
 ///         next bracket, and the challenger sitting in the sampled slates keeps its closing-bracket
 ///         score. The entries variant settles the winning days through paid entries instead: a FLIP
 ///         Degenerette bet, a FLIP ticket redemption, an ETH purchase and a growth-market bet.
-contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
-    uint24 private constant LVL = 20;
-    uint256 private word;
-    bytes32 private constant CANDIDATES = keccak256("BafCandidates(uint24,uint16,uint32[])");
-    bytes32 private constant RECORDED = keccak256("BafFlipRecorded(uint32,uint24,uint256,uint256)");
-    bytes32 private constant CONSOLATION = keccak256("BafConsolationClaimed(uint32,uint24,uint256,uint256)");
+contract BafAwardIgnoresMidStageClaims is BafDoorFixture {
     bytes32 private constant BET_PLACED = keccak256("BetPlaced(uint32,uint24,bool,uint256)");
     bytes4 private constant MARKET_CLOSED = bytes4(keccak256("MarketClosed()"));
-    uint256 private constant ONE = GasBounds.BAF_AWARD_GROUP + GasBounds.BAF_AWARD_TAIL
-        + GasBounds.DAILY_PHASE_TAIL + 150_000;
-    uint8 private constant W_PRE = 0;
-    uint8 private constant W_AWARD = 1;
     uint8 private constant DOOR_COUNT = 8;
 
     address private actor = address(0xAC70F);
@@ -686,19 +677,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
     address[2] private bettors = [address(0xBE7701), address(0xBE7702)];
     bool private throughEntries;
 
-    uint256[8][2] private _landed;
-    uint256[8][2] private _refused;
-    bytes4[8][2] private _refusal;
     bool[2] private _windowSeen;
-
-    struct Run {
-        bytes32 awardDigest;
-        bytes32 boardDigest;
-        uint256 rounds;
-        uint256 nextBracket;
-        uint256 closingBracket;
-        uint256 consolations;
-    }
 
     function setUp() public {
         word = uint256(keccak256("r3j-mid-stage-claims")) | 1;
@@ -783,28 +762,15 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         bytes32[] memory baseTrail = _trail;
         bytes32[] memory baseHeads = _trailHeads;
         bytes[] memory baseData = _trailData;
-        bytes32[] memory baseRaw = _rawTrail;
 
         assertTrue(vm.revertToStateAndDelete(armed));
         delete _trail;
-        delete _rawTrail;
         delete _trailHeads;
         delete _trailData;
         Run memory hit = _run(true);
         _doorTable();
         emit log_named_uint("game logs: claim-free", baseTrail.length);
         emit log_named_uint("game logs: with doors", _trail.length);
-        // Diagnostic: every event kind whose raw data differs between the runs.
-        bytes32[] memory kinds = new bytes32[](16);
-        uint256 kindCount;
-        for (uint256 i; i < baseRaw.length && i < _rawTrail.length; ++i) {
-            if (baseRaw[i] == _rawTrail[i] || baseHeads[i] != _trailHeads[i]) continue;
-            bool seen;
-            for (uint256 k; k < kindCount; ++k) if (kinds[k] == baseHeads[i]) seen = true;
-            if (seen || kindCount == kinds.length) continue;
-            kinds[kindCount++] = baseHeads[i];
-            emit log_named_bytes32("event kind whose raw data differs", baseHeads[i]);
-        }
         for (uint256 i; i < baseTrail.length && i < _trail.length; ++i) {
             if (baseTrail[i] == _trail[i]) continue;
             emit log_named_uint("first differing game log", i);
@@ -848,25 +814,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         for (uint8 i; i < 3; ++i) h[i] = jackpots.bafHeadWinner(LVL, word, i);
     }
 
-    /// @dev The call that consumes the word, then the award calls until the stage ends; with
-    ///      `claims`, the doors run before each of them.
-    function _run(bool claims) private returns (Run memory r) {
-        if (claims) _claims(r, W_PRE, 0);
-        vm.recordLogs();
-        host.daily(9_500_000);
-        _digest(r, vm.getRecordedLogs());
-        assertEq(host.workView().kind, 7, "the BAF award stage is armed");
-        for (uint256 calls; host.workView().kind == 7; ++calls) {
-            assertLt(calls, 40, "BAF completes");
-            if (claims) _claims(r, W_AWARD, calls + 1);
-            vm.recordLogs();
-            host.daily(ONE);
-            _digest(r, vm.getRecordedLogs());
-        }
-    }
-
     bytes32[] private _trail;
-    bytes32[] private _rawTrail;
     bytes32[] private _trailHeads;
     bytes[] private _trailData;
 
@@ -893,11 +841,10 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         }
     }
 
-    function _digest(Run memory r, Vm.Log[] memory logs) private {
+    function _digest(Run memory r, Vm.Log[] memory logs) internal override {
         for (uint256 j; j < logs.length; ++j) {
             if (logs[j].emitter != ContractAddresses.GAME || logs[j].topics.length == 0) continue;
             r.awardDigest = keccak256(abi.encode(r.awardDigest, logs[j].topics, _shown(logs[j])));
-            _rawTrail.push(keccak256(abi.encode(logs[j].topics, logs[j].data)));
             _trail.push(keccak256(abi.encode(logs[j].topics, _shown(logs[j]))));
             _trailHeads.push(logs[j].topics[0]);
             _trailData.push(logs[j].data);
@@ -905,32 +852,6 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         }
         (uint64 epoch, uint8 topLen, bool skipped, uint256 topBits) = _bracketBoard(LVL);
         r.boardDigest = keccak256(abi.encode(r.boardDigest, epoch, topLen, skipped, topBits));
-    }
-
-    function _door(Run memory r, uint8 w, uint8 d, address caller, address target, uint256 value, bytes memory data,
-        bytes32 effect) private
-    {
-        vm.recordLogs();
-        vm.prank(caller);
-        (bool ok, bytes memory err) = target.call{value: value}(data);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool landed = ok && effect == bytes32(0);
-        for (uint256 j; j < logs.length; ++j) {
-            if (logs[j].topics.length == 0) continue;
-            if (ok && logs[j].topics[0] == effect) landed = true;
-            if (logs[j].emitter != address(jackpots)) continue;
-            if (logs[j].topics[0] == CONSOLATION) ++r.consolations;
-            if (logs[j].topics[0] != RECORDED) continue;
-            uint256 lvl = uint256(logs[j].topics[2]);
-            if (lvl == LVL) ++r.closingBracket;
-            else if (lvl == LVL + 10) ++r.nextBracket;
-        }
-        if (landed) {
-            ++_landed[w][d];
-        } else {
-            ++_refused[w][d];
-            _refusal[w][d] = ok ? bytes4(0xffffffff) : bytes4(err);
-        }
     }
 
     function _entries(Run memory r, uint8 w, uint256 round) private {
@@ -952,7 +873,7 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         }
     }
 
-    function _claims(Run memory r, uint8 w, uint256 round) private {
+    function _doors(Run memory r, uint8 w, uint256 round) internal override {
         if (throughEntries) return _entries(r, w, round);
         _door(r, w, 0, actor, address(coinflip), 0,
             abi.encodeWithSignature("claimCoinflips(uint32,uint256)", uint32(0), type(uint256).max), 0);
@@ -963,7 +884,11 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
             abi.encodeWithSignature("claimBafConsolation(uint32,uint24)", bystanderId, uint24(0)), CONSOLATION);
     }
 
-    function _doorName(uint8 d) private pure returns (string memory) {
+    function _doorCount() internal pure override returns (uint8) {
+        return DOOR_COUNT;
+    }
+
+    function _doorName(uint8 d) internal pure override returns (string memory) {
         if (d == 0) return "claimCoinflips";
         if (d == 1) return "FLIP transfer";
         if (d == 2) return "claimBafConsolation";
@@ -972,16 +897,6 @@ contract BafAwardIgnoresMidStageClaims is BafBracketFixture {
         if (d == 5) return "purchaseOrderFor";
         if (d == 6) return "PARIMUTUEL.placeBet";
         return "purchaseOrderFor (bettor)";
-    }
-
-    function _doorTable() private {
-        for (uint8 d; d < DOOR_COUNT; ++d) {
-            for (uint8 w; w < 2; ++w) {
-                emit log(string.concat(_doorName(d), " | window ", vm.toString(uint256(w)), " | landed ",
-                    vm.toString(_landed[w][d]), " | refused ", vm.toString(_refused[w][d]), " | last refusal ",
-                    vm.toString(abi.encodePacked(_refusal[w][d]))));
-            }
-        }
     }
 
     function _expectLanded(uint8 d, uint8 w) private returns (uint256) {

@@ -3,9 +3,8 @@ pragma solidity 0.8.38;
 
 import {console2} from "forge-std/console2.sol";
 import {GasRouteSweep} from "./helpers/GasRouteSweep.sol";
-import {DegenerusGameFoilPackModule} from "../../contracts/modules/DegenerusGameFoilPackModule.sol";
+import {FoilCohortHarness, FoilCohortCreditStub} from "./FoilGenerationCohort.t.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
-import {WalletSeed} from "../helpers/WalletSeed.sol";
 
 /// @dev Stands in for the Degenerette box-spin resolvers: spends `need` gas in total, fails ("starved") when
 ///      entered with less, and pays nothing.
@@ -25,34 +24,12 @@ contract GasRouteSpinStub {
     }
 }
 
-contract GasRouteFoilCredit {
-    mapping(uint32 => uint256) public credited;
-    function creditFlip_g317(uint32 player, uint256 amount) external { credited[player] += amount; }
-}
-
-/// @dev The foil claim path over seeded commitment state; claims, tiers and the payout are production code.
-contract GasRouteFoilHarness is DegenerusGameFoilPackModule, WalletSeed {
-    function live() external {
-        dailyIdx = _wallDay();
-        purchaseStartDay = dailyIdx;
-    }
-    function seedMatch(address player, uint256 word) external returns (uint24 day, uint32 id) {
-        day = _wallDay();
-        uint32 line = 0xC5824100; // Crypto 0, Zodiac 1, Cards 2, Dice 6.
-        dailyFoilDraw[day & 1] = _packFoilDraw(line, 1, day, word);
-        id = _seedWallet(player);
-        foilRecord[1][id] = uint256(day) | (uint256(line) << _FOIL_LINES_SHIFT)
-            | (uint256(1) << _FOIL_LEVEL_SHIFT) | _FOIL_READY;
-    }
-    function record(address player) external view returns (uint256) { return _foilRecordWord(_walletIdOf(player), 1); }
-}
-
 /// @notice bounded:DegenerusGameFoilCore._foilSpin:827 -- the delegatecall into the box-spin resolver. A failure
 ///         there reverts the claim (EmptyRevert); nothing is swallowed, so a caller's gas can only make a foil
 ///         claim revert, never pay it differently or mark it claimed without its award.
 contract GasRouteSweepFoilTest is GasRouteSweep {
-    GasRouteFoilHarness internal h;
-    GasRouteFoilCredit internal credit;
+    FoilCohortHarness internal h;
+    FoilCohortCreditStub internal credit;
     address internal player;
     uint32 internal playerId;
     uint24 internal claimDay;
@@ -60,15 +37,15 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
 
     function setUp() public {
         vm.warp(86400);
-        vm.etch(ContractAddresses.GAME, type(GasRouteFoilHarness).runtimeCode);
-        vm.etch(ContractAddresses.COINFLIP, type(GasRouteFoilCredit).runtimeCode);
-        h = GasRouteFoilHarness(ContractAddresses.GAME);
+        vm.etch(ContractAddresses.GAME, type(FoilCohortHarness).runtimeCode);
+        vm.etch(ContractAddresses.COINFLIP, type(FoilCohortCreditStub).runtimeCode);
+        h = FoilCohortHarness(ContractAddresses.GAME);
         h.live();
     }
 
     function _digest() internal view returns (uint256) {
         return uint256(keccak256(abi.encode(
-            h.record(player), GasRouteFoilCredit(ContractAddresses.COINFLIP).credited(playerId),
+            h.record(player), FoilCohortCreditStub(ContractAddresses.COINFLIP).credited(playerId),
             vm.load(ContractAddresses.GAME, keccak256("gasroute.spin.count")))));
     }
 
@@ -76,19 +53,12 @@ contract GasRouteSweepFoilTest is GasRouteSweep {
 
     /// @dev A failed resolver call reverts the claim (EmptyRevert, or the resolver's own data).
     function _acceptRevert(bytes4) internal view override returns (bool) { return true; }
-    function _emptyRevertCeiling() internal view override returns (uint256) { return type(uint256).max; }
 
     function _probe(uint256 gasAmount) internal override returns (ProbeResult memory r) {
         uint256 snap = vm.snapshotState();
         (bool ok, bytes memory out) = address(h).call{gas: gasAmount}(
             abi.encodeWithSignature("claimFoilMatch(uint32,uint256,uint256)", playerId, uint256(claimDay), uint256(0)));
-        r.ok = ok;
-        r.empty = !ok && out.length == 0;
-        if (!ok && out.length >= 4) {
-            bytes32 w;
-            assembly ("memory-safe") { w := mload(add(out, 32)) }
-            r.selector = bytes4(w);
-        }
+        _setOutcome(r, ok, out);
         r.digest = _digest();
         r.canonical = true;
         vm.revertToStateAndDelete(snap);

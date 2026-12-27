@@ -7,7 +7,7 @@ import {DegenerusAdmin} from "../../contracts/DegenerusAdmin.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {GameSlots, GameSlotKeys} from "../helpers/GameSlots.sol";
+import {GameSlots} from "../helpers/GameSlots.sol";
 
 contract IdVoteAdminHarness is DegenerusAdmin {
     function seedProposal() external {
@@ -34,7 +34,7 @@ contract AccountIdOnlyTest is DeployProtocol {
         vm.deal(other, 100 ether);
     }
 
-    function test_AccountsResolveTheirWalletAndKeepHistorySeparate() public view {
+    function test_AccountsResolveTheirWallet() public view {
         uint256 base = uint256(keccak256(abi.encode(GameSlots.WALLETS)));
         address[2] memory wallets = [owner, other];
         for (uint32 id = a; id <= b; ++id) {

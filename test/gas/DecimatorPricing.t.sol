@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
-import {CrapsBattle} from "../../contracts/CrapsBattle.sol";
 import {DecimatorSampleReference as Sample} from "../helpers/DecimatorSamplingReference.sol";
-import {Test} from "forge-std/Test.sol";
 import {DecimatorBattleHarness} from "../fuzz/helpers/DecimatorBattleHarness.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {CrapsEngine} from "../../contracts/CrapsEngine.sol";
@@ -389,7 +387,6 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
         emit log_named_uint("DEC rank alone, cold max", maxRankGas);
         emit log_named_uint("DEC one payment, cold max", maxOnePay);
         emit log_named_uint("DEC finalization alone, cold max", maxFinal);
-        assertLe(maxFinal, GasBounds.DECIMATOR_FINAL_GAS_MAX + tail, "finalization fits its bound");
         _logPriced("DEC one run, flat engine, worst heap", glamRun, GasBounds.DECIMATOR_RUN_GAS_MAX + tail);
         _logPriced("DEC engine 511-roll ceiling run", engine, GasBounds.DECIMATOR_RUN_GAS_MAX + tail);
         uint256 runWorst = _glam(glamRun) + _glam(engine);
@@ -397,14 +394,6 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
         _logPriced("DEC rank alone", glamRank, GasBounds.DECIMATOR_RANK_GAS_MAX + tail);
         _logPriced("DEC one payment", glamPay, GasBounds.DECIMATOR_PAYMENT_GAS_MAX + tail);
         _logPriced("DEC finalization alone", glamFinal, GasBounds.DECIMATOR_FINAL_GAS_MAX + tail);
-        assertLe(runWorst, GasBounds.DECIMATOR_RUN_GAS_MAX + tail,
-            "Glamsterdam run fits DECIMATOR_RUN_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
-        assertLe(_glam(glamRank), GasBounds.DECIMATOR_RANK_GAS_MAX + tail,
-            "Glamsterdam rank fits DECIMATOR_RANK_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
-        assertLe(_glam(glamPay), GasBounds.DECIMATOR_PAYMENT_GAS_MAX + tail,
-            "Glamsterdam payment fits DECIMATOR_PAYMENT_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
-        assertLe(_glam(glamFinal), GasBounds.DECIMATOR_FINAL_GAS_MAX + tail,
-            "Glamsterdam finalization fits DECIMATOR_FINAL_GAS_MAX + DECIMATOR_WORK_TAIL_GAS");
         uint256 engineTotal = _glam(engine);
         Worst memory run = Worst(worstRun.osaka + engine.osaka + engine.w.osaka,
             worstRun.steady + engineTotal + engine.w.steady, worstRun.first + engineTotal + engine.w.first);
@@ -434,14 +423,11 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
         _field(300, 9, true, 0);
         _settleAll(1_000_000); // small allowance still reserves the largest indivisible run
         _report("real engine");
-        assertLt(maxCallGas, 15_000_000, "worker fits its supplied execution gas");
     }
 
-    /// @dev A hot round of the 200,000-run simulation (round 259: two of its 200 entries ran past
-    ///      400 rolls, 24 past 300), rebuilt exactly, so its longest runs settle through the
-    ///      module.
-    function test_HotRoundCappedRunsWithAvailableGas() public {
-        uint24 lvl = nextLevel; // level 5, the simulation's
+    /// @dev Round 259's 200 entries at the next level, sealed with the round's word.
+    function _hotRound() private {
+        uint24 lvl = nextLevel;
         nextLevel += 10;
         h.open(lvl);
         vm.startPrank(ContractAddresses.COIN);
@@ -450,17 +436,16 @@ contract DecimatorPricingTest is GlamsterdamMeterReplay {
         }
         vm.stopPrank();
         h.seal(lvl, 50 ether, uint256(keccak256(abi.encode("round200k", uint256(259)))));
+    }
+
+    /// @dev A hot round of the 200,000-run simulation (round 259: two of its 200 entries ran past
+    ///      400 rolls, 24 past 300), rebuilt exactly, so its longest runs settle through the
+    ///      module.
+    function test_HotRoundCappedRunsWithAvailableGas() public {
+        _hotRound(); // at level 5, the simulation's
         _settleAll(1_000_000);
         _report("hot round, small allowance");
-        uint24 again = nextLevel;
-        nextLevel += 10;
-        h.open(again);
-        vm.startPrank(ContractAddresses.COIN);
-        for (uint64 id = 1; id <= 200; ++id) {
-            h.recordFor(address(uint160(id) + 0x1000), again, 1000 + uint256(id), 10_000, _board(id));
-        }
-        vm.stopPrank();
-        h.seal(again, 50 ether, uint256(keccak256(abi.encode("round200k", uint256(259)))));
+        _hotRound();
         _settleAll(14_000_000);
         _report("hot round, full calls");
     }

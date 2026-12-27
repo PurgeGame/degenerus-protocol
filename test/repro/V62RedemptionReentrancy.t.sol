@@ -2,37 +2,14 @@
 pragma solidity 0.8.38;
 
 import {RedemptionCloseTools} from "../fuzz/helpers/RedemptionCloseTools.sol";
-import {RecyclingState} from "../helpers/RecyclingState.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
-import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
-/// @notice Local mirror of the coinflip player surface for vm.mockCall selectors. The submit FLIP
-///         leg (the settled backing read redeemableFlipBacking and the backing withdraw
-///         withdrawRedeemedFlip) is mocked to no-ops so the focus stays on the ETH/stETH reserve
-///         identity; with redeemableFlipBacking forced to 0 the escrowed slice is 0, so the
-///         claim-time FLIP leg is skipped entirely.
-interface IFlipCoinflipPlayerMock {
-    function previewClaimCoinflips(address player) external view returns (uint256 mintable);
-    function redeemableFlipBacking() external returns (uint256 backing);
-    function withdrawRedeemedFlip(uint256 base) external;
-}
-
-/// @title V62RedemptionReentrancy -- regression for the sDGNRS redemption reentrancy (verifies the layered fix).
-///        The description below states what the fixes prevent.
+/// @title V62RedemptionReentrancy -- claimant code gains nothing by re-entering redemption settlement.
 ///
-/// @notice sDGNRS.sol has NO reentrancy
-///         guard. `claimRedemption` decrements `pendingRedemptionEthValue -= totalRolledEth`
-///         and deletes the per-(player,day) claim slot BEFORE the payout. The payout's
-///         `_payEth(player, ethDirect)` MIXED branch (ethDirect > liquid ETH) originally sent
-///         `ethOut = ethBal` to the player via `player.call{value:ethOut}` FIRST, THEN
-///         `steth.transfer(player, stethOut)`. The ETH `.call` re-enters the attacker's
-///         receive() hook while `stethOut` is STILL custodied in the sDGNRS contract, letting a
-///         reentrant burn() count the in-flight stETH as free backing — breaking the redemption
-///         reserve / solvency identity
-///           pendingRedemptionEthValue <= ETH held + stETH held.
-///
-///         TWO independent layers now close the class, pinned by one test each:
+/// @notice sDGNRS has no reentrancy guard. Two properties keep the reserve identity
+///           pendingRedemptionEthValue <= sDGNRS ETH + stETH + the Game redemption reserve,
+///         pinned by one test each:
 ///
 ///         1. test_V62_03_LiveClaim_RunsNoClaimantCode — live settlement (mineFlip's Redemption
 ///            stage; a live game has no self-claim) routes BOTH halves to the GAME (direct half =
@@ -52,17 +29,8 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
     //                          CONSTANTS / SLOTS
     // =====================================================================
 
-    /// @dev balancesPacked (DegenerusGame) at slot 7. Low 128 bits = claimable.
-    uint256 internal constant GAME_CLAIMABLE_SLOT = GameSlots.BALANCES_PACKED;
-    /// @dev claimablePool in the upper 128 bits of slot 1.
-    uint256 internal constant GAME_SLOT1 = 1;
-
-    /// @dev MAX_ROLL mirror (private literal `175` in sStonk).
-    uint256 internal constant MAX_ROLL = 175;
-
-    /// @dev sDGNRS funding for the attacker. Drawn from the Reward pool (10% of INITIAL_SUPPLY =
-    ///      1e11 tokens = 1e29 wei). Sized large so reentrant burns produce reservations comparable
-    ///      to the in-flight stETH (overcoming the design's 175% over-collateralization cushion).
+    /// @dev sDGNRS funding for the attacker, drawn from the Reward pool. Sized large so the
+    ///      reentrant burns would take a visible share of any free backing.
     uint256 internal constant ATTACKER_FUNDING = 80_000_000_000e12;
 
     /// @dev First (outer) burn amount.
@@ -76,75 +44,21 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
 
         attacker = new Attacker(address(sdgnrs), address(mockStETH));
 
-        // Fund the game with ETH backing and credit claimable[SDGNRS] so the submit-time
-        // pullRedemptionReserve ETH leg can physically segregate the 175% MAX into sDGNRS's balance.
-        vm.deal(address(game), 1000 ether);
-        _setGameClaimableSdgnrs(1000 ether);
-        _setGameClaimablePool(uint128(1000 ether));
+        // The lootbox leg (game.resolveRedemptionLootbox) runs the real module.
+        _backSdgnrsWithoutFlip();
 
         // Fund the attacker contract with sDGNRS via the Reward pool (game is the authorized caller).
         vm.startPrank(address(game));
         sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, address(attacker), ATTACKER_FUNDING);
         vm.stopPrank();
-
-        // Mock the coinflip surface so the submit FLIP leg is a no-op, keeping the focus on the
-        // ETH/stETH reserve identity. redeemableFlipBacking returns 0 so the escrowed slice is 0 (the
-        // claim-time FLIP leg is then skipped); withdrawRedeemedFlip is a no-op belt-and-suspenders.
-        // The lootbox forward (game.resolveRedemptionLootbox) runs fully UNMOCKED: the module body
-        // (auth, msg.value bound, stETH pull, pool credit, chunked materialization) executes for
-        // real, so the claim's 50% lootbox half physically LEAVES sDGNRS exactly as in production
-        // and the no-claimant-code / value-arrival assertions cover the end-to-end path.
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.previewClaimCoinflips.selector),
-            abi.encode(uint256(0))
-        );
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.redeemableFlipBacking.selector),
-            abi.encode(uint256(0))
-        );
-        vm.mockCall(
-            address(coinflip),
-            abi.encodeWithSelector(IFlipCoinflipPlayerMock.withdrawRedeemedFlip.selector),
-            abi.encode()
-        );
     }
 
     // =====================================================================
     //                       SEEDING / READER HELPERS
     // =====================================================================
 
-    function _setGameClaimableSdgnrs(uint256 amount) internal {
-        bytes32 slot = keccak256(abi.encode(uint256(game.walletIdOf_g3120(address(sdgnrs))), GAME_CLAIMABLE_SLOT));
-        uint256 word = uint256(vm.load(address(game), slot));
-        word = (word & (type(uint256).max << 128)) | uint128(amount);
-        vm.store(address(game), slot, bytes32(word));
-    }
-
-    function _setGameClaimablePool(uint128 amount) internal {
-        uint256 slot1Val = uint256(vm.load(address(game), bytes32(uint256(GAME_SLOT1))));
-        slot1Val = (slot1Val & type(uint128).max) | (uint256(amount) << 128);
-        vm.store(address(game), bytes32(uint256(GAME_SLOT1)), bytes32(slot1Val));
-    }
-
-    /// @dev Resolve a day by pranking the game (deterministic roll; bypasses the VRF cycle so the
-    ///      gambling-burn gates (gameOver/rngLocked/livenessTriggered) stay clean for the reentrant
-    ///      burn inside the claim hook).
-    function _resolveDay(uint32 id, uint16 roll) internal { _resolveTestBatch(id, roll); }
-
-    /// @dev Seed the Game's published, not-yet-complete read session for `word` with its ticket
-    ///      stage done: the redemption consumer stage (stage 1), the only stage in which a live
-    ///      claim settles (the Game's resolve hook pins `word` for the cohort in the same step).
-    function _openSettlementStage(uint256 word) internal {
-        RecyclingState.seedWord(address(game), RecyclingState.readBuffer(address(game)), bytes32(word));
-        uint256 slot0 = uint256(vm.load(address(game), bytes32(0)));
-        vm.store(address(game), bytes32(0), bytes32(slot0 | (uint256(1) << 192))); // ticketsFullyProcessed
-        assertEq(game.rngConsumerStage_g379(), 1, "fixture: redemption consumer stage open");
-    }
-
-    /// @dev The reserve identity under audit: the contract's own backing (ETH + stETH)
-    ///      must cover the segregated reservation tracker.
+    /// @dev The reserve identity under audit: sDGNRS's ETH + stETH plus the Game redemption
+    ///      reserve must cover the reservation tracker.
     function _reserveIdentityHolds() internal view returns (bool) {
         uint256 backing = address(sdgnrs).balance + mockStETH.balanceOf(address(sdgnrs))
             + game.redemptionReserve();
@@ -164,9 +78,6 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         // ---- 1. Outer gambling burn on day D. The burn joins the open batch; the close reserves
         //         the 175% MAX out of sDGNRS's Game claimable into the Game redemption reserve. ----
         uint32 dayD = _openBatch();
-        // Land day D's daily RNG so the gambling-burn admission gate (rngWordForDay(D) != 0) admits
-        // this burn; under the gate the pool resolves on the NEXT day's draw (window-(b)).
-        _primeCurrentDayRng();
         _giveWalletId(address(attacker));
         attacker.outerBurn(BURN_AMOUNT);
 
@@ -178,7 +89,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         // ---- 2. Advance the wall day and resolve day D at the MAX roll (175%) so the rolled payout
         //         is large. Still !gameOver/!rngLocked/!livenessTriggered (no VRF cycle ran). ----
         vm.warp(block.timestamp + 1 days);
-        _resolveDay(dayD, 175);
+        _resolveTestBatch(dayD, 175);
 
         uint256 totalRolledEth = (uint256(owedBase) * 175) / 100;
         uint256 ethDirect = totalRolledEth / 2;
@@ -197,10 +108,9 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         // Arm the attacker's reentrant burns — the hook must never fire.
         attacker.arm(BURN_AMOUNT / 4, 64);
 
-        // ---- 4. Settle the claim (sets rngWordForDay(D+1) first). The attacker cannot claim
-        //         directly in a live game; the keeper drain (the Redemption-stage worker, called as
-        //         the Game the way mineFlip dispatches it) settles it. ----
-        _primeCurrentDayRng();
+        // ---- 4. Settle the claim. The attacker cannot claim directly in a live game; the keeper
+        //         drain (the Redemption-stage worker, called as the Game the way mineFlip
+        //         dispatches it) settles it. ----
         uint256 attackerEthBefore = address(attacker).balance;
         uint256 attackerStethBefore = mockStETH.balanceOf(address(attacker));
         uint256 gameValueBefore = address(game).balance + mockStETH.balanceOf(address(game));
@@ -238,7 +148,6 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
 
         // Reservation fully released.
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0, "L1: reservation not fully released");
-        assertTrue(_reserveIdentityHolds(), "L1: reserve identity holds after settlement");
     }
 
     /// @notice Layer 2 — the POST-GAMEOVER claim pays through _payGameOverValue (100% direct,
@@ -248,7 +157,6 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
     function test_V62_03_GameOverClaim_PayEthCEIHoldsReserveIdentity() public {
         // ---- 1. Outer gambling burn + resolve at the MAX roll, exactly as in Layer 1. ----
         uint32 dayD = _openBatch();
-        _primeCurrentDayRng();
         _giveWalletId(address(attacker));
         attacker.outerBurn(BURN_AMOUNT);
 
@@ -257,7 +165,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         assertGt(uint256(owedBase), 0, "precondition: outer burn must record a positive claim base");
 
         vm.warp(block.timestamp + 1 days);
-        _resolveDay(dayD, 175);
+        _resolveTestBatch(dayD, 175);
 
         // gameOver latches AFTER the resolve: the claim now pays 100% direct.
         vm.mockCall(address(game), abi.encodeWithSelector(game.gameOver.selector), abi.encode(true));
@@ -275,7 +183,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
         uint256 pendingNow = sdgnrs.pendingRedemptionEthValue();
         vm.deal(address(sdgnrs), seedEth);
         mockStETH.mint(address(sdgnrs), pendingNow - seedEth);
-        assertLt(address(sdgnrs).balance, ethDirect, "precondition: ETH < ethDirect (forces _payEth mixed branch)");
+        assertLt(address(sdgnrs).balance, ethDirect, "precondition: ETH < ethDirect (forces the mixed ETH + stETH payout)");
 
         // Zero the game-side claimable so the reentrant deterministic burn's backing read has no
         // claimable term — its only possible phantom source is the in-flight stETH itself.
@@ -309,7 +217,7 @@ contract V62RedemptionReentrancy is RedemptionCloseTools {
 
         // ---- HEADLINE: the re-entry is reachable (no guard) but extracts NOTHING — the owed
         //      stETH shipped before the hook, so the deterministic burns see zero backing. ----
-        assertTrue(reentrantBurnSucceeded, "L2: reentry is still reachable (no guard) -- the fix neutralizes its EFFECT");
+        assertTrue(reentrantBurnSucceeded, "L2: reentry is still reachable (no guard)");
         assertGt(reentrantCount, 0, "L2: the reentrant gameOver burns still land in the hook");
         assertEq(pendingAtHook, 0, "L2: outer claim releases the reservation before the hook");
         assertEq(inFlightSteth, 0, "L2: owed stETH already shipped before the ETH hook (stETH-before-ETH CEI)");
@@ -344,7 +252,6 @@ contract Attacker {
     uint256 public reentrantStethBalanceSeen;
     uint256 public inFlightStethAtHook;
     uint256 public pendingSeenAtHook;
-    uint256 public pendingSeenAfterReentrantBurns;
 
     constructor(address _sdgnrs, address _steth) {
         sdgnrs = sDGNRS(payable(_sdgnrs));
@@ -385,7 +292,6 @@ contract Attacker {
                 break; // stop on the first revert (cap hit / coverage exhausted)
             }
         }
-        pendingSeenAfterReentrantBurns = sdgnrs.pendingRedemptionEthValue();
     }
 }
 

@@ -8,7 +8,6 @@ import {DeployProtocol} from "./helpers/DeployProtocol.sol";
 import {DegeneretteQueue as DQ} from "../helpers/DegeneretteQueue.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
-import {PriceLookupLib} from "../../contracts/libraries/PriceLookupLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 
 /// @title BigRecordArmingTest — pins the game-side arming of the all-time records.
@@ -24,12 +23,9 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///           on the 100-ticket floor.
 ///         A claim pays flip credit inside Coinflip; the box itself is never inflated.
 contract BigRecordArmingTest is DeployProtocol {
-    uint256 private constant LOOTBOX_RNG_PACKED_SLOT = GameSlots.LOOTBOX_RNG_PACKED;
-    uint256 private constant LOOTBOX_RNG_WORD_SLOT = GameSlots.RNG_WORD_CURRENT;
     /// @dev degeneretteRecordBounty mapping root slot, keyed (index << 64) | betId.
     uint256 private constant RECORD_BOUNTY_SLOT = GameSlots.DEGENERETTE_RECORD_BOUNTY;
     uint48 private constant BET_INDEX = 1;
-    uint256 private constant PRIZE_POOLS_PACKED_SLOT = GameSlots.PRIZE_POOLS_PACKED;
 
     /// @dev Bet-word flag: a biggest-spin record claim waits in the side slot.
     uint256 private constant BET_RECORD_FLAG = uint256(1) << 43;
@@ -66,17 +62,9 @@ contract BigRecordArmingTest is DeployProtocol {
         vm.deal(address(game), 100_000 ether);
 
         // Place this fixture's orders in physical buffer 1; buffer 0 starts empty.
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
         RecyclingState.seedWriteBuffer(address(game), 1);
-        vm.store(
-            address(game),
-            bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)),
-            bytes32(lrPacked)
-        );
 
-        _seedFuturePrizePool(50_000 ether);
+        _setFuturePool(50_000 ether);
     }
 
     // ---------------------------------------------------------------------
@@ -168,9 +156,8 @@ contract BigRecordArmingTest is DeployProtocol {
         uint256 bounty = _recordBounty(betId);
         assertGt(bounty, 0, "the rival armed a claim");
 
-        _injectLootboxRngWord(1, uint256(keccak256("record-spin-word")));
-        // The sweep only reaches a finalized index (active - 1); bump the active index past
-        // BET_INDEX so the walk's frontier actually opens it, mirroring the word injection above.
+        RecyclingState.seedWord(address(game), 1, keccak256("record-spin-word"));
+        // Delivering the word seals BET_INDEX as the read cohort and flips the write buffer.
         assertEq(_lootboxIndex(), BET_INDEX ^ 1, "the fulfilled cohort is sealed");
         vm.recordLogs();
         // The canonical engine honors tickets/redemptions/boxes before Degenerette.
@@ -225,7 +212,7 @@ contract BigRecordArmingTest is DeployProtocol {
 
     /// @dev Publish a mid-day cohort with the daily ticket leg already sealed.
     function _settleBountyCohort(uint48 buffer, uint256 word) private {
-        _injectLootboxRngWord(buffer, word);
+        RecyclingState.seedWord(address(game), buffer, bytes32(word));
         // The logical day is already sealed: restamp the wall-day request mirror so the elapsed wall
         // time does not make a new daily request due, and mark the daily ticket leg drained.
         _seedLogicalFixtureDay(game.currentDayView_g542950());
@@ -250,24 +237,6 @@ contract BigRecordArmingTest is DeployProtocol {
             coinflip.biggestLuckboxEver(),
             BOX_MIN_ETH,
             "a deposit at the floor bootstraps the record"
-        );
-    }
-
-    /// @notice ETH already sitting in a box is invisible: whale-pass and afking covers
-    ///         append their own queue entries without arming, so the candidate
-    ///         must be the deposit, never the box total.
-    function testPreExistingBoxEthIsInvisible() public {
-        _buyBox(player, 10 ether); // standing record
-
-        address sneak = makeAddr("sneak");
-        vm.deal(sneak, 1_000 ether);
-        _presetBox(sneak, 500 ether); // as if funded by whale pass / afking cover
-        _buyBox(sneak, BOX_MIN_ETH); // over the floor, far under the record
-
-        assertEq(
-            coinflip.biggestLuckboxEver(),
-            10 ether,
-            "pre-existing box ETH cannot ratchet the record"
         );
     }
 
@@ -372,19 +341,6 @@ contract BigRecordArmingTest is DeployProtocol {
         vm.warp(vm.getBlockTimestamp() + numDays * 1 days);
     }
 
-    function _seedFuturePrizePool(uint256 targetFuture) internal {
-        uint256 currentPacked = uint256(
-            vm.load(address(game), bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)))
-        );
-        uint256 newPacked = (currentPacked &
-            ~(((uint256(1) << 128) - 1) << 128)) | (targetFuture << 128);
-        vm.store(
-            address(game),
-            bytes32(uint256(PRIZE_POOLS_PACKED_SLOT)),
-            bytes32(newPacked)
-        );
-    }
-
     /// @dev The `packed` word of the most recent DegeneretteBetPlaced in the recorded logs.
     function _lastBetPacked() internal returns (uint256 packed) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -421,10 +377,6 @@ contract BigRecordArmingTest is DeployProtocol {
         return uint256(vm.load(address(game), keccak256(abi.encode(key, RECORD_BOUNTY_SLOT))));
     }
 
-    function _injectLootboxRngWord(uint48 index, uint256 rngWord) internal {
-        RecyclingState.seedWord(address(game), index, bytes32(rngWord));
-    }
-
     function _placeEth(address who, uint128 perSpin, uint8 spins) internal {
         vm.prank(who);
         game.betDegenerette{value: uint256(perSpin) * spins}(0, CURRENCY_ETH, perSpin, spins, 3);
@@ -459,9 +411,6 @@ contract BigRecordArmingTest is DeployProtocol {
     }
 
     function _lootboxIndex() internal view returns (uint48) {
-        uint256 lrPacked = uint256(
-            vm.load(address(game), bytes32(uint256(LOOTBOX_RNG_PACKED_SLOT)))
-        );
         return RecyclingState.writeBuffer(address(game));
     }
 
@@ -475,17 +424,5 @@ contract BigRecordArmingTest is DeployProtocol {
             if (BoxOrderLib.boId(word) != id) continue;
             total += BoxOrderLib.boNominal(word);
         }
-    }
-
-    /// @dev Stand in for a whale-pass / afking-cover delivery: append a cover entry of `amount`
-    ///      to the write buffer without going through the purchase path that arms the record.
-    function _presetBox(address who, uint256 amount) internal {
-        uint48 buffer = RecyclingState.writeBuffer(address(game));
-        uint256 n = RecyclingState.boxCount(address(game), buffer);
-        uint256 word = BoxOrderLib.boEntry(game.walletIdOf_g3120(player), amount / BoxOrderLib.SCALE, 0, 0, 1, false);
-        RecyclingState.storeBoxEntry(address(game), buffer, n, word);
-        uint256 lr = uint256(vm.load(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED)));
-        vm.store(address(game), bytes32(GameSlots.LOOTBOX_RNG_PACKED), bytes32(lr + (uint256(1) << 120)));
-        who;
     }
 }

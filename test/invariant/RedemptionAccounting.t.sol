@@ -2,24 +2,23 @@
 pragma solidity 0.8.38;
 import {RedemptionFixture} from "../fuzz/helpers/RedemptionFixture.sol";
 import {RedemptionHandler} from "../fuzz/handlers/RedemptionHandler.sol";
+import {RunTally} from "../fuzz/helpers/RunFloors.sol";
 
 /// @notice Independent token, reserve, cap and first-write accounting across real requests.
-contract RedemptionAccounting is RedemptionFixture {
+contract RedemptionAccounting is RedemptionFixture, RunTally {
     RedemptionHandler public handler;
     function setUp() public override {
         super.setUp();
-        handler = new RedemptionHandler(sdgnrs, game, mockVRF, coin, 4);
-        handler.setCoinflip(address(coinflip));
+        handler = new RedemptionHandler(sdgnrs, game, mockVRF, 4);
         handler.setStethMock(address(mockStETH));
         for (uint256 i; i < handler.getActorCount(); ++i) _giveWalletId(handler.getActor(i));
-        bytes4[] memory selectors = new bytes4[](7);
+        bytes4[] memory selectors = new bytes4[](6);
         selectors[0] = RedemptionHandler.action_burn.selector;
         selectors[1] = RedemptionHandler.action_advanceDay.selector;
         selectors[2] = RedemptionHandler.action_claim.selector;
         selectors[3] = RedemptionHandler.action_triggerGameOverSometimes.selector;
-        selectors[4] = RedemptionHandler.action_burnOnPreviousDay.selector;
-        selectors[5] = RedemptionHandler.action_toggleStethFallback.selector;
-        selectors[6] = RedemptionHandler.action_settle.selector;
+        selectors[4] = RedemptionHandler.action_toggleStethFallback.selector;
+        selectors[5] = RedemptionHandler.action_settle.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
         targetContract(address(handler));
         // Ensure all campaigns start with a real claim, not only reverting random actions.
@@ -38,7 +37,7 @@ contract RedemptionAccounting is RedemptionFixture {
         for (uint256 i; i < handler.getBatchCount(); ++i) {
             uint32 id = handler.batches(i);
             uint16 first = handler.firstRoll(id);
-            if (first != 0 && _retained(id)) assertEq(_rollOf(id), first);
+            if (first != 0 && _retained(id)) assertEq(_batchRoll(id), first);
         }
         assertEq(handler.ghost_rollOutOfBounds(), 0);
     }
@@ -122,11 +121,6 @@ contract RedemptionAccounting is RedemptionFixture {
         assertGt(resolved, 0, "vacuous: no redemption batch was ever resolved");
         assertGt(claims, 0, "vacuous: no redemption was ever claimed");
         assertGt(days_, 0, "vacuous: the campaign never advanced a day");
-    }
-
-    function _acc(string memory k, uint256 v) private returns (uint256 total) {
-        total = vm.envOr(k, uint256(0)) + v;
-        vm.setEnv(k, vm.toString(total));
     }
 
     function test_HandlerCompletesRealClaimAndFundingModes() public {

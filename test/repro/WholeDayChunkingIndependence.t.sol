@@ -7,6 +7,7 @@ import {MultiLevelHandler} from "../fuzz/handlers/MultiLevelHandler.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
+import {_hash, _insert, _contains} from "../helpers/MemHashSet.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {CoinflipStakeSetter} from "../helpers/CoinflipStakeSetter.sol";
@@ -245,33 +246,6 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         v[n++] = game.rngWordForDay(day);
     }
 
-    // ---- memory hash set of (account, slot) keys; zero marks an empty bucket ----
-
-    function _hash(address account, bytes32 slot) private pure returns (bytes32 h) {
-        h = keccak256(abi.encode(account, slot));
-        if (h == bytes32(0)) h = bytes32(uint256(1));
-    }
-
-    /// @return added True when `h` was not yet in the table.
-    function _insert(bytes32[] memory table, bytes32 h) private pure returns (bool added) {
-        uint256 mask = table.length - 1;
-        for (uint256 i = uint256(h) & mask; ; i = (i + 1) & mask) {
-            if (table[i] == h) return false;
-            if (table[i] == bytes32(0)) {
-                table[i] = h;
-                return true;
-            }
-        }
-    }
-
-    function _contains(bytes32[] memory table, bytes32 h) private pure returns (bool) {
-        uint256 mask = table.length - 1;
-        for (uint256 i = uint256(h) & mask; ; i = (i + 1) & mask) {
-            if (table[i] == h) return true;
-            if (table[i] == bytes32(0)) return false;
-        }
-    }
-
     /// @dev Runs the days step by step, folding every distinct written slot (with its value at the
     ///      snapshot, the first write's previous value) and every distinct touched account (with
     ///      its balance at the snapshot), then reads their final values.
@@ -485,7 +459,6 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         _giveWalletId(MINER2);
         vm.prank(address(admin));
         game.creditMiddayRng(MINER2, 1);
-        uint256 snap = vm.snapshotState();
 
         // The subscription holds native balance in both runs. Both base fees sit above the
         // mid-day lootbox ceiling (5 gwei) and above the Craps ceiling (20 gwei), so no mid-day
@@ -494,7 +467,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         // who mines, when, and at what base fee.
         vm.deal(address(this), 50 ether);
         mockVRF.fundSubscriptionWithNative{value: 50 ether}(1);
-        snap = vm.snapshotState();
+        uint256 snap = vm.snapshotState();
         delete _trail;
         delete _heads;
         (bytes32 a, uint256 requestsA, uint256[] memory viewsA, uint256 logsA) = _dispatchDay(MINER, 0, 25 gwei);
@@ -504,14 +477,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
 
         assertTrue(vm.revertToState(snap));
         (bytes32 b, uint256 requestsB, uint256[] memory viewsB, uint256 logsB) = _dispatchDay(MINER2, 6 hours, 30 gwei);
-        for (uint256 i; i < trailA.length && i < _trail.length; ++i) {
-            if (trailA[i] != _trail[i]) {
-                emit log_named_uint("first differing log", i);
-                emit log_named_bytes32("first miner's topic", headsA[i]);
-                emit log_named_bytes32("second miner's topic", _heads[i]);
-                break;
-            }
-        }
+        _logFirstDiff(trailA, headsA, "first miner's topic", "second miner's topic");
 
         assertEq(requestsB, requestsA, "the same requests were taken (the ceilings refuse every mid-day request in both)");
         assertEq(logsB, logsA, "the same number of Game logs");
@@ -557,14 +523,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         vm.expectCall(address(mockVRF), abi.encodeWithSelector(mockVRF.requestRandomWords.selector),
             uint64(requestsA + 1));
         (bytes32 b, uint256 requestsB, uint256[] memory viewsB, uint256 logsB) = _dispatchDay(MINER, 0, 25 gwei);
-        for (uint256 i; i < trailA.length && i < _trail.length; ++i) {
-            if (trailA[i] != _trail[i]) {
-                emit log_named_uint("first differing log", i);
-                emit log_named_bytes32("plain run's topic", headsA[i]);
-                emit log_named_bytes32("external-input run's topic", _heads[i]);
-                break;
-            }
-        }
+        _logFirstDiff(trailA, headsA, "plain run's topic", "external-input run's topic");
         emit log_named_uint("logs plain", logsA);
         emit log_named_uint("logs external", logsB);
         emit log_named_uint("coordinator refusals met", refusedCalls);
@@ -950,7 +909,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
             _lane(day + 1, _affIds[0])];
         uint256 snap = vm.snapshotState();
 
-        (bytes32 quiet, uint256 quietLogs,) = _finishDoors(false);
+        (bytes32 quiet, uint256 quietLogs) = _finishDoors(false);
         bytes32[] memory quietTrail = _trail;
         bytes32[] memory quietHeads = _heads;
         (uint16 rewardA, bool winA) = coinflip.getCoinflipDayResult(day);
@@ -961,18 +920,11 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         emit log_named_uint("requested day", day);
         emit log_named_uint("driver lane, next day, after the request window", _lane(day + 1, ids[0]));
         assertEq(_lanes(day), stakesAtRequest, "the requested day's stakes did not move");
-        (bytes32 acted, uint256 actedLogs,) = _finishDoors(true);
+        (bytes32 acted, uint256 actedLogs) = _finishDoors(true);
         _doorTable();
         emit log_named_uint("logs: quiet", quietTrail.length);
         emit log_named_uint("logs: with doors", _trail.length);
-        for (uint256 i; i < quietTrail.length && i < _trail.length; ++i) {
-            if (quietTrail[i] != _trail[i]) {
-                emit log_named_uint("first differing log", i);
-                emit log_named_bytes32("quiet topic", quietHeads[i]);
-                emit log_named_bytes32("doors topic", _heads[i]);
-                break;
-            }
-        }
+        _logFirstDiff(quietTrail, quietHeads, "quiet topic", "doors topic");
         (uint16 rewardB, bool winB) = coinflip.getCoinflipDayResult(day);
         assertEq(_lanes(day), stakesAtRequest, "the requested day's stakes still did not move");
         assertEq(_stakesOnRequestedDay, 0, "no door logged a stake on the requested day");
@@ -1037,7 +989,7 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
     ///      doors also run right after the word and before every third mining call while the
     ///      read cohort is not yet certified. The loop ends only when the day is drained (no
     ///      work, no request pending) and the requested day's flip is applied.
-    function _finishDoors(bool doors) private returns (bytes32 digest, uint256 logsSeen, uint256[] memory v) {
+    function _finishDoors(bool doors) private returns (bytes32 digest, uint256 logsSeen) {
         delete _trail;
         delete _heads;
         if (doors) _fulfill();
@@ -1076,7 +1028,20 @@ contract WholeDayChunkingIndependenceTest is DeployProtocol {
         assertTrue(drained, "the day drained");
         assertFalse(game.rngLocked(), "the daily lock is released");
         assertTrue(coinflip.flipResolvedToday(), "the requested day's flip is applied");
-        v = _views();
+    }
+
+    /// @dev Log the first index at which a saved trail and the current one differ.
+    function _logFirstDiff(bytes32[] memory trail, bytes32[] memory heads, string memory label, string memory currentLabel)
+        private
+    {
+        for (uint256 i; i < trail.length && i < _trail.length; ++i) {
+            if (trail[i] != _trail[i]) {
+                emit log_named_uint("first differing log", i);
+                emit log_named_bytes32(label, heads[i]);
+                emit log_named_bytes32(currentLabel, _heads[i]);
+                break;
+            }
+        }
     }
 
     bytes32[] private _trail;

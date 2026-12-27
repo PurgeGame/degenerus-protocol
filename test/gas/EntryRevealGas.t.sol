@@ -79,7 +79,7 @@ contract EntryRevealGas is Test {
     uint64 private constant TICKET_LCG_MULT = 6364136223846793005;
     EntryRevealHarness private h;
 
-    struct Observation { uint256 gasUsed; uint256 inventory; uint256 entries; uint256 reveals; }
+    struct Observation { uint256 gasUsed; uint256 inventory; uint256 entries; }
 
     function setUp() public {
         vm.setNonce(address(this), vm.getNonce(address(this)) + 1024);
@@ -120,7 +120,6 @@ contract EntryRevealGas is Test {
             uint144 packed = abi.decode(l.data, (uint144));
             uint256 traits = uint128(packed);
             uint256 mask = packed >> 128;
-            ++o.reveals;
             for (uint256 j; j < 4; ++j) {
                 uint256 topic = uint256(l.topics[j]);
                 if ((mask >> (4 * j)) & 15 == 0) { assertEq(topic, 0, "unused seat topic"); continue; }

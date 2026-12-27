@@ -11,7 +11,7 @@ import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 ///         is well-formed (monotone, sums to exactly 15360) across the full
 ///         multBps range [20000, 60000].
 contract FoilLadderParityTest is Test {
-    /// @dev Frozen reference: the pre-refactor inline `traitFromWordFoil` body.
+    /// @dev Reference: ladder and walk computed in one pass.
     function _oldTraitFromWordFoil(uint64 s, uint16 multBps) internal pure returns (uint8) {
         unchecked {
             uint256 boost = uint256(multBps) - 10000;
@@ -66,6 +66,5 @@ contract FoilLadderParityTest is Test {
         uint256 boost = uint256(m) - 10000;
         uint256 w7 = (uint256(2) * 60 * (50000 + boost * 5)) / 50000;
         assertEq(cut[6] + w7, 15360); // gold region = [cut[6], 15360)
-        assertLe(cut[6], 15360);
     }
 }
