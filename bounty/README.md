@@ -54,15 +54,16 @@ FLIP counts at 1,000 to a ticket, and shares at the ETH behind them.
 
 ## Tried and failed
 
-Couldn't break it? You can apply for a free seat in a craps battle. Open a pull request with the
-test you ran, as above, and write in its description:
+Couldn't break it? You can apply for a free seat in a craps battle:
 
-- your name or handle, and where people can see your earlier work
-- what you attacked
-- a wallet address for the seat. A new, empty one is fine
+1. Open a pull request with the test you ran, as above. In its description, write your X handle,
+   what you attacked, and a wallet address for the seat. A new, empty one is fine.
+2. Post the link to your pull request on X and tag [@degener_us](https://x.com/degener_us). For
+   example: "I tried to break @degener_us and failed. Here's my test: [link]. I'm applying for a
+   free craps seat."
 
-All of it is public, and it goes on the list on the bounty page. Seats go to people with a track
-record, 50 at most.
+The post puts you on the list on the bounty page. All of it is public. Seats go to people with a
+track record, 50 at most.
 
 ## Good to know
 
