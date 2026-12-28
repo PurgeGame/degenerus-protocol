@@ -7,6 +7,7 @@ import {TransientLivenessHarness} from "./TransientLiveness.t.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
+import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 
 contract PurchaseDeadlineTest is Test {
     TransientLivenessHarness private h;
@@ -243,6 +244,56 @@ contract PurchaseDeadlineIntegrationTest is DeployProtocol {
         assertTrue(closedBeforeGameOver, "the ending exposed a started-not-over state");
         assertTrue(game.gameOver(), "the ending finished");
         assertEq(_bingoRevert(id), GAME_OVER, "game over: claims closed");
+    }
+
+    /// @notice A normal ending still needs its terminal word, so a coordinator swap stays open while that
+    ///         word is awaited and re-sends the request. From the word's delivery on a swap reverts.
+    function test_swapRescuesTheTerminalWordAndClosesOnDelivery() public {
+        _seed(31);
+        for (uint256 i; i < 40 && !(_terminalLatched() && game.rngLocked()); ++i) game.mineRun(0);
+        assertTrue(_terminalLatched() && game.rngLocked(), "the terminal request is out");
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        vm.expectRevert(bytes4(keccak256("RngNotReady()")));
+        game.mineRun(0);
+
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
+        assertEq(fresh.lastRequestId(), 1, "the swap re-sent the terminal request");
+        fresh.fulfillRandomWords(1, uint256(keccak256("terminal")));
+        _swapRefused();
+        for (uint256 i; i < 60 && !game.gameOver(); ++i) {
+            game.mineRun(0);
+            _swapRefused();
+        }
+        assertTrue(game.gameOver(), "the final draw ran on the new coordinator's word");
+    }
+
+    /// @notice The deadline day completes with the level short, then VRF refuses every request. The ending
+    ///         starts at the next reset with no request out; a swap stays open, and the next call
+    ///         asks the new coordinator for the terminal word.
+    function test_swapRescuesAnEndingWhoseRequestWasRefused() public {
+        _seed(31);
+        vm.mockCallRevert(address(mockVRF), abi.encodeWithSelector(MockVRFCoordinator.requestRandomWords.selector), "dead");
+        for (uint256 i; i < 40; ++i) {
+            try game.mineRun(0) {} catch { break; }
+        }
+        assertTrue(_terminalLatched(), "the ending started");
+        assertFalse(game.rngLocked(), "no request went out");
+        assertFalse(game.gameOver());
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+
+        MockVRFCoordinator fresh = _rotateCoordinator(100e18);
+        for (uint256 i; i < 60 && fresh.lastRequestId() == 0; ++i) game.mineRun(0);
+        assertEq(fresh.lastRequestId(), 1, "the terminal request went to the new coordinator");
+        fresh.fulfillRandomWords(1, uint256(keccak256("terminal")));
+        _swapRefused();
+        for (uint256 i; i < 60 && !game.gameOver(); ++i) game.mineRun(0);
+        assertTrue(game.gameOver(), "the final draw ran");
+    }
+
+    function _swapRefused() private {
+        vm.prank(address(admin));
+        vm.expectRevert(GAME_OVER);
+        game.updateVrfCoordinatorAndSub(address(mockVRF), 1, bytes32(uint256(1)), 300_000);
     }
 
     function test_day31BlocksPurchaseAndSettlesGameOver() public {

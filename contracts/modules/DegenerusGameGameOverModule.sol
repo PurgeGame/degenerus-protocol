@@ -471,6 +471,13 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
             && _lrRead(LR_GO_SWAP_SHIFT, LR_GO_SWAP_MASK) != 0;
     }
 
+    /// @dev The ending's own request has its word, applied or not: nothing needs VRF any more. A
+    ///      swap latched without an accepted request still holds an older word, so both are checked.
+    function _terminalWordDelivered() private view returns (bool) {
+        return _rngRequestActive() && _currentRngWord() != 0
+            && _lrRead(LR_GO_SWAP_SHIFT, LR_GO_SWAP_MASK) != 0;
+    }
+
     function _applyTerminalRng(MineFlipGas.Meter memory meter, TerminalWork memory work) private {
         uint256 currentWord = _currentRngWord();
         if (_rngRequestActive() && currentWord != 0) {
@@ -1115,6 +1122,11 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
     /// @notice Emergency VRF coordinator rotation (governance-gated).
     /// @dev Access: ContractAddresses.ADMIN only. The Admin contract enforces
     ///      stall duration via sDGNRS-holder governance (propose/vote/execute).
+    ///      Open while a word can still count, a normal ending's terminal word included. Once that
+    ///      word is delivered, or the 14-day VRF-dead deadline has passed, none can: the swap
+    ///      reverts as a whole and the final sweep cancels the subscription the game ended with.
+    /// @custom:reverts GameOver If the terminal word was delivered, the VRF-dead deadline has
+    ///                 passed, or the game has ended.
     /// @param newCoordinator New VRF coordinator address.
     /// @param newSubId New subscription ID.
     /// @param newKeyHash New key hash for the gas lane.
@@ -1126,16 +1138,10 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
         uint32 newCallbackGasLimit
     ) external {
         if (msg.sender != ContractAddresses.ADMIN) revert OnlyAdmin();
+        if (gameOver || _vrfDeadmanFired() || _vrfDead() || _terminalWordDelivered()) revert GameOver();
 
         address current = address(vrfCoordinator);
         _setVrfConfig(newCoordinator, newSubId, newKeyHash, newCallbackGasLimit);
-
-        // Once the game has ended, or the deterministic ending has latched, no word can count
-        // for anything: repoint the config only, never re-issue.
-        if (gameOver || _lrRead(LR_GO_DEAD_SHIFT, LR_GO_DEAD_MASK) != 0) {
-            emit VrfCoordinatorUpdated(current, newCoordinator);
-            return;
-        }
 
         // A cancel refused while a request is pending leaves Admin no refund to forward, so
         // the replacement subscription is refilled here, before any reissue. Governance calls

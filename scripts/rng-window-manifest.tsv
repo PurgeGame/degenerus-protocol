@@ -130,6 +130,7 @@ PRODUCER	rngRequestDay	_requestTerminalRng	modules/DegenerusGameGameOverModule.s
 PRODUCER	rngWordCurrent	_requestTerminalRng	modules/DegenerusGameGameOverModule.sol	WRITE
 EXEMPT-ADVANCE	_lootboxWord	_resumeTerminalPayout	modules/DegenerusGameGameOverModule.sol	READ
 GATE	rngRequestDay	_terminalWordApplied	modules/DegenerusGameGameOverModule.sol	READ	Logical commitment/application identity: set only on fresh normal/terminal boundary, preserved by callback/retry and all consumer checkpoints.
+GATE	_currentRngWord	_terminalWordDelivered	modules/DegenerusGameGameOverModule.sol	READ	existence check only: once the ending's own request has its word, a coordinator swap reverts; the value decides nothing
 EXEMPT-ADVANCE	rngWordCurrent	updateVrfCoordinatorAndSub	modules/DegenerusGameGameOverModule.sol	READ
 EXEMPT-ADVANCE	dailyFoilDraw	_emitDailyWinningTraits	modules/DegenerusGameJackpotModule.sol	READ	Same-day retries and stale writes against a newer stored day are idempotent no-ops.
 PRODUCER	dailyFoilDraw	_emitDailyWinningTraits	modules/DegenerusGameJackpotModule.sol	WRITE	Seal the committed logical-day board/level/seed with its exact day tag; recycle only an older parity slot.

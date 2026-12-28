@@ -194,8 +194,9 @@ daily words.
   unchanged.
   `DegenerusGameGameOverModule.updateVrfCoordinatorAndSub`: re-issues only an undelivered request
   (`rngWordCurrent == RNG_WORD_WAITING`); a re-issue of either kind re-arms the retry and stamps
-  `vrfReissuedAt`; it leaves `rngRequestTime` and nudges; after game over or the dead latch it only
-  repoints the configuration.
+  `vrfReissuedAt`; it leaves `rngRequestTime` and nudges; once the
+  terminal word is delivered, the 14-day VRF-dead deadline has passed or the game is over it
+  reverts, so no swap executes and the subscription stays where it is.
 - **Tests.**
   - `test/fuzz/RngTransportCommitmentModel.t.sol::testFuzz_RetryPreservesCommitmentAndRejectsStaleResponse`
     ("same original timeout origin", "same day/kind/nudges/cohort"; the module's `retryRng` on
@@ -222,6 +223,10 @@ daily words.
     `test/fuzz/VrfRotationLiveness.t.sol::test_C1_rotationAfterMidDayWordLands_doesNotReRoll`
   - `test/fuzz/VrfRotationLiveness.t.sol::test_retryRescuesStalledReissueAfterRotation` ("the retry
     issued a replacement request on the new coordinator", after a mid-day re-issue)
+  - `test/governance/OwnerGovernanceProtocol.t.sol::test_SwapVotesCloseAtTheVrfDeadDeadline` (a vote
+    that passes one second before the deadline reverts from the deadline on);
+    `test/fuzz/PurchaseDeadline.t.sol::test_swapRescuesTheTerminalWordAndClosesOnDelivery`,
+    `::test_swapRescuesAnEndingWhoseRequestWasRefused`
 
 ## Mining engine
 

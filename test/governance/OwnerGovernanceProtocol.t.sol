@@ -9,6 +9,7 @@ import {WWXRP} from "../../contracts/WWXRP.sol";
 import {ContractAddresses as Pins} from "../../contracts/ContractAddresses.sol";
 import {MockVRFCoordinator} from "../../contracts/mocks/MockVRFCoordinator.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
+import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {GameFunding} from "../helpers/GameFunding.sol";
 
@@ -284,6 +285,80 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         assertGe(snapshot, HOLDER_WEIGHT + OTHER_WEIGHT);
         assertLe(snapshot, 12_000_000_000);
         assertEq(admin.threshold(id), 5000);
+    }
+
+    /// @dev Votes swap the coordinator for as long as a word can still count. One second before the
+    ///      14-day VRF-dead deadline a passing vote swaps; from the deadline on, through the dead
+    ///      ending and after game over, the same vote reverts. The subscription the game ended with
+    ///      stays in place, so the final sweep refunds its ETH to the Vault.
+    function test_SwapVotesCloseAtTheVrfDeadDeadline() public {
+        vm.prank(address(game));
+        sdgnrs.transferFromPool_g106128(sDGNRS.Pool.Reward, HOLDER, HOLDER_WEIGHT * 1e12);
+        uint256 sub = admin.subscriptionId();
+        vm.deal(address(this), 5 ether);
+        mockVRF.fundSubscriptionWithNative{value: 5 ether}(sub);
+        address before = admin.coordinator();
+        // Nobody mines, so no day completes and no request is pending when the ending begins.
+        uint256 deadline = uint256(game.lastVrfProcessed()) + 14 days;
+
+        vm.warp(deadline - 3 days);
+        address next = address(new MockVRFCoordinator());
+        uint256 id = abi.decode(_ownerAction(address(admin), abi.encodeCall(DegenerusAdmin.propose, (next, bytes32(uint256(123)), 300_000)), 0), (uint256));
+
+        vm.warp(deadline - 1);
+        assertFalse(game.livenessTriggered(), "one second early: no ending yet");
+        uint256 open = vm.snapshotState();
+        vm.prank(HOLDER); admin.vote(id, true);
+        assertEq(admin.coordinator(), next, "a passing vote still swaps");
+        assertTrue(vm.revertToStateAndDelete(open));
+
+        vm.warp(deadline);
+        assertTrue(game.livenessTriggered(), "the dead ending is due");
+        assertFalse(game.gameOver());
+        _voteRefused(id, before, sub);
+
+        // Between the ending's steps, still inside the proposal's seven days.
+        uint256 steps;
+        for (uint256 i; i < 400; ++i) {
+            game.mineRun{gas: 1_200_000}(0);
+            if (game.gameOver()) break;
+            _voteRefused(id, before, sub);
+            ++steps;
+        }
+        assertGt(steps, 0, "a vote landed inside the ending");
+        assertTrue(game.gameOver(), "the dead ending finished");
+
+        // Game over burned the undistributed sDGNRS, which counts as delivered: the same vote now
+        // misses even the lowest threshold and is only recorded. The Game refuses on its own too.
+        vm.warp(deadline + 4 days - 1);
+        assertEq(admin.threshold(id), 500, "the lowest threshold");
+        vm.prank(HOLDER); admin.vote(id, true);
+        assertEq(admin.coordinator(), before);
+        assertEq(admin.subscriptionId(), sub);
+        vm.prank(address(admin));
+        vm.expectRevert(DegenerusGameStorage.GameOver.selector);
+        game.updateVrfCoordinatorAndSub(next, 1, bytes32(uint256(123)), 300_000);
+
+        uint256 vaultEth = address(vault).balance;
+        vm.warp(deadline + 45 days);
+        _mineAll(40);
+        assertEq(admin.subscriptionId(), 0, "the final sweep ran");
+        assertGe(address(vault).balance - vaultEth, 5 ether, "the leftover VRF ETH reached the Vault");
+        (, uint96 left,,,) = mockVRF.getSubscription(sub);
+        assertEq(left, 0);
+        assertEq(next.balance, 0, "the proposed coordinator got nothing");
+    }
+
+    /// @dev HOLDER's vote meets the threshold, reverts with GameOver and changes nothing.
+    function _voteRefused(uint256 id, address coordinator, uint256 sub) internal {
+        vm.prank(HOLDER);
+        vm.expectRevert(DegenerusGameStorage.GameOver.selector);
+        admin.vote(id, true);
+        (DegenerusAdmin.ProposalState state, uint256 approveWeight) = _proposalState(id);
+        assertEq(uint8(state), uint8(DegenerusAdmin.ProposalState.Active));
+        assertEq(approveWeight, 0);
+        assertEq(admin.coordinator(), coordinator);
+        assertEq(admin.subscriptionId(), sub);
     }
 
     function _burnAll(address who) internal {

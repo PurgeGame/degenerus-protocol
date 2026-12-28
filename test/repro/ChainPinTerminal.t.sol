@@ -622,6 +622,10 @@ contract ChainPinTerminalFlowTest is DeadVrfFixture {
             Id memory r = _id();
             if (r.swap == 0 || r.active) continue;
             ++unarmed;
+            // No terminal request is out yet, so a coordinator swap must still be possible.
+            uint256 latched = vm.snapshotState();
+            _rotateCoordinator(100e18);
+            assertTrue(vm.revertToStateAndDelete(latched));
             vm.warp(block.timestamp + 1 hours);
             game.mineRun(0);
             Id memory after_ = _id();

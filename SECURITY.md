@@ -61,7 +61,8 @@ The powers in full:
   advance could therefore prefer the replacement. That is accepted: the replacement is a new random
   word, never a chosen one. A coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours
   after the swap, so a request the new coordinator answers within that time cannot be replaced; the
-  swap does not move the 14-day VRF-dead deadline.
+  swap does not move the 14-day VRF-dead deadline. Once that deadline has passed, or the
+  final draw's word has arrived, no swap can execute.
 - Propose a VRF coordinator swap after 44 hours of stall. The community proposal path opens only
   after a seven-day stall and requires the proposer to hold at least 0.5% of sDGNRS voting supply;
   there is no post-proposal delay. Execution still needs the decaying vote threshold; recovery

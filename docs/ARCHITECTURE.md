@@ -168,7 +168,9 @@ committed cohort and 14-day timeout origin are unchanged. A coordinator swap
 (`updateVrfCoordinatorAndSub`) re-issues an undelivered request the same way and leaves a
 delivered word in place. The re-issue re-arms the retry and stamps `vrfReissuedAt`, which only
 the retry reads, so the retry is due 20 hours after the swap. Neither path recommits a cohort;
-purchases made after the original seal stay in the next cohort.
+purchases made after the original seal stay in the next cohort. A normal ending's terminal request
+can still be swapped. Once its word is delivered, or the 14-day deadline has passed, no further word
+can count and the swap reverts.
 
 ### Settlement boundaries
 

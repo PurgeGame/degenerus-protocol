@@ -675,9 +675,11 @@ contract DegenerusAdmin {
         return 5000; // 50%
     }
 
-    /// @notice Check if a proposal can be executed (view-only, no side effects).
+    /// @notice Check if a proposal's votes and the VRF stall allow execution (view-only).
+    /// @dev The Game has the last word: once its terminal word has arrived or its 14-day VRF-dead
+    ///      deadline has passed it refuses every swap, which this view does not check.
     /// @param proposalId ID of the proposal.
-    /// @return True if all execution conditions are met.
+    /// @return True if the vote and stall conditions are met.
     function canExecute(uint256 proposalId) external view returns (bool) {
         Proposal storage p = proposals[proposalId];
         uint40 createdAt = p.createdAt;
