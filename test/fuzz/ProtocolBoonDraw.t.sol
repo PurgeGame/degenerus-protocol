@@ -894,12 +894,11 @@ contract ProtocolBoonDrawWitness is ProtocolBoonDrawBase {
         vm.expectRevert(DegenerusGameStorage.Unauthorized.selector);
         vm.prank(address(sdgnrs));
         game.giveBoon(0, bettorId, 0);
-        // The module carries the selector but runs only by delegatecall from Game.
-        (bool ok, bytes memory reason) = address(boonModule).call(
+        // Issuance is internal to Game: the Box bundle exposes no bypass.
+        (bool ok,) = address(boonModule).call(
             abi.encodeWithSelector(game.giveBoon.selector, vaultId, bettorId, uint8(0))
         );
-        assertFalse(ok, "a direct module call must not issue");
-        assertEq(reason, abi.encodeWithSelector(DegenerusGameStorage.OnlyDelegatecall.selector), "delegatecall guard");
+        assertFalse(ok, "removed module issuance selector must not be callable");
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), 12345);
         _finishDailyAdvance(12345, game.currentDayView_g542950());
     }

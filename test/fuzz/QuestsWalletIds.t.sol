@@ -115,6 +115,11 @@ contract QuestsWalletIdsTest is QuestProbe, CallTrace {
 
     /// @dev The first argument of the only matching call.
     function _onlyId(Vm.AccountAccess[] memory acc, address from, bytes4 sel) private view returns (uint32 id) {
+        // Coinflip and Affiliate can share Quests' address; their handlers then run without a call.
+        if (from == address(quests)) {
+            assertEq(_calls(acc, from, address(quests), sel).length,0,"internal handler has no self call");
+            return QaTrace.questId(acc,address(quests));
+        }
         bytes[] memory c = _calls(acc, from, address(quests), sel);
         assertEq(c.length, 1, "one handler call");
         // The purchase handler leads with the Game day; every other handler leads with the ID.

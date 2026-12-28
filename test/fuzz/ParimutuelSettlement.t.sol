@@ -190,6 +190,8 @@ contract ParimutuelSettlementMarketTest is Test, PariSettlementSlots {
     function _bet(uint32 id, bool over) private {
         address p = _who(id);
         mockGame.setId(p, id);
+        // Mock the quest selector while retaining the co-located real credit ledger.
+        vm.mockCall(ContractAddresses.QUESTS, abi.encodeWithSignature("marketBetGates(uint32,uint24)",id), abi.encode(id != 0,false,id));
         vm.prank(p);
         pari.placeBet(0, over);
     }
