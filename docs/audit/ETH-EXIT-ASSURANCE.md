@@ -19,15 +19,14 @@ deterministic address pins and mock external contracts; they do not attest to de
 bytecode.
 
 The retained campaign ran on the contracts of tag `audit-2026-12-17`; the helper hashes match its
-three harnesses. Nine contract files have changed since. Seven, including `DegenerusGameStorage.sol`
-with the helpers proved below, changed only in comments. Two changed in code: `DegenerusVault.sol`
-(`sweepToken` accepts tokens that return nothing) and `DegenerusGameAdvanceModule.sol` (the x00 move
-of 40% of the yield accumulator to the future pool runs at the daily request). The campaign has not
-been rerun on those two. Integration and boundary run metadata records deterministic fixture address
-processing; their contract input hashes match the retained campaign manifest. Results below apply to
-those recorded inputs. Standalone contracts such as `DegenerusQuests.sol`, `DegenerusVault.sol`,
-`GNRUS.sol` and `sDGNRS.sol` are not the subject of the nine helper properties below, and the
-evidence does not certify the complete package or replace review of their behavior.
+three harnesses. Many contracts have changed in code since, and the campaign has not been rerun on
+them. In the helpers proved below the only change is the cost that the purchase shortfall's
+`ClaimableSpent` event reports; no balance or total is computed differently. Integration and boundary
+run metadata records deterministic fixture address processing; their contract input hashes match the
+retained campaign manifest. Results below apply to those recorded inputs. Standalone contracts such as
+`DegenerusQuests.sol`, `DegenerusVault.sol`, `GNRUS.sol` and `sDGNRS.sol` are not the subject of the
+nine helper properties below, and the evidence does not certify the complete package or replace review
+of their behavior.
 
 ## What was proved
 

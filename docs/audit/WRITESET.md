@@ -16,7 +16,8 @@ it says where they are needed.
 It is independent of `scripts/lib/rng_flow.py`: it reads solc's own AST and storage layout, not
 SlithIR, and shares no code with the gate.
 
-The table is evidence for the contracts whose hashes `docs/audit/source-sha256.txt` lists at the build:
+The table describes the contracts at commit `41594f13c` and will be rebuilt for the final ones. It is
+evidence for the contracts whose hashes `docs/audit/source-sha256.txt` lists at the build:
 `docs/audit/writeset/SOURCE-DIGEST` records the digest of those lines, and
 `test/unit/test_writeset.py` fails, asking for a regenerated table, when the manifest's contract lines
 no longer hash to it (same digest as `STORE_ELIMINATOR_REVIEWED` in `scripts/check-compiler-bugs.py`).

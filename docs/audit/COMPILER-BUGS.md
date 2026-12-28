@@ -34,8 +34,11 @@ FOUNDRY_PROFILE=no_store_eliminator forge build contracts --skip test \
 python3 scripts/store-eliminator-diff.py "$X_OUT" "$Y_OUT" --verbose
 ```
 
+Both builds use the committed tree, which is generated for the Glamsterdam profile, the launch build
+and the only one in audit scope.
+
 Every `sstore`, `tstore` or `mstore` statement that Y has and X lacks was removed by the step.
-`scripts/store-eliminator-diff.py` compares, for each contract of `deployments/eip170.json`, the
+`scripts/store-eliminator-diff.py` compares, for each contract of `deployments/glamsterdam.json`, the
 ordered store statements of every Yul function in the deployed code and in the creation code. A
 function counts as unchanged only when both builds have the same sequence of stores, by kind and
 literal location. The tool marks a removal `superseded` when a store to the same location text sits
@@ -46,39 +49,29 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 
 | Code | Statement | Removed | Marked `superseded` | Marked `read` |
 | --- | --- | --- | --- | --- |
-| deployed | `sstore` | 90 | 77 | 13 |
-| deployed | `mstore` | 105 | 51 | 54 |
+| deployed | `sstore` | 87 | 72 | 15 |
+| deployed | `mstore` | 100 | 47 | 53 |
 | deployed | `tstore` | 0 | 0 | 0 |
-| creation | `sstore` | 82 | 73 | 9 |
+| creation | `sstore` | 49 | 41 | 8 |
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`d5b26c8984edc582375a0aeb3a48a640a39da5540c5421876365ae38f8ea02a8`. It differs from the lists reviewed
-before it (`4652da8b...`, then `fb63a448...`) only in store positions and compiler-generated names:
-all three hold the same 278 removals. Between the last two, the compiler exchanged the generated names
-of two pairs of functions (`registerWallet` in Eip170Actions, `runTicketWork` in Eip170Jackpot); their
-Yul bodies are otherwise equal.
+`91e1b55e124347e45f166bab9c9b7e48cb09c276d5bcf6711e34eeaac73b423f`.
 
-All 278 removals were reviewed in the Yul of both builds, including the ones the tool marks
-`superseded`. The 58 renderer removals share one shape and were checked by counting the pairs and
-reading samples in each contract; every other removal was read one by one. Each removed write is
-followed, on every path that does not revert, by a write to the same slot or memory word through
-the same literal or the same variable, before any load of that location, any call, any log, any
-hash over that memory, or a return that keeps state. None is needed.
+All 237 removals were reviewed in the Yul of both builds, including the ones the tool marks
+`superseded`. A script settled 127 of the 136 storage removals: function by function, the deployed
+code equals the code of Y without writes that a later write to the same slot replaces in the same
+block, with no load that could reach the slot, no call and no exit between them. The other nine
+storage removals, all in the Pass module, and the memory removals were checked against the same rule
+outside that script. None of the removed writes is needed.
 
-- Deployed storage writes: each is the first of a pair or chain of writes to one slot. 48 of the 82
-  creation-code removals are the same three slot-0 writes in the sixteen module constructors.
+- Storage writes: each is the first of a pair or chain of writes to one slot. 15 of the 49
+  creation-code removals are the same three slot-0 writes in five module constructors.
 - Memory writes: zero-initialisation of a fresh struct or scratch-word writes that are overwritten
   before the next read. 58 are the zero padding before a string literal in the three metadata
   renderers.
-- The bug's trigger shapes occur: a location variable reassigned in a branch, and one declared
-  inside a loop. In each such pair both writes use the same variable with no assignment between
-  them, and the reassigned variables hold zero on every path.
-- The hand-written assembly that matches the higher-risk description compiles to the same Yul in X
-  and Y, so the step removes nothing there: the ticket bucket append and the cached-slot loop in
-  `contracts/storage/DegenerusGameStorage.sol`, the masks of
-  `contracts/libraries/PackedTicketShuffle.sol`, and the slot reader in
-  `contracts/modules/CrapsBattleCore.sol`.
+- The check does not look for the bug's trigger. It compares every removed write with the code that
+  follows it, so a wrongly removed write would show whatever caused it.
 
 ### Limits
 
@@ -88,7 +81,7 @@ hash over that memory, or a return that keeps state. None is needed.
   not appear. No such case was seen.
 - The deployed build patches the address and day constants of `contracts/ContractAddresses.sol`.
   The review uses the checked-in constants.
+- The `eip170` fallback build is outside this review.
 - The review holds for the contract sources pinned in `scripts/check-compiler-bugs.py`
   (`STORE_ELIMINATOR_REVIEWED`). After any change under `contracts/`, the gate fails until the two
   builds are compared again, the removals are read, and the pin and the table above are updated.
-- The Glamsterdam profile, the launch build and the only one in audit scope, is outside this review.

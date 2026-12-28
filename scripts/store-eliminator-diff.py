@@ -147,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("x_out", type=Path, help="forge output of the default build, with irOptimized")
     parser.add_argument("y_out", type=Path, help="forge output of the build without the eliminator step")
-    parser.add_argument("--profile", type=Path, default=ROOT / "deployments/eip170.json")
+    parser.add_argument("--profile", type=Path, default=ROOT / "deployments/glamsterdam.json")
     parser.add_argument("--verbose", action="store_true", help="list every removal, not only the ones to read")
     args = parser.parse_args()
 

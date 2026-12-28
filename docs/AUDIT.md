@@ -20,9 +20,11 @@ this confirms that the generated files match the build:
 node scripts/select-profile.js --check
 ```
 
-**No audit tag covers this build yet.** The tag `audit-2026-12-17`, the
-[randomness analysis](audit/RNG-GATE-STATUS.md) and the
-[compiler-bug review](audit/COMPILER-BUGS.md) cover only the `eip170` build so far.
+**No audit tag covers this build yet.** The tag `audit-2026-12-17` and the
+[randomness analysis](audit/RNG-GATE-STATUS.md) cover only the `eip170` build so far. That
+analysis and the [write-set table](audit/WRITESET.md) describe the contracts at commit `41594f13c`; both
+will be redone on the final contracts. The [compiler-bug review](audit/COMPILER-BUGS.md) covers this
+build.
 
 Compiler settings are Solidity 0.8.38, via IR, optimizer runs 1,000 and EVM Osaka. Solidity lists
 three bugs for 0.8.38, and `make check-compiler-bugs` pins and re-checks each. SOL-2026-8 (a
@@ -30,8 +32,8 @@ storage copy between overlapping recursive structs) needs a struct type that con
 array of its own type; no contract here declares one. SOL-2026-9 needs ABI coder v1 in the legacy
 pipeline; the build is via IR. SOL-2026-10 (the Yul optimizer's UnusedStoreEliminator can remove a
 needed write) has no fixed release and no source precondition: every write the step removes from
-the `eip170` deploy set is reviewed against a build without the step, and none is needed
-([compiler bugs](audit/COMPILER-BUGS.md)); the same review of this build is still to be done.
+this build's deploy set is reviewed against a build without the step, and none is needed
+([compiler bugs](audit/COMPILER-BUGS.md)).
 
 [scope.txt](../scope.txt) lists the import closure of this build plus optional lenses and readers. Its
 final **display data: dependency review only** section separates artwork and renderer code;
@@ -231,6 +233,15 @@ Authority:
   the owner buys with the Vault's Degenesis budget.
 - **A retry or a coordinator swap gives an unanswered request a new random word.** Someone who learns the late
   answer first may prefer the new one. The new word is random, never chosen.
+
+Draws:
+
+- **ETH bets in Degenerette steer the daily jackpot.** They make their hero symbol likelier to come up in
+  the next one ([hero weights](DEGENERETTE-SINGLE-SYMBOL-MATH.md#daily-jackpot-hero-weights)). The pool
+  of bets is closed when the daily number is requested.
+- **A reverse flip turns the day's coin flip around**, and with it an x0 level's BAF, which follows the same
+  coin. Reverse flips close at the daily request, and no other draw sees them ([coin word and
+  nudges](audit/RNG-DOMAINS.md#coin-word-and-nudges)).
 
 Boons, passes and quests:
 

@@ -1,7 +1,8 @@
 # Randomness identity-input gate: status
 
-This page states what `scripts/check-rng-inputs.py` establishes for the current contracts, what rests on
-test evidence or an owner ruling, and what is not proven. How the gate works is in `docs/TESTING.md`
+This page states what `scripts/check-rng-inputs.py` established for the `eip170` build at commit
+`41594f13c`, what rests on test evidence or an owner ruling, and what is not proven. The contracts have
+changed since; the analysis will be redone on the final ones. How the gate works is in `docs/TESTING.md`
 ("Randomness completeness gates"); the property is in `docs/PROPERTIES.md`.
 
 ## What the gate checks
