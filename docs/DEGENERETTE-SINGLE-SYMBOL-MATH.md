@@ -285,3 +285,6 @@ every per-lane producer value, plus fuzzing over whole valid boards and spins (i
 over those enumerations and fuzz cases, not a proof over all boards);
 `DegeneretteSingleSymbol.t.sol` tests the shared streams, prefix invariance, placement commitment,
 scoring, the help rule and pinned natural jackpots.
+`DegeneretteTopCardDraw.t.sol` lists every ticket that scores 7 or more on 24 kinds of board and
+requires the own-card draw to pick each exactly once;
+`DegeneretteOwnTopCards.t.sol` settles 30 bets that share a top spin.

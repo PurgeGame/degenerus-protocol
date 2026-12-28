@@ -96,7 +96,9 @@ remainder plus cap overflow).
 
 Everything a bet's spins roll (player tickets, the house reel, scores, house wilds, the FLIP
 survival flip and rounding) is fixed by the index word, the bet's symbol and spin positions, and the
-bet's own id, so no choice made after the word lands can change them. A few payout legs read live
+bet's own id, so no choice made after the word lands can change them. Bets on the same symbol share a
+spin's player ticket until it scores 7 or more; from there each bet draws its own ticket, keyed by its
+id ([own cards](DEGENERETTE-SINGLE-SYMBOL-MATH.md#own-cards-from-score-7)). A few payout legs read live
 state instead, so the order bets settle in can shift their size: the ETH leg is capped at 10% of the
 live future pool (later wins in a busy index see a smaller pool), the S>=7 sDGNRS award is a share
 of the live Reward pool, and the win box and affiliate legs price at the open level (`level + 1`).

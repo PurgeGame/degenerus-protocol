@@ -382,8 +382,10 @@ These are registered `NON-RNG` in the manifest and take no VRF input:
 
 ## Intended sharing
 
-- Every RNG period has one Degenerette house board per spin index for all ETH/FLIP bets. WWXRP reward
-  spins apply the tagged rig, which can adjust the displayed board based on the player's pick.
+- Every RNG period has one Degenerette house board per spin index for all ETH/FLIP bets. Bets on the
+  same hero also share the player ticket, unless it scores 7 or more: then each bet draws its own.
+  WWXRP reward spins apply the tagged rig, which can adjust the displayed board based on the player's
+  pick.
 - The packed ticket sampler groups eight draws around one sampled storage word, with padding
   redrawn across the valid entry range. Equal marginal probabilities do not imply independent winners.
 - Ticket materialization binds the physical queue index and an absolute solo offset; remaining debt
@@ -405,6 +407,9 @@ statistical independence.
 - `test/fuzz/RandomnessSeedInputs.t.sol`: box resolutions after changing only the amount.
 - `test/fuzz/DegeneretteSingleSymbol.t.sol`: shared boards across owners, currencies, stakes and
   bet ids; `test/fuzz/DegeneretteFlipRoundAntiGrind.t.sol`: payout invariance under batch changes.
+- `test/fuzz/DegeneretteTopCardDraw.t.sol`: the own-card draw picks each card that scores 7 or more
+  exactly once, on 24 kinds of board; `test/fuzz/DegeneretteOwnTopCards.t.sol`: bets that share a top
+  spin each get their own card.
 - `test/fuzz/DecimatorBattle.t.sol`: replay from the shared dice seed, exact-sample exclusion,
   payout conservation and settlement invariance across batch sizes;
   `test/fuzz/DecimatorJackpotIntegration.t.sol`: frozen preferences, generated identities,

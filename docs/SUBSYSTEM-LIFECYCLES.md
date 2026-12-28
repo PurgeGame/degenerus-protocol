@@ -97,7 +97,8 @@ the day's stored coinflip result, nudges included.
 its result. Settlement uses that cohort's word until completion. A retry replaces transport state
 without swapping queues, changing the logical day, or restarting the original timeout. Coordinator
 rotation preserves a delivered word and reissues only an unanswered request. The prior request ID
-then loses callback authority.
+then loses callback authority. Rotation closes once the ending's word is delivered, the 14-day
+VRF-dead deadline has passed or the game is over: from then on it reverts.
 
 **Boundary.** The callback has no local write-once guard for an accepted ID. It relies on the
 supported coordinator fulfilling each request once and on the truncated ID not colliding with a
@@ -646,8 +647,9 @@ Coverage: [protocol draw](../test/fuzz/ProtocolBoonDraw.t.sol),
 **Lifecycle.** Placement checks currency, symbol, spin count, stake units, funding and recipient
 authority. It snapshots effective stake/activity into the current write queue. The request freezes
 the count. After boxes, the worker resolves each read-side bet from its session word, applies the
-currency-specific payout rules and advances the cursor. ETH payout uses the available future-pool
-funding and prescribed overflow behavior.
+currency-specific payout rules and advances the cursor. Bets on the same symbol share a spin's card
+until it scores 7 or more; then each bet draws its own card against the same house reel. ETH payout
+uses the available future-pool funding and prescribed overflow behavior.
 
 **Why it is protected.** A bet cannot target an already revealed read word. Fixed lane contents
 prevent changing stake or symbol after commitment. Spin limits bound one bet's work. The worker's
@@ -662,6 +664,7 @@ Sources: [placement](../contracts/modules/GameDegeneretteBet.sol),
 [resolution](../contracts/modules/DegenerusGameDegeneretteModule.sol),
 [queue specification](DEGENERETTE-BET-QUEUE.md).
 Coverage: [stray ETH](../test/repro/DegeneretteStrayEthToAfking.t.sol),
+[own cards](../test/fuzz/DegeneretteOwnTopCards.t.sol),
 [read-side RNG safety](../test/repro/SidegameRngSafety.t.sol),
 [bounded sweep](../test/gas/DegeneretteSweepGas.t.sol).
 
