@@ -30,7 +30,8 @@ its color is uniform over the eight ordinary colors (15/128 each, gold included)
 For ordinary ETH and FLIP bets:
 
 - Same RNG round, hero and spin index means the same player ticket, regardless of wallet, bet id,
-  stake or requested spin count. Five spins are exactly the first five of ten spins. Each bet starts
+  stake or requested spin count, unless that ticket scores 7 or more
+  ([own cards](#own-cards-from-score-7)). Five spins are exactly the first five of ten spins. Each bet starts
   at spin zero.
 - Different hero symbols independently regenerate the other symbols and colors.
 - ETH and FLIP share the player and house streams. The house stream is shared across hero
@@ -45,7 +46,30 @@ spinSeed  = H(BET_PLAYER, rngWord, symbol, spinIndex)
 player    = ordinaryLanes(H(SPIN_PLAYER, spinSeed)), hero lane = 0x40 | icon
 houseSeed = H(BET_HOUSE, rngWord, spinIndex)
 house     = houseLanes(houseSeed)
+if score(player, house) >= 7:
+    player = topCard(player, house, H(BET_TOP_CARD, rngWord, betId, spinIndex))
 ```
+
+### Own cards from score 7
+
+When the shared ticket scores 7 or more, everyone on that hero scores 7 or more on that spin, but each
+bet draws its own ticket to decide between 7, 8 and 9. Otherwise one round could pay a 9 to every
+bettor on a hero at once, and each win takes up to 10% of what is left of the futurepool.
+
+The draw picks one of the tickets that score 7 or more against the same house board, all equally
+likely. The hero lane stays, and a color under a house wild always scores, so it stays too. That leaves
+`n` fields: three symbols and the colors under no house wild, 3 to 6 in all. With `h` points from the hero
+lane, a ticket scores `h + 6` less one per missed field, so up to `m = h - 1` fields may miss, each in 7
+ways:
+
+```text
+tickets = 1 + 7n (if m >= 1) + 49 n(n-1)/2 (if m = 2)      // 1 to 778
+```
+
+Every ticket is equally likely before the draw as well, so each bet keeps exactly the chances in the
+[payout table](#ethflip-payout-table), house wilds included. Only the link between bettors changes. A
+spin scores 7 or more once in 7,937. From there an own ticket scores 9 once in 1,423 and 8 once in 25,
+averaged over house boards.
 
 Internal WWXRP reward spins use the box or foil award's committed seed in their own domain. They
 never create a player-funded bet or burn the player's WWXRP:

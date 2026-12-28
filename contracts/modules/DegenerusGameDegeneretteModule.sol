@@ -199,6 +199,9 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
 
     uint8 private constant RANDOM_HERO = 32; // internal award spins only
 
+    /// @dev From this score on, every bet draws its own card (`_drawOwnCard`).
+    uint8 private constant OWN_CARD_SCORE = 7;
+
     // -------------------------------------------------------------------------
     // Queued Bet Layout
     // -------------------------------------------------------------------------
@@ -401,6 +404,9 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         for (uint8 spinIdx; spinIdx < c.spinCount; ) {
             SpinResult memory spin = _rollBetSpin(c.rngWord, c.symbol, spinIdx, c.currency);
             if (spinIdx == 0) c.totals.firstResultTraits = spin.resultTraits;
+            if (spin.score >= OWN_CARD_SCORE) {
+                _drawOwnCard(spin, c.symbol, EntropyLib.hash4(RngTags.BET_TOP_CARD, c.rngWord, c.betId, spinIdx));
+            }
             uint8 s = spin.score;
             uint256 payout = _degenerettePayout(spin, c.currency, c.amountPerSpin, c.activityScore);
             {
@@ -656,6 +662,63 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         // All bettors choosing this symbol share the same prefix of player tickets.
         uint256 spinSeed = EntropyLib.hash4(RngTags.BET_PLAYER, rngWord, symbol, spinIdx);
         return _rollSpin(spinSeed, resultSeed, symbol, currency);
+    }
+
+    /// @dev Everyone on a symbol shares a spin's card and reel until it scores OWN_CARD_SCORE or more.
+    ///      Then each bet draws its own card against the same reel, so an 8 or a 9 is not paid to
+    ///      all of a symbol's bettors at once. Every card scoring that high against this reel is
+    ///      equally likely, so each bet keeps the odds of every score and house wild count.
+    ///      A perfect card scores the hero lane's points (1 to 3) plus 6, and each field that
+    ///      misses costs one point, so the hero lane's points less one is how many may miss.
+    ///      The fields are the symbols and colors of the other three lanes. A color under a house
+    ///      wild always scores, so it keeps the shared card's value. A field misses in 7 ways.
+    function _drawOwnCard(SpinResult memory spin, uint8 symbol, uint256 seed) internal pure {
+        unchecked {
+            uint256 player = spin.playerTraits;
+            uint256 house = spin.resultTraits;
+            uint256 heroShift = uint256(symbol >> 3) * 8;
+            uint256 wilds = (house >> 6) & 0x01010101; // one bit per house wild lane
+            uint256 misses = (wilds >> heroShift) & 1; // how many fields may miss, 0 to 2
+            if (((player ^ house) >> heroShift) & 7 == 0) ++misses;
+            if (misses == 0) return; // no other card scores that high
+
+            // Every field that can miss, as three set bits each, and how many there are.
+            uint256 otherLanes = ~(uint256(0xFF) << heroShift);
+            uint256 fields = (0x3F3F3F3F - wilds * 0x38) & otherLanes;
+            uint256 n = 6 - ((((wilds & otherLanes) * 0x01010101) >> 24) & 0xFF);
+            // The perfect card: each of those fields takes the house's value.
+            uint256 card = (player & ~fields) | (house & fields);
+            uint8 score = OWN_CARD_SCORE + uint8(misses);
+
+            // Pick one of: no miss, one miss (7 per field), two misses (49 per pair of fields).
+            uint256 single = 7 * n;
+            uint256 pick = seed % (1 + single + (misses == 2 ? 49 * (n * (n - 1) / 2) : 0));
+            if (pick > single) {
+                pick -= single + 1;
+                uint256 first = pick / 49;
+                uint256 second = 1;
+                while (first >= second) first -= second++;
+                card = _missField(card, fields, first, (pick / 7) % 7);
+                card = _missField(card, fields, second, pick % 7);
+                score -= 2;
+            } else if (pick != 0) {
+                --pick;
+                card = _missField(card, fields, pick / 7, pick % 7);
+                --score;
+            }
+            spin.playerTraits = uint32(card);
+            spin.score = score;
+        }
+    }
+
+    /// @dev Move the card's `index`-th field in `fields` to one of its other seven values.
+    function _missField(uint256 card, uint256 fields, uint256 index, uint256 way) private pure returns (uint256) {
+        unchecked {
+            uint256 low = fields & 0x09090909; // each field's lowest bit
+            for (; index != 0; --index) low &= low - 1;
+            low &= 0 - low;
+            return (card & ~(7 * low)) | (((card / low + way + 1) & 7) * low);
+        }
     }
 
     // -------------------------------------------------------------------------

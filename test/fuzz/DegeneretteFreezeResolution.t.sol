@@ -555,7 +555,7 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
         assertEq(firstHouse, Ref.house(word, 0), "independent first house ticket");
         uint256 qualifiers;
         for (uint8 i; i < spinCount; ++i) {
-            uint32 expectedPlayer = Ref.player(word, symbol, i);
+            uint32 expectedPlayer = Ref.card(word, betId, symbol, i);
             (uint8 score, uint8 wilds) = Ref.score(expectedPlayer, Ref.house(word, i));
             (uint32 actualPlayer, uint8 actualScore, uint8 actualWilds) = DQ.spinAt(spins, i);
             assertEq(actualPlayer, expectedPlayer, "independent player ticket for every spin");

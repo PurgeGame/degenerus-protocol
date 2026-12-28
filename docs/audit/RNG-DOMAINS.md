@@ -3,7 +3,7 @@
 Every hash that derives a value from VRF entropy is `EntropyLib.hashN(RngTags.X, ...)`: Keccak-256
 over 32-byte ABI words (`hash2`..`hash4`), with the numeric domain constant first. The 111 domains
 are defined once in [`contracts/libraries/RngTags.sol`](../../contracts/libraries/RngTags.sol)
-(values 1–115; 58, 61, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
+(values 1–116; 58, 61, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
 already derived from it: the payout seed stored with each [foil draw](#foil-packs) and the
 direct-award round seed feed later tagged hashes, and the uint64 LCG inside each sixteen-entry
 [ticket group](#ticket-generation) expands a tagged seed without further hashing. The only use of a
@@ -317,7 +317,8 @@ word.
 | Decimator survivor sample | rotation `H(DECIMATOR_ROTATION, word) % T`; stratum offset `H(DECIMATOR_SAMPLE, word, stratum)` | `S = min(1000, ceil(T/2))` strata; stratum `i` selects one position in `[floor(i*T/S), floor((i+1)*T/S))`, then rotates; `T` counts original and generated entries |
 | Decimator generated entries | owner `H(DECIMATOR_OWNER, word, id) % effectiveLen` | IDs `N+1..N+M` share the board/tie domains; recipients and preferences are read only for sampled entries under the daily lock |
 | Degenerette result board | `H(BET_HOUSE, word, spinIndex)` | Shared by all ETH/FLIP bets in an RNG period, across stakes, heroes and currencies; ETH (0) and FLIP (1) are the only bet currencies |
-| Degenerette player ticket | `H(BET_PLAYER, word, heroSymbol, spinIndex)`, then `H(SPIN_PLAYER, seed)` for colors | Shared across owners, bet ids, stakes and spin counts for the same hero |
+| Degenerette player ticket | `H(BET_PLAYER, word, heroSymbol, spinIndex)`, then `H(SPIN_PLAYER, seed)` for colors | Shared across owners, bet ids, stakes and spin counts for the same hero, unless it scores 7 or more |
+| Degenerette own card | `H(BET_TOP_CARD, word, betId, spinIndex)` | Drawn only when the shared card scores 7 or more: one of the cards that score 7 or more against the same result board, all equally likely; `betId` is fixed before the request |
 | Degenerette spin internals | `SPIN_HOUSE`, `SPIN_HERO`, `SPIN_RIG`, `SPIN_RIG_PICK`, `SPIN_SURVIVAL`, `SPIN_ROUND`, `SPIN_RECIRC`; flip chain `H(SPIN_FLIP_ROUND, seed, i)` | Each `H(tag, seed)`; internal box and foil reward spins; the WWXRP rig `H(SPIN_RIG, spinSeed)` applies only to WWXRP reward spins |
 | Degenerette survival / rounding / box / record | `H(BET_SURVIVAL \| BET_ROUND \| BET_BOX \| BET_RECORD, word, betId)` | `betId` is the queue position + 1 within the bet's index ([bet queue](../DEGENERETTE-BET-QUEUE.md)); settlement batch excluded |
 | Craps dice / shooter | `seed = H(CRAPS_DICE, word, bound)`; rotation `H(CRAPS_SHOOTER, seed) % n`; hand `h` `H(CRAPS_HAND, seed, h)`; roll `i` `H(CRAPS_ROLL, handSeed, i)` | `bound` is the window slot; every seat of a field throws the same dice; `JackpotBattle.payBattlePot` re-derives the same seed and rotation from the slot |

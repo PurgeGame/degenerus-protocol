@@ -689,6 +689,13 @@
     },
     {
       "file": "modules/DegenerusGameDegeneretteModule.sol",
+      "function": "_resolveBetWork",
+      "expression": "EntropyLib.hash4(RngTags.BET_TOP_CARD,c.rngWord,c.betId,spinIdx)",
+      "class": "RNG",
+      "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
+    },
+    {
+      "file": "modules/DegenerusGameDegeneretteModule.sol",
       "function": "_rollBetSpin",
       "expression": "EntropyLib.hash3(RngTags.BET_HOUSE,rngWord,spinIdx)",
       "class": "RNG",

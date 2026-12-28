@@ -12,7 +12,7 @@ contract RngShapeTest is Test {
     }
 
     function test_TagsStayUniquelyAssigned() public pure {
-        uint256[] memory tags = new uint256[](111);
+        uint256[] memory tags = new uint256[](112);
         tags[0] = RngTags.BAF_FAR_PAIR;
         tags[1] = RngTags.BAF_FUTURE_ATTEMPT;
         tags[2] = RngTags.BAF_HEAD;
@@ -124,6 +124,7 @@ contract RngShapeTest is Test {
         tags[108] = RngTags.DEGENESIS_BOON;
         tags[109] = RngTags.DEGENESIS_BOON_EXTRA;
         tags[110] = RngTags.DEGENESIS_BOON_TYPE;
+        tags[111] = RngTags.BET_TOP_CARD;
         for (uint256 i; i < tags.length; ++i) {
             assertEq(tags[i], i < 57 ? i + 1 : i < 59 ? i + 2 : i < 65 ? i + 3 : i < 102 ? i + 4 : i + 5, "tags must stay uniquely assigned");
         }

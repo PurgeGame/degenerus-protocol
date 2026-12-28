@@ -115,4 +115,5 @@ library RngTags {
     uint256 internal constant DEGENESIS_BOON = 113;
     uint256 internal constant DEGENESIS_BOON_EXTRA = 114;
     uint256 internal constant DEGENESIS_BOON_TYPE = 115;
+    uint256 internal constant BET_TOP_CARD = 116;
 }

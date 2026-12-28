@@ -35,6 +35,62 @@ library DegeneretteReference {
         t = (t & ~(uint32(0xFF) << shift)) | (uint32(0x40 | (symbol & 7)) << shift);
     }
 
+    /// @dev The card a bet plays: the shared one, or its own once the shared one scores 7 or more.
+    function card(uint256 word, uint64 betId, uint8 symbol, uint8 spin) internal pure returns (uint32 t) {
+        t = player(word, symbol, spin);
+        uint32 r = house(word, spin);
+        (uint8 s,) = score(t, r);
+        if (s < 7) return t;
+        uint256 seed =
+            uint256(keccak256(abi.encode(RngTags.BET_TOP_CARD, word, uint256(betId), uint256(spin))));
+        return topCard(t, r, symbol >> 3, seed);
+    }
+
+    /// @dev Counts through the qualifying cards until the drawn one: the perfect card, then every card
+    ///      with one miss, then every card with two. Fields run lane by lane, symbol before color.
+    function topCard(uint32 t, uint32 r, uint8 hero, uint256 seed) internal pure returns (uint32) {
+        uint8[6] memory pos;
+        uint8 n;
+        for (uint8 q; q < 4; ++q) {
+            if (q == hero) continue;
+            pos[n++] = 8 * q;
+            if ((r >> (8 * q)) & 0x40 == 0) pos[n++] = 8 * q + 3;
+        }
+        for (uint8 i; i < n; ++i) t = _set(t, pos[i], uint8(r >> pos[i]) & 7);
+        (uint8 best,) = score(t, r);
+        uint256 total = 1;
+        if (best >= 8) total += 7 * uint256(n);
+        if (best == 9) total += 49 * (uint256(n) * (n - 1) / 2);
+        uint256 left = seed % total;
+        if (left == 0) return t;
+        --left;
+        for (uint8 i; i < n; ++i) {
+            for (uint8 d = 1; d < 8; ++d) {
+                if (left == 0) return _shift(t, pos[i], d);
+                --left;
+            }
+        }
+        for (uint8 j = 1; j < n; ++j) {
+            for (uint8 i; i < j; ++i) {
+                for (uint8 d = 1; d < 8; ++d) {
+                    for (uint8 e = 1; e < 8; ++e) {
+                        if (left == 0) return _shift(_shift(t, pos[i], d), pos[j], e);
+                        --left;
+                    }
+                }
+            }
+        }
+        revert("no card");
+    }
+
+    function _set(uint32 t, uint8 pos, uint8 value) private pure returns (uint32) {
+        return (t & ~(uint32(7) << pos)) | (uint32(value) << pos);
+    }
+
+    function _shift(uint32 t, uint8 pos, uint8 by) private pure returns (uint32) {
+        return _set(t, pos, uint8((t >> pos) & 7) + by & 7);
+    }
+
     function house(uint256 word, uint8 spin) internal pure returns (uint32) {
         uint256 seed = uint256(keccak256(abi.encode(RngTags.BET_HOUSE, word, uint256(spin))));
         return traits(seed);

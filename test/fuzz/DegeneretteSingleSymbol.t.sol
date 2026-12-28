@@ -90,7 +90,7 @@ contract DegeneretteSingleSymbolTest is DeployProtocol {
                 (uint32 ticket, uint8 score, uint8 wilds) = DQ.spinAt(spins, spin);
                 tickets[spin] = ticket;
                 assertEq(
-                    ticket, Ref.player(word, symbol, spin), "generated ticket differs from public stream"
+                    ticket, Ref.card(word, id, symbol, spin), "generated ticket differs from public stream"
                 );
                 assertEq((ticket >> ((symbol >> 3) * 8)) & 7, symbol & 7, "hero pick was lost");
                 uint32 house = Ref.house(word, spin);

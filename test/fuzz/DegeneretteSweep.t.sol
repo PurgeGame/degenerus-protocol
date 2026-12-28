@@ -315,7 +315,7 @@ contract DegeneretteSweep is DeployProtocol {
             assertEq(resultTraits, Ref.house(word, 0), "spin-0 house traits");
             assertEq(spins.length, 25 * 5, "five bytes per spin");
             for (uint8 s; s < 25; ++s) {
-                uint32 p = Ref.player(word, SYMBOL, s);
+                uint32 p = Ref.card(word, 1, SYMBOL, s);
                 (uint8 score, uint8 wilds) = Ref.score(p, Ref.house(word, s));
                 uint256 o = uint256(s) * 5;
                 uint32 packedTraits = (uint32(uint8(spins[o])) << 24) | (uint32(uint8(spins[o + 1])) << 16)
