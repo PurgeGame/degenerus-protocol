@@ -84,10 +84,10 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         bytes spins
     );
 
-    /// @notice Emitted when ETH payout exceeds pool cap and excess is converted to lootbox.
+    /// @notice Emitted when ETH payout exceeds the pool or round cap and excess is converted to lootbox.
     /// @param playerId The reward account's wallet ID.
     /// @param cappedEthPayout The ETH payout after capping.
-    /// @param excessConverted Total ETH routed to the lootbox for this spin — the 3-tier split remainder plus the pool-cap overflow (= payout − cappedEthPayout).
+    /// @param excessConverted Total ETH routed to the lootbox for this spin — the 3-tier split remainder plus the cap overflow (= payout − cappedEthPayout).
     event PayoutCapped(
         uint32 indexed playerId,
         uint256 cappedEthPayout,
@@ -142,6 +142,11 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
 
     /// @dev Maximum ETH payout as percentage of futurePool in basis points (10%).
     uint16 private constant ETH_WIN_CAP_BPS = 1_000;
+
+    /// @dev Round cap: the placed bets settled by one word together take at most a fifth of the
+    ///      future pool in ETH, measured at the round's first ETH win. Each win takes at most half
+    ///      of what is left of that.
+    uint256 private constant ROUND_CAP_DIVISOR = 5;
 
     /// @dev Referrer's FLIP credit on the box value of S>=5 ETH spins (4.26%).
     uint16 private constant AFFILIATE_BOX_BPS = 426;
@@ -243,6 +248,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         uint256 flipMint; // summed FLIP mint for the current owner
         bool poolLoaded; // running pool local initialized?
         uint256 runningFuture; // running futurePrizePool
+        bool placedBets; // the round cap applies (box spins roll their own card)
+        uint256 roundLeft; // the round's remaining allowance in LR_ETH_SCALE; placed bets only
     }
 
     /// @dev Per-bet results kept together to bound stack use across the payout calls.
@@ -281,6 +288,7 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         c.rngWord = _lootboxWord(c.index);
         c.startPos = c.pos;
         _setActiveDegeneretteCursor(c.pos + 1);
+        c.acc.placedBets = true;
         // Each bet's memory is reused by the next; only the values in c outlive it.
         uint256 free;
         assembly ("memory-safe") { free := mload(0x40) }
@@ -296,8 +304,10 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         }
         _flushOwner(c.acc);
         _flushPool(c.acc);
+        // Shares the slot of the cursor written next.
+        if (c.acc.poolLoaded) degeneretteRoundLeft = uint32(c.acc.roundLeft + 1);
         result.progressed = c.pos != c.startPos;
-        if (result.progressed) degeneretteCursor = uint48(c.pos);
+        if (result.progressed) degeneretteCursor = uint32(c.pos);
         _setActiveDegeneretteCursor(0);
         result.done = c.pos == c.qlen;
         if (result.done) _tryCompleteRng();
@@ -332,6 +342,15 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     function _resolvePayee(ResolveAcc memory acc) private view returns (address) {
         if (acc.payee == address(0)) acc.payee = _payee(_ownerElement(acc));
         return acc.payee;
+    }
+
+    /// @dev The sealed round's remaining ETH allowance in LR_ETH_SCALE units. The round's first ETH
+    ///      win finds none stored and opens it from `pool`.
+    function _roundLeft(uint256 pool) private view returns (uint256 left) {
+        left = degeneretteRoundLeft;
+        if (left != 0) return left - 1;
+        left = pool / (ROUND_CAP_DIVISOR * LR_ETH_SCALE);
+        if (left >= type(uint32).max) left = type(uint32).max - 1;
     }
 
     /// @dev Write the running prize-pool local back once, only if an ETH win loaded it.
@@ -572,6 +591,12 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     ///      Pool cap (ETH_WIN_CAP_BPS = 10% of futurePool) takes PRECEDENCE over
     ///      all three tiers: if computed ethShare exceeds 10% of pool, excess
     ///      flips to lootbox and the PayoutCapped event is emitted.
+    ///      Placed bets are capped at half of what is left of their round's
+    ///      allowance instead (ROUND_CAP_DIVISOR: 10% of the pool for the first
+    ///      win, 20% for the whole round), with the same excess handling. Bets on
+    ///      one symbol share their card below score 7, so without a round cap one
+    ///      card could empty the pool. After the round's first ETH win nothing
+    ///      but the round's own wins moves the cap, however many runs pay it.
     ///
     ///      CURRENCY_FLIP accumulates toward the coin mint (the per-bet survival
     ///      flip in _resolveBet then doubles or zeroes the bet's total
@@ -620,12 +645,19 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
             if (!acc.poolLoaded) {
                 acc.poolLoaded = true;
                 acc.runningFuture = _getFuturePrizePool();
+                if (acc.placedBets) acc.roundLeft = _roundLeft(acc.runningFuture);
             }
 
-            // Pool cap (ETH_WIN_CAP_BPS) takes PRECEDENCE over the 3-tier split.
-            // After capping, ethShare ≤ pool × 10% < pool, so no further solvency check.
+            // The cap takes PRECEDENCE over the 3-tier split.
+            // After capping, ethShare ≤ pool, so no further solvency check.
             uint256 pool = acc.runningFuture;
-            uint256 maxEth = (pool * ETH_WIN_CAP_BPS) / 10_000;
+            uint256 maxEth;
+            if (acc.placedBets) {
+                maxEth = (acc.roundLeft * LR_ETH_SCALE) / 2;
+                if (maxEth > pool) maxEth = pool;
+            } else {
+                maxEth = (pool * ETH_WIN_CAP_BPS) / 10_000;
+            }
             if (ethShare > maxEth) {
                 lootboxShare += ethShare - maxEth;
                 ethShare = maxEth;
@@ -633,6 +665,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
             }
             unchecked {
                 pool -= ethShare;
+                // ethShare is at most half of roundLeft, so its charge is within it.
+                if (acc.placedBets) acc.roundLeft -= (ethShare + LR_ETH_SCALE - 1) / LR_ETH_SCALE;
             }
             acc.runningFuture = pool;
 

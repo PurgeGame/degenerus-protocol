@@ -23,7 +23,7 @@ contract RecyclingGasHarness is DegenerusGameStorage {
             sstore(betSlot, 0xB022)
         }
         (boxReadCount, boxCursor) = (uint32(count), uint48(count));
-        (degeneretteReadCount, degeneretteCursor) = (uint32(count), uint48(count));
+        (degeneretteReadCount, degeneretteCursor) = (uint32(count), uint32(count));
         lootboxRngPacked |= (count << LR_BOX_COUNT_SHIFT) | (count << LR_BET_COUNT_SHIFT);
     }
     function sealQueues() external {

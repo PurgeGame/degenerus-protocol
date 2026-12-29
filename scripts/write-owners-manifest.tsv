@@ -23,6 +23,7 @@ HELPER	dailyHeroWagers	storage/DegenerusGameStorage.sol	Degenerette's accumulati
 HELPER	decBattleEntries	storage/DegenerusGameStorage.sol	_storeDecEntry masks one 128-bit lane; recordDecBurn is the production caller, and settlement only reads entries
 HELPER	degeneretteCursor	storage/DegenerusGameStorage.sol	Shared RNG seal resets the read cursor; Degenerette worker advances only after each atomic committed bet settles.
 HELPER	degeneretteReadCount	storage/DegenerusGameStorage.sol	_swapRngBuffers latches the bet write count into the read length at a seal (normal or terminal request); sole writer. The Degenerette worker walks degeneretteCursor up to it.
+HELPER	degeneretteRoundLeft	storage/DegenerusGameStorage.sol	_swapRngBuffers clears the round's ETH allowance at a seal (normal or terminal request); a retry keeps it.
 HELPER	degenesisCredit	storage/DegenerusGameStorage.sol	_accrueDegenesisCredit adds a quarter of the spend while the credit window is open; the accrual primitive every purchase module calls
 HELPER	degenesisWord	storage/DegenerusGameStorage.sol	_recordDailyRng copies the landed daily word when it is the active cohort's bound day; the only producer of the bound word
 HELPER	deityBoonPacked	storage/DegenerusGameStorage.sol	Deity registration assigns immutable ordinal in high metadata bits while preserving day and used mask.
@@ -130,6 +131,7 @@ OWNER	decPreviousCount	modules/DegenerusGameDecimatorModule.sol	Successful nonem
 OWNER	decPreviousStack	modules/DegenerusGameDecimatorModule.sol	Successful nonempty seal snapshots original credited aggregate once; generated entries excluded.
 OWNER	decimatorFlags	storage/DegenerusGameStorage.sol	Shared masked setters preserve independent burn-window and opening-day bits at slot-0 byte 18; used by Advance and terminal workers.
 OWNER	degeneretteCursor	modules/DegenerusGameDegeneretteModule.sol	Shared RNG seal resets the read cursor; Degenerette worker advances only after each atomic committed bet settles.
+OWNER	degeneretteRoundLeft	modules/DegenerusGameDegeneretteModule.sol	_runDegeneretteWork stores what the wins it paid left of the round's allowance, plus one; the round's first ETH win opens it at a fifth of the future pool.
 OWNER	degeneretteRecordBounty	modules/GameDegeneretteBet.sol	Internalized component retains the reviewed writer role: _placeDegeneretteBetCore writes the armed record bounty beside the queued bet; _resolveBet reads and deletes it once; sole writer
 OWNER	degenesisActive	modules/DegenerusGameDegenesisModule.sol	prepareDegenesis stamps the next cohort (budget and day) at the word-free request boundary; runDegenesisWork persists the order cursor; _closeDegenesisCohort clears it
 OWNER	degenesisActive	modules/DegenerusGameGameOverModule.sol	_handleGameOverDrain clears the active cohort at the terminal latch (unresolved orders are forfeited with the burned inventory)

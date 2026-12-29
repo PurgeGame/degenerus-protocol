@@ -22,7 +22,7 @@ SOURCES = (
 # Before updating a pin, check that the changed source leaves the loan quote, collateral rates, ticket
 # prices and whale-pass awards modelled here unchanged; otherwise update the model first.
 SOURCE_SHA256 = {
-    "contracts/storage/DegenerusGameStorage.sol": "f9a3d47b22a3946d8247952a5564f3484bf4642c92f012d1f7df294031a68b48",
+    "contracts/storage/DegenerusGameStorage.sol": "e427bbfd26db4aa69971e28715a13b046c4e7593488bd472867484efeeadedba",
     "contracts/modules/DegenerusGameMintStreakUtils.sol": "23a841bb8b8dd73259b33640aaa7845c371a2b0e719824aa79af6432bf1ac75b",
     "contracts/modules/DegenerusGameWhaleModule.sol": "f890989c01ccec71ef46e6f2247799021afb66125458fa205b30fdd5fc925e70",
     "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836",

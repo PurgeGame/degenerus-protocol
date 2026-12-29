@@ -298,8 +298,9 @@ harness declaring the production struct types, without changing production sourc
 | 11 | 88–95 | `snapPendingShift` | `uint8` |
 | 11 | 96–127 | `ticketRound` | `uint32` |
 | 11 | 128–159 | `ticketSoloOffset` | `uint32` |
-| 11 | 160–207 | `degeneretteCursor` | `uint48` |
-| 11 | 208–239 | `degeneretteReadCount` | `uint32` |
+| 11 | 160–191 | `degeneretteCursor` | `uint32` |
+| 11 | 192–223 | `degeneretteReadCount` | `uint32` |
+| 11 | 224–255 | `degeneretteRoundLeft` | `uint32` |
 | 12 | 0–127 | `degenesisVaultBudget` | `uint128` |
 | 12 | 128–175 | `lastDailyCompletedAt` | `uint48` |
 | 12 | 176–223 | `degenesisOpenedAt` | `uint48` |

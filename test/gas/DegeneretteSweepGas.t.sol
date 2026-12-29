@@ -65,6 +65,8 @@ contract DegeneretteSweepGas is DeployProtocol {
     bool private distinctOwners;
     bool private freshOwners;
     bool private smallPool;
+    /// @dev A losing one-spin FLIP bet goes ahead of the sweep's own.
+    bool private leadFlip;
 
     function _bettor(uint256 i, uint256 flipStake) private returns (address who) {
         if (!distinctOwners) return bettor;
@@ -80,13 +82,17 @@ contract DegeneretteSweepGas is DeployProtocol {
     }
 
     function _sweep(uint256 n, Shape memory sh, bool reprice) private returns (uint256 gasUsed, Glam memory glam) {
+        if (leadFlip) {
+            vm.prank(bettor);
+            game.betDegenerette(0, 1, 100, 1, SYMBOL ^ 1);
+        }
         for (uint256 i; i < n; ++i) {
             address who = _bettor(i, sh.currency == 1 ? uint256(sh.perSpin) * sh.spins : 0);
             vm.prank(who);
             game.betDegenerette{value: sh.currency == 0 ? uint256(sh.perSpin) * sh.spins : 0}(
                 0, sh.currency, sh.perSpin, sh.spins, SYMBOL
             );
-            if (freshOwners) _setActivity(uint64(i + 1), FRESH_ACTIVITY);
+            if (freshOwners) _setActivity(uint64(i + (leadFlip ? 2 : 1)), FRESH_ACTIVITY);
         }
         if (smallPool) {
             // A small future pool caps every winning ETH spin, flipping its excess into the bet's box.
@@ -321,16 +327,18 @@ contract DegeneretteSweepGas is DeployProtocol {
         emit log_named_uint(string.concat(bet, " glamsterdam total"), total);
     }
 
-    /// @dev The per-spin term alone: bet 2's step with `sh.spins` against the same bet with one
-    ///      spin, on fresh recipients and the same word, so spin 0, the win box roll and the flush match.
-    function _spinTerm(Shape memory sh, uint256 perSpinBound) private {
+    /// @dev The per-spin term alone: the step of the bet behind `ahead` others with `sh.spins`
+    ///      against the same bet with one spin, on fresh recipients and the same word, so spin 0, the
+    ///      win box roll and the flush match. Capped ETH bets take none ahead: the first uses up the
+    ///      round's allowance, and a bet behind it would credit no ETH in one of the two cases.
+    function _spinTerm(Shape memory sh, uint256 perSpinBound, uint256 ahead) private {
         uint256 snap = vm.snapshotState();
         uint8 spins = sh.spins;
         Glam[4] memory g;
         for (uint256 k; k < 4; ++k) {
             (distinctOwners, freshOwners) = (true, true);
             sh.spins = k < 2 ? 1 : spins;
-            (, g[k]) = _sweep(1 + (k & 1), sh, true);
+            (, g[k]) = _sweep(ahead + (k & 1), sh, true);
             vm.revertToState(snap);
         }
         vm.deleteStateSnapshot(snap);
@@ -415,6 +423,23 @@ contract DegeneretteSweepGas is DeployProtocol {
         _freshSteps(Shape("eth_25spin_maxwin_high_capped", 0, 1 ether, 25, _maxWinWord(25, true, 6000)), 7);
     }
 
+    /// @dev The same bet where it still credits its owner ETH. The round's allowance halves with every
+    ///      capped win, so in a sweep of these bets only the first does. The FLIP bet ahead of it
+    ///      carries the stage's dispatch, flush and tail.
+    function testGasEth25MaxWinHighCappedCredited() public {
+        (smallPool, leadFlip, distinctOwners, freshOwners) = (true, true, true, true);
+        Shape memory sh = Shape("eth_25spin_maxwin_high_capped_credited", 0, 1 ether, 25, _maxWinWord(25, true, 6000));
+        uint256 snap = vm.snapshotState();
+        (, Glam memory lead) = _sweep(0, sh, true);
+        vm.revertToState(snap);
+        (, Glam memory g) = _sweep(1, sh, true);
+        Glam memory s = _step(sh, g, lead, 2);
+        uint256 bound = _declared(sh.currency, sh.spins);
+        PessimalRaise.check(string.concat("fresh_step ", sh.label), "declared per-bet (base + spins)", bound,
+            s.osaka, _total(s), s.w);
+        assertLe(s.osaka, bound, "credited capped bet exceeds its declared bound");
+    }
+
     /// @dev ETH_SPIN_GAS alone: a high first spin (its sDGNRS slot is already the base's) and 24
     ///      more 1-ETH spins, every win capped into the one box.
     function testGasEthSpinTerm() public {
@@ -423,12 +448,12 @@ contract DegeneretteSweepGas is DeployProtocol {
         (uint256 w, uint256 h) = _spinScores(word, 25);
         emit log_named_uint("  spin-term word winning spins", w);
         emit log_named_uint("  spin-term word high spins", h);
-        _spinTerm(Shape("eth_25_vs_1_capped", 0, 1 ether, 25, word), GasBounds.DEGENERETTE_ETH_SPIN_GAS);
+        _spinTerm(Shape("eth_25_vs_1_capped", 0, 1 ether, 25, word), GasBounds.DEGENERETTE_ETH_SPIN_GAS, 0);
     }
 
     /// @dev FLIP_SPIN_GAS alone: 15 winning-first FLIP spins against one.
     function testGasFlipSpinTerm() public {
-        _spinTerm(Shape("flip_15_vs_1", 1, 100, 15, _scoringWord(5)), GasBounds.DEGENERETTE_FLIP_SPIN_GAS);
+        _spinTerm(Shape("flip_15_vs_1", 1, 100, 15, _scoringWord(5)), GasBounds.DEGENERETTE_FLIP_SPIN_GAS, 1);
     }
 
     /// @dev The record claim's resolution spin chain: one cold 1-ETH bet that armed the claim

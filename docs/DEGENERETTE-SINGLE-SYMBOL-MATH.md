@@ -54,7 +54,9 @@ if score(player, house) >= 7:
 
 When the shared ticket scores 7 or more, everyone on that hero scores 7 or more on that spin, but each
 bet draws its own ticket to decide between 7, 8 and 9. Otherwise one round could pay a 9 to every
-bettor on a hero at once, and each win takes up to 10% of what is left of the futurepool.
+bettor on a hero at once. Below 7 the ticket stays shared, so the placed bets of one round together take
+at most a fifth of the futurepool in ETH, measured at the round's first ETH win: each win at most half of
+what is left of that, 10% of the futurepool for the first. The rest is paid as lootboxes.
 
 The draw picks one of the tickets that score 7 or more against the same house board, all equally
 likely. The hero lane stays, and a color under a house wild always scores, so it stays too. That leaves
@@ -257,7 +259,7 @@ through the ordinary payout path.
   not boost automatic reward spins. See [WWXRP boons](WWXRP-BOONS.md).
 - FLIP has one 50/50 double-or-nothing survival flip per bet, EV-neutral before whole-token flooring
   and stochastic hundred-FLIP rounding.
-- ETH pays through its 3-tier cash/lootbox split, the 10% future-pool cap and downstream boxes.
+- ETH pays through its 3-tier cash/lootbox split, the 10% future-pool cap, the round's 20% cap and downstream boxes.
   Scheduled return is not all immediately withdrawable ETH.
 - Box spins request a random hero using internal sentinel `32`; symbols `0..23`, including zero, are
   real hero selections. Record awards keep the selected hero. Foil awards select one hero from the

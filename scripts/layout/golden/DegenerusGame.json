@@ -368,18 +368,26 @@
     "typeLabel": "uint32"
   },
   {
-    "bytes": "6",
+    "bytes": "4",
     "encoding": "inplace",
     "label": "degeneretteCursor",
     "offset": 20,
     "slot": 11,
-    "typeLabel": "uint48"
+    "typeLabel": "uint32"
   },
   {
     "bytes": "4",
     "encoding": "inplace",
     "label": "degeneretteReadCount",
-    "offset": 26,
+    "offset": 24,
+    "slot": 11,
+    "typeLabel": "uint32"
+  },
+  {
+    "bytes": "4",
+    "encoding": "inplace",
+    "label": "degeneretteRoundLeft",
+    "offset": 28,
     "slot": 11,
     "typeLabel": "uint32"
   },

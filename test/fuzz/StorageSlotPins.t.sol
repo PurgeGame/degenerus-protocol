@@ -69,6 +69,7 @@ contract GameSlotHarness is DegenerusGameStorage {
     function s_ticketSoloOffset() external pure returns (uint256 s, uint256 o) { assembly { s := ticketSoloOffset.slot o := ticketSoloOffset.offset } }
     function s_degeneretteCursor() external pure returns (uint256 s, uint256 o) { assembly { s := degeneretteCursor.slot o := degeneretteCursor.offset } }
     function s_degeneretteReadCount() external pure returns (uint256 s, uint256 o) { assembly { s := degeneretteReadCount.slot o := degeneretteReadCount.offset } }
+    function s_degeneretteRoundLeft() external pure returns (uint256 s, uint256 o) { assembly { s := degeneretteRoundLeft.slot o := degeneretteRoundLeft.offset } }
     function s_degenesisVaultBudget() external pure returns (uint256 s, uint256 o) { assembly { s := degenesisVaultBudget.slot o := degenesisVaultBudget.offset } }
     function s_degenesisCredit() external pure returns (uint256 s, uint256 o) { assembly { s := degenesisCredit.slot o := degenesisCredit.offset } }
     function s_gameOverStatePacked() external pure returns (uint256 s, uint256 o) { assembly { s := gameOverStatePacked.slot o := gameOverStatePacked.offset } }
@@ -308,6 +309,7 @@ contract StorageSlotPinsTest is Test {
         (s, o) = h.s_ticketSoloOffset(); assertEq(s, GameSlots.TICKET_SOLO_OFFSET, "ticketSoloOffset.slot"); assertEq(o, GameSlots.TICKET_SOLO_OFFSET_OFFSET, "ticketSoloOffset.offset");
         (s, o) = h.s_degeneretteCursor(); assertEq(s, GameSlots.DEGENERETTE_CURSOR, "degeneretteCursor.slot"); assertEq(o, GameSlots.DEGENERETTE_CURSOR_OFFSET, "degeneretteCursor.offset");
         (s, o) = h.s_degeneretteReadCount(); assertEq(s, GameSlots.DEGENERETTE_READ_COUNT, "degeneretteReadCount.slot"); assertEq(o, GameSlots.DEGENERETTE_READ_COUNT_OFFSET, "degeneretteReadCount.offset");
+        (s, o) = h.s_degeneretteRoundLeft(); assertEq(s, GameSlots.DEGENERETTE_ROUND_LEFT, "degeneretteRoundLeft.slot"); assertEq(o, GameSlots.DEGENERETTE_ROUND_LEFT_OFFSET, "degeneretteRoundLeft.offset");
         (s, o) = h.s_degenesisVaultBudget(); assertEq(s, GameSlots.DEGENESIS_VAULT_BUDGET, "degenesisVaultBudget.slot"); assertEq(o, 0, "degenesisVaultBudget.offset");
         (s, o) = h.s_degenesisCredit(); assertEq(s, GameSlots.DEGENESIS_CREDIT, "degenesisCredit.slot"); assertEq(o, 0, "degenesisCredit.offset");
         (s, o) = h.s_gameOverStatePacked(); assertEq(s, GameSlots.GAME_OVER_STATE_PACKED, "gameOverStatePacked.slot"); assertEq(o, 0, "gameOverStatePacked.offset");

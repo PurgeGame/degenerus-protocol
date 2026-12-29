@@ -39,8 +39,8 @@ library RecyclingState {
         vm.store(host, bytes32(GameSlots.HUMAN_READ_COMPLETE), bytes32(cursor & ~(uint256(0xff) << (GameSlots.HUMAN_READ_COMPLETE_OFFSET * 8))));
     }
     /// @dev The seal's queue bookkeeping: the box and bet write counts (lootboxRngPacked bits
-    ///      120..151 / 152..183) become the read lengths, the write counts restart at zero and
-    ///      both read cursors restart.
+    ///      120..151 / 152..183) become the read lengths, the write counts restart at zero, and
+    ///      both read cursors and the bets' round allowance restart.
     function latchQueueCounts(address host) internal {
         uint256 mask32 = type(uint32).max;
         uint256 lr = uint256(vm.load(host, bytes32(GameSlots.LOOTBOX_RNG_PACKED)));
@@ -52,8 +52,9 @@ library RecyclingState {
             | (mask32 << (GameSlots.BOX_READ_COUNT_OFFSET * 8)));
         vm.store(host, bytes32(GameSlots.BOX_CURSOR), bytes32(b | (boxes << (GameSlots.BOX_READ_COUNT_OFFSET * 8))));
         uint256 d = uint256(vm.load(host, bytes32(GameSlots.DEGENERETTE_CURSOR)));
-        d &= ~((uint256(type(uint48).max) << (GameSlots.DEGENERETTE_CURSOR_OFFSET * 8))
-            | (mask32 << (GameSlots.DEGENERETTE_READ_COUNT_OFFSET * 8)));
+        d &= ~((mask32 << (GameSlots.DEGENERETTE_CURSOR_OFFSET * 8))
+            | (mask32 << (GameSlots.DEGENERETTE_READ_COUNT_OFFSET * 8))
+            | (mask32 << (GameSlots.DEGENERETTE_ROUND_LEFT_OFFSET * 8)));
         vm.store(host, bytes32(GameSlots.DEGENERETTE_CURSOR), bytes32(d | (bets << (GameSlots.DEGENERETTE_READ_COUNT_OFFSET * 8))));
     }
     /// @dev Box entries / bets queued in `buffer` (write count or sealed read count).

@@ -104,7 +104,9 @@ library GameSlots {
     uint256 internal constant DEGENERETTE_CURSOR = 11;
     uint256 internal constant DEGENERETTE_CURSOR_OFFSET = 20;
     uint256 internal constant DEGENERETTE_READ_COUNT = 11;
-    uint256 internal constant DEGENERETTE_READ_COUNT_OFFSET = 26;
+    uint256 internal constant DEGENERETTE_READ_COUNT_OFFSET = 24;
+    uint256 internal constant DEGENERETTE_ROUND_LEFT = 11;
+    uint256 internal constant DEGENERETTE_ROUND_LEFT_OFFSET = 28;
     uint256 internal constant DEGENESIS_VAULT_BUDGET = 12;
     uint256 internal constant DEGENESIS_CREDIT = 13;
     uint256 internal constant GAME_OVER_STATE_PACKED = 14;

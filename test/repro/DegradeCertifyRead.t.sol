@@ -27,7 +27,7 @@ contract CertifyReadSeeder is DegenerusGame {
         _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
         if (_recordedDailyWord(today) == 0) _recordDailyRng(today, word);
         _pendingBoxCount = 0;
-        degeneretteCursor = uint48(degeneretteQueue[_rngReadBuffer() & 1].length);
+        degeneretteCursor = uint32(degeneretteQueue[_rngReadBuffer() & 1].length);
         decBattleQueue = 0;
         lootboxRngPacked &= ~(uint256(1) << (LR_CRAPS_PENDING_SHIFT + _rngReadBuffer()));
     }

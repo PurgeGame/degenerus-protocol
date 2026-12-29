@@ -363,8 +363,8 @@ abstract contract GameDegeneretteBet is DegenerusGamePayoutUtils, DegenerusGameM
             // The bet's queue count commits in this same write.
             lootboxRngPacked = ((lrWord & ~(LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT))
                 | ((pendingEth & LR_PENDING_ETH_MASK) << LR_PENDING_ETH_SHIFT)) + (uint256(1) << LR_BET_COUNT_SHIFT);
-            // No max payout check needed: ETH payouts are capped at 10% of the future pool at
-            // distribution time.
+            // No max payout check needed: at distribution an ETH win takes at most 10% of the future pool,
+            // and a round's bets together at most a fifth.
         } else if (currency == CURRENCY_FLIP) {
             coin.burnCoin_g27673(burnFrom, totalBet);
             // Pending FLIP and the bet's queue count commit in one write.

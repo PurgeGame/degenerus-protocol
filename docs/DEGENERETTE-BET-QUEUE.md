@@ -99,9 +99,12 @@ survival flip and rounding) is fixed by the index word, the bet's symbol and spi
 bet's own id, so no choice made after the word lands can change them. Bets on the same symbol share a
 spin's player ticket until it scores 7 or more; from there each bet draws its own ticket, keyed by its
 id ([own cards](DEGENERETTE-SINGLE-SYMBOL-MATH.md#own-cards-from-score-7)). A few payout legs read live
-state instead, so the order bets settle in can shift their size: the ETH leg is capped at 10% of the
-live future pool (later wins in a busy index see a smaller pool), the S>=7 sDGNRS award is a share
-of the live Reward pool, and the win box and affiliate legs price at the open level (`level + 1`).
+state instead, so the order bets settle in can shift their size: the ETH leg is capped by the index's
+allowance, the S>=7 sDGNRS award is a share of the live Reward pool, and the win box and affiliate legs
+price at the open level (`level + 1`). The allowance is a fifth of the future pool at the index's first
+ETH win. Each win takes at most half of what is left of it (10% of the pool for the first), and the rest
+of the win is paid as lootboxes. Each win is charged on its own, rounded up to 0.001 ETH, so neither the
+number of runs nor money arriving between them changes what a bet is paid in ETH.
 The sweep fixes that order: it resolves a queue strictly in id order, so no caller can move a bet
 ahead of an earlier one to claim a bigger share of a live-priced leg.
 

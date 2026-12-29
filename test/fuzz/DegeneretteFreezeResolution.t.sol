@@ -823,7 +823,8 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
 
     /// @dev Replay the unfrozen running-pool-local ETH cap exactly as _distributePayout:
     ///      maxEth = pool * ETH_WIN_CAP_BPS / 10_000; if ethShare > maxEth, credit maxEth
-    ///      and the excess flips to lootbox (PayoutCapped); pool -= credited ethShare.
+    ///      and the excess flips to lootbox (PayoutCapped); pool -= credited ethShare. maxEth also
+    ///      stops where the round has taken a fifth of the pool it opened with.
     ///      Returns the total ETH credited + the credited amount of each capped spin, in order.
     function _replayRunningPoolCap(uint256[] memory rawPayouts, uint128 betAmount, uint256 pool)
         internal
@@ -832,15 +833,18 @@ contract DegeneretteFreezeResolutionTest is DeployProtocol {
     {
         cappedAmounts = new uint256[](rawPayouts.length);
         uint256 count;
+        uint256 left = pool / 5e15; // the round's allowance: a fifth, in 0.001 ETH
         for (uint256 i; i < rawPayouts.length; ++i) {
             if (rawPayouts[i] == 0) continue;
             uint256 ethShare = _ethShareOf(rawPayouts[i], betAmount);
-            uint256 maxEth = (pool * ETH_WIN_CAP_BPS) / 10_000;
+            uint256 maxEth = left * 1e15 / 2;
+            if (maxEth > pool) maxEth = pool;
             if (ethShare > maxEth) {
                 ethShare = maxEth;
                 cappedAmounts[count++] = maxEth;
             }
             pool -= ethShare;
+            left -= (ethShare + 1e15 - 1) / 1e15;
             ethCredited += ethShare;
         }
         assembly ("memory-safe") { mstore(cappedAmounts, count) }

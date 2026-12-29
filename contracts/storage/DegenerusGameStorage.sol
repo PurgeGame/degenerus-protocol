@@ -540,6 +540,7 @@ abstract contract DegenerusGameStorage {
         boxReadCount = uint32(lr >> LR_BOX_COUNT_SHIFT);
         degeneretteCursor = 0;
         degeneretteReadCount = uint32(lr >> LR_BET_COUNT_SHIFT);
+        degeneretteRoundLeft = 0;
         _setRngComplete(false);
         _setRngSessionPublished(false);
     }
@@ -802,10 +803,15 @@ abstract contract DegenerusGameStorage {
     /// @dev Absolute solo position for the current authenticated ticket owner.
     uint32 internal ticketSoloOffset;
     /// @dev Independent read-side bet cursor; packed into unused ticket-control bytes.
-    uint48 internal degeneretteCursor;
+    uint32 internal degeneretteCursor;
     /// @dev Bets in the sealed read buffer, latched from the write count at the seal. The
     ///      drain walks positions [degeneretteCursor, degeneretteReadCount).
     uint32 internal degeneretteReadCount;
+    /// @dev ETH the sealed read buffer's bets may still take from the future pool, plus one, in
+    ///      units of 0.001 ETH (LR_ETH_SCALE); zero until the first ETH win, which sets it to a
+    ///      fifth of the pool (DegenerusGameDegeneretteModule). Each win is charged on its own,
+    ///      rounded up to a unit, so the number of payout runs changes no result. Zeroed at the seal.
+    uint32 internal degeneretteRoundLeft;
 
     // =========================================================================
     // Ticket Queue Helpers
