@@ -837,14 +837,14 @@
     {
       "file": "modules/DegenerusGameFoilCore.sol",
       "function": "_payFoilTier",
-      "expression": "EntropyLib.hash3(RngTags.FOIL_CURRENCY,entropy,ticketIndex)",
+      "expression": "EntropyLib.hash3(RngTags.FOIL_CURRENCY,entropy,key)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "modules/DegenerusGameFoilCore.sol",
       "function": "_payFoilTier",
-      "expression": "EntropyLib.hash3(RngTags.FOIL_SPIN,entropy,ticketIndex)",
+      "expression": "EntropyLib.hash3(RngTags.FOIL_SPIN,entropy,key)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },

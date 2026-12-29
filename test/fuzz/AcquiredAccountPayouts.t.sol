@@ -211,7 +211,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
         );
         bool paid;
         for (uint256 entropy = 1; entropy < 3_000 && !paid; ++entropy) {
-            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, 0) % 100;
+            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, uint256(id) << 8) % 100;
             if (c < 80) continue; // the WWXRP band only
             ext.x_setFoilDraw(
                 day,

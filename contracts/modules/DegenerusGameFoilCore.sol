@@ -742,12 +742,12 @@ abstract contract DegenerusGameFoilCore is
     /// @dev Pay one matched tier as a single Degenerette box-spin. The tier's
     ///      magnitude (faces) is the stake; the currency is rolled 40/40/20
     ///      (ETH/FLIP/WWXRP) and the spin is seeded — both off the historical draw's
-    ///      packed payout seed. Spins use the buyer's activity score frozen at buy, and regenerate
-    ///      all colors, so the foil's boosted gold mix does not tilt spin EV. FLIP stakes split into
-    ///      thirds across three spins under one survival flip; ETH and WWXRP are single
-    ///      spins. The T=8 tier (all four full doubles) also grants a half whale pass. All
-    ///      effects run after the double-claim marker is set (CEI). The matched signature `sel` is the
-    ///      source of one seed-selected hero symbol; the remaining ticket is generated.
+    ///      packed payout seed, the wallet ID and the line. Spins use the buyer's activity score
+    ///      frozen at buy, and regenerate all colors, so the foil's boosted gold mix does not tilt
+    ///      spin EV. FLIP stakes split into thirds across three spins under one survival flip; ETH and
+    ///      WWXRP are single spins. The T=8 tier (all four full doubles) also grants a half whale
+    ///      pass. All effects run after the double-claim marker is set (CEI). The matched signature
+    ///      `sel` is the source of one seed-selected hero symbol; the remaining ticket is generated.
     ///
     ///      Snap valve: foil payouts never carry the exponent. The buy pays 2^s
     ///      with the normal ticket price, but every award uses the unshifted face.
@@ -766,14 +766,12 @@ abstract contract DegenerusGameFoilCore is
             _addHalfPasses(id, 1);
         }
 
-        // Currency and spin use disjoint lanes of the seed saved with this draw.
+        // Currency and spin use disjoint lanes of the seed saved with this draw, keyed by the
+        // pack's wallet ID and line, so wallets matching on one day do not share a spin.
         // Zero is a valid seed; the caller authenticated the record's presence flag.
-        uint256 c = uint256(
-            EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, ticketIndex)
-        ) % 100;
-        uint256 seed = uint256(
-            EntropyLib.hash3(RngTags.FOIL_SPIN, entropy, ticketIndex)
-        );
+        uint256 key = (uint256(id) << 8) | ticketIndex;
+        uint256 c = uint256(EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, key)) % 100;
+        uint256 seed = uint256(EntropyLib.hash3(RngTags.FOIL_SPIN, entropy, key));
 
         // Realized ETH/recirculation depends on the live pool; an unclaimed match is not
         // reserved ETH.

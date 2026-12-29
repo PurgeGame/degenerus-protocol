@@ -259,12 +259,14 @@ through the ordinary payout path.
   not boost automatic reward spins. See [WWXRP boons](WWXRP-BOONS.md).
 - FLIP has one 50/50 double-or-nothing survival flip per bet, EV-neutral before whole-token flooring
   and stochastic hundred-FLIP rounding.
-- ETH pays through its 3-tier cash/lootbox split, the 10% future-pool cap, the round's 20% cap and downstream boxes.
-  Scheduled return is not all immediately withdrawable ETH.
+- ETH pays through its 3-tier cash/lootbox split, the future-pool cap (20% per round for placed bets,
+  10% per box or foil spin) and downstream boxes. Scheduled return is not all immediately withdrawable
+  ETH.
 - Box spins request a random hero using internal sentinel `32`; symbols `0..23`, including zero, are
   real hero selections. Record awards keep the selected hero. Foil awards select one hero from the
-  matched line using the sealed seed and regenerate the rest, including every color, so foil color
-  rarity never reaches Degenerette payouts.
+  matched line and regenerate the rest, including every color, so foil color rarity never reaches
+  Degenerette payouts. Their seed is the sealed draw's payout seed with the wallet ID and the line, so
+  players who match on the same day each get their own currency and spin.
 - Automatic player, hero, result and rig draws use separate tagged domains.
 - The public bet ABI is `betDegenerette(uint32,uint8,uint128,uint8,uint8)`. Currency accepts only
   `0` (ETH) and `1` (FLIP). ETH permits up to 25 spins and FLIP up to 15. In the queued bet lane,

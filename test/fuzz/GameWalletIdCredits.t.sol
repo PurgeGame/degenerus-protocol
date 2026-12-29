@@ -197,7 +197,7 @@ contract GameWalletIdCredits is WalletIdTest {
         );
         bool paid;
         for (uint256 entropy = 1; entropy < 400 && !paid; ++entropy) {
-            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, 0) % 100;
+            uint256 c = EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, uint256(id) << 8) % 100;
             if (c < 40 || c >= 80) continue; // the FLIP currency band only
             ext.x_setFoilDraw(
                 day,
@@ -218,6 +218,63 @@ contract GameWalletIdCredits is WalletIdTest {
             assertEq(_lane(id) - before, credited, "stake lane moved by the spin payout");
         }
         assertTrue(paid, "fixture: a FLIP-band spin paid");
+    }
+
+    /// Two wallets with the same line, matched on the same board, draw their own currency and spin.
+    function test_FoilSpinsAreEachWalletsOwn() public {
+        uint32[2] memory ids;
+        (, ids[0]) = _wallet("foil_twin_a");
+        (, ids[1]) = _wallet("foil_twin_b");
+        uint24 L = game.currentLvl() + 1;
+        uint24 day = game.currentDayView_g542950();
+        uint32 sel;
+        uint32 win;
+        for (uint256 q; q < 4; ++q) {
+            sel |= uint32((q << 6) | (1 << 3) | 2) << uint32(8 * q);
+            win |= uint32((q << 6) | (2 << 3) | 2) << uint32(8 * q);
+        }
+        for (uint256 i; i < 2; ++i) {
+            ext.x_setFoilRecord(
+                L,
+                ids[i],
+                FOIL_READY | uint256(day) | (uint256(100) << FOIL_SCORE_SHIFT) | (uint256(sel) << FOIL_LINES_SHIFT)
+                    | (uint256(day) << FOIL_GENERATED_DAY_SHIFT) | (uint256(L) << FOIL_LEVEL_SHIFT)
+            );
+        }
+        uint256 sameSeed;
+        uint256 sameCurrency;
+        for (uint256 entropy = 1; entropy <= 64; ++entropy) {
+            ext.x_setFoilDraw(
+                day,
+                uint256(win) | (uint256(L) << 64) | (entropy << FOIL_DRAW_SEED_SHIFT) | FOIL_DRAW_SEEDED
+                    | (uint256(day) << FOIL_DRAW_DAY_SHIFT)
+            );
+            uint256 snap = vm.snapshotState();
+            uint64 a = _foilSpinId(ids[0], day);
+            uint64 b = _foilSpinId(ids[1], day);
+            vm.revertToState(snap);
+            assertEq(_foilSpinId(ids[1], day), b, "the claim order does not change a wallet's spin");
+            vm.revertToState(snap);
+            // Bits 0-59 come from the seed, bits 60-62 are the currency.
+            if (a << 4 == b << 4) ++sameSeed;
+            if (a >> 60 == b >> 60) ++sameCurrency;
+        }
+        assertEq(sameSeed, 0, "no shared spin seed");
+        assertGt(sameCurrency, 0, "sometimes the same currency");
+        assertLt(sameCurrency, 64, "not always the same currency");
+    }
+
+    function _foilSpinId(uint32 id, uint24 day) private returns (uint64 betId) {
+        vm.recordLogs();
+        game.claimFoilMatch(id, day, 0);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length != 2 || logs[i].topics[0] != keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)")) continue;
+            assertEq(uint256(logs[i].topics[1]), id, "the spin names the pack's wallet");
+            (betId,,,) = abi.decode(logs[i].data, (uint64, uint256, uint256, uint256));
+            return betId;
+        }
+        revert("no foil spin");
     }
 
     function test_GoldenTicketClaimCreditsPackOwnerId() public {

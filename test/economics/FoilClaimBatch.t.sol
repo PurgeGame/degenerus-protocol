@@ -671,9 +671,10 @@ contract FoilClaimBatch is TolerantDayFixture {
         vm.store(address(game), slot, bytes32((record & ~(uint256(type(uint32).max) << 152)) | (uint256(line) << 152)));
     }
 
-    /// @dev The currency the draw rolls for ticket 3 under this payout seed: 0 ETH, 1 FLIP, 2 WWXRP.
-    function _currencyOf(uint128 seed) private pure returns (uint256) {
-        uint256 c = uint256(EntropyLib.hash3(RngTags.FOIL_CURRENCY, seed, 3)) % 100;
+    /// @dev The currency the draw rolls for the first pack's ticket 3 under this payout seed: 0 ETH,
+    ///      1 FLIP, 2 WWXRP.
+    function _currencyOf(uint128 seed) private view returns (uint256) {
+        uint256 c = uint256(EntropyLib.hash3(RngTags.FOIL_CURRENCY, seed, (uint256(_fid[0]) << 8) | 3)) % 100;
         return c < 40 ? 0 : c < 80 ? 1 : 2;
     }
 

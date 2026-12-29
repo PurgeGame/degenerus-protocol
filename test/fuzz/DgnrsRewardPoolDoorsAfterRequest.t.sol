@@ -11,6 +11,7 @@ import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {DegenerusGameDegeneretteModule} from "../../contracts/modules/DegenerusGameDegeneretteModule.sol";
+import {DegenerusTraitUtils} from "../../contracts/DegenerusTraitUtils.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {RngTags} from "../../contracts/libraries/RngTags.sol";
 
@@ -23,9 +24,34 @@ contract RewardDoorSpinCheck is DegenerusGameDegeneretteModule {
         return _rollSpin(spinSeed, resultSeed, symbol, 0).score;
     }
 
-    /// @notice The score of the ETH box spin `resolveEthSpinFromBox` rolls for `seed` and `symbol`.
-    function boxScore(uint256 seed, uint8 symbol) external pure returns (uint8) {
-        return _rollSpin(seed, EntropyLib.hash2(RngTags.SPIN_HOUSE, seed), symbol, 0).score;
+    /// @dev Whether wallet `id`'s claim on line `ti` pays ETH and can score 7 or more, and the hero
+    ///      symbol that does: the house board's own symbol in the paying quadrant, the best of the eight.
+    function foilHit(uint256 entropy, uint32 id, uint256 ti) public pure returns (bool hit, uint8 symbol) {
+        uint256 key = (uint256(id) << 8) | ti;
+        if (EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, key) % 100 >= 40) return (false, 0);
+        uint256 seed = EntropyLib.hash3(RngTags.FOIL_SPIN, entropy, key);
+        uint256 q = seed % 3;
+        uint32 house = DegenerusTraitUtils.packedTraitsDegenerette(EntropyLib.hash2(RngTags.SPIN_HOUSE, seed));
+        symbol = uint8(((house >> (8 * q)) & 7) | (q << 3));
+        hit = _rollSpin(seed, EntropyLib.hash2(RngTags.SPIN_HOUSE, seed), symbol, 0).score >= 7;
+    }
+
+    /// @dev The first candidate daily word whose board gives two of the packs' lines such a claim.
+    function pairWord(uint256 salt, uint32[4] calldata ids) external pure returns (uint256 word) {
+        uint256 free;
+        assembly ("memory-safe") { free := mload(0x40) }
+        for (uint256 k; k < 3_000_000; ++k) {
+            word = EntropyLib.hash3(uint256(keccak256("rpd-board")), salt, k) | 2;
+            uint256 entropy = uint128(EntropyLib.hash2(RngTags.FOIL_PAYOUT, word));
+            uint256 hits;
+            for (uint256 n; n < 16; ++n) {
+                (bool hit,) = foilHit(entropy, ids[n >> 2], n & 3);
+                if (hit) ++hits;
+            }
+            if (hits > 1) return word;
+            assembly ("memory-safe") { mstore(0x40, free) }
+        }
+        revert("fixture: no board word found");
     }
 }
 
@@ -412,7 +438,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
 
     /// @dev Completes one more day; its sealed draw must still be at the packs' level. The daily word is
     ///      chosen by a search over candidate words: the board's payout seed is `hash2(FOIL_PAYOUT, word)`,
-    ///      and the chosen word gives some ticket index an ETH payout spin that can score 7 or more.
+    ///      and the chosen word gives two of the packs' lines an ETH payout spin that can score 7 or more.
     function _nextBoardDay(uint24 lvl) private returns (uint24 day) {
         vm.warp(vm.getBlockTimestamp() + 1 days + 1);
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
@@ -421,7 +447,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
             if (!ok) break;
         }
         assertTrue(game.rngLocked(), "fixture: the next daily request is out");
-        uint256 word = _searchBoardWord(vm.getBlockTimestamp());
+        uint256 word = spinCheck.pairWord(vm.getBlockTimestamp(), _foilIds);
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
         _completeDay(uint256(keccak256(abi.encode("rpd-next", vm.getBlockTimestamp()))) | 2);
         day = game.currentDayView_g542950();
@@ -429,24 +455,9 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
         assertEq(drawLevel, lvl, "fixture: the next sealed draw is at the packs' level");
     }
 
-    function _searchBoardWord(uint256 salt) private view returns (uint256 word) {
-        for (uint256 k; k < 5_000; ++k) {
-            word = uint256(keccak256(abi.encode("rpd-board", salt, k))) | 2;
-            uint256 entropy = uint128(EntropyLib.hash2(RngTags.FOIL_PAYOUT, word));
-            for (uint256 ti; ti < 4; ++ti) {
-                if (EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, ti) % 100 >= 40) continue;
-                uint256 seed = EntropyLib.hash3(RngTags.FOIL_SPIN, entropy, ti);
-                for (uint256 v; v < 8; ++v) {
-                    if (spinCheck.boxScore(seed, uint8(v | ((seed % 3) << 3))) >= 7) return word;
-                }
-            }
-        }
-        revert("fixture: no board word found");
-    }
-
     /// @dev Finds two claimable tuples whose ETH payout spin scores 7 or more, so the claim draws the
-    ///      Reward pool. The spin's currency, paying quadrant and seed are fixed by the sealed draw and
-    ///      the ticket index; the symbol comes from the pack's line in that quadrant. The line is set
+    ///      Reward pool. The spin's currency, paying quadrant and seed are fixed by the sealed draw,
+    ///      the wallet ID and the ticket index; the symbol comes from the pack's line in that quadrant. The line is set
     ///      to the sealed board with that quadrant's symbol varied (the planting the foil batch fixture
     ///      uses), and each candidate is confirmed by running the claim under a snapshot.
     function _findPoolMovingTuples(uint24 today, uint24 lvl, bool withYesterday)
@@ -461,24 +472,15 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
         uint256 draw = uint256(vm.load(address(game), bytes32(GameSlots.DAILY_FOIL_DRAW + uint256(day & 1))));
         if (uint24(draw >> 217) != day || uint24(draw >> 64) != lvl) return (t, false);
         uint256 entropy = uint128(draw >> FOIL_DRAW_SEED_SHIFT);
-        for (uint8 ti; ti < 4 && !ok; ++ti) {
-            if (uint256(EntropyLib.hash3(RngTags.FOIL_CURRENCY, entropy, ti)) % 100 >= 40) continue;
-            uint256 seed = uint256(EntropyLib.hash3(RngTags.FOIL_SPIN, entropy, ti));
-            for (uint256 v; v < 8 && !ok; ++v) {
-                if (spinCheck.boxScore(seed, uint8(v | ((seed % 3) << 3))) < 7) continue;
-                uint256 q = seed % 3;
-                uint32 sel = (uint32(draw) & ~(uint32(7) << (8 * q))) | (uint32(v) << (8 * q));
-                (t, ok) = _tryLine(day, lvl, ti, sel);
-            }
-        }
-    }
-
-    /// @dev Plants `sel` at ticket `ti` of each pack until two claims are confirmed to draw the Reward pool.
-    function _tryLine(uint24 day, uint24 lvl, uint8 ti, uint32 sel) private returns (Tuple[2] memory t, bool ok) {
         uint256 found;
         for (uint256 i; i < FOIL_BUYERS && found < 2; ++i) {
-            _plantLine(_foilIds[i], lvl, ti, sel);
-            if (_claimMovesPool(_foilIds[i], day, ti)) t[found++] = Tuple(_foilIds[i], day, ti);
+            for (uint8 ti; ti < 4 && found < 2; ++ti) {
+                (bool hit, uint8 symbol) = spinCheck.foilHit(entropy, _foilIds[i], ti);
+                if (!hit) continue;
+                uint256 q = symbol >> 3;
+                _plantLine(_foilIds[i], lvl, ti, (uint32(draw) & ~(uint32(7) << (8 * q))) | (uint32(symbol & 7) << (8 * q)));
+                if (_claimMovesPool(_foilIds[i], day, ti)) t[found++] = Tuple(_foilIds[i], day, ti);
+            }
         }
         ok = found == 2;
     }
@@ -487,9 +489,16 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
         uint256 snap = vm.snapshotState();
         uint256 before = _poolSum();
         uint256 rewardBefore = sdgnrs.poolBalance(sDGNRS.Pool.Reward);
+        vm.recordLogs();
         try game.claimFoilMatch(id, day, ti) {
             moved = _poolSum() != before && sdgnrs.poolBalance(sDGNRS.Pool.Reward) < rewardBefore;
         } catch {}
+        // A claim whose box wins a craps pass takes a seat for a coming day, like any other arrival, and
+        // the slips after it are numbered one higher. Such a claim is left out, so the records compare whole.
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length != 0 && logs[i].topics[0] == keccak256("CrapsSlipPlaced(uint32,uint256)")) moved = false;
+        }
         assertTrue(vm.revertToState(snap));
     }
 

@@ -221,8 +221,10 @@ Each `dailyFoilDraw[day & 1]` holds the board in bits 0–31, the level in bits 
 payout seed `uint128(H(FOIL_PAYOUT, committedWord))` in bits 88–215, a seeded flag at bit 216 and
 the exact day in bits 217–240, sealed in one write. Every reader authenticates the day tag. A
 same-day or newer record makes the writer return without changing state or reverting the advance.
-Match currency and spin hash the saved seed with the ticket index under `FOIL_CURRENCY` and
-`FOIL_SPIN`; they never read retained daily words. A zero seed is valid with the flag set.
+Match currency and spin hash the saved seed with the pack's wallet ID and the ticket index under
+`FOIL_CURRENCY` and `FOIL_SPIN`; they never read retained daily words. The caller cannot choose the
+ID after the draw: only an ID whose pack took part in it can claim. A zero seed is valid with the flag
+set.
 
 Claims on draw day D stay open while the latest sealed foil draw is D or D+1 and expire when the
 D+2 draw is sealed; calendar resets and outstanding requests cannot expire them. Because claims
@@ -241,7 +243,7 @@ occupied record only after its pack has generated, its level is below the curren
 window is closed, and neither of the two latest sealed boards references its level
 (`_foilRecordReusable`). A live collision rejects only the new purchase.
 
-The stored seed fixes the board, currency and primary spin, not all proceeds. Stake pricing uses the
+The draw fixes the board and each pack's currency and primary spin, not all proceeds. Stake pricing uses the
 draw's level and the pack's saved activity score. An ETH spin caps its ETH share at 10% of the live
 unfrozen future pool, with overflow recirculated through live lootbox state, and high-score ETH
 spins award sDGNRS from the live Reward pool, so claim timing within the window can change ETH,
@@ -347,7 +349,7 @@ word.
 | BAF gate | the day's stored coinflip result, win pays and loss skips | No draw of its own; the armed day's coin, nudges included |
 | sDGNRS century refill | `25 + H(CENTURY_REFILL, word) % 51` | No caller, amount, timestamp or pool balance |
 | Coinflip day | win `coinWord & 1`; reward `H(FLIP_REWARD, coinWord)` | The only consumers of the coin word ([Coin word and nudges](#coin-word-and-nudges)) |
-| Foil packs | lines `H(FOIL_LINES, word, buyerWalletId << 24 \| level, line)`; seed `uint128(H(FOIL_PAYOUT, word))`; claims `H(FOIL_CURRENCY, seed, ticketIndex)` / `H(FOIL_SPIN, seed, ticketIndex)` | See [Foil packs](#foil-packs) |
+| Foil packs | lines `H(FOIL_LINES, word, buyerWalletId << 24 \| level, line)`; seed `uint128(H(FOIL_PAYOUT, word))`; claims `H(FOIL_CURRENCY, seed, walletId << 8 \| ticketIndex)` / `H(FOIL_SPIN, seed, walletId << 8 \| ticketIndex)` | See [Foil packs](#foil-packs) |
 | Deity boon menu | `H(DEITY_MENU, menuWord, deityWalletId << 24 \| day, slot)` | `menuWord` is the preceding day's recorded word (the award-day word for a protocol draw with none); protocol issuers use their constant IDs (Vault 1, sDGNRS 2); `DeityBoonViewer` mirrors it |
 | Protocol boon winners | `H(PROTOCOL_BOON_WINNER, awardDayWord, issuerWalletId, slot) % totalWeight` | Issuer ID 1 or 2; the wager cohort closed before the request |
 | AFKing subscriber draw | `1 + H(SUBSCRIBER_DRAW, word) % (length - 1)` | The day's recorded word; position 0 (the Vault) is never drawn; a pick on a paused protocol seat or a run awaiting removal pays nobody |
@@ -393,8 +395,6 @@ These are registered `NON-RNG` in the manifest and take no VRF input:
 - Weighted populations, effective symbol totals and probability denominators remain inputs to
   selection arithmetic. Keeping financial values out of hash preimages does not remove economic
   weighting or eligibility conditions.
-- Foil match currency and spin derive from the saved draw seed and the ticket index only, so every
-  claimant of the same day and ticket index gets the same currency and the same spin outcome.
 - A player may spend a held boon after a word is public, so that a boon the word rolls is not
   discarded by the upgrade-only rule. Boon delivery reads held boons when it applies the boon.
 
