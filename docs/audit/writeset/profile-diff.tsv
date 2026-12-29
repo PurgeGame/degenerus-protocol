@@ -1,7 +1,6 @@
 entry	kind	only_in	container	label
 CRAPS_LIFECYCLE_MODULE.admitCustom(uint64)	entry	eip170		
 CRAPS_LIFECYCLE_MODULE.appendJackpotBattle(uint256[],uint256,bool)	entry	eip170		
-CRAPS_LIFECYCLE_MODULE.closeBattle(uint64)	entry	eip170		
 CRAPS_LIFECYCLE_MODULE.convertNormalToHigh(uint32,uint32)	entry	eip170		
 CRAPS_LIFECYCLE_MODULE.createBattle(uint32,uint8,uint16,uint24,uint40,bool,uint16)	entry	eip170		
 CRAPS_LIFECYCLE_MODULE.donate(bool,uint256,uint24)	entry	eip170		

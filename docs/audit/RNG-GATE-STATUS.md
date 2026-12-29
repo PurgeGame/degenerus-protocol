@@ -1,8 +1,8 @@
 # Randomness identity-input gate: status
 
 This page states what `scripts/check-rng-inputs.py` established for the `eip170` build at commit
-`41594f13c`, what rests on test evidence or an owner ruling, and what is not proven. The contracts have
-changed since; the analysis will be redone on the final ones. How the gate works is in `docs/TESTING.md`
+`357293cd5`, what rests on test evidence or an owner ruling, and what is not proven. If the contracts
+change again, the analysis will be redone on the final ones. How the gate works is in `docs/TESTING.md`
 ("Randomness completeness gates"); the property is in `docs/PROPERTIES.md`.
 
 ## What the gate checks
@@ -20,33 +20,49 @@ backward slice. A row is one (decision, input, player writer). The gate requires
 
 A row left UNSURE, a stale or drifted line, or a failed proof or witness check is a failure.
 
-## Counts (facts digest b833b1b6…2fa5f94, contracts as tagged)
+## Counts (facts digest 10cd7918…b99485d)
 
 | | |
 |---|---|
-| decisions | 5,364 (word 3,879, stored selection 1,462, amount 23) |
-| identity inputs | 537 |
-| rows | 3,977,015 |
-| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,783,445 over 1,708 (input, writer) pairs |
-| gate failures | 59,246 (I-02 405, I-05 55,928, I-07 1,198, I-10 1,708, I-13 7) |
+| decisions | 5,293 (word 3,812, stored selection 1,458, amount 23) |
+| identity inputs | 535 |
+| rows | 3,876,478 |
+| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,686,074 over 1,703 (input, writer) pairs |
+| gate failures | 60,944 (I-02 2,432, I-05 52,790, I-06 201, I-07 3,792, I-08 16, I-10 1,703, I-11 3, I-13 7) |
+
+The manifest's lines are those of `41594f13c`. The contract changes since then leave 201 new decisions without
+a line (I-06), 2,432 stale lines (I-02; 405 before) and 3,792 lines whose inputs or pins differ (I-07; 1,198
+before). The baseline holds them; none is settled by it. They were reviewed by comparing the facts of both
+commits:
+
+- Three (input, player writer) pairs are new: `GAME.degeneretteRoundLeft` by `mineRun` and by `gameAdvance`
+  (the round cap of placed Degenerette bets, written only by the crank), and `ADMIN._poolAtCreation` by
+  `propose`, which replaces `_issuanceAt`. Eight are gone, seven of them with `CRAPS.closeBattle`.
+- `GAME.prizePoolPendingPacked` now reaches 839 more decisions as data, because the purchase-timeout check
+  counts a frozen pool's pending credit. A buyer averting that ending is by design (see the policy switches).
+- The new decisions are rewritten code (Craps settlement, ticket rounds and queues, boons, loan lists), the
+  round cap, and funded custom battles joining a scheduled window's write-side cohort before its request.
+- Foil currency and spin seeds now take the pack's wallet ID, so the claimed ID is a mixed input of 62 kept
+  decisions.
+- 16 decisions moved from stored selection to word level: shared boon tier helpers and packed reads.
 
 Machine-checked from the facts (pass without evidence):
 
 | class | rows | what is checked |
 |---|---|---|
-| FROZEN-LOCK | 41,351 | every window of the decision has the daily lock set, and the writer exits whenever the lock is set |
-| POST-LATCH | 5,554 | the decision runs only before the game-over latch, the write only after |
-| BUFFER-SEPARATED | 28 | reads on the read side, writes on the write side, seals dominate the request |
-| FIELD-SEPARATED | 76,213 | the writer changes only bits no read in the slice delivers |
-| VIEW-ONLY | 13,406 | no state-changing transaction runs the decision |
+| FROZEN-LOCK | 40,806 | every window of the decision has the daily lock set, and the writer exits whenever the lock is set |
+| POST-LATCH | 5,885 | the decision runs only before the game-over latch, the write only after |
+| BUFFER-SEPARATED | 4 | reads on the read side, writes on the write side, seals dominate the request |
+| FIELD-SEPARATED | 76,529 | the writer changes only bits no read in the slice delivers |
+| VIEW-ONLY | 13,453 | no state-changing transaction runs the decision |
 
-Evidence and rulings (rows each class claims): AMOUNT-RULED 34,747, KEY-SEPARATED 21,508, SEALED-BEFORE 217 and
-the ruled classes (RULED-POSTWORD-BOON 1,485, RULED-QUEST-AT-REQUEST 616, RULED-LOAN-WORD-TIMING 443,
-RULED-VRF-COORDINATOR-SWAP 90, RULED-VRF-STALL-14D 75, RULED-FOIL-CLAIM-TIMING 44, RULED-CLAIMANT-TIMING 22).
+Evidence and rulings (rows each class claims): AMOUNT-RULED 34,412, KEY-SEPARATED 18,724, SEALED-BEFORE 217 and
+the ruled classes (RULED-POSTWORD-BOON 1,251, RULED-QUEST-AT-REQUEST 616, RULED-LOAN-WORD-TIMING 437,
+RULED-VRF-COORDINATOR-SWAP 86, RULED-VRF-STALL-14D 73, RULED-FOIL-CLAIM-TIMING 44, RULED-CLAIMANT-TIMING 22).
 A ruled line names the exact decisions its ruling's words cover; rows outside them sit on exact UNSURE lines.
-55,928 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,864, KEY-SEPARATED 21,843,
-SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Their reasons were re-read against the code and hold (a review,
-not a machine check); the gate cannot check them:
+52,790 rows fail I-05 and are held in the baseline (lines of class AMOUNT-RULED 33,530, KEY-SEPARATED 19,039,
+SEALED-BEFORE 217, RULED-VRF-COORDINATOR-SWAP 4). Every one was already in the baseline of `41594f13c`, for which
+their reasons were re-read against the code and hold (a review, not a machine check); the gate cannot check them:
 - KEY-SEPARATED needs the decision's key-choosing inputs, which the analysis records only for index, slot,
   target and store decisions (a branch or require decision has none), and a seal in `sealed_by` of every
   fresh request. No seal qualifies when it sits in another contract (`onDailyRequest`,
@@ -127,7 +143,7 @@ Ruled classes (each needs a line that names its input and pins its writers, or a
 - The crank's gas or multiplier may only move chunk boundaries or make the call revert, never make a
   failure policy commit.
 - A claimant chooses when to claim; foil match claims may be timed within their window (live level, EV
-  cap, boon lanes); foil currency and spin seeds carry no wallet id.
+  cap, boon lanes).
 - Spending a held boon after a word is public, or a live input remapping a known word's boon, is not an
   issue. Deity menus are address-grindable; issuing from the public daily menu after the word is fine.
 - Quests roll at the request from the prior applied word.
@@ -199,7 +215,7 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
-| UNSURE rows | 3,783,445 rows over 1,708 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 94 inputs against 12 data inputs) and no reviewed line settles them |
+| UNSURE rows | 3,686,074 rows over 1,703 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 92 inputs against 12 data inputs) and no reviewed line settles them |
 | packed-slot inputs | decisions that read packed variables through another variable's slot lack those inputs (see "Limits of the facts") |
 | profile | the `glamsterdam` deployment profile (the launch build) is not analysed |
 | dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |

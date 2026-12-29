@@ -31,7 +31,7 @@
     "CrapsBattle._writeSlip@CRAPS",
     "CrapsBattle._appendBetOnDay@CRAPS",
     "CrapsBattle._writeBetLane@CRAPS",
-    "write CRAPS._bets at contracts/storage/CrapsBattleStorage.sol:571"
+    "write CRAPS._bets at contracts/storage/CrapsBattleStorage.sol:574"
    ]
   ]
  },
@@ -52,7 +52,7 @@
     "CrapsBattle._reserveDaySeat@CRAPS",
     "CrapsBattle._writeDaySeat@CRAPS",
     "CrapsBattle._storeDaySeat@CRAPS",
-    "write CRAPS._daySeated at contracts/storage/CrapsBattleStorage.sol:586"
+    "write CRAPS._daySeated at contracts/storage/CrapsBattleStorage.sol:589"
    ]
   ]
  },
@@ -73,7 +73,7 @@
     "CrapsBattle._reserveDaySeat@CRAPS",
     "CrapsBattle._writeDaySeat@CRAPS",
     "CrapsBattle._storeDayTickets@CRAPS",
-    "write CRAPS._dayTickets at contracts/storage/CrapsBattleStorage.sol:1127"
+    "write CRAPS._dayTickets at contracts/storage/CrapsBattleStorage.sol:1130"
    ]
   ]
  },
@@ -92,7 +92,7 @@
     "CrapsBattle.deliverPasses@CRAPS",
     "CrapsBattle._bankPasses@CRAPS",
     "CrapsBattle._credit@CRAPS",
-    "write CRAPS._passCreditsById at contracts/storage/CrapsBattleStorage.sol:1199"
+    "write CRAPS._passCreditsById at contracts/storage/CrapsBattleStorage.sol:1202"
    ]
   ]
  },
@@ -114,7 +114,7 @@
     "Eip170Actions._actionRecordAfkingSecondary@GAME",
     "Eip170Actions._recordAfkingSecondary@GAME",
     "Eip170Actions._setSubLaneAt@GAME",
-    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4781"
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4802"
    ]
   ]
  },
@@ -146,7 +146,7 @@
     "Eip170Actions._actionRecordAfkingSecondary@GAME",
     "Eip170Actions._recordAfkingSecondary@GAME",
     "Eip170Actions._setSubLaneAt@GAME",
-    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4781"
+    "write GAME._subscribers at contracts/storage/DegenerusGameStorage.sol:4802"
    ]
   ]
  },
@@ -162,7 +162,7 @@
     "DegenerusGame.consumeCoinflipBoon_g2902@GAME",
     "DegenerusGame._gameConsumeActionBoon@GAME",
     "DegenerusGame._consumeActionBoon@GAME",
-    "write GAME.boonPacked at contracts/modules/GameBoonActions.sol:37"
+    "write GAME.boonPacked at contracts/modules/GameBoonActions.sol:46"
    ]
   ]
  },
@@ -183,25 +183,7 @@
     "Eip170Boon._localboxRollBoxBoons@GAME",
     "Eip170Boon._boxBoonContext@GAME",
     "Eip170Boon.checkAndClearExpiredBoon@GAME",
-    "write GAME.boonPacked at contracts/modules/DegenerusGameBoonModule.sol:368"
-   ]
-  ]
- },
- {
-  "entry": "CRAPS.closeBattle(uint64)",
-  "location": "GAME.dailyComplete",
-  "chains": [
-   [
-    "CrapsBattle.closeBattle@CRAPS",
-    "CrapsBattle._delegateLifecycle@CRAPS",
-    "Eip170JackpotBattle.closeBattle@CRAPS",
-    "CrapsBattle.registerRngSlot_g709@CRAPS",
-    "CrapsBattle._delegateLifecycle@CRAPS",
-    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
-    "DegenerusGame.setCrapsRngPending_g1406@GAME",
-    "DegenerusGame._tryCompleteRng@GAME",
-    "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
+    "write GAME.boonPacked at contracts/modules/DegenerusGameBoonModule.sol:358"
    ]
   ]
  },
@@ -216,7 +198,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4856"
    ]
   ]
  },
@@ -236,7 +218,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4835"
+    "write GAME.dailyComplete at contracts/storage/DegenerusGameStorage.sol:4856"
    ]
   ]
  },
@@ -253,25 +235,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._queueEntries@GAME",
     "Eip170Lootbox._setEntryOwed@GAME",
-    "write GAME.farFutureOwed at contracts/storage/DegenerusGameStorage.sol:2050"
-   ]
-  ]
- },
- {
-  "entry": "CRAPS.closeBattle(uint64)",
-  "location": "GAME.lastDailyCompletedAt",
-  "chains": [
-   [
-    "CrapsBattle.closeBattle@CRAPS",
-    "CrapsBattle._delegateLifecycle@CRAPS",
-    "Eip170JackpotBattle.closeBattle@CRAPS",
-    "CrapsBattle.registerRngSlot_g709@CRAPS",
-    "CrapsBattle._delegateLifecycle@CRAPS",
-    "Eip170JackpotBattle.registerRngSlot_g709@CRAPS",
-    "DegenerusGame.setCrapsRngPending_g1406@GAME",
-    "DegenerusGame._tryCompleteRng@GAME",
-    "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
+    "write GAME.farFutureOwed at contracts/storage/DegenerusGameStorage.sol:2071"
    ]
   ]
  },
@@ -286,7 +250,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4857"
    ]
   ]
  },
@@ -306,7 +270,7 @@
     "DegenerusGame.setCrapsRngPending_g1406@GAME",
     "DegenerusGame._tryCompleteRng@GAME",
     "DegenerusGame._certifyRngComplete@GAME",
-    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4836"
+    "write GAME.lastDailyCompletedAt at contracts/storage/DegenerusGameStorage.sol:4857"
    ]
   ]
  },
@@ -322,7 +286,7 @@
     "Eip170Lootbox._rollOrder@GAME",
     "Eip170Lootbox._drawEvBenefit@GAME",
     "Eip170Lootbox._setLootboxEvUsedFor@GAME",
-    "write GAME.lootboxEvCapPacked at contracts/storage/DegenerusGameStorage.sol:3707"
+    "write GAME.lootboxEvCapPacked at contracts/storage/DegenerusGameStorage.sol:3766"
    ]
   ]
  },
@@ -336,7 +300,7 @@
     "DegenerusGame.resolveRedemptionLootbox@GAME",
     "Eip170Lootbox.resolveRedemptionLootbox@GAME",
     "Eip170Lootbox._setPrizePools@GAME",
-    "write GAME.prizePoolsPacked at contracts/storage/DegenerusGameStorage.sol:1674"
+    "write GAME.prizePoolsPacked at contracts/storage/DegenerusGameStorage.sol:1690"
    ]
   ]
  },
@@ -353,7 +317,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._queueEntries@GAME",
     "Eip170Lootbox._setEntryOwed@GAME",
-    "write GAME.ticketPending at contracts/storage/DegenerusGameStorage.sol:2078"
+    "write GAME.ticketPending at contracts/storage/DegenerusGameStorage.sol:2099"
    ]
   ]
  },
@@ -370,7 +334,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._queueEntries@GAME",
     "Eip170Lootbox._tqAppend@GAME",
-    "write GAME.ticketQueue at contracts/storage/DegenerusGameStorage.sol:2297"
+    "write GAME.ticketQueue at contracts/storage/DegenerusGameStorage.sol:2342"
    ]
   ]
  },
@@ -393,7 +357,7 @@
     "Eip170Boon._deliverBoon@GAME",
     "Eip170Boon._applyBoon@GAME",
     "Eip170Boon._addHalfPasses@GAME",
-    "write GAME.wallets at contracts/storage/DegenerusGameStorage.sol:1892"
+    "write GAME.wallets at contracts/storage/DegenerusGameStorage.sol:1908"
    ]
   ]
  },
@@ -408,7 +372,7 @@
     "FLIP.burnCoinForCraps_g292454@COIN",
     "Eip170Quests.recordCrapsAction_g14623@QUESTS",
     "Eip170Quests._handleLevelQuestProgress@QUESTS",
-    "write QUESTS.levelQuestPlayerState at contracts/DegenerusQuests.sol:2627"
+    "write QUESTS.levelQuestPlayerState at contracts/DegenerusQuests.sol:2633"
    ]
   ]
  },
@@ -423,7 +387,7 @@
     "FLIP.burnCoinForCraps_g292454@COIN",
     "Eip170Quests.recordCrapsAction_g14623@QUESTS",
     "Eip170Quests._awardStreakBonus@QUESTS",
-    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:662"
+    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:668"
    ]
   ]
  },
@@ -446,7 +410,7 @@
     "Eip170Boon._deliverBoon@GAME",
     "Eip170Boon._applyBoon@GAME",
     "Eip170Quests.awardQuestStreakShield@QUESTS",
-    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:717"
+    "write QUESTS.questPlayerState at contracts/DegenerusQuests.sol:723"
    ]
   ]
  },
@@ -463,7 +427,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._creditDgnrsReward@GAME",
     "sDGNRS.transferFromPool_g106128@SDGNRS",
-    "write SDGNRS._totalSupply at contracts/sDGNRS.sol:905"
+    "write SDGNRS._totalSupply at contracts/sDGNRS.sol:889"
    ]
   ]
  },
@@ -480,7 +444,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._creditDgnrsReward@GAME",
     "sDGNRS.transferFromPool_g106128@SDGNRS",
-    "write SDGNRS.balanceOf at contracts/sDGNRS.sol:908"
+    "write SDGNRS.balanceOf at contracts/sDGNRS.sol:885"
    ]
   ]
  },
@@ -497,7 +461,7 @@
     "Eip170Lootbox._flushBoxAcc@GAME",
     "Eip170Lootbox._creditDgnrsReward@GAME",
     "sDGNRS.transferFromPool_g106128@SDGNRS",
-    "write SDGNRS.poolBalances at contracts/sDGNRS.sol:900"
+    "write SDGNRS.poolBalances at contracts/sDGNRS.sol:884"
    ]
   ]
  },
@@ -513,7 +477,7 @@
     "Eip170Lootbox._rollOrder@GAME",
     "Eip170Lootbox._flushBoxAcc@GAME",
     "WWXRP.creditPrize@WWXRP",
-    "write WWXRP._claimable at contracts/WWXRP.sol:611"
+    "write WWXRP._claimable at contracts/WWXRP.sol:608"
    ]
   ]
  }

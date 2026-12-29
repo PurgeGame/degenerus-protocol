@@ -1442,7 +1442,7 @@ class Flow:
                 seen.add(key)
                 binds = self.param_binds.get((fi.fid, at[1]), [])
                 if not binds:
-                    out.add(("unk", f"param {at[1]} of {fi.decl} has no in-protocol caller"))
+                    out.add(("unk", f"param {at[1]} of {fi.decl} has no in-protocol caller", fi.fid))
                 for (cfi, var) in binds:
                     if var is None:
                         out.add(("unk", f"param {at[1]} of {fi.decl} bound to opaque data"))
@@ -1464,7 +1464,7 @@ class Flow:
             else:
                 out |= self.resolve(cfi, var, depth + 1, seen)
         if not self.param_binds.get((fi.fid, i)):
-            out.add(("unk", f"param {i} of {fi.decl} has no in-protocol caller"))
+            out.add(("unk", f"param {i} of {fi.decl} has no in-protocol caller", fi.fid))
         return out
 
     def _walk_now(self, g):
@@ -2049,8 +2049,10 @@ class Flow:
 
     def atoms_to_vars(self, fi, atoms, field=None):
         """(storage value ids, problem or None) for a slot's atoms. A literal past every layout slot
-        is a namespaced root (ERC-7201 style); its fields are separate variables."""
-        vars_, bad, lits_unmatched = set(), [], []
+        is a namespaced root (ERC-7201 style); its fields are separate variables. A value that only
+        a function no entry reaches would pass (an inherited helper the contract never calls, so not
+        in its bytecode) is no slot."""
+        vars_, bad, lits_unmatched, live = set(), [], [], False
         doms = self._domains_of(fi)
         has_base = any(a[0] == "var" or (a[0] == "derived" and a[1][0] in ("var", "derived")) for a in atoms)
         for a in atoms:
@@ -2058,6 +2060,9 @@ class Flow:
                 a = a[1]
                 if a[0] == "derived":
                     a = a[1]
+            if a[0] == "unk" and len(a) > 2 and a[2] not in self.reach:
+                continue
+            live = True
             if a[0] == "var":
                 vars_.add(a[1])
             elif a[0] == "nsfield":
@@ -2081,10 +2086,10 @@ class Flow:
             elif a[0] in ("off", "val"):
                 continue
             else:
-                bad.append(str(a[1:]) if len(a) > 1 else a[0])
+                bad.append(str(a[1:2]) if len(a) > 1 else a[0])
         if not has_base:
             bad.extend(lits_unmatched)   # beside a base variable a small literal is an offset
-        if not vars_:
+        if not vars_ and (live or not atoms):
             bad.append("no storage base")
         return vars_, ("; ".join(sorted(set(bad))) if bad else None)
 

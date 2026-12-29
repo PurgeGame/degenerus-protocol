@@ -105,6 +105,7 @@ GAME._afkingCohortPriceMilli	SUB	crank-only
 GAME.degeneretteQueue	RBUF	player-written
 GAME.degeneretteReadCount	RBUF	crank-only
 GAME.degeneretteCursor	RBUF	crank-only
+GAME.degeneretteRoundLeft	RBUF	crank-only
 GAME.degeneretteRecordBounty	RBUF	player-written
 (none: pure function of the seed handed in)	NOFIT	n/a
 SDGNRS._settlingBatch	REDEEM	crank-only

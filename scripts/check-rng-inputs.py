@@ -267,7 +267,6 @@ RULINGS = {
     "CHUNK-SPLIT": "results that differ only by where mining calls split work are not issues",
     "CLAIMANT-TIMING": "a claimant chooses when to claim (the property's own carve-out)",
     "FOIL-CLAIM-TIMING": "claimFoilMatch timing in its window, live level, EV cap, boon lanes",
-    "FOIL-SHARED-SEED": "foil currency and spin seeds carry no wallet id",
     "POSTWORD-BOON": "spending a held boon after a word is public; a live input remapping a known word's boon, "
                      "such as a deity gift landing before a box's boon, is a non-issue "
                      "(rng-postword-rulings-2026-12-07.md item 5; boon-council-findings-dispositions-2026-08-02.md item 1)",
@@ -338,10 +337,9 @@ SWAP_STAKE = {"SDGNRS.balanceOf", "SDGNRS._totalSupply"}
 NON_VRF_HASH_FNS = {"DegenerusAffiliate._purchaseWinner"}
 # rulings with no machine check: a line must pin its input (never `*`) and its writers (exact or
 # writers:), and they are never D-line classes, so a new writer or input cannot ride them
-UNCHECKED_RULINGS = {f"RULED-{k}" for k in ("CLAIMANT-TIMING", "FOIL-CLAIM-TIMING", "FOIL-SHARED-SEED",
-                                            "POSTWORD-BOON", "QUEST-AT-REQUEST", "LOAN-WORD-TIMING",
-                                            "SMURF-ACCOUNTS", "VRF-STALL-14D", "COINFLIP-RAW-WORD",
-                                            "REWARDS-UNCAPPED")}
+UNCHECKED_RULINGS = {f"RULED-{k}" for k in ("CLAIMANT-TIMING", "FOIL-CLAIM-TIMING", "POSTWORD-BOON",
+                                            "QUEST-AT-REQUEST", "LOAN-WORD-TIMING", "SMURF-ACCOUNTS",
+                                            "VRF-STALL-14D", "COINFLIP-RAW-WORD", "REWARDS-UNCAPPED")}
 # the word of the request whose daily lock is set (FROZEN-LOCK freezes only that request's window)
 SESSION_WORD = {"GAME.rngWordCurrent"}
 # the classes a D line may carry (their checks need only the row: the AMOUNT-RULED key and

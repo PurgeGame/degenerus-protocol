@@ -22,8 +22,8 @@ node scripts/select-profile.js --check
 
 **No audit tag covers this build yet.** The tag `audit-2026-12-17` and the
 [randomness analysis](audit/RNG-GATE-STATUS.md) cover only the `eip170` build so far. That
-analysis and the [write-set table](audit/WRITESET.md) describe the contracts at commit `41594f13c`; both
-will be redone on the final contracts. The [compiler-bug review](audit/COMPILER-BUGS.md) covers this
+analysis and the [write-set table](audit/WRITESET.md) describe the contracts at commit `357293cd5`; both
+will be redone if the contracts change again. The [compiler-bug review](audit/COMPILER-BUGS.md) covers this
 build.
 
 Compiler settings are Solidity 0.8.38, via IR, optimizer runs 1,000 and EVM Osaka. Solidity lists

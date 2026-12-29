@@ -9,7 +9,7 @@
    "DegenerusVault.receive",
    "call",
    false,
-   "contracts/DegenerusAdmin.sol:519"
+   "contracts/DegenerusAdmin.sol:506"
   ],
   [
    "CRAPS",
@@ -145,7 +145,7 @@
    "Eip170Lootbox.creditRedemptionDirect",
    "delegatecall",
    false,
-   "contracts/modules/GameFacade.sol:1058"
+   "contracts/modules/GameFacade.sol:1059"
   ],
   [
    "GAME",
@@ -153,7 +153,7 @@
    "Eip170Lootbox.resolveLootboxDirect",
    "delegatecall",
    false,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:1127"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:1228"
   ],
   [
    "GAME",
@@ -161,7 +161,7 @@
    "Eip170Lootbox.resolveRedemptionLootbox",
    "delegatecall",
    false,
-   "contracts/modules/GameFacade.sol:1046"
+   "contracts/modules/GameFacade.sol:1047"
   ],
   [
    "GAME",
@@ -185,7 +185,7 @@
    "Eip170Quests.awardQuestStreakBonus",
    "call",
    false,
-   "contracts/modules/GameBoonActions.sol:712"
+   "contracts/modules/GameBoonActions.sol:608"
   ],
   [
    "GAME",
@@ -193,7 +193,7 @@
    "Eip170Quests.awardQuestStreakShield",
    "call",
    false,
-   "contracts/modules/GameBoonActions.sol:542"
+   "contracts/modules/GameBoonActions.sol:468"
   ],
   [
    "GAME",
@@ -209,7 +209,7 @@
    "sDGNRS.poolBalance",
    "call",
    true,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:861"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:962"
   ],
   [
    "GAME",
@@ -217,7 +217,7 @@
    "sDGNRS.poolBalance",
    "call",
    true,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1023"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1022"
   ],
   [
    "GAME",
@@ -241,7 +241,7 @@
    "sDGNRS.redemptionSettlementPending_g153837",
    "call",
    true,
-   "contracts/storage/DegenerusGameStorage.sol:4807"
+   "contracts/storage/DegenerusGameStorage.sol:4828"
   ],
   [
    "GAME",
@@ -249,7 +249,7 @@
    "sDGNRS.transferFromPool_g106128",
    "call",
    false,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:870"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:971"
   ],
   [
    "GAME",
@@ -257,7 +257,7 @@
    "sDGNRS.transferFromPool_g106128",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1320"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1319"
   ],
   [
    "GAME",
@@ -289,7 +289,7 @@
    "DegenerusGame.recordAfkingSecondary_g3316",
    "call",
    false,
-   "contracts/DegenerusQuests.sol:651"
+   "contracts/DegenerusQuests.sol:657"
   ],
   [
    "SDGNRS",
@@ -297,7 +297,7 @@
    "Coinflip.creditFlip_g317",
    "call",
    false,
-   "contracts/sDGNRS.sol:1251"
+   "contracts/sDGNRS.sol:1249"
   ],
   [
    "SDGNRS",
@@ -305,7 +305,7 @@
    "DegenerusGame.claimClaimable",
    "call",
    false,
-   "contracts/sDGNRS.sol:1125"
+   "contracts/sDGNRS.sol:1123"
   ],
   [
    "SDGNRS",
@@ -313,7 +313,7 @@
    "DegenerusGame.claimableWinningsOf",
    "call",
    true,
-   "contracts/sDGNRS.sol:1448"
+   "contracts/sDGNRS.sol:1446"
   ],
   [
    "SDGNRS",
@@ -321,7 +321,7 @@
    "DegenerusGame.creditRedemptionDirect",
    "call",
    false,
-   "contracts/sDGNRS.sol:1278"
+   "contracts/sDGNRS.sol:1276"
   ],
   [
    "SDGNRS",
@@ -329,7 +329,7 @@
    "DegenerusGame.creditRedemptionDirect",
    "call",
    false,
-   "contracts/sDGNRS.sol:1284"
+   "contracts/sDGNRS.sol:1282"
   ],
   [
    "SDGNRS",
@@ -337,7 +337,7 @@
    "DegenerusGame.redemptionReserve",
    "call",
    true,
-   "contracts/sDGNRS.sol:1449"
+   "contracts/sDGNRS.sol:1447"
   ],
   [
    "SDGNRS",
@@ -345,7 +345,7 @@
    "DegenerusGame.resolveRedemptionLootbox",
    "call",
    false,
-   "contracts/sDGNRS.sol:1273"
+   "contracts/sDGNRS.sol:1271"
   ],
   [
    "SDGNRS",
@@ -353,7 +353,7 @@
    "DegenerusGame.rngConsumerStage_g379",
    "call",
    true,
-   "contracts/sDGNRS.sol:534"
+   "contracts/sDGNRS.sol:538"
   ]
  ],
  "writes": {
@@ -416,7 +416,7 @@
     "COINFLIP",
     "Coinflip.creditFlip_g317",
     "call",
-    "contracts/sDGNRS.sol:1251"
+    "contracts/sDGNRS.sol:1249"
    ],
    "reaches_frames": 0,
    "state_changing_callbacks_into_SDGNRS": [],
@@ -428,7 +428,7 @@
     "GAME",
     "DegenerusGame.claimClaimable",
     "call",
-    "contracts/sDGNRS.sol:1125"
+    "contracts/sDGNRS.sol:1123"
    ],
    "reaches_frames": 15,
    "state_changing_callbacks_into_SDGNRS": [
@@ -465,7 +465,7 @@
     "GAME",
     "DegenerusGame.claimableWinningsOf",
     "call",
-    "contracts/sDGNRS.sol:1448"
+    "contracts/sDGNRS.sol:1446"
    ],
    "reaches_frames": 0,
    "state_changing_callbacks_into_SDGNRS": [],
@@ -477,7 +477,7 @@
     "GAME",
     "DegenerusGame.creditRedemptionDirect",
     "call",
-    "contracts/sDGNRS.sol:1278"
+    "contracts/sDGNRS.sol:1276"
    ],
    "reaches_frames": 1,
    "state_changing_callbacks_into_SDGNRS": [],
@@ -489,7 +489,7 @@
     "GAME",
     "DegenerusGame.creditRedemptionDirect",
     "call",
-    "contracts/sDGNRS.sol:1284"
+    "contracts/sDGNRS.sol:1282"
    ],
    "reaches_frames": 1,
    "state_changing_callbacks_into_SDGNRS": [],
@@ -501,7 +501,7 @@
     "GAME",
     "DegenerusGame.redemptionReserve",
     "call",
-    "contracts/sDGNRS.sol:1449"
+    "contracts/sDGNRS.sol:1447"
    ],
    "reaches_frames": 0,
    "state_changing_callbacks_into_SDGNRS": [],
@@ -513,7 +513,7 @@
     "GAME",
     "DegenerusGame.resolveRedemptionLootbox",
     "call",
-    "contracts/sDGNRS.sol:1273"
+    "contracts/sDGNRS.sol:1271"
    ],
    "reaches_frames": 19,
    "state_changing_callbacks_into_SDGNRS": [
@@ -523,7 +523,7 @@
      "sDGNRS.transferFromPool_g106128",
      "call",
      false,
-     "contracts/modules/DegenerusGameDegeneretteModule.sol:870"
+     "contracts/modules/DegenerusGameDegeneretteModule.sol:971"
     ],
     [
      "GAME",
@@ -531,7 +531,7 @@
      "sDGNRS.transferFromPool_g106128",
      "call",
      false,
-     "contracts/modules/DegenerusGameLootboxModule.sol:1320"
+     "contracts/modules/DegenerusGameLootboxModule.sol:1319"
     ]
    ],
    "writes_in_SDGNRS": [
@@ -546,7 +546,7 @@
     "GAME",
     "DegenerusGame.rngConsumerStage_g379",
     "call",
-    "contracts/sDGNRS.sol:534"
+    "contracts/sDGNRS.sol:538"
    ],
    "reaches_frames": 1,
    "state_changing_callbacks_into_SDGNRS": [],
