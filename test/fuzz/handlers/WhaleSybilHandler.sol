@@ -274,9 +274,9 @@ contract WhaleSybilHandler is Test, ChainCallJudge {
         } catch {}
     }
 
-    /// @notice Warp time
+    /// @notice Warp time. Up to 4 days a step, so a walk can cross the 30-day ending.
     function warpTime(uint256 delta) external {
-        delta = bound(delta, 1 minutes, 2 days);
+        delta = bound(delta, 1 minutes, 4 days);
         vm.warp(block.timestamp + delta);
     }
 

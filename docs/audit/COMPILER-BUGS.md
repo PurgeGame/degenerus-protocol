@@ -56,14 +56,17 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`9b20e862a5949ba06d5c7827fa9cce9774f2ab1eb1cfeced03f9660e64e94198`.
+`175ed4e845c91188ad60ff7284d055cd0f7484e9d0e5d9142354ac3860cc3248`. The digest covers compiler-made
+names: a second build of the previously reviewed sources gave another digest for the same 239 removals.
 
-All 239 removals were reviewed in the Yul of both builds, including the ones the tool marks
-`superseded`. A script settled 127 of the 138 storage removals: function by function, the deployed
-code equals the code of Y without writes that a later write to the same slot replaces in the same
-block, with no load that could reach the slot, no call and no exit between them. The other eleven
-storage removals, ten in the Pass module and one in the Endgame module, and the memory removals were
-checked against the same rule outside that script. None of the removed writes is needed.
+All 239 removals were checked in the Yul of both builds, including the ones the tool marks
+`superseded`. A script settled 137 of the 138 storage removals: function by function, the write
+locations of the deployed code are those of Y, in order, without writes that a later write to the
+same slot replaces in the same block, with no load that could reach the slot, no call that could read
+it and no exit between them. The other one, a slot-4 write in the Pass module, was read against the
+same rule. The script settled 29 of the 101 memory removals the same way, with exact offsets; the
+other 72 are in functions whose Yul, in both builds, equals that of the previously reviewed sources
+up to compiler-made names, where they were read one by one. None of the removed writes is needed.
 
 - Storage writes: each is the first of a pair or chain of writes to one slot. 15 of the 49
   creation-code removals are the same three slot-0 writes in five module constructors.

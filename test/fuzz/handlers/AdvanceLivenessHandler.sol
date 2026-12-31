@@ -90,8 +90,8 @@ contract AdvanceLivenessHandler is Test {
     // Without moving time the daily request gate allows one new logical day per wall day.
     uint256 public constant MAX_DAY_ADVANCES = 2;
     uint256 public constant MAX_CRANKS = MAX_CRANKS_PER_CYCLE * (MAX_DAY_ADVANCES + 1);
-    // A legitimate backlog can outlast that budget: one wallet's maximum custom box order (100
-    // boxes of 2,000 ETH) queues millions of far-future entries at one level, about 1,600 calls
+    // A legitimate backlog can outlast that budget: one wallet's large custom box order (200
+    // boxes of 2,000 ETH) queues millions of far-future entries at one level, about 2,200 calls
     // to drain, and a top-tier Degenerette spin's pool-capped excess becomes one lootbox that can
     // queue tens of millions of entries for one wallet at one level. Past the budget the
     // check demands a ranking function instead of a count: for BACKLOG_WINDOW consecutive calls

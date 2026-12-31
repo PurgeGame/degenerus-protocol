@@ -112,7 +112,9 @@ contract ConsolidationReplayTest is StorageCensusLongRunTest {
             _crank(2000 + day);
         }
         assertGt(game.currentLvl(), 1, "daily scenario crosses purchase and jackpot phases");
-        for (uint24 day = end; day < end + 60 && !game.gameOver(); ++day) {
+        // No purchases from here on. The daily skim into the next pool can still fill one more
+        // level just before its 30-day timeout, so allow for several timeouts in a row.
+        for (uint24 day = end; day < end + 150 && !game.gameOver(); ++day) {
             _warpDay(day, 7200);
             _crank(9000 + day);
         }

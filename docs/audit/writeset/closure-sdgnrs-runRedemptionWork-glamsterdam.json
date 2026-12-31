@@ -41,7 +41,7 @@
    "DegenerusAdmin.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -73,7 +73,7 @@
    "Coinflip.creditFlip_g317",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:438"
+   "contracts/modules/DegenerusGameLootboxModule.sol:458"
   ],
   [
    "GAME",
@@ -81,7 +81,7 @@
    "CrapsBattle.deliverPasses",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:453"
+   "contracts/modules/DegenerusGameLootboxModule.sol:479"
   ],
   [
    "GAME",
@@ -89,7 +89,7 @@
    "DGNRS.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -105,7 +105,7 @@
    "DegenerusGame.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -121,7 +121,7 @@
    "DegenerusGameBoxModule.creditRedemptionDirect",
    "delegatecall",
    false,
-   "contracts/modules/GameFacade.sol:1059"
+   "contracts/modules/GameFacade.sol:1060"
   ],
   [
    "GAME",
@@ -129,7 +129,7 @@
    "DegenerusGameBoxModule.resolveLootboxDirect",
    "delegatecall",
    false,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:1228"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:1250"
   ],
   [
    "GAME",
@@ -137,7 +137,7 @@
    "DegenerusGameBoxModule.resolveRedemptionLootbox",
    "delegatecall",
    false,
-   "contracts/modules/GameFacade.sol:1047"
+   "contracts/modules/GameFacade.sol:1048"
   ],
   [
    "GAME",
@@ -145,7 +145,7 @@
    "GNRUS.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -161,7 +161,7 @@
    "sDGNRS.depositSteth",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:38"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:59"
   ],
   [
    "GAME",
@@ -169,7 +169,7 @@
    "sDGNRS.poolBalance",
    "call",
    true,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:962"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:984"
   ],
   [
    "GAME",
@@ -177,7 +177,7 @@
    "sDGNRS.poolBalance",
    "call",
    true,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1022"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1186"
   ],
   [
    "GAME",
@@ -185,7 +185,7 @@
    "sDGNRS.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -201,7 +201,7 @@
    "sDGNRS.redemptionSettlementPending_g153837",
    "call",
    true,
-   "contracts/storage/DegenerusGameStorage.sol:4828"
+   "contracts/storage/DegenerusGameStorage.sol:4866"
   ],
   [
    "GAME",
@@ -209,7 +209,7 @@
    "sDGNRS.transferFromPool_g106128",
    "call",
    false,
-   "contracts/modules/DegenerusGameDegeneretteModule.sol:971"
+   "contracts/modules/DegenerusGameDegeneretteModule.sol:993"
   ],
   [
    "GAME",
@@ -217,7 +217,7 @@
    "sDGNRS.transferFromPool_g106128",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:1319"
+   "contracts/modules/DegenerusGameLootboxModule.sol:1455"
   ],
   [
    "GAME",
@@ -225,7 +225,7 @@
    "DegenerusVault.receive",
    "call",
    false,
-   "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+   "contracts/modules/DegenerusGamePayoutUtils.sol:90"
   ],
   [
    "GAME",
@@ -241,7 +241,7 @@
    "WWXRP.creditPrize",
    "call",
    false,
-   "contracts/modules/DegenerusGameLootboxModule.sol:439"
+   "contracts/modules/DegenerusGameLootboxModule.sol:459"
   ],
   [
    "SDGNRS",
@@ -388,7 +388,7 @@
      "sDGNRS.depositSteth",
      "call",
      false,
-     "contracts/modules/DegenerusGamePayoutUtils.sol:38"
+     "contracts/modules/DegenerusGamePayoutUtils.sol:59"
     ],
     [
      "GAME",
@@ -396,7 +396,7 @@
      "sDGNRS.receive",
      "call",
      false,
-     "contracts/modules/DegenerusGamePayoutUtils.sol:69"
+     "contracts/modules/DegenerusGamePayoutUtils.sol:90"
     ],
     [
      "GAME",
@@ -473,7 +473,7 @@
      "sDGNRS.transferFromPool_g106128",
      "call",
      false,
-     "contracts/modules/DegenerusGameDegeneretteModule.sol:971"
+     "contracts/modules/DegenerusGameDegeneretteModule.sol:993"
     ],
     [
      "GAME",
@@ -481,7 +481,7 @@
      "sDGNRS.transferFromPool_g106128",
      "call",
      false,
-     "contracts/modules/DegenerusGameLootboxModule.sol:1319"
+     "contracts/modules/DegenerusGameLootboxModule.sol:1455"
     ]
    ],
    "writes_in_SDGNRS": [

@@ -21,12 +21,12 @@ contract RedemptionGameOverLatch is DegenerusGame {
 abstract contract RedemptionFixture is RedemptionCloseTools {
     uint256 internal constant RESOLVE_ONLY_ALLOWANCE = 300_000;
     /// @dev Admits any single claim. Independent assertion of the protocol limit: a claim's
-    ///      admission bound is base 600k plus one 3.2M human entry and 125k per box, capped at
-    ///      twenty boxes (6.3M); with its 1/63 call retention, 12k call reserve, 100k tail and
-    ///      2k check reserve it needs ~6.514M.
-    uint256 internal constant ONE_CLAIM_ALLOWANCE = 7_000_000;
+    ///      admission bound is base 600k plus one 3.2M human entry and 215k per box, capped at
+    ///      twenty boxes (8.1M); with its 1/63 call retention, 12k call reserve, 100k tail and
+    ///      2k check reserve it needs ~8.343M.
+    uint256 internal constant ONE_CLAIM_ALLOWANCE = 9_000_000;
     uint256 private constant CLAIM_SEARCH_START_GAS = 500_000;
-    uint256 private constant CLAIM_SEARCH_LIMIT_GAS = 9_000_000;
+    uint256 private constant CLAIM_SEARCH_LIMIT_GAS = 11_000_000;
     uint256 private constant CLAIM_SEARCH_STEP_GAS = 25_000;
 
     address internal alice = address(0xA11CE);

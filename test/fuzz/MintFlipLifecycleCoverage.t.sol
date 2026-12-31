@@ -115,7 +115,7 @@ contract MintFlipLifecycleCoverage is StageDayFixture {
         }
         _toAfkingStage(uint256(keccak256("span_stampc")) | 1);
 
-        // One bounded engine call (a realistic 2M allowance) cannot clear the
+        // One bounded engine call (a realistic 4M allowance) cannot clear the
         // AFKing backlog: each box is admitted only while the remaining allowance covers its
         // declared bound.
         uint256 openableBefore = _countOpenable(subs);
@@ -258,7 +258,7 @@ contract MintFlipLifecycleCoverage is StageDayFixture {
 
     /// @dev A realistic keeper allowance for the open leg: each AFKing box is admitted only while
     ///      the remaining allowance covers its declared bound, so a backlog spans calls.
-    uint256 private constant BOUNDED_OPEN_ALLOWANCE = 2_000_000;
+    uint256 private constant BOUNDED_OPEN_ALLOWANCE = 4_000_000;
 
     function _isPending(address who) internal view returns (bool) {
         return GameSlotKeys.afkingBoxPending(address(game), game.walletIdOf_g3120(who));

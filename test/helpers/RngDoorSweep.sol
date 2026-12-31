@@ -1352,6 +1352,17 @@ abstract contract RngDoorSweep is DeployProtocol {
         );
     }
 
+    /// @dev True when SWEEP_A holds an unclaimed eight-color row at the open level.
+    function _sweepBingoReady() internal returns (bool) {
+        uint32[] memory ids = new uint32[](1);
+        ids[0] = sweepIdA;
+        (bool found,,,) = abi.decode(
+            _sweepProbe(abi.encodeCall(AnyInputProbe.findBingo, (game.currentLvl() + 1, ids, 4096))),
+            (bool, uint256, uint8, uint32[8])
+        );
+        return found;
+    }
+
     function _sweepBingo(uint256 skip) private {
         uint32[] memory ids = new uint32[](2);
         ids[0] = sweepIdA;

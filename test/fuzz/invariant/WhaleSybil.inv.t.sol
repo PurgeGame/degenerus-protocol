@@ -172,7 +172,7 @@ contract WhaleSybilInvariant is DeployProtocol, RunTally {
         uint256 sybilBuys = wsHandler.ghost_sybilSuccessful();
         uint256 whaleBuys = wsHandler.ghost_whaleSuccessful();
         uint256 advanced = wsHandler.ghost_advances();
-        for (uint256 i; i < 8; ++i) {
+        for (uint256 i; i < 16; ++i) {
             uint256 beforeTime = vm.getBlockTimestamp();
             wsHandler.walk(5, i, 2 days, i);
             assertEq(vm.getBlockTimestamp(), beforeTime + 2 days, "later warps are not repaired");

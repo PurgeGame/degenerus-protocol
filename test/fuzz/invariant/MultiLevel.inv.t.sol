@@ -131,7 +131,7 @@ contract MultiLevelInvariant is DeployProtocol {
         mlHandler.walk(4, 2, 7, 123);
         uint256 bought = mlHandler.ghost_successfulPurchases();
         uint256 advanced = mlHandler.ghost_advances();
-        for (uint256 i; i < 15; ++i) {
+        for (uint256 i; i < 31; ++i) {
             uint256 beforeTime = vm.getBlockTimestamp();
             mlHandler.walk(4, i, i, i);
             assertEq(vm.getBlockTimestamp(), beforeTime + 1 days + 1, "later warps are not repaired");

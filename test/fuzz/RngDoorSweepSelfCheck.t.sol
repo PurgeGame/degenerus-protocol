@@ -92,6 +92,19 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         require(game.rngLocked(), "self-check: the daily lock is set");
     }
 
+    /// @dev Settle the day and reach the next daily request on the first word whose tickets complete
+    ///      an eight-color row for SWEEP_A: the bingo door needs one.
+    function _toDailyRequestWithBingo() internal {
+        for (uint256 salt = 200; salt < 264; ++salt) {
+            uint256 snap = vm.snapshotState();
+            _settleIdle(salt);
+            _toDailyRequest();
+            if (_sweepBingoReady()) return;
+            vm.revertToState(snap);
+        }
+        revert("self-check: no word completes a bingo row");
+    }
+
     /// @dev Buy a box past the mid-day threshold and mine until the mid-day request is out.
     function _toMiddayRequest() internal {
         vm.prank(BUYER);
@@ -139,7 +152,7 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         e[D_CRAPS_THROW] = _err("BonusPeriodSpent()");
         e[D_SDGNRS_ADVANCE] = _err("RngNotReady()");
         e[D_WWXRP_CLAIM] = _err("WordUnavailable()");
-        // Located by the probe in this state: an eight-color row of the actors is open.
+        // Located by the probe in this state: `_toDailyRequestWithBingo` leaves one row open.
         e[D_GAME_CLAIM_BINGO] = bytes4(0);
         // The prepared proposal ran in the open window.
         e[D_OG_EXECUTE] = _err("InactiveProposal()");
@@ -211,8 +224,7 @@ contract RngDoorSweepSelfCheck is RngDoorSweep {
         _sweepDoors();
         _check("open", _standingGuards());
 
-        _settleIdle(200);
-        _toDailyRequest();
+        _toDailyRequestWithBingo();
         _sweepDoors();
         _check("daily request", _expectDaily());
 

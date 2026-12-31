@@ -296,15 +296,16 @@ contract AdvanceLiveness is DeployProtocol {
         console.log("backlog max cranks per cycle", h.ghost_maxCranksPerCycle());
     }
 
+    uint256 private constant ORDER_BOXES = 200;
     uint256 private constant ORDER_BOX_ETH = 2_000 ether;
     /// @dev The far-future lane of level 3, where the custom order's entries are queued.
     uint24 private constant BACKLOG_KEY = (uint24(1) << 22) | 3;
-    /// @dev About 90% of the full drain's ~1,600 lowering calls.
-    uint256 private constant LATE_STALL_AFTER = 1_440;
+    /// @dev About 85% of the full drain's ~2,200 calls.
+    uint256 private constant LATE_STALL_AFTER = 1_900;
 
     /// @dev One wallet's custom box order of `boxes` boxes of 2,000 ETH, bought at level 0. The
-    ///      next day's check opens the boxes; 100 boxes queue about 4.6M entries for that
-    ///      wallet on BACKLOG_KEY, about 1,600 Tickets calls to drain.
+    ///      next day's check opens the boxes; 200 boxes queue about 4.8M entries for that
+    ///      wallet on BACKLOG_KEY, about 2,200 calls to drain.
     function _customOrder(uint256 boxes) internal returns (address buyer) {
         return _customOrder(boxes, ORDER_BOX_ETH);
     }
@@ -332,11 +333,11 @@ contract AdvanceLiveness is DeployProtocol {
         vm.etch(address(game), address(new LateStalledDrainGame(impl, lane, shift, honest)).code);
     }
 
-    /// @dev A maximum custom order's backlog outlasts the flat per-cycle budget. The ranked window
+    /// @dev A 200-box custom order's backlog outlasts the flat per-cycle budget. The ranked window
     ///      must prove the drain, compress it, and still reach a sealed, idle day.
     function test_CustomOrderBacklogStillReachesIdle() public {
         AdvanceLivenessHandler h = handler;
-        _customOrder(100);
+        _customOrder(ORDER_BOXES);
         h.actNextDay(0, 1);
         if (h.ghost_violations() != 0) _logViolation(h.firstViolation());
         assertEq(h.ghost_violations(), 0, "ranked custom-order backlog must reach idle");
@@ -348,12 +349,12 @@ contract AdvanceLiveness is DeployProtocol {
         console.log("custom-order backlog max cranks", h.ghost_maxCranks());
     }
 
-    /// @dev A 37-box order's backlog takes about 590 calls, past the flat per-cycle budget. The
+    /// @dev A 100-box order at 1,450 ETH a box takes about 550 calls, past the flat per-cycle budget. The
     ///      ranked window opens at the budget and the queue empties inside it, so the drain is
     ///      proven without compression.
     function test_FarFutureBacklogDrainsInsideTheWindow() public {
         AdvanceLivenessHandler h = handler;
-        _customOrder(39, 1_450 ether);
+        _customOrder(100, 1_450 ether);
         h.actNextDay(0, 1);
         if (h.ghost_violations() != 0) _logViolation(h.firstViolation());
         assertEq(h.ghost_violations(), 0, "far-future backlog must reach idle");
@@ -363,12 +364,12 @@ contract AdvanceLiveness is DeployProtocol {
         console.log("far-future backlog max cranks", h.ghost_maxCranks());
     }
 
-    /// @dev Oracle self-check: the maximum order's backlog, with every call that lowers the buyer's
+    /// @dev Oracle self-check: the 200-box order's backlog, with every call that lowers the buyer's
     ///      lane put back afterwards (each call still writes, so the no-progress check stays
     ///      quiet). The ranked window must reject its first call instead of compressing.
     function test_OracleFlagsStalledBacklogDrain() public {
         AdvanceLivenessHandler h = handler;
-        _etchLateStall(_customOrder(100), 0);
+        _etchLateStall(_customOrder(ORDER_BOXES), 0);
         h.actNextDay(0, 1);
         assertEq(h.ghost_violations(), 1, "a drain that never lowers owed must be flagged");
         assertEq(h.firstViolation().code, h.V_NO_QUIESCENCE());
@@ -378,12 +379,12 @@ contract AdvanceLiveness is DeployProtocol {
         assertEq(h.ghost_backlogCompressions(), 0);
     }
 
-    /// @dev The maximum order's backlog without the cut: every entry is drained by real Tickets
+    /// @dev The 200-box order's backlog without the cut: every entry is drained by real Tickets
     ///      calls, each strictly lowering the owed total, and the day still seals idle.
     function test_CustomOrderBacklogDrainsInFull() public {
         AdvanceLivenessHandler h = handler;
         h.setFullBacklogDrain(true);
-        _customOrder(100);
+        _customOrder(ORDER_BOXES);
         h.actNextDay(0, 1);
         if (h.ghost_violations() != 0) _logViolation(h.firstViolation());
         assertEq(h.ghost_violations(), 0, "the uncut backlog must drain and reach idle");
@@ -401,7 +402,7 @@ contract AdvanceLiveness is DeployProtocol {
     function test_OracleFlagsLateStallInAFullDrain() public {
         AdvanceLivenessHandler h = handler;
         h.setFullBacklogDrain(true);
-        _etchLateStall(_customOrder(100), LATE_STALL_AFTER);
+        _etchLateStall(_customOrder(ORDER_BOXES), LATE_STALL_AFTER);
         h.actNextDay(0, 1);
         assertEq(h.ghost_violations(), 1, "a drain that stalls late must be flagged");
         assertEq(h.firstViolation().code, h.V_NO_QUIESCENCE());
@@ -413,7 +414,7 @@ contract AdvanceLiveness is DeployProtocol {
     ///      workload and never reaches that stall.
     function test_CutDrainNeverReachesALateStall() public {
         AdvanceLivenessHandler h = handler;
-        _etchLateStall(_customOrder(100), LATE_STALL_AFTER);
+        _etchLateStall(_customOrder(ORDER_BOXES), LATE_STALL_AFTER);
         h.actNextDay(0, 1);
         assertEq(h.ghost_violations(), 0, "the cut drain ends before the stall");
         assertGe(h.ghost_backlogCompressions(), 1);
@@ -423,7 +424,7 @@ contract AdvanceLiveness is DeployProtocol {
     ///      reads, the check fails with its own code rather than writing.
     function test_OracleFlagsUnverifiedBacklogWrite() public {
         AdvanceLivenessHandler h = handler;
-        _customOrder(100);
+        _customOrder(ORDER_BOXES);
         vm.mockCall(address(game), abi.encodeWithSelector(game.entriesOwedView.selector), abi.encode(uint32(7)));
         h.actNextDay(0, 1);
         assertEq(h.ghost_violations(), 1, "an unverifiable compression must be flagged");
