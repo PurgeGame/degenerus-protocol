@@ -62,8 +62,8 @@ contract AnyInputPrematureLatcher {
 ///             sweep it is zero. See ClaimablePoolIdentity.
 ///         (f) Endings are justified: every mining call, in the handler and in (d)'s drive, is
 ///             judged by EndingWitness immediately before the call at the same timestamp. A
-///             terminal latch across a call with no documented ending due (14-day deadman,
-///             14-day unpublished VRF request, 30-day purchase timeout with the pool at or
+///             terminal latch across a call with no documented ending due (30-day deadman,
+///             30-day unpublished VRF request, 30-day purchase timeout with the pool at or
 ///             below target), or a latch outside any judged mining call, fails. (d) counts a
 ///             game over as a sealed day only when its ending was judged justified.
 ///         (g) A guided claim door (AnyInputHandler) that finds a valid claim in live state must
@@ -911,7 +911,7 @@ contract AnyInputSafety is DeployProtocol, EnvCounters {
         assertEq(handler.ghost_unjudgedLatches(), 1, "the latch outside a mining call is flagged");
     }
 
-    /// @notice A real deadman ending (no completed day for 14+ days) is judged justified, and the
+    /// @notice A real deadman ending (no completed day for 30+ days) is judged justified, and the
     ///         liveness check then accepts the game over as sealed.
     function test_OracleAcceptsDeadmanEnding() public {
         handler.prog_deadman(0, 0);

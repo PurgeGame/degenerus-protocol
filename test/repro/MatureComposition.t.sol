@@ -406,7 +406,7 @@ contract MatureCompositionTest is DeployProtocol {
         assertGt(amount, 0, "remaining holder balance");
         vm.prank(HOLDER);
         sdgnrs.burn(amount);
-        vm.warp(vm.getBlockTimestamp() + 14 days + 1);
+        vm.warp(vm.getBlockTimestamp() + 30 days + 1);
         _drain(false);
         assertTrue(game.gameOver(), "real dead-VRF terminal path");
         _claimQueuedEndingShare();

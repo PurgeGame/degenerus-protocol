@@ -176,7 +176,7 @@ contract DailyRngStallRecovery is DeployProtocol {
         vm.expectRevert(bytes4(keccak256("RngNotReady()")));
         admin.retryGameRng();
         vm.store(address(game), bytes32(0), state);
-        vm.warp(uint256(sent) + 15 days);
+        vm.warp(uint256(sent) + 31 days);
         assertTrue(game.livenessTriggered(), "natural unanswered-request deadline expired");
         vm.prank(owner);
         vm.expectRevert(bytes4(keccak256("RngNotReady()")));
@@ -474,7 +474,7 @@ contract DailyRngStallRecovery is DeployProtocol {
     // (4) The death clock owns game-over
     // ---------------------------------------------------------------------
 
-    /// An outage is waited out for 14 days from the last completed day; at that point the game
+    /// An outage is waited out for 30 days from the last completed day; at that point the game
     /// ends deterministically, even with the 30-day purchase timeout still far off.
     function testVrfOutageEndsOnlyOnceItOutlivesTheDeadWindow() public {
         vm.pauseGasMetering();
@@ -482,13 +482,13 @@ contract DailyRngStallRecovery is DeployProtocol {
         _stallDailyRequest();
 
         (,,uint48 completedAt) = game.dailySessionState();
-        simTime = uint256(completedAt) + 14 days - 1;
+        simTime = uint256(completedAt) + 30 days - 1;
         vm.warp(simTime);
         assertFalse(game.livenessTriggered(), "hard deadline is anchored to full daily completion");
 
         simTime += 1;
         vm.warp(simTime);
-        assertTrue(game.livenessTriggered(), "exactly 14 days without daily completion ends the game");
+        assertTrue(game.livenessTriggered(), "exactly 30 days without daily completion ends the game");
         for (uint256 j = 0; j < 20 && !game.gameOver(); j++) {
             (bool ok, ) = address(game).call(abi.encodeWithSignature("mineRun(uint32)", uint32(0)));
             if (!ok) break;

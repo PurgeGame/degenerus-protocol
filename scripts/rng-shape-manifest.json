@@ -1011,14 +1011,21 @@
     },
     {
       "file": "modules/DegenerusGameLootboxModule.sol",
-      "function": "_resolveLootboxRoll",
+      "function": "_rollOther",
       "expression": "EntropyLib.hash2(RngTags.BOX_WWXRP_SPIN,seed)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
     },
     {
       "file": "modules/DegenerusGameLootboxModule.sol",
-      "function": "_resolveLootboxRoll",
+      "function": "_rollRest",
+      "expression": "EntropyLib.hash2(RngTags.BOX_REST,seed)",
+      "class": "RNG",
+      "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
+    },
+    {
+      "file": "modules/DegenerusGameLootboxModule.sol",
+      "function": "_rollOther",
       "expression": "EntropyLib.hash2(RngTags.BOX_FLIP_SPIN,seed)",
       "class": "RNG",
       "reason": "Reviewed action and discriminators against docs/audit/RNG-DOMAINS.md"
@@ -1284,7 +1291,7 @@
     },
     {
       "file": "storage/DegenerusGameStorage.sol",
-      "function": "_appendBoxEntry",
+      "function": "_appendBoxEntries",
       "expression": "keccak256(0x00,0x20)",
       "class": "NON-RNG",
       "reason": "Storage addressing, commitment, serial/assignment identity or checkpoint fingerprint; no VRF input"

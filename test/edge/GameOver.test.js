@@ -17,7 +17,7 @@ import {
 
 const MintPaymentKind = { DirectEth: 0, Claimable: 1, Combined: 2 };
 
-/** Terminal entry uses thirty completed purchase rounds or fourteen real days
+/** Terminal entry uses thirty completed purchase rounds or thirty real days
  * without a daily completion. The hard escape does not request another word. */
 describe("GameOver", function () {
   after(function () {
@@ -28,7 +28,7 @@ describe("GameOver", function () {
   // Helpers
   // -------------------------------------------------------------------------
 
-  const SECONDS_HARD_STALL = 14 * 86400;
+  const SECONDS_HARD_STALL = 30 * 86400;
   const SECONDS_30_DAYS = 30 * 86400;
 
   /**
@@ -65,8 +65,8 @@ describe("GameOver", function () {
   // 1. Hard progress timeout at level 0
   // =========================================================================
 
-  describe("fourteen-day progress timeout (level 0)", function () {
-    it("gameOver becomes true after fourteen days at level 0", async function () {
+  describe("thirty-day progress timeout (level 0)", function () {
+    it("gameOver becomes true after thirty days at level 0", async function () {
       const { game, deployer } = await loadFixture(deployFullProtocol);
 
       expect(await game.currentLvl()).to.equal(0n);
@@ -80,11 +80,11 @@ describe("GameOver", function () {
       expect(await game.gameOver()).to.equal(true);
     });
 
-    it("gameOver is NOT triggered before fourteen days", async function () {
+    it("gameOver is NOT triggered before thirty days", async function () {
       const { game, deployer } = await loadFixture(deployFullProtocol);
 
-      // Stay below the fourteen-day hard deadline.
-      await advanceTime(12 * 86400);
+      // Stay below the thirty-day hard deadline.
+      await advanceTime(28 * 86400);
       await advanceToNextDay();
 
       // mineFlip should not trigger game over (normal VRF path instead)
@@ -108,7 +108,7 @@ describe("GameOver", function () {
   // 3. Deity pass refund at level 0
   // =========================================================================
 
-  // These fixtures idle past the 14-day hard stall, so the deterministic ending runs. Its
+  // These fixtures idle past the 30-day hard stall, so the deterministic ending runs. Its
   // deity refund (levels 0-9 only) is min(deityPassPricePaid[owner],
   // 20 ETH) per owner (`_handleGameOverDrain`). A standard pass is bought at 24/25
   // ETH (> the 20 ETH cap), so the cap binds and the refund is exactly 20 ETH —

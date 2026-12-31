@@ -352,19 +352,22 @@ contract BoxCreationHandler is Test, ChainCallJudge {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         // A first append at position 0 reopens the buffer: its earlier cohort is dead.
         if (pre.count == 0) gen[pre.wb]++;
+        uint256 end = pre.count + (x.custom + 49) / 50;
         string memory why = _appendMismatch(pre, x, logs);
         if (bytes(why).length != 0) {
             _appendViolation(why);
             return;
         }
-        created.push(EntryRef({
-            buffer: pre.wb,
-            position: uint32(pre.count),
-            gen: gen[pre.wb],
-            word: RecyclingState.boxEntry(address(game), pre.wb, pre.count),
-            owner: currentActor
-        }));
-        ownerAt[keccak256(abi.encode(pre.wb, gen[pre.wb], pre.count))] = currentActor;
+        for (uint256 p = pre.count; p < end; ++p) {
+            created.push(EntryRef({
+                buffer: pre.wb,
+                position: uint32(p),
+                gen: gen[pre.wb],
+                word: RecyclingState.boxEntry(address(game), pre.wb, p),
+                owner: currentActor
+            }));
+            ownerAt[keccak256(abi.encode(pre.wb, gen[pre.wb], p))] = currentActor;
+        }
     }
 
     /// @dev Why the creating call's append does not match `x`, or "" when it does.
@@ -374,7 +377,14 @@ contract BoxCreationHandler is Test, ChainCallJudge {
         returns (string memory)
     {
         if (RecyclingState.writeBuffer(address(game)) != pre.wb) return "the write buffer moved during a purchase";
-        if (RecyclingState.boxCount(address(game), pre.wb) != pre.count + 1) return "a purchase did not append exactly one entry";
+        if (RecyclingState.boxCount(address(game), pre.wb) != pre.count + (x.custom + 49) / 50) {
+            return "a purchase did not append one entry per 50 boxes";
+        }
+        if (x.custom > 50) {
+            uint256 second = RecyclingState.boxEntry(address(game), pre.wb, pre.count + 1);
+            if (second != RecyclingState.boxEntry(address(game), pre.wb, pre.count)) return "a full bundle's entries differ";
+            x.custom = 50;
+        }
 
         uint256 word = RecyclingState.boxEntry(address(game), pre.wb, pre.count);
         uint32 id = game.walletIdOf_g3120(currentActor);

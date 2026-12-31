@@ -44,7 +44,7 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
         dailyIdx = day;
         dailyComplete = !inJackpot && !isLastPurchase;
         lastDailyRequestWallDay = day - 1;
-        lastDailyCompletedAt = uint48(block.timestamp - (dailyComplete ? 1 days : 14 days));
+        lastDailyCompletedAt = uint48(block.timestamp - (dailyComplete ? 1 days : 30 days));
         level = lvl;
         jackpotPhaseFlag = inJackpot;
         jackpotCounter = 0;
@@ -67,7 +67,7 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
         }
         if (locked) _setRngRequest(777); else _clearRngRequest();
         _setRngSessionPublished(!locked);
-        // A delivered request is inside its own 14-day window. The independent
+        // A delivered request is inside its own 30-day window. The independent
         // completion clock still forces a hard ending in jackpot/transition states.
         rngRequestTime = locked ? uint48(block.timestamp - (preFreezeWord > 1 ? 2 days : 120 days)) : 1;
 
@@ -92,7 +92,7 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
     ) external {
         uint24 day = _wallDay();
 
-        // Trigger game-over through a daily request with nothing delivered for 14 days (VRF
+        // Trigger game-over through a daily request with nothing delivered for 30 days (VRF
         // dead). dailyIdx stays at `day`, keeping the deadman false and the day caught up and
         // sealed, so the purchase deadline stays off: the dead request is the only trigger.
         purchaseStartDay = day;
@@ -114,7 +114,7 @@ contract TerminalCohortSeeder is DegenerusGame, BucketSeed {
         _recordDailyRng(day, 0);
         _setRngRequest(777);
         _setRngSessionPublished(false);
-        rngRequestTime = uint48(block.timestamp - 14 days);
+        rngRequestTime = uint48(block.timestamp - 30 days);
 
         lootboxRngPacked = 1;
         rngFlagsAndNudges |= uint16(1) << 12;
@@ -508,7 +508,7 @@ contract TerminalJackpotCohortIsolation is DeployProtocol {
             assertEq((state >> 48) & type(uint48).max, stamp, "refusal cannot reset the timeout");
             assertEq((state >> 254) & 1, 0, "refused request has no callback authority");
         }
-        vm.warp(stamp + 14 days);
+        vm.warp(stamp + 30 days);
         seeder = _installSeeder();
         assertTrue(seeder.exposedVrfDead(), "unanswered terminal attempt expires without a live ID");
         _restoreGame();
@@ -523,7 +523,7 @@ contract TerminalJackpotCohortIsolation is DeployProtocol {
         _restoreGame();
         vm.deal(address(game), 100 ether);
 
-        // The request has had nothing delivered for 14 days: VRF is dead, and the ending uses no
+        // The request has had nothing delivered for 30 days: VRF is dead, and the ending uses no
         // entropy at all. The committed cohort is counted, never drawn or drained.
         assertTrue(game.livenessTriggered(), "the dead request is the only trigger in this fixture");
         for (uint256 i; i < 5 && !game.gameOver(); ++i) game.mineRun(0);

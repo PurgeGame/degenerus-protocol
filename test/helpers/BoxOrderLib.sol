@@ -2,10 +2,10 @@
 pragma solidity 0.8.38;
 
 /// @dev Test-side encoders/decoders for the box purchase input that `purchase()`'s third
-///      parameter carries — [quantity:7][kind:2][customUnits:21], every bit at or above 30 zero,
-///      kind 0 small / 1 medium / 2 large / 3 custom, custom units in 0.001 ETH — and for the
+///      parameter carries — [quantity:7][kind:2][customUnits:21][quantityHigh:3], every bit at
+///      or above 33 zero, kind 0 small / 1 medium / 2 large / 3 custom, custom units in 0.001 ETH — and for the
 ///      stored 85-bit queue entry (LB_* layout in DegenerusGameStorage), three per storage word.
-///      One box type per purchase; each purchase is its own entry.
+///      One box type per purchase; a purchase appends entries of at most 50 boxes.
 library BoxOrderLib {
     uint256 internal constant SCALE = 0.001 ether; // LB_VALUE_UNIT
     uint256 internal constant UNITS_MIN = 10; // BOX_CUSTOM_MIN_UNITS
@@ -23,7 +23,12 @@ library BoxOrderLib {
 
     /// @dev Raw input: `qty` boxes of `kind`, `units` per box for a custom (zero for presets).
     function boInput(uint256 kind, uint256 qty, uint256 units) internal pure returns (uint256) {
-        return qty | (kind << 7) | (units << 9);
+        return (qty & 127) | (kind << 7) | (units << 9) | ((qty >> 7) << 30);
+    }
+
+    /// @dev Boxes a raw input asks for.
+    function boInputCount(uint256 input) internal pure returns (uint256) {
+        return (input & 127) | ((input >> 30) << 7);
     }
 
     /// @dev One custom box of `wei_` (a whole number of 0.001 ETH, 0.01..2,000 ETH).
@@ -44,25 +49,25 @@ library BoxOrderLib {
     /// @dev `n` custom boxes of `wei_` each.
     function boCustoms(uint256 n, uint256 wei_) internal pure returns (uint256) {
         require(wei_ % SCALE == 0 && wei_ / SCALE >= UNITS_MIN && wei_ / SCALE <= UNITS_MAX, "boCustoms: size");
-        require(n != 0 && n <= 100, "boCustoms: count");
+        require(n != 0 && n <= 1000, "boCustoms: count");
         return boInput(KIND_CUSTOM, n, wei_ / SCALE);
     }
 
     /// @dev `n` small boxes (1x the purchase level's ticket price each).
     function boSmalls(uint256 n) internal pure returns (uint256) {
-        require(n != 0 && n <= 100, "boSmalls: count");
+        require(n != 0 && n <= 1000, "boSmalls: count");
         return boInput(KIND_SMALL, n, 0);
     }
 
     /// @dev `n` medium boxes (5x).
     function boMeds(uint256 n) internal pure returns (uint256) {
-        require(n != 0 && n <= 100, "boMeds: count");
+        require(n != 0 && n <= 1000, "boMeds: count");
         return boInput(KIND_MED, n, 0);
     }
 
     /// @dev `n` large boxes (25x).
     function boLarges(uint256 n) internal pure returns (uint256) {
-        require(n != 0 && n <= 100, "boLarges: count");
+        require(n != 0 && n <= 1000, "boLarges: count");
         return boInput(KIND_LARGE, n, 0);
     }
 

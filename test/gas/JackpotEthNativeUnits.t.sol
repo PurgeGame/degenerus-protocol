@@ -57,6 +57,9 @@ contract DeployedJackpotHost is TicketGasHarness {
         _setPrizePools(0, 5_000 ether);
     }
 
+    /// @dev A futurepool whose grand pays more FLIP than one golden ticket may.
+    function raiseFuturePool() external { _setPrizePools(0, 50_000 ether); }
+
     /// @dev Fields a live game has already written: the budget field's retained bit, an earlier
     ///      day's board in this day's slot, and outstanding winnings in the claimable pool.
     function primeLiveFields(uint256 word) external {
@@ -310,6 +313,8 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
     function _gameHost() private returns (DeployedJackpotHost host) {
         vm.etch(ContractAddresses.GAME, address(new DeployedJackpotHost()).code);
         vm.etch(ContractAddresses.COINFLIP, vm.getDeployedCode("Coinflip.sol:Coinflip"));
+        // A grand above the FLIP win limit banks passes here, in a wallet's first (new) credit word.
+        vm.etch(ContractAddresses.CRAPS, vm.getDeployedCode("CrapsBattle.sol:CrapsBattle"));
         host = DeployedJackpotHost(ContractAddresses.GAME);
     }
 
@@ -374,6 +379,39 @@ contract JackpotSetupAndTicketGlamsterdamTest is JackpotGlamsterdamUnits {
         // golden grand. It is held to the setup bound plus its tail; the steady figure to the bound.
         _checkSteady("purchase-day setup with golden grand (JACKPOT_SETUP_GAS)", r, Bounds.JACKPOT_SETUP_GAS,
             Bounds.JACKPOT_SETUP_GAS + Bounds.JACKPOT_TAIL_GAS);
+    }
+
+    /// @dev The purchase-day grand on a pool whose FLIP leg passes the FLIP win limit: the part above
+    ///      it banks high-roller passes, a call to Craps and the wallet's first credit word.
+    function test_GlamsterdamPurchaseSetupGrandAboveFlipLimit() public {
+        DeployedJackpotHost host = _gameHost();
+        (uint256 word, uint8[4] memory traits) = _goldWord(4);
+        host.primeFreshDay(LVL, false);
+        host.raiseFuturePool();
+        host.primeLiveFields(word);
+        host.armGoldenTicket(GOLD_HOLDER, 0, traits[0] & 7);
+        _assertPassesBanked(host, false, word);
+        // B: as in the purchase-day grand above.
+        _declare(address(host), bytes32(GameSlots.GOLDEN_TICKET), DECL_B);
+        _declare(address(host), bytes32(GameSlots.PRIZE_POOLS_PACKED), DECL_B);
+        GlamsterdamReprice.Result memory r = _setup(host, false, word);
+        assertEq(host.ticketKind(), 1, "the setup checkpoint only");
+        _checkSteady("purchase-day setup with golden grand above the FLIP limit (JACKPOT_SETUP_GAS)", r,
+            Bounds.JACKPOT_SETUP_GAS, Bounds.JACKPOT_SETUP_GAS + Bounds.JACKPOT_TAIL_GAS);
+    }
+
+    /// @dev The call `_setup` measures, run once for its logs and reverted.
+    function _assertPassesBanked(DeployedJackpotHost host, bool jackpotPhase, uint256 word) private {
+        uint256 snap = vm.snapshotState();
+        vm.recordLogs();
+        host.runDeployedDailyJackpot(jackpotPhase, LVL, word, MineFlipGas.budget(0, 10_000, true));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 banked;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length != 0 && logs[i].topics[0] == keccak256("CrapsPassesCredited(uint32,bool,uint256)")) ++banked;
+        }
+        assertEq(banked, 1, "the grand banked passes");
+        assertTrue(vm.revertToState(snap));
     }
 
     /// @dev Early-bird leg over four 512-holder buckets whose surplus converts to whole passes.

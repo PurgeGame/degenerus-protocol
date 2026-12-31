@@ -45,7 +45,7 @@ contract DeityRefundSeeder is DegenerusGame, BucketSeed {
     }
 
     /// @dev A daily request sent `sentAgo` seconds ago and never answered, with a recent completion,
-    ///      so only the request's own 14-day window can end the game.
+    ///      so only the request's own 30-day window can end the game.
     function seedRequestStall(uint24 lvl, uint256 sentAgo) external {
         TQ.retireCompleted(address(this), lvl);
         uint24 day = _wallDay();
@@ -304,9 +304,9 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         s.slack = slack;
     }
 
-    /// @dev Request unanswered past 14 days: the dead ending, every ending detail from storage.
+    /// @dev Request unanswered past 30 days: the dead ending, every ending detail from storage.
     function _dead(Spec memory s) internal returns (Obs memory o, uint256 pool, uint256[] memory before_) {
-        _seeder().seedRequestStall(s.lvl, 15 days);
+        _seeder().seedRequestStall(s.lvl, 31 days);
         _restore();
         pool = _fund(s);
         assertTrue(game.livenessTriggered(), "stalled request: ending on");
@@ -495,12 +495,12 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
 
     // ---------------------------------------------------------------- stall deadlines
 
-    uint256 private constant FOURTEEN = 14 days;
+    uint256 private constant THIRTY = 30 days;
 
-    /// @dev No completed day for exactly 14 days: the ending is the deterministic one, even with VRF answering.
-    function test_NoCompletionFor14Days_StallRefunds() public {
+    /// @dev No completed day for exactly 30 days: the ending is the deterministic one, even with VRF answering.
+    function test_NoCompletionFor30Days_StallRefunds() public {
         Spec memory s = _deadSpec(5, _prices(12, 6), 1000 ether);
-        _seeder().seedIdle(WORD, 5, 5, FOURTEEN - 1);
+        _seeder().seedIdle(WORD, 5, 5, THIRTY - 1);
         _restore();
         uint256 pool = _fund(s);
         uint256[] memory b = _ledgers(12);
@@ -511,7 +511,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         assertEq(o.refundEvents, 0, "one second short: no refund");
         assertEq(o.fixedEvents, 0);
         vm.warp(block.timestamp + 1);
-        assertTrue(game.livenessTriggered(), "exactly 14 days");
+        assertTrue(game.livenessTriggered(), "exactly 30 days");
         for (uint256 i; i < 60 && !_terminalPaid(); ++i) {
             _fulfil();
             _mine(o, 10_000_000);
@@ -523,10 +523,10 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         assertGt(o.refunds, 0);
     }
 
-    /// @dev An unpublished request reaching its 14-day deadline is the same stall.
-    function test_RequestUnanswered14Days_StallRefunds() public {
+    /// @dev An unpublished request reaching its 30-day deadline is the same stall.
+    function test_RequestUnanswered30Days_StallRefunds() public {
         Spec memory s = _deadSpec(8, _prices(12, 7), 1000 ether);
-        _seeder().seedRequestStall(8, FOURTEEN - 1);
+        _seeder().seedRequestStall(8, THIRTY - 1);
         _restore();
         uint256 pool = _fund(s);
         uint256[] memory b = _ledgers(12);
@@ -536,7 +536,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         assertFalse(game.gameOver());
         assertEq(o.refundEvents, 0);
         vm.warp(block.timestamp + 1);
-        assertTrue(game.livenessTriggered(), "request unanswered for exactly 14 days");
+        assertTrue(game.livenessTriggered(), "request unanswered for exactly 30 days");
         _runDead(o);
         _assertDead(s, o, pool, b);
         assertGt(o.refunds, 0);
@@ -556,7 +556,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         _startNormal(o); // the ending's own terminal request is out and unanswered
         assertFalse(game.gameOver());
         assertEq(o.refundEvents, 0, "no refund while the ending is the normal one");
-        vm.warp(block.timestamp + FOURTEEN);
+        vm.warp(block.timestamp + THIRTY);
         for (uint256 i; i < 60 && !_terminalPaid(); ++i) _mine(o, 10_000_000);
         assertTrue(_terminalPaid());
         assertEq(o.fixedEvents, 1, "the stall ended it deterministically");
@@ -578,7 +578,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         _mine(o, GAS); // applies the terminal word
         assertFalse(game.gameOver(), "word applied; payout not yet committed");
         assertEq(o.refundEvents, 0);
-        vm.warp(block.timestamp + FOURTEEN);
+        vm.warp(block.timestamp + THIRTY);
         for (uint256 i; i < 60 && !_terminalPaid(); ++i) _mine(o, 10_000_000);
         assertTrue(_terminalPaid());
         assertEq(o.fixedEvents, 1);
@@ -595,7 +595,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         uint256[] memory b = _ledgers(12);
         Obs memory o;
         _startNormal(o);
-        vm.warp(block.timestamp + FOURTEEN);
+        vm.warp(block.timestamp + THIRTY);
         for (uint256 i; i < 60 && !_terminalPaid(); ++i) _mine(o, 10_000_000);
         _assertDead(s, o, pool, b);
         assertEq(o.refundEvents, 0);
@@ -607,7 +607,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
     function test_LimitedAllowances_RefundsOnce_RepeatedCallsNeverRefundAgain() public {
         Spec memory s = _deadSpec(5, _prices(30, 11), 3000 ether);
         s.vault = 2 ether;
-        _seeder().seedRequestStall(5, 15 days);
+        _seeder().seedRequestStall(5, 31 days);
         _restore();
         uint256 pool = _fund(s);
         uint256[] memory b = _ledgers(30);
@@ -650,7 +650,7 @@ contract DeityRefundEligibilityTest is DeityRefundBase {
         assertTrue(game.gameOver(), "setup committed");
         assertFalse(_terminalPaid(), "payout not finished: processing is now delayed");
         assertEq(o.refundEvents, 0);
-        vm.warp(block.timestamp + 20 days);
+        vm.warp(block.timestamp + 36 days);
         assertTrue(game.livenessTriggered());
         for (uint256 i; i < 80 && !_terminalPaid(); ++i) _mine(o, GAS);
         assertTrue(_terminalPaid());
@@ -712,7 +712,7 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
         assertTrue(game.gameOver() && _jackpotPaid(), "ending finished");
     }
 
-    /// @dev A real above-cap purchase refunds 20 ETH when the request stalls for 14 days.
+    /// @dev A real above-cap purchase refunds 20 ETH when the request stalls for 30 days.
     function test_RealPurchase_StalledRequest_RefundsCap() public {
         uint256 price = _recordedPrice();
         assertGe(price, 24 ether, "the recorded price is the real purchase price");
@@ -721,8 +721,8 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
         assertTrue(game.rngLocked(), "day 4's request is out");
         uint256 sentAt = block.timestamp;
         uint256 before_ = game.claimableWinningsOf(deity);
-        vm.warp(sentAt + 14 days + 1);
-        assertTrue(game.livenessTriggered(), "14 days without completion");
+        vm.warp(sentAt + 30 days + 1);
+        assertTrue(game.livenessTriggered(), "30 days without completion");
         Run memory r = _end(false);
         uint256 expectedRefund = price > 20 ether ? 20 ether : price;
         assertEq(r.refunds, expectedRefund, "the recorded price, capped at 20 ETH");
@@ -753,7 +753,7 @@ contract DeityRefundRealFlowTest is DegenesisFixture {
     }
 
     function _vrfStalled() internal view returns (bool) {
-        return block.timestamp >= uint256((_slot(GameSlots.LAST_DAILY_COMPLETED_AT) >> 128) & type(uint48).max) + 14 days;
+        return block.timestamp >= uint256((_slot(GameSlots.LAST_DAILY_COMPLETED_AT) >> 128) & type(uint48).max) + 30 days;
     }
 }
 

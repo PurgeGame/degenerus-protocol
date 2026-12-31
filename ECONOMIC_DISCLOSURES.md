@@ -308,7 +308,22 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   pass; 2 pays 2% of futurePrizePool in ETH and the same value in half whale passes; 3 pays 5% and
   the same value in half passes; 4 pays 10%, twice that value in half passes and 5% of the pool's
   value as FLIP; and 4 with the ticket's symbol repeated in its quadrant pays the same grand as a
-  foil pack with two all-gold lines (below).
+  foil pack with two all-gold lines (below). FLIP above the win limit (below) is paid as passes.
+- **Box ticket limit.** When a lootbox above 10 ETH rolls tickets, at most a tenth of
+  futurePrizePool, and never less than 10 ETH, of its value counts for tickets. The rest takes one
+  second roll among the other outcomes at their usual odds, without tickets or the ETH spin: of 11,
+  3 sDGNRS (counting at most 200 ETH), 3 WWXRP spin, 1 FLIP, 2 Craps passes and 2 FLIP spins. The
+  pool is read when the box opens. The value is the box after its activity multiplier and less the
+  tenth set aside for its boon draw (at most 0.315 ETH). A Degenerette bet's win box also rolls
+  tickets for at most three times the ETH its wins took, counted before the activity multiplier and
+  the boon share: what the round's ETH cap moved into the box beyond that takes the second roll at
+  any size.
+- **FLIP win limit.** One lootbox order of up to 50 boxes pays at most 5,000,000 FLIP (a larger
+  purchase is several orders; a redemption's boxes are one order; an AFKing box, a bet's win box and
+  a box won on an ETH spin each count alone), and one FLIP Degenerette bet, record-bounty spin chain,
+  foil match or golden-ticket award at most 50,000,000. What is above becomes whole
+  high-roller Craps day passes at 520,800 FLIP each; a remainder under one pass stays FLIP. A pass
+  is one seat for one day.
 - **Daily ETH winner counts** scale with the budget in both phases: 32, 16 and 4 non-solo winners,
   doubling at 40, 160, 640, 2,560 and 10,240 ETH, up to 1,024, 512 and 128. Non-solo prizes are
   whole multiples of 0.1 ETH, so small budgets pay fewer winners, not smaller prizes; rounding goes
@@ -355,7 +370,7 @@ day 30, before that day's daily jackpot has moved its 3% of the future pool into
 does not count that transfer, so orders placed then can get distress terms on up to that much more.
 If the target is still unmet, counting ETH paid while a day is in flight, game over becomes eligible
 once that day's session has completed and a later wall-clock reset day has begun. A stall adds no
-game days; 14 days without a completed daily session takes the hard-stall ending instead. Funded
+game days; 30 days without a completed daily session takes the hard-stall ending instead. Funded
 jackpot phases can extend wall-clock time.
 Ordinary purchase dailies budget **4% of the future pool**, split 75/23/2 between ticket backing,
 ETH prizes and insurance; unpaid ETH prizes stay in the future pool. Level 0 runs a FLIP-only daily
@@ -383,10 +398,10 @@ and Craps passes have no value after game over.
   prizes through its tickets, but has no virtual entries in that draw. The terminal request leaves
   the RNG cycle unfinished for good; no ETH or stETH exit reads that state, and the Vault's DGNRS
   still redeems its backing through the wrapper's burn until the year sweep.
-- **Deterministic dead-VRF ending.** Fourteen days without a completed daily session, or a request
-  whose word is still not in use 14 days after it was sent (including a terminal request), takes
+- **Deterministic dead-VRF ending.** Thirty days without a completed daily session, or a request
+  whose word is still not in use 30 days after it was sent (including a terminal request), takes
   this path even if the coordinator would still answer. No daily session completes after terminal
-  entry, so a VRF-alive ending that has not set `gameOver` within 14 days of the last completed daily
+  entry, so a VRF-alive ending that has not set `gameOver` within 30 days of the last completed daily
   session also takes this path. This path starts no new loan settlement, terminal request or jackpot
   draw; earlier loan settlements remain effective: after claims are reserved and, below level 10,
   paid deity passes are refunded (the lesser of the price paid and 20 ETH, in purchase order, within

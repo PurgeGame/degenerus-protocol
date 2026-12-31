@@ -137,12 +137,12 @@ contract LootboxEvLifecycleGasTest is DeployProtocol {
         if (label == keccak256("existing_bonus")) return (450454, 1384854, 10);
         if (label == keccak256("fresh_bonus")) return (467611, 1482831, 11);
         if (label == keccak256("low_score")) return (452428, 1460348, 11);
-        if (label == keccak256("manual_with_afk")) return (516573, 1634213, 12);
-        if (label == keccak256("100_boxes")) return (1662707, 3651507, 20);
+        if (label == keccak256("manual_with_afk")) return (484748, 1499968, 11);
+        if (label == keccak256("50_boxes")) return (1112292, 2729032, 17);
         if (label == keccak256("nested_eth_spin")) return (552460, 1758520, 13);
         // pass_grant: this seed's box boon lands in an existing slot, so the lifecycle writes 6 new slots.
         if (label == keccak256("pass_grant")) return (353926, 1022866, 6);
-        if (label == keccak256("same_wallet")) return (1043863, 2612763, 15);
+        if (label == keccak256("same_wallet")) return (1049623, 2684943, 16);
         if (label == keccak256("taper")) return (450650, 1385050, 10);
         revert("missing lifecycle baseline");
     }
@@ -152,7 +152,7 @@ contract LootboxEvLifecycleGasTest is DeployProtocol {
     function test_Gas_Taper() public { _cycle("taper", BoxOrderLib.boCustom(1 ether), 1, false, 15 ether, true, false); }
     function test_Gas_Exhausted() public { _cycle("exhausted", BoxOrderLib.boCustom(1 ether), 1, false, 40 ether, true, false); }
     function test_Gas_LowScore() public { _cycle("low_score", BoxOrderLib.boCustom(1 ether), 1, false, 0, false, false); }
-    function test_Gas_MaxOrder() public { _cycle("100_boxes", BoxOrderLib.boSmalls(100), 1, false, 0, true, false); }
+    function test_Gas_MaxOrder() public { _cycle("50_boxes", BoxOrderLib.boSmalls(50), 1, false, 0, true, false); }
     function test_Gas_SameWallet() public { _cycle("same_wallet", BoxOrderLib.boCustom(1 ether), 4, false, 0, true, false); }
     function test_Gas_DistinctWallets() public { _cycle("distinct_wallets", BoxOrderLib.boCustom(1 ether), 4, true, 0, true, false); }
     function test_Gas_Cover() public { _cycle("cover", 0, 1, false, 0, true, true); }

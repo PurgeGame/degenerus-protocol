@@ -16,7 +16,7 @@ import {DegenesisLivenessHandler} from "../handlers/DegenesisLivenessHandler.sol
 ///         either progressed or reported exactly what the engine's selector said (NoWork when
 ///         idle, RngNotReady when waiting); none reverted otherwise. After each run, with VRF
 ///         answering, a healthy game must leave the sale, close all seven cohorts and reach level 1.
-///         A trace that exhausts the independent 14-day completion deadline must instead finish
+///         A trace that exhausts the independent 30-day completion deadline must instead finish
 ///         its justified deterministic ending. VRF delivery alone does not reset that deadline.
 contract DegenesisLiveness is DegenesisDeployProtocol {
     DegenesisLivenessHandler public handler;
@@ -208,14 +208,14 @@ contract DegenesisLiveness is DegenesisDeployProtocol {
 
     function test_CompletionDeadlineBoundaryAndTerminalRetirement() public {
         (,, uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days - 1);
+        vm.warp(uint256(completed) + 30 days - 1);
         assertFalse(handler.deadlineDue(), "deadline must not fire one second early");
         assertFalse(game.livenessTriggered(), "production agrees before boundary");
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         assertTrue(handler.deadlineDue(), "exact independent deadline");
         handler.finish(17);
         assertGt(handler.terminalFinishCalls(), 0, "real terminal work required");
-        assertEq(handler.deadlineObservedAt(), uint256(completed) + 14 days);
+        assertEq(handler.deadlineObservedAt(), uint256(completed) + 30 days);
         assertEq(handler.deadlineLastCompletedAt(), completed);
         assertTrue(handler.finishTerminal());
         assertEq(handler.ghost_violations(), 0);
@@ -240,7 +240,7 @@ contract DegenesisLiveness is DegenesisDeployProtocol {
 
     function test_OracleRejectsMissingTerminalCheckpoint() public {
         (,, uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         handler.finish(17);
         assertCompletionOutcome();
         uint256 ending = uint256(vm.load(address(game), bytes32(GameSlots.GAME_OVER_STATE_PACKED)));
@@ -251,7 +251,7 @@ contract DegenesisLiveness is DegenesisDeployProtocol {
 
     function test_OracleRejectsStaleCompletionDeadlineWitness() public {
         (,, uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         handler.finish(17);
         assertCompletionOutcome();
         uint256 packed = uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)));

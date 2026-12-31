@@ -422,7 +422,7 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
 
 
     /// @dev Request the ending's entropy without consulting any read consumer. The first attempt
-    ///      arms the request day and time and asks in the same call, so the request's own 14-day
+    ///      arms the request day and time and asks in the same call, so the request's own 30-day
     ///      clock (_vrfDead) starts when VRF is first asked; a coordinator refusal leaves them
     ///      armed and records the refusal. The no-completed-day clock (_vrfDeadmanFired) started
     ///      at the last completed daily session and expires no later.
@@ -530,7 +530,7 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
     /// @dev Process game over by distributing remaining funds. Runs when the game-over trigger
     ///      fires: the purchase deadline (next prize pool, with the pending credit of a frozen pool,
     ///      still at or below its target 30 game days into the level's purchase window), or a hard stall (no day completed, or a VRF request unanswered, for
-    ///      14 days). Sets terminal gameOver flag.
+    ///      30 days). Sets terminal gameOver flag.
     ///
     ///      Distribution logic:
     ///      - Deterministic ending at levels 0-9 only: refund of the price paid (capped at 20 ETH) per
@@ -820,7 +820,7 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
     /*+========================================================================================+
       |                    DETERMINISTIC (VRF-DEAD) ENDING                                     |
       +========================================================================================+
-      |  A hard stall (14 days with no day completed, or a request unanswered) ends the game   |
+      |  A hard stall (30 days with no day completed, or a request unanswered) ends the game   |
       |  with no entropy at all.                                                               |
       |  Every ticket of the terminal level shares the pot: an uncreated one (queued, or in an |
       |  undrained foil pack, its traits never rolled) takes the average; the created ones     |
@@ -1123,7 +1123,7 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
     /// @dev Access: ContractAddresses.ADMIN only. The Admin contract enforces
     ///      stall duration via sDGNRS-holder governance (propose/vote/execute).
     ///      Open while a word can still count, a normal ending's terminal word included. Once that
-    ///      word is delivered, or the 14-day VRF-dead deadline has passed, none can: the swap
+    ///      word is delivered, or the 30-day VRF-dead deadline has passed, none can: the swap
     ///      reverts as a whole and the final sweep cancels the subscription the game ended with.
     /// @custom:reverts GameOver If the terminal word was delivered, the VRF-dead deadline has
     ///                 passed, or the game has ended.

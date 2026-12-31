@@ -15,7 +15,7 @@ import {
 
 // Time constants (seconds)
 const DAY = 86400;
-// Far past the 14 days without a completed daily round that end the game (_VRF_DEAD_TIMEOUT).
+// Far past the 30 days without a completed daily round that end the game (_VRF_DEAD_TIMEOUT).
 const IDLE_WARP_DAYS = 250;
 
 // ---------------------------------------------------------------------------
@@ -61,7 +61,7 @@ describe("SecurityEconHardening", function () {
       const { game, deployer, alice, mockVRF } =
         await loadFixture(deployFullProtocol);
 
-      // Idle past the 14-day stall limit
+      // Idle past the 30-day stall limit
       await advanceTime(IDLE_WARP_DAYS * DAY + DAY);
       await triggerGameOverAtLevel0(game, deployer, mockVRF);
       expect(await game.gameOver()).to.equal(true);

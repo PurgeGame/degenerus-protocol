@@ -828,7 +828,7 @@ contract GrowthSelectorHarness is MinerProgressHarness {
 
     function seedDeadman() external {
         dailyIdx = _wallDay() - 31;
-        lastDailyCompletedAt = uint48(block.timestamp - 14 days);
+        lastDailyCompletedAt = uint48(block.timestamp - 30 days);
     }
 
     function seedGameOverPaid() external {
@@ -847,7 +847,7 @@ contract GrowthSelectorHarness is MinerProgressHarness {
         dailyIdx = f & 1 != 0 ? today - 1 : today;
         dailyComplete = true;
         lastDailyRequestWallDay = f & 1 != 0 ? today - 1 : today;
-        lastDailyCompletedAt = uint48(block.timestamp - (f & (1 << 1) != 0 ? 14 days : 0));
+        lastDailyCompletedAt = uint48(block.timestamp - (f & (1 << 1) != 0 ? 30 days : 0));
         _afkingResetDay = f & (1 << 2) != 0 ? today + 1 : dailyIdx;
         subsFullyProcessed = f & (1 << 3) != 0;
         _setRngComplete(f & (1 << 4) != 0);

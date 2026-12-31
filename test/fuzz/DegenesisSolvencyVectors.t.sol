@@ -256,7 +256,7 @@ contract DegenesisSolvencyVectors is DegenesisHarness {
         uint256 e = RecyclingState.boxEntry(address(game), b, RecyclingState.boxCount(address(game), b) - 1);
         uint256 boxes = q > 100 ? 100 : q;
         assertEq(BoxOrderLib.boId(e), game.walletIdOf_g3120(w), "box entry is the buyer's");
-        assertEq(BoxOrderLib.boCount(e), boxes, "folds to at most 100 boxes");
+        assertEq(BoxOrderLib.boCount(e), (boxes - 1) % 50 + 1, "the last entry completes at most 100 boxes");
         assertEq(BoxOrderLib.boUnits(e), charged / 10 / boxes / 0.001 ether, "floored tenth per box");
     }
 

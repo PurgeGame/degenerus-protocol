@@ -48,6 +48,6 @@ contract DelegateOnlyGuards is DeployProtocol {
 
     function test_resolveLootboxDirect_directCallReverts() public {
         vm.expectRevert(bytes4(keccak256("OnlyDelegatecall()")));
-        lootboxModule.resolveLootboxDirect(1, 1 ether, 1, 1);
+        lootboxModule.resolveLootboxDirect(1, 1 ether, 1, 1, 0);
     }
 }

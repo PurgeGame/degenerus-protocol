@@ -1,9 +1,9 @@
 // Test-side encoders for the box purchase input that purchase()'s third parameter carries:
-// [quantity:7][kind:2][customUnits:21], every bit at or above 30 zero; kind 0 small, 1 medium,
+// [quantity:7][kind:2][customUnits:21][quantityHigh:3], quantity 1..1,000; kind 0 small, 1 medium,
 // 2 large, 3 custom; custom units in 0.001 ETH (10..2,000,000). Decoders read the stored 85-bit
 // queue entry (LB_* layout in DegenerusGameStorage), three entries per storage word: logical
 // position p sits in word p / 3 at bit (p % 3) * 85. One box type per purchase; each purchase
-// is its own entry.
+// appends one entry per 50 boxes.
 "use strict";
 
 const SCALE = 10n ** 15n; // LB_VALUE_UNIT (0.001 ETH)
@@ -16,12 +16,13 @@ const SCORE_CODE_EXACT = 2042n;
 const SCORE_CODE_STEP = 14n;
 
 function boInput(kind, qty, units = 0n) {
-  return BigInt(qty) | (BigInt(kind) << 7n) | (BigInt(units) << 9n);
+  const q = BigInt(qty);
+  return (q & 0x7fn) | (BigInt(kind) << 7n) | (BigInt(units) << 9n) | ((q >> 7n) << 30n);
 }
 
 function _count(n, label) {
   const c = BigInt(n);
-  if (c === 0n || c > 100n) throw new Error(`${label}: count ${c}`);
+  if (c === 0n || c > 1000n) throw new Error(`${label}: count ${c}`);
   return c;
 }
 

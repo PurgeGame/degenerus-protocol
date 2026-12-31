@@ -36,11 +36,11 @@ describe("LivenessProductivePause", function () {
       expect(await game.livenessTriggered()).to.equal(true);
     });
 
-    it(`${flag} cannot suppress the exact fourteen-day completion deadline`, async function () {
+    it(`${flag} cannot suppress the exact thirty-day completion deadline`, async function () {
       const { game } = await loadFixture(deployFullProtocol);
       await setPackedField(game, flag, 1);
       const now = (await hre.ethers.provider.getBlock("latest")).timestamp;
-      await setPackedField(game, "lastDailyCompletedAt", now - 14 * 86400 + 1);
+      await setPackedField(game, "lastDailyCompletedAt", now - 30 * 86400 + 1);
       expect(await game.livenessTriggered()).to.equal(false);
       await advanceTime(1);
       expect(await game.livenessTriggered()).to.equal(true);
@@ -51,14 +51,14 @@ describe("LivenessProductivePause", function () {
     const { game } = await loadFixture(agedPurchase);
     await setPackedField(game, "dailyComplete", 0);
     expect(await game.livenessTriggered()).to.equal(false);
-    await advanceTime(13 * 86400);
+    await advanceTime(29 * 86400);
     expect(await game.livenessTriggered()).to.equal(true);
   });
 
   it("elapsed calendar days alone never create thirty purchase rounds", async function () {
     const { game } = await loadFixture(deployFullProtocol);
     const day = await game.currentDayView_g542950();
-    await advanceTime(13 * 86400);
+    await advanceTime(29 * 86400);
     expect(await game.currentDayView_g542950()).to.equal(day);
     expect(await game.livenessTriggered()).to.equal(false);
     await advanceTime(86400);

@@ -59,7 +59,7 @@ import {MineFlipGas} from "../libraries/MineFlipGas.sol";
  *      - RNG lock prevents state manipulation during VRF callback window
  *      - Access control via msg.sender checks
  *      - Delegatecall modules use constant addresses from ContractAddresses
- *      - 20h VRF retry timeout, 14-day hard-stall ending, 30-game-day purchase timeout
+ *      - 20h VRF retry timeout, 30-day hard-stall ending, 30-game-day purchase timeout
  */
 
 import {IStETH} from "../interfaces/IStETH.sol";
@@ -526,10 +526,11 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     ///      gets the purchase bonus and the whole commission as FLIP stake.
     /// @param id Account receiving the purchases (0 = caller).
     /// @param entryQuantityScaled Scaled entry quantity (400 units = 1 whole ticket; 0 to skip).
-    /// @param boxOrder Packed box order (0 to skip): [quantity:7][kind:2][customUnits:21], every
-    ///        bit at or above 30 zero. One box type per purchase: kind 0/1/2 is 1x/5x/25x the
-    ///        active level's ticket price, kind 3 a custom of customUnits x 0.001 ETH per box
-    ///        (0.01 to 2,000 ETH). Quantity 1-100; each purchase is its own queue entry.
+    /// @param boxOrder Packed box order (0 to skip): [quantity:7][kind:2][customUnits:21]
+    ///        [quantityHigh:3], low bits first, every bit at or above 33 zero. One box type per
+    ///        purchase: kind 0/1/2 is 1x/5x/25x the active level's ticket price, kind 3 a custom of
+    ///        customUnits x 0.001 ETH per box (0.01 to 2,000 ETH). quantityHigh x 128 + quantity is
+    ///        1-1,000; a purchase queues one entry per 50 boxes, the last holding the rest.
     /// @param affiliateCode Affiliate/referral code for all purchases.
     /// @param payKind Payment method (DirectEth, Claimable, or Combined).
     /// @param foil True to additively buy one foil pack (10x the price scaled by the level's
@@ -1349,7 +1350,7 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
     }
 
     /// @notice Whether the game-over trigger is currently active.
-    /// @dev An existing ending stays latched. In every phase, 14 elapsed days without
+    /// @dev An existing ending stays latched. In every phase, 30 elapsed days without
     ///      full daily completion or an expired VRF commitment selects the hard ending.
     ///      Otherwise an unmet purchase target ends after 30 completed purchase rounds,
     ///      no earlier than the next reset after their final completion. Degenesis rounds

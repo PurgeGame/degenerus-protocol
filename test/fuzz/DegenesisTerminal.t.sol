@@ -8,7 +8,7 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 /// @title DegenesisTerminal -- Degenesis money at game over
 /// @notice Hard endings, driven for real: idle or unfinished settlement reaches the
 ///         completion deadline, and a daily request can also remain unanswered for
-///         14 days. Terminal setup splits every unsplit cohort, then releases the Vault budget and
+///         30 days. Terminal setup splits every unsplit cohort, then releases the Vault budget and
 ///         all sDGNRS AFKing funding from claimablePool into the final prizes, exactly once, before
 ///         gameOver; unresolved orders are forfeited with the burned inventory; player claims and
 ///         genuine claimable winnings stay intact. A bystander's claimable winnings are seeded in
@@ -178,8 +178,8 @@ contract DegenesisTerminal is DegenesisFixture {
         uint256 bobClaimable = _claimableOf(bobId);
         uint256 bobAfking = _afkingOf(bobId);
 
-        _warpDay(10 + 14, 1 hours);
-        assertTrue(game.livenessTriggered(), "fourteen days without a completed logical round");
+        _warpDay(10 + 30, 1 hours);
+        assertTrue(game.livenessTriggered(), "thirty days without a completed logical round");
         Pre memory start = _pre();
         Ending memory e = _driveEnding(true);
         assertEq(e.splitsDuringEnding, 0, "nothing left to split");
@@ -189,7 +189,7 @@ contract DegenesisTerminal is DegenesisFixture {
 
         // No second release on resumed work or the final sweep.
         vm.recordLogs();
-        _warpDay(10 + 14 + 31, 1 hours);
+        _warpDay(10 + 30 + 31, 1 hours);
         for (uint256 i; i < 50; ++i) if (!_tryMine()) break;
         assertEq(_countSig(vm.getRecordedLogs(), RELEASED_SIG), 0, "no second release");
         assertEq(_slot(GameSlots.YIELD_ACCUMULATOR), 0, "insurance stays cleared");
@@ -217,7 +217,7 @@ contract DegenesisTerminal is DegenesisFixture {
         uint256 bobClaimable = _claimableOf(bobId);
         uint256 bobAfking = _afkingOf(bobId);
 
-        _warpDay(5 + 14, 1 hours);
+        _warpDay(5 + 30, 1 hours);
         assertTrue(game.livenessTriggered(), "deadman");
         Pre memory start = _pre();
         Ending memory e = _driveEnding(true);
@@ -254,7 +254,7 @@ contract DegenesisTerminal is DegenesisFixture {
         uint256 bobClaimable = _claimableOf(bobId);
         uint256 bobAfking = _afkingOf(bobId);
 
-        vm.warp(requestedAt + 14 days + 1);
+        vm.warp(requestedAt + 30 days + 1);
         assertTrue(game.livenessTriggered(), "VRF dead");
         Pre memory start = _pre();
         Ending memory e = _driveEnding(false);

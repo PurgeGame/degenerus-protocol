@@ -1257,7 +1257,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
 
     /// Dead-VRF death — the deterministic ending. A daily request commits a cohort and is
     /// never fulfilled; stall-window buys land on the write side. With nothing delivered for
-    /// 14 days the ending runs no draw and no drain: both cohorts stay queued at the payout
+    /// 30 days the ending runs no draw and no drain: both cohorts stay queued at the payout
     /// key, where the tally counted them, and are claimed as uncreated entries.
     function testTerminalDeadVrfLeavesBothCohortsQueuedForClaims() public {
         vm.pauseGasMetering();
@@ -1296,7 +1296,7 @@ contract MiddaySwapJackpotCohort is MiddaySwapHarness {
         uint256 owedBefore = _owedOf(L + 1, buyer) + _owedOf((L + 1) | TICKET_SLOT_BIT, buyer);
         assertGt(owedBefore, 0, "harness: the buyer holds queued entries at the payout key");
 
-        // Dead VRF: never fulfill again; past the 14-day window the ending is deterministic.
+        // Dead VRF: never fulfill again; past the 30-day window the ending is deterministic.
         for (uint256 i = 0; i < 10 && !game.gameOver(); i++) {
             simTime += 90 days;
             vm.warp(simTime);

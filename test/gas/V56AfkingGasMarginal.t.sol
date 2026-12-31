@@ -45,7 +45,7 @@ contract V56AfkingGasMarginal is DeployProtocol {
     /// @dev Historical transaction allowance used by bounded progress witnesses.
     uint256 internal constant EIP7825_TX_GAS_CAP = 16_777_216;
 
-    /// @dev A multi-reset stall that remains inside the fourteen-day hard completion timeout.
+    /// @dev A multi-reset stall that remains inside the thirty-day hard completion timeout.
     uint256 internal constant STALL_DAYS = 8;
 
     /// @dev Regression-lock LOOSE ceilings — generous bounds over the measured marginals (lootbox buy

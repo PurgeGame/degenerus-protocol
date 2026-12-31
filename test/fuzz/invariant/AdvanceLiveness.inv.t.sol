@@ -303,7 +303,7 @@ contract AdvanceLiveness is DeployProtocol {
     uint256 private constant LATE_STALL_AFTER = 1_440;
 
     /// @dev One wallet's custom box order of `boxes` boxes of 2,000 ETH, bought at level 0. The
-    ///      next day's check opens the boxes; a 100-box order queues about 4.6M entries for that
+    ///      next day's check opens the boxes; 100 boxes queue about 4.6M entries for that
     ///      wallet on BACKLOG_KEY, about 1,600 Tickets calls to drain.
     function _customOrder(uint256 boxes) internal returns (address buyer) {
         return _customOrder(boxes, ORDER_BOX_ETH);
@@ -468,10 +468,10 @@ contract AdvanceLiveness is DeployProtocol {
         assertEq(handler.firstViolation().code, handler.V_UNJUSTIFIED_ENDING());
     }
 
-    /// @dev A real deadman ending (no certified day for 14 days) is justified, not flagged.
+    /// @dev A real deadman ending (no certified day for 30 days) is justified, not flagged.
     function test_OracleAcceptsDeadmanEnding() public {
         handler.actRunToIdle(0);
-        vm.warp(block.timestamp + 15 days);
+        vm.warp(block.timestamp + 31 days);
         for (uint256 i; i < 50 && !game.gameOver(); ++i) handler.oracleProbeMine();
         assertTrue(game.gameOver(), "deadman ended the game");
         assertEq(handler.ghost_violations(), 0, "a due ending is not premature");

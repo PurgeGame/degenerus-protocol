@@ -41,7 +41,7 @@ contract EvOpenHost is QueueHost {
     function scoredSingle(uint32 id, uint256 amount, uint16 score, uint256 word, bool afk) external {
         _call(afk
             ? abi.encodeWithSignature("resolveAfkingBox(uint32,uint256,uint256,uint16)", id, amount, word, score)
-            : abi.encodeWithSignature("resolveLootboxDirect(uint32,uint256,uint256,uint16)", id, amount, word, score));
+            : abi.encodeWithSignature("resolveLootboxDirect(uint32,uint256,uint256,uint16,uint256)", id, amount, word, score, uint256(0)));
     }
 
     function _call(bytes memory input) private {
@@ -199,7 +199,7 @@ contract LootboxEvAtOpenTest is DeployProtocol {
     }
 
     function test_MultiAndHundredBoxOrderDrawOnceBeforeNestedReward() public {
-        uint256[2] memory orders = [BoxOrderLib.boCustoms(4, 1 ether), BoxOrderLib.boSmalls(100)];
+        uint256[2] memory orders = [BoxOrderLib.boCustoms(4, 1 ether), BoxOrderLib.boSmalls(50)];
         for (uint256 i; i < orders.length; ++i) {
             uint256 snap = vm.snapshotState();
             _buy(orders[i]);

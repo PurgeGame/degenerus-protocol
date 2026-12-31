@@ -388,12 +388,15 @@ contract ChainPinWorkers is DeployProtocol {
             found = true;
             units = BoxOrderLib.boUnits(entry);
             assertEq(BoxOrderLib.boId(entry), id, string.concat(what, ": wallet id field"));
-            assertEq(BoxOrderLib.boCount(entry), expectedQty, string.concat(what, ": quantity field"));
-            assertEq(units, amount / (expectedQty * BoxOrderLib.SCALE), string.concat(what, ": units field wrapped"));
+            uint256 qty = expectedQty > 50 ? 50 : expectedQty;
+            assertEq(BoxOrderLib.boCount(entry), qty, string.concat(what, ": quantity field"));
+            assertEq(units, amount / (qty * BoxOrderLib.SCALE), string.concat(what, ": units field wrapped"));
+            expectedQty -= qty;
             assertLe(units, LB_UNITS_MAX, string.concat(what, ": units above LB_UNITS_MAX"));
             assertEq(BoxOrderLib.boHighBits(entry), 0, string.concat(what, ": bits spilled past the entry"));
         }
         assertTrue(found, string.concat(what, ": no cover box recorded"));
+        assertEq(expectedQty, 0, string.concat(what, ": boxes missing"));
     }
 
     // =====================================================================
@@ -431,7 +434,7 @@ contract ChainPinWorkers is DeployProtocol {
                 uint256 qty = BoxOrderLib.boCount(entry);
                 if (qty <= 1) continue;
                 bought = true;
-                assertEq(qty, 100, "sDGNRS whale buy: the fold is 100 boxes");
+                assertEq(qty, 50, "sDGNRS whale buy: the fold is two entries of 50 boxes");
                 assertEq(BoxOrderLib.boUnits(entry), amount / (qty * BoxOrderLib.SCALE), "units wrapped");
                 assertLe(BoxOrderLib.boUnits(entry), LB_UNITS_MAX, "units above LB_UNITS_MAX");
                 assertEq(BoxOrderLib.boHighBits(entry), 0, "bits spilled past the entry");

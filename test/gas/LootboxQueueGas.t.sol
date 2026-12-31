@@ -210,7 +210,7 @@ contract LootboxQueueGasTest is Level24Fixture {
     }
 
     /// @dev The 1,000-pass maximum: the DGNRS recurrence runs 1,000 steps, the box leg folds to
-    ///      100 boxes of 4 ETH.
+    ///      100 boxes of 4 ETH, two entries.
     function test_Gas_WhalePassThousand() public {
         vm.prank(REG);
         game.purchaseWhalePass{value: 4_000 ether}(0, 1000, 0);
@@ -230,11 +230,11 @@ contract LootboxQueueGasTest is Level24Fixture {
         host.sealAndPublish(WORD);
     }
 
-    function test_Gas_DrainOne100SmallEntry() public {
-        _box(REG, BoxOrderLib.boSmalls(100), _price() * 100);
+    function test_Gas_DrainOne50SmallEntry() public {
+        _box(REG, BoxOrderLib.boSmalls(50), _price() * 50);
         QueueHost host = _sealed();
         host.work(25_000_000);
-        _report("drain_one_entry_100_smalls");
+        _report("drain_one_entry_50_smalls");
         (uint256 count, uint256 cursor, bool complete) = host.readState();
         assertEq(cursor, count);
         assertTrue(complete);

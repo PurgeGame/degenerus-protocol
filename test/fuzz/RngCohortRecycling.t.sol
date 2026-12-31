@@ -27,7 +27,7 @@ contract CohortRecyclingHarness is WalletSeed {
     }
     function queueBox(address player, uint256 order_) external {
         uint256 word = (order_ << 32) | _seedWallet(player);
-        _appendBoxEntry(word, 0, false);
+        _appendBoxEntries(word, 1, 0, false);
     }
     function queueBet(uint256 bet) external {
         uint256 lr = lootboxRngPacked;
@@ -110,7 +110,7 @@ contract RngCohortRecyclingTest is Test {
             h.seal(); assertEq(h.readBuffer(), write); assertEq(h.word(write), 0);
             (boxes, bets) = h.writeCounts(); assertEq(boxes, 0); assertEq(bets, 0);
             (boxes, bets) = h.readCounts(); assertEq(boxes, 1); assertEq(bets, 1);
-            assertEq(h.entry(write, 0) >> 32, i + 100, "reused buffer holds this cohort's entry at position 0");
+            assertEq(h.entry(write, 0) >> 32, (i + 100) | (uint256(1) << 45), "reused buffer holds this cohort's entry at position 0");
             vm.expectRevert(DegenerusGameStorage.E.selector); h.seal();
             h.ready(i + 42); assertEq(h.word(write), i + 42); assertEq(h.word(write ^ 1), 0);
             h.processed();

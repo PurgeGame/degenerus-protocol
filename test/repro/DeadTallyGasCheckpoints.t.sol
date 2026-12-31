@@ -13,7 +13,7 @@ contract DeadTallyCheckpointHarness is DegenerusGameGameOverModule, BucketSeed {
     ///      runs exactly the tally and stops at its boundary instead of continuing into the payout.
     ///      The tally reads none of these fields. The dead latch is the one `_latchDeadEnding`
     ///      writes (callback authority revoked, publication cleared, word waiting); past the
-    ///      14-day VRF-dead window it makes the ending live.
+    ///      30-day VRF-dead window it makes the ending live.
     function latchDeadTally() external {
         _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, 1);
         _lrWrite(LR_GO_DEAD_SHIFT, LR_GO_DEAD_MASK, 1);
@@ -84,9 +84,9 @@ contract DeadTallyGasCheckpointsTest is Test {
     uint256 private constant FULL_SCAN_ALLOWANCE =
         GasBounds.TERMINAL_TALLY_FINAL + GasBounds.TERMINAL_TALLY_TAIL + ENGINE_MARGIN + ENTRY_HEADROOM;
 
-    /// @dev Past the 14-day VRF-dead window from a zero request time.
+    /// @dev Past the 30-day VRF-dead window from a zero request time.
     function setUp() public {
-        vm.warp(30 days);
+        vm.warp(31 days);
     }
 
     function _harness() private returns (DeadTallyCheckpointHarness h) {

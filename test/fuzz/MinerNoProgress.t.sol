@@ -104,7 +104,7 @@ contract MinerProgressHarness is MinerHarness {
         _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
         _setRngSessionPublished(false);
         rngWordCurrent = RNG_WORD_WAITING;
-        rngRequestTime = uint48(block.timestamp - (dead ? 15 days : 1 days));
+        rngRequestTime = uint48(block.timestamp - (dead ? 31 days : 1 days));
         if (latched) { _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, 2); _setRngTerminal(); }
     }
     function seedTerminalRequestRefusal() external {
@@ -560,7 +560,7 @@ contract MinerNoProgressTest is Test {
         game.mineRun{gas: 16_700_000}(0); // the (empty) loan book
         assertEq(game.minerAction(), 2);
         assertLt(_expectFailure(IDegenerusGameMinerModule.RngNotReady.selector, 16_700_000), 100_000);
-        vm.warp(block.timestamp + 15 days);
+        vm.warp(block.timestamp + 31 days);
         assertEq(game.minerAction(), 1, "dead VRF fallback must remain reachable");
     }
 

@@ -257,7 +257,7 @@ abstract contract DegenerusGameStorage {
     ///      original send: the vault owner's retry and a coordinator swap's re-issue do not
     ///      re-stamp it. This is also the window a daily
     ///      stall straddling the purchase deadline has to recover in.
-    uint48 internal constant _VRF_DEAD_TIMEOUT = 14 days;
+    uint48 internal constant _VRF_DEAD_TIMEOUT = 30 days;
 
     // =========================================================================
     // Errors
@@ -2746,33 +2746,40 @@ abstract contract DegenerusGameStorage {
     uint256 internal constant LB_MED_MULTIPLE = 5;
     uint256 internal constant LB_LARGE_MULTIPLE = 25;
 
-    /// @dev Boxes one purchase may hold. Sized so a maximum entry — every box rolled, plus one
+    /// @dev Boxes one entry may hold. Sized so a maximum entry — every box rolled, plus one
     ///      recirculated box per ETH spin — resolves inside a block alongside the afking leg
-    ///      that shares the `mineRun()` transaction. Not a spend limit: a player wanting more
-    ///      exposure buys a larger custom, or another entry.
-    uint256 internal constant MAX_BOXES_PER_ORDER = 100;
+    ///      that shares the `mineRun()` transaction. A larger purchase or pass grant appends
+    ///      several entries.
+    uint256 internal constant MAX_BOXES_PER_ORDER = 50;
+
+    /// @dev Boxes one purchase may hold, across all its entries.
+    uint256 internal constant MAX_BOXES_PER_PURCHASE = 1000;
 
     /// @dev Minimum custom box (0.01 ETH). Presets clear it structurally: the cheapest ticket
     ///      price is 0.01 ETH and a small is one of those.
     uint256 internal constant BOX_CUSTOM_MIN_UNITS = 10;
 
-    // Purchase input (`boxOrder`): [quantity:7][kind:2][customUnits:21]; kind 0 small, 1 medium,
-    // 2 large, 3 custom; custom units are zero for presets. Every bit at or above 30 must be
-    // zero; zero means no ordinary leg.
+    // Purchase input (`boxOrder`): [quantity:7][kind:2][customUnits:21][quantityHigh:3]; kind 0
+    // small, 1 medium, 2 large, 3 custom; custom units are zero for presets. The quantity is
+    // quantityHigh * 128 + quantity. Every bit at or above 33 must be zero; zero means no
+    // ordinary leg.
     uint256 internal constant BO_QTY_MASK = 0x7F;
     uint256 internal constant BO_KIND_SHIFT = 7;
     uint256 internal constant BO_UNITS_SHIFT = 9;
+    uint256 internal constant BO_QTY_HIGH_SHIFT = 30;
     uint256 internal constant BO_KIND_CUSTOM = 3;
 
     /// @dev Validate one purchase's `boxOrder` input as wide integers and price it at `lvl`.
-    ///      `fields` holds the per-box units and quantity already positioned for the entry.
-    /// @custom:reverts E On a quantity outside 1..MAX_BOXES_PER_ORDER, a nonzero bit at or above
-    ///         30, custom units outside BOX_CUSTOM_MIN_UNITS..LB_UNITS_MAX, or a preset carrying units.
+    ///      `fields` holds the per-box units already positioned for the entry; each appended
+    ///      entry adds its own quantity.
+    /// @custom:reverts E On a quantity outside 1..MAX_BOXES_PER_PURCHASE, a nonzero bit at or above
+    ///         33, custom units outside BOX_CUSTOM_MIN_UNITS..LB_UNITS_MAX, or a preset carrying units.
     function _decodeBoxOrder(uint256 boxOrder, uint24 lvl) internal pure returns (uint256 fields, uint256 cost) {
-        uint256 qty = boxOrder & BO_QTY_MASK;
+        // A bit at or above 33 makes the quantity at least 1,024, so the range check rejects it.
+        uint256 qty = _boxOrderQuantity(boxOrder);
         uint256 kind = (boxOrder >> BO_KIND_SHIFT) & 3;
-        uint256 units = boxOrder >> BO_UNITS_SHIFT;
-        if (qty == 0 || qty > MAX_BOXES_PER_ORDER) revert E();
+        uint256 units = _boxOrderUnits(boxOrder);
+        if (qty == 0 || qty > MAX_BOXES_PER_PURCHASE) revert E();
         if (kind == BO_KIND_CUSTOM) {
             if (units < BOX_CUSTOM_MIN_UNITS || units > LB_UNITS_MAX) revert E();
         } else {
@@ -2783,7 +2790,17 @@ abstract contract DegenerusGameStorage {
         unchecked {
             cost = qty * units * LB_VALUE_UNIT;
         }
-        fields = (units << LB_UNITS_SHIFT) | (qty << LB_QTY_SHIFT);
+        fields = units << LB_UNITS_SHIFT;
+    }
+
+    /// @dev Boxes a purchase input asks for, across all its entries.
+    function _boxOrderQuantity(uint256 boxOrder) internal pure returns (uint256) {
+        return (boxOrder & BO_QTY_MASK) | ((boxOrder >> BO_QTY_HIGH_SHIFT) << BO_KIND_SHIFT);
+    }
+
+    /// @dev Custom units of a purchase input, zero for presets.
+    function _boxOrderUnits(uint256 boxOrder) internal pure returns (uint256) {
+        return (boxOrder >> BO_UNITS_SHIFT) & LB_UNITS_MASK;
     }
 
     /// @dev Boxes an entry resolves.
@@ -2791,34 +2808,55 @@ abstract contract DegenerusGameStorage {
         return (entry >> LB_QTY_SHIFT) & LB_QTY_MASK;
     }
 
-    /// @dev Append a complete entry (no bit above 84) to the write buffer at position = its write
-    ///      count. The count and `pendingWei` (the ordinary leg's RNG-pending ETH) commit in one
-    ///      lootboxRngPacked write. Lane 0 overwrites the whole word, clearing the buffer's stale
-    ///      lanes; lanes 1 and 2 OR into the word their group's lane 0 cleared, since the write
-    ///      count only grows until the buffer is resealed. Returns the buffer and position. A full
-    ///      buffer (count 2^32 - 1) appends nothing, so the count never carries into the bet-count
-    ///      lane: `refuseWhenFull` reverts, otherwise position BOX_QUEUE_FULL is returned.
-    function _appendBoxEntry(uint256 entry, uint256 pendingWei, bool refuseWhenFull)
+    /// @dev Append `boxes` (at least one) boxes to the write buffer as entries of at most
+    ///      MAX_BOXES_PER_ORDER, from position = its write count. `entry` is complete (no bit above
+    ///      84) except for its quantity, which each stored entry adds. The count and `pendingWei`
+    ///      (the ordinary leg's RNG-pending ETH) commit in one lootboxRngPacked write, and every
+    ///      queue word is written once. A word opened at lane 0 is overwritten whole, clearing the
+    ///      buffer's stale lanes; a later lane ORs into the word its group's lane 0 cleared, since
+    ///      the write count only grows until the buffer is resealed. Returns the buffer and first
+    ///      position. A buffer without room below count 2^32 - 1 appends nothing, so the count never
+    ///      carries into the bet-count lane: `refuseWhenFull` reverts, otherwise position
+    ///      BOX_QUEUE_FULL is returned.
+    function _appendBoxEntries(uint256 entry, uint256 boxes, uint256 pendingWei, bool refuseWhenFull)
         internal
         returns (uint48 buffer, uint32 position)
     {
         uint256 lr = lootboxRngPacked;
         position = uint32(lr >> LR_BOX_COUNT_SHIFT);
-        if (position == BOX_QUEUE_FULL) {
+        uint256 entries = (boxes + MAX_BOXES_PER_ORDER - 1) / MAX_BOXES_PER_ORDER;
+        if (entries > BOX_QUEUE_FULL - position) {
             if (refuseWhenFull) revert E();
+            position = BOX_QUEUE_FULL;
         } else {
             uint256 pending = ((lr >> LR_PENDING_ETH_SHIFT) + pendingWei / LR_ETH_SCALE) & LR_PENDING_ETH_MASK;
             lootboxRngPacked = (lr & ~(LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT))
-                + (pending << LR_PENDING_ETH_SHIFT) + (uint256(1) << LR_BOX_COUNT_SHIFT);
+                + (pending << LR_PENDING_ETH_SHIFT) + (entries << LR_BOX_COUNT_SHIFT);
             buffer = _rngWriteBuffer();
             uint256[] storage q = boxQueue[buffer];
             assembly ("memory-safe") {
                 mstore(0x00, q.slot)
                 let slot := add(keccak256(0x00, 0x20), div(position, 3))
-                let lane := mod(position, 3)
-                switch lane
-                case 0 { sstore(slot, entry) }
-                default { sstore(slot, or(sload(slot), shl(mul(lane, LB_ENTRY_BITS), entry))) }
+                let shift := mul(mod(position, 3), LB_ENTRY_BITS)
+                let word := 0
+                if shift { word := sload(slot) }
+                for {} 1 {} {
+                    let qty := boxes
+                    if gt(qty, MAX_BOXES_PER_ORDER) { qty := MAX_BOXES_PER_ORDER }
+                    word := or(word, shl(shift, or(entry, shl(LB_QTY_SHIFT, qty))))
+                    boxes := sub(boxes, qty)
+                    if iszero(boxes) {
+                        sstore(slot, word)
+                        break
+                    }
+                    shift := add(shift, LB_ENTRY_BITS)
+                    if eq(shift, 255) {
+                        sstore(slot, word)
+                        slot := add(slot, 1)
+                        word := 0
+                        shift := 0
+                    }
+                }
             }
         }
     }
@@ -3493,7 +3531,7 @@ abstract contract DegenerusGameStorage {
     uint256 internal constant LR_BOX_COUNT_SHIFT = 120;
     uint256 internal constant LR_BET_COUNT_SHIFT = 152;
     uint256 internal constant LR_COUNT_MASK = 0xFFFFFFFF;                    // 32 bits
-    /// @dev The box write count at which `_appendBoxEntry` appends nothing.
+    /// @dev The box write count at which `_appendBoxEntries` appends nothing.
     uint32 internal constant BOX_QUEUE_FULL = type(uint32).max;
     uint256 internal constant LR_PENDING_FLIP_SHIFT = 184;
     uint256 internal constant LR_PENDING_FLIP_MASK = 0xFFFFFFFFFF;         // 40 bits
@@ -5270,8 +5308,8 @@ abstract contract DegenerusGameStorage {
 
     mapping(uint32 => ProtocolBoonEntry)[2][2] internal protocolBoonEntries;
 
-    /// @dev Box purchase queue per physical RNG buffer (keys 0/1): one 85-bit entry per
-    ///      purchase, three to a word, appended to the write buffer and settled FIFO from
+    /// @dev Box purchase queue per physical RNG buffer (keys 0/1): one 85-bit entry per 50 boxes
+    ///      of a purchase (the last holds the rest), three to a word, appended to the write buffer and settled FIFO from
     ///      `boxCursor` once the buffer is sealed and its word published. Entries are never
     ///      updated after their append. Logical position `p` sits in word
     ///      `keccak256(boxQueue[buffer].slot) + p / 3` at bit `(p % 3) * 85`; the write count

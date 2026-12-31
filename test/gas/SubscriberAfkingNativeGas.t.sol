@@ -6,6 +6,8 @@ import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
 import {MineFlipGasBounds as GasBounds} from "../../contracts/libraries/MineFlipGasBounds.sol";
+import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
+import {RngTags} from "../../contracts/libraries/RngTags.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {WalletSeed} from "../helpers/WalletSeed.sol";
 import {GlamsterdamReprice} from "../helpers/GlamsterdamReprice.sol";
@@ -130,6 +132,21 @@ contract SubscriberNativeGasHost is DegenerusGame, WalletSeed {
         }
         _setPrizePools(1_000 ether, 10_000 ether);
     }
+
+    /// @dev A futurepool under 100 ETH puts the ticket limit at its 10 ETH floor.
+    function shrinkFuturePool() external { _setPrizePools(1_000 ether, 90 ether); }
+    /// @dev Six wallets already wait on every far level, so the next one opens a new data word and
+    ///      rewrites the header: the dearest append.
+    function fillFarQueues() external {
+        for (uint24 lvl = level + 2; lvl <= level + 99; ++lvl) {
+            uint256[] storage q = ticketQueue[_ticketQueueStorageKey(_tqFarFutureKey(lvl))];
+            uint256 header = 6 | (uint256(lvl) << 32);
+            for (uint256 i; i < 6; ++i) header |= uint256(1) << (56 + 32 * i);
+            assembly ("memory-safe") { sstore(q.slot, header) }
+        }
+    }
+    function setWord(uint256 word) external { rngWordCurrent = word; }
+    function idOf(address player) external view returns (uint32) { return _walletIdOf(player); }
 
     /// @dev Fixture for a seizure: the ownership transition, then the cancel `runLoanSeizureWork`
     ///      runs right after it. The loan tests exercise the real seizure itself.
@@ -374,8 +391,21 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
         if (k != 0) host.add(PLAYER, uint8(k - 1));
     }
 
-    /// @dev Case i: the Osaka sweep's word i; case 256 + j: word j behind an unbought Vault seat.
+    /// @dev Case i: the Osaka sweep's word i; case 256 + j: word j behind an unbought Vault seat;
+    ///      case 512 + j: `_limitedWord(j)` with a futurepool small enough to limit a nested box;
+    ///      case 2^64 + k: the same with the pinned word `_dearestWord(k)` and full far queues.
     function _openCase(uint256 i) private {
+        if (i >= 1 << 64) {
+            host.openFixture(PLAYER, _dearestWord(i - (1 << 64)));
+            host.shrinkFuturePool();
+            host.fillFarQueues();
+            return;
+        }
+        if (i >= 512) {
+            host.openFixture(PLAYER, _limitedWord(i - 512));
+            host.shrinkFuturePool();
+            return;
+        }
         uint256 j = i & 255;
         address player = i >= 256 ? PLAYER : j & 1 == 0 ? PLAYER : ContractAddresses.SDGNRS;
         uint256 word = uint256(keccak256(abi.encode("afking grant", j)));
@@ -483,6 +513,89 @@ contract SubscriberAfkingNativeGasTest is DeployProtocol, ColdFirstReprice {
         for (uint256 i; i < 256; ++i) if (r[i].osakaPessimal > pessimalPeak) pessimalPeak = r[i].osakaPessimal;
         emit log_named_uint("osaka_pessimal_peak", pessimalPeak);
         assertLe(pessimalPeak, bound, "pessimal Osaka figure exceeds the bound");
+    }
+
+    function _limitedWord(uint256 j) private pure returns (uint256) {
+        return uint256(keccak256(abi.encode("limited afking box", j)));
+    }
+
+    /// @dev An AFKing box is at most 1.92 ETH, under the 10 ETH ticket-limit floor. Only a big win on
+    ///      its ETH spin opens a nested box above the floor, which then rolls tickets and a second
+    ///      outcome: every such word found opens inside AFKING_OPEN_GAS.
+    function test_GlamsterdamTicketLimitedNestedAfkingBox() public {
+        uint256[] memory found = new uint256[](16);
+        uint256 n;
+        uint256 opened;
+        uint256 clean = vm.snapshotState();
+        _openCase(512);
+        uint256 id = host.idOf(PLAYER);
+        uint256 base = vm.snapshotState();
+        for (uint256 j; n < 16 && opened < 8_000; ++j) {
+            uint256 word = _limitedWord(j);
+            if (uint16(EntropyLib.hash3(RngTags.BOX_AFKING, word, id) >> 40) % 20 != 19) continue;
+            ++opened;
+            host.setWord(word);
+            vm.recordLogs();
+            host.openWork{gas: 12_000_000}(12_000_000);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            for (uint256 k; k < logs.length; ++k) {
+                if (logs[k].topics.length != 0
+                    && logs[k].topics[0] == keccak256("BoxRestRolled(uint32,uint256,uint256,uint8)")) {
+                    found[n++] = 512 + j;
+                    break;
+                }
+            }
+            assertTrue(vm.revertToState(base));
+        }
+        assertTrue(vm.revertToState(clean));
+        emit log_named_uint("ETH-spin boxes opened", opened);
+        emit log_named_uint("nested boxes over their ticket limit", n);
+        assertGt(n, 0, "the limit applied");
+        assembly ("memory-safe") { mstore(found, n) }
+        (GlamsterdamReprice.Result[] memory r, MineFlipGas.Result[] memory out) = _coldFirstCases(found, true);
+        uint256 worst;
+        uint256 osakaPeak;
+        for (uint256 i; i < n; ++i) {
+            assertTrue(out[i].progressed && out[i].done);
+            if (_total(r[i]) > _total(r[worst])) worst = i;
+            if (r[i].osakaExec > osakaPeak) osakaPeak = r[i].osakaExec;
+        }
+        uint256 bound = GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS;
+        emit log_named_uint("osaka_peak", osakaPeak);
+        emit log_named_uint("worst_new_slots", r[worst].newSlots);
+        _report("ticket_limited_nested_afking_worst", r[worst], bound);
+        assertLe(_total(r[worst]), bound, "AFKING_OPEN_GAS + AFKING_TAIL_GAS");
+    }
+
+    function _dearestWord(uint256 k) private pure returns (uint256) {
+        return uint256(keccak256(abi.encode(uint256(0xB0C5), k)));
+    }
+
+    /// @dev Words found offline for wallet 4: the box rolls an ETH spin scoring 7 or more (an sDGNRS
+    ///      award to an empty balance), and its nested box rolls tickets over the limit with a FLIP
+    ///      second outcome. A big enough FLIP win also banks passes and seats one tomorrow.
+    function test_GlamsterdamDearestAfkingBox() public {
+        uint256[8] memory k = [uint256(189_705_529), 5_215_127, 33_866_490, 31_449_465, 41_822_429, 11_877_809,
+            26_295_470, 24_593_933];
+        uint256[] memory cases = new uint256[](8);
+        for (uint256 i; i < 8; ++i) cases[i] = (1 << 64) + k[i];
+        uint256 clean = vm.snapshotState();
+        _openCase(cases[0]);
+        assertEq(host.idOf(PLAYER), 4, "the words were found for wallet 4");
+        assertTrue(vm.revertToState(clean));
+        (GlamsterdamReprice.Result[] memory r,) = _coldFirstCases(cases, true);
+        uint256 worst;
+        for (uint256 i; i < 8; ++i) {
+            emit log_named_uint("word", k[i]);
+            emit log_named_uint("  glamsterdam_total", _total(r[i]));
+            emit log_named_uint("  new_slots", r[i].newSlots);
+            if (_total(r[i]) > _total(r[worst])) worst = i;
+        }
+        uint256 bound = GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS;
+        _report("dearest_afking_box", r[worst], bound);
+        assertGe(r[worst].newSlots, 8, "the fresh state the bound is sized for");
+        assertLe(_total(r[worst]), bound, "AFKING_OPEN_GAS + AFKING_TAIL_GAS");
+        _assertPessimal(r[worst], bound);
     }
 
     /// @dev A skipped (unbought) Vault seat ahead of the box: its step is canRun(AFKING_SKIP_GAS, AFKING_TAIL_GAS).

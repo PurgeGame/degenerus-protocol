@@ -655,9 +655,9 @@ contract VRFCore is VrfSessionFixture {
         assertFalse(game.rngLocked(), "Day completes on the retried request");
     }
 
-    /// @notice The swap and the retry it allows leave the request's 14-day VRF-dead deadline at
+    /// @notice The swap and the retry it allows leave the request's 30-day VRF-dead deadline at
     ///         the original send: a word delivered on the new coordinator but never published
-    ///         still expires 14 days after the first request, not after the swap.
+    ///         still expires 30 days after the first request, not after the swap.
     function test_coordinatorSwapRetryKeepsTheVrfDeadDeadline() public {
         _completeDay(0xDEAD0001);
         vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -675,17 +675,17 @@ contract VRFCore is VrfSessionFixture {
         assertEq(_readRngWordCurrent(), 0xC0FFEE03, "the retried word is delivered");
 
         // Hold the no-completed-day deadman past the request's own deadline, so only `_vrfDead`
-        // (request stamp + 14 days) can end the game in this window.
+        // (request stamp + 30 days) can end the game in this window.
         bytes32 slot = bytes32(GameSlots.LAST_DAILY_COMPLETED_AT);
         uint256 shift = 8 * GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET;
         uint256 word = uint256(vm.load(address(game), slot));
         word = (word & ~(uint256(type(uint48).max) << shift)) | (swapAt << shift);
         vm.store(address(game), slot, bytes32(word));
 
-        vm.warp(uint256(requestTime) + 14 days - 1);
+        vm.warp(uint256(requestTime) + 30 days - 1);
         assertFalse(game.livenessTriggered(), "the window still runs from the first request");
-        vm.warp(uint256(requestTime) + 14 days);
-        assertTrue(game.livenessTriggered(), "VRF dead 14 days after the first request, not the swap");
+        vm.warp(uint256(requestTime) + 30 days);
+        assertTrue(game.livenessTriggered(), "VRF dead 30 days after the first request, not the swap");
     }
 
     /// @notice A daily word delivered before the next boundary but not yet published still belongs

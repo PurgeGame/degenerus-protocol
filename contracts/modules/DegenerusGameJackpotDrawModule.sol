@@ -107,6 +107,7 @@ abstract contract DegenerusGameJackpotDrawModule is GameJackpotEvents, Degenerus
                 (flipCredit / FlipRoundLib.FLIP_ROUND_UNIT) *
                 FlipRoundLib.FLIP_ROUND_UNIT;
             if (flipCredit != 0) {
+                flipCredit = _flipWin(winner, flipCredit);
                 coinflip.creditFlip_g317(winner, flipCredit);
             }
         }

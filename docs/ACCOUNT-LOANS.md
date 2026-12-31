@@ -14,7 +14,7 @@ being settled.
 
 New loans close at exactly 48 hours after the last completed daily session, whether the delay is
 VRF or unfinished processing, and reopen when another day completes. Receiving a VRF word or
-starting a request alone does not reset this clock. The gate stays closed through the 14-day
+starting a request alone does not reset this clock. The gate stays closed through the 30-day
 hard-stall ending. Manual repayment and due-level settlement are unaffected. Before the first
 completion, the clock starts at deployment (including level 0/Degenesis), so an uninitialized
 zero timestamp cannot prematurely block launch-phase borrowing.
@@ -122,8 +122,8 @@ When the game-over decision is made, the ending is classified as a purchase time
   runs. A hard stall that begins after the decision ends the settlement: loans already settled stay
   settled, the remaining loans are left as they stand, and the deterministic fallback pays the
   settled owners. A zero terminal pot still settles every loan.
-- **Hard stall** (an active VRF request still unpublished 14 days after its request time, an expired
-  refused terminal-request timer, or no daily session completed for 14 days): loans are left as they
+- **Hard stall** (an active VRF request still unpublished 30 days after its request time, an expired
+  refused terminal-request timer, or no daily session completed for 30 days): loans are left as they
   stand, and the borrower keeps both the principal and the account. Nothing settles them later.
 
 Settlement must not block the ending. Borrowing closes when liveness fires and the level stops

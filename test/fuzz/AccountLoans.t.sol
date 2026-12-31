@@ -565,7 +565,7 @@ contract AccountLoansTest is RedemptionCloseTools {
     }
 
     function test_BorrowStaysClosedThroughHardStall() public {
-        vm.warp(_completedAt() + 14 days);
+        vm.warp(_completedAt() + 30 days);
         assertFalse(lens.previewBorrow(address(game), root, 1, type(uint256).max).eligible);
         vm.prank(seller); vm.expectRevert(DegenerusGameStorage.E.selector);
         game.borrow(root, 1, type(uint256).max, 0);

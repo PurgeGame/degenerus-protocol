@@ -57,7 +57,7 @@ contract ChainPinStageHarness is DegenerusGame {
         lastPurchaseDay = s.lastPurchase;
         jackpotPhaseFlag = s.jackpot;
         dailyComplete = s.complete;
-        lastDailyCompletedAt = uint48(block.timestamp - (s.hardStall ? 14 days : 1 days));
+        lastDailyCompletedAt = uint48(block.timestamp - (s.hardStall ? 30 days : 1 days));
         lastDailyRequestWallDay = _wallDay() - 1;
         level = s.level;
         purchaseStartDay = s.purchaseStart;
@@ -140,8 +140,8 @@ contract ChainPinConsumerStage is DeployProtocol {
         s.requestDay = uint24(uint256(today) - (g >> 80) % 3);
         uint256 timePick = (g >> 88) % 4;
         s.requestTime = uint48(
-            timePick == 0 ? block.timestamp : timePick == 1 ? block.timestamp - 14 days - 1
-                : timePick == 2 ? block.timestamp - 13 days : block.timestamp - 1 hours
+            timePick == 0 ? block.timestamp : timePick == 1 ? block.timestamp - 30 days - 1
+                : timePick == 2 ? block.timestamp - 29 days : block.timestamp - 1 hours
         );
         s.word = (g >> 96) % 5 == 0 ? 0 : (g >> 96) % 7 == 0 ? 1 : (g >> 100) | 2;
     }
@@ -201,7 +201,7 @@ contract ChainPinConsumerStage is DeployProtocol {
     function test_readyStateSelectsRedemption() public {
         assertTrue(_check(_readySeed(_today()), true), "ready state selects Redemption");
         ChainPinStageHarness.Seed memory s = _readySeed(_today());
-        s.hardStall = true; // Fourteen real days without completing a round
+        s.hardStall = true; // Thirty real days without completing a round
         assertFalse(_check(s, true), "deadman fired: no stage 1");
         s = _readySeed(_today());
         s.dailyIdx = _today() - 30; // A logical gap alone has no hard-deadline meaning

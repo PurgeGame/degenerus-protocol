@@ -14,7 +14,7 @@ contract DeadVrfTallyParityHarness is DegenerusGameGameOverModule, WalletSeed {
     ///      runs exactly the tally and stops at its boundary instead of continuing into the payout.
     ///      The tally reads none of these fields. The dead latch is the one `_latchDeadEnding`
     ///      writes (callback authority revoked, publication cleared, word waiting); past the
-    ///      14-day VRF-dead window it makes the ending live.
+    ///      30-day VRF-dead window it makes the ending live.
     function latchDeadTally() external {
         _lrWrite(LR_GO_LVL_SHIFT, LR_GO_LVL_MASK, 1);
         _lrWrite(LR_GO_DEAD_SHIFT, LR_GO_DEAD_MASK, 1);
@@ -198,8 +198,8 @@ contract DeadVrfTallyParityTest is Test {
     DeadVrfTallyParityHarness private h;
 
     function setUp() public {
-        // Past the 14-day VRF-dead window from a zero request time.
-        vm.warp(30 days);
+        // Past the 30-day VRF-dead window from a zero request time.
+        vm.warp(31 days);
         h = new DeadVrfTallyParityHarness();
         h.latchDeadTally();
     }

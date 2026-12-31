@@ -32,7 +32,7 @@ contract StallDaysNeverHappened is LogicalDaysFixture {
         vm.warp(vm.getBlockTimestamp() + 1 days);
         uint256 id = _requestLogical();
         (,,uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         mockVRF.fulfillRandomWords(id, 777);
         assertTrue(game.livenessTriggered());
         for (uint256 i; i < 100 && !game.gameOver(); ++i) game.mineRun(0);

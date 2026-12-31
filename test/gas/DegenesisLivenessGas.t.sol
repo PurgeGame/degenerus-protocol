@@ -538,7 +538,7 @@ contract DegenesisBattleSkipRequestGas is DegenesisGasBase {
 /// @title DegenesisAdmissionCeilings -- the changed checkpoints' admissions stay under 10M
 /// @notice Each new or changed MineFlipGasBounds constant, and each checkpoint admission it joins
 ///         (its operation plus the tails the caller reserves beside it), is under the 10M
-///         per-checkpoint ceiling. The 100-box human entry is the one documented exception and is
+///         per-checkpoint ceiling. The 50-box human entry is the one documented exception and is
 ///         held under the 16.7M ceiling instead.
 contract DegenesisAdmissionCeilings is DegenesisGasBase {
     uint256 internal constant CEILING = 10_000_000;
@@ -567,9 +567,9 @@ contract DegenesisAdmissionCeilings is DegenesisGasBase {
         assertLt(MineFlipAdmission.terminalLoanFirstUnit(), CEILING, "game over's loan checkpoint");
         assertLt(GasBounds.LOAN_SEIZE + GasBounds.LOAN_SEIZE_TAIL, CEILING, "level loan checkpoint");
         assertLt(GasBounds.JACKPOT_BATTLE_DRAW + GasBounds.DAILY_PHASE_TAIL, CEILING, "battle draw incl. zero-award seal");
-        // The documented exception: the rare 100-box human entry, under the 16.7M ceiling.
-        assertLt(GasBounds.HUMAN_ENTRY_GAS + 100 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS, 16_700_000,
-            "100-box human entry under the hard ceiling");
+        // The documented exception: the rare 50-box human entry, under the 16.7M ceiling.
+        assertLt(GasBounds.HUMAN_ENTRY_GAS + 50 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS, 16_700_000,
+            "50-box human entry under the hard ceiling");
     }
 }
 

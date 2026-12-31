@@ -126,8 +126,8 @@ library ChainProgress {
 ///      the start of a transaction. The result must match the selection: Idle answers NoWork, Wait answers
 ///      RngNotReady, and any other action makes progress. A gas refusal at or above the minimum, or
 ///      any revert of a selected action, is unexpected. TX_GAS_CAP is the Osaka transaction cap less
-///      the intrinsic 21,000; an action whose declared minimum exceeds it (HUMAN_BOXES' 100-box bound)
-///      is drawn at the cap, so work that only fits above the cap is flagged. While work remains
+///      the intrinsic 21,000; an action whose declared minimum exceeded it would be drawn at the cap,
+///      so work that only fits above the cap is flagged. While work remains
 ///      after a successful judged call, an ample call (AMPLE_GAS) follows, so the handler keeps its
 ///      pace.
 ///      PROGRESS: every successful call carrying at most TX_GAS_CAP (every admission-judged call and

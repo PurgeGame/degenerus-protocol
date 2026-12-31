@@ -63,7 +63,7 @@ library MineFlipAdmission {
         if (action == PREPARE_SUBS) return GasBounds.SUBSCRIBER_WHALE_GAS + GasBounds.SUBSCRIBER_TAIL_GAS;
         if (action == AFKING) return GasBounds.AFKING_OPEN_GAS + GasBounds.AFKING_TAIL_GAS;
         if (action == HUMAN_BOXES) {
-            return GasBounds.HUMAN_ENTRY_GAS + 100 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS;
+            return GasBounds.HUMAN_ENTRY_GAS + 50 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS;
         }
         if (action == TICKETS) {
             b = GasBounds.TICKET_SOLO_BASE + GasBounds.TICKET_SOLO_MAX_ENTRIES * GasBounds.TICKET_ENTRY_MAX

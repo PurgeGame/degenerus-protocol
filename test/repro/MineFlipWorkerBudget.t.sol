@@ -71,9 +71,9 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
     }
     function _queueWideBox() private {
         vm.prank(BUYER);
-        game.purchaseOrderFor{value: 1 ether}(0, 0, BoxOrderLib.boCustoms(100, 0.01 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        game.purchaseOrderFor{value: 1 ether}(0, 0, BoxOrderLib.boCustoms(50, 0.02 ether), bytes32(0), MintPaymentKind.DirectEth, false);
         host.publishRead();
-        assertEq(BoxOrderLib.boCount(host.order()), 100);
+        assertEq(BoxOrderLib.boCount(host.order()), 50);
         assertEq(BoxOrderLib.boId(host.order()), game.walletIdOf_g3120(BUYER));
     }
     function test_PublicRouterAttemptsWideBoxAtMaximumCalibration() public {
@@ -112,7 +112,7 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
         assertEq(host.order(), beforeOrder);
         assertEq(host.cursor(), 0);
         result = host.workHuman{gas: HUMAN_CALL_GAS}(HUMAN_WORK_ALLOWANCE);
-        assertEq(result.rewardBasis, 100);
+        assertEq(result.rewardBasis, 50);
         assertTrue(result.done);
         assertEq(host.order(), 0);
     }
@@ -131,7 +131,7 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
         host.priorWork(3);
         MineFlipGas.Result memory opened = host.workHuman{gas: HUMAN_CALL_GAS}(HUMAN_WORK_ALLOWANCE);
         assertTrue(opened.progressed);
-        assertEq(opened.rewardBasis, 100);
+        assertEq(opened.rewardBasis, 50);
         assertEq(host.order(), 0);
     }
     function test_ExtremeCalibrationAttemptsOneWholeBet() public {
@@ -182,7 +182,7 @@ contract MineFlipHumanBudgetTest is DeployProtocol {
         assertEq(host.cursor(), 0);
         vm.etch(ContractAddresses.GAME_BOON_MODULE, code);
         MineFlipGas.Result memory result = host.workHuman{gas: HUMAN_CALL_GAS}(HUMAN_WORK_ALLOWANCE);
-        assertEq(result.rewardBasis, 100);
+        assertEq(result.rewardBasis, 50);
     }
 
 }

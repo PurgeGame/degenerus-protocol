@@ -409,7 +409,7 @@ contract GameWalletIdCredits is WalletIdTest {
                 ContractAddresses.GAME_LOOTBOX_MODULE,
                 abi.encodeCall(
                     DegenerusGameLootboxModule.resolveLootboxDirect,
-                    (id, 1 ether, uint256(keccak256(abi.encode("box_word", k))), uint16(100))
+                    (id, 1 ether, uint256(keccak256(abi.encode("box_word", k))), uint16(100), 0)
                 )
             );
             (uint256 credited, uint256 others) = _credits(vm.getRecordedLogs(), id);

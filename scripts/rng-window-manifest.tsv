@@ -205,8 +205,8 @@ CONSUMER-SEALED	degenesisWord	runDegenesisWork_g1860	modules/DegenerusGameDegene
 # Decimator jackpot integration (2026-10-05)
 
 # 2026-10-06 Phase C: queue write counts ride lootboxRngPacked; the seal latches them
-CURSOR	lootboxRngPacked	_appendBoxEntry	storage/DegenerusGameStorage.sol	READ	Reads pending ETH and the write-buffer box count: the count is the entry position. Purchases append only to the write buffer; the sealed read length lives in boxReadCount, which appends never write.
-PRODUCER	lootboxRngPacked	_appendBoxEntry	storage/DegenerusGameStorage.sol	WRITE	Adds the entry's pending ETH and increments the write-buffer box count in one write; no entropy, read-buffer or readiness field.
+CURSOR	lootboxRngPacked	_appendBoxEntries	storage/DegenerusGameStorage.sol	READ	Reads pending ETH and the write-buffer box count: the count is the first entry position. Purchases append only to the write buffer; the sealed read length lives in boxReadCount, which appends never write.
+PRODUCER	lootboxRngPacked	_appendBoxEntries	storage/DegenerusGameStorage.sol	WRITE	Adds the purchase's pending ETH and its entries to the write-buffer box count in one write; no entropy, read-buffer or readiness field.
 PRODUCER	degenesisWord	_recordDailyRng	storage/DegenerusGameStorage.sol	WRITE	Copies the landed daily word, in the same exempt recorder that writes the ring, only when the day is the active cohort's bound request day and the cohort is not yet closed; no actor writes it.
 PRODUCER	degenesisWord	_closeDegenesisCohort	modules/DegenerusGameDegenesisModule.sol	WRITE	Clears the bound word when the cohort closes, from the DegenesisSettle stage; runs after the last order pays.
 ACCESSOR	lootboxRngPacked	degeneretteBetInfo	modules/GameFacade.sol	READ	View bound for a write-buffer bet id (the write count); no RNG consumer.

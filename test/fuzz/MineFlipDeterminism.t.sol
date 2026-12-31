@@ -334,7 +334,7 @@ contract MineFlipCorroboration is MineFlipHarness {
 /// @title MineFlipCorroborationMore -- further small states for the gate's -vvvvv corroboration
 /// @notice The same five-player level-0 game, with the staged day widened (player doors: an sDGNRS
 ///         burn, a WWXRP draw entry, a FLIP Degenerette bet, flips, a lazy pass), or with a 90 ETH
-///         box that sends the next pool toward the level-1 target, or left to the 14-day stall
+///         box that sends the next pool toward the level-1 target, or left to the 30-day stall
 ///         that ends the game. Each test is a matched reference variant 0 and one gas-varying
 ///         variant, ordered as in MineFlipCorroboration.
 contract MineFlipCorroborationMore is MineFlipHarness {
@@ -390,10 +390,10 @@ contract MineFlipCorroborationMore is MineFlipHarness {
     }
 
     function test_corroborateTerminalWithPlayers() public {
-        // A staged day with the player doors lands, then the 14-day stall ends the game.
+        // A staged day with the player doors lands, then the 30-day stall ends the game.
         smallDoors = 1;
         _stageSmallDay(0);
-        vm.warp(vm.getBlockTimestamp() + 15 days);
+        vm.warp(vm.getBlockTimestamp() + 31 days);
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);
@@ -403,8 +403,8 @@ contract MineFlipCorroborationMore is MineFlipHarness {
     }
 
     function test_corroborateTerminalEnding() public {
-        // The 14-day stall ends the game; the terminal work and the final sweep follow.
-        vm.warp(vm.getBlockTimestamp() + 15 days);
+        // The 30-day stall ends the game; the terminal work and the final sweep follow.
+        vm.warp(vm.getBlockTimestamp() + 31 days);
         assertTrue(game.livenessTriggered(), "the stall ended the game");
         uint256 snap = vm.snapshotState();
         uint256 diffs = _terminalInline(K_MIN_GAS, 0x5eed, snap);

@@ -454,7 +454,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         // A daily request goes out and is never answered.
         for (uint256 i; i < 256 && !game.rngLocked(); ++i) _mine(30_000_000);
         assertTrue(game.rngLocked(), "the day's request is out");
-        vm.warp(block.timestamp + 15 days);
+        vm.warp(block.timestamp + 31 days);
         assertTrue(game.livenessTriggered(), "VRF dead");
         vm.recordLogs();
         for (uint256 i; i < 200 && !(game.gameOver() && _jackpotPaid()); ++i) _mine(30_000_000);
@@ -506,7 +506,7 @@ contract TerminalLoanSettlementTest is TerminalLoanBase {
         assertGt(settledBefore, 0, "settlement prefix is nonempty");
         assertLt(settledBefore, n, "some loans remain pending");
         // Hard completion expiry now takes precedence over every remaining normal loan.
-        vm.warp(vm.getBlockTimestamp() + 15 days);
+        vm.warp(vm.getBlockTimestamp() + 31 days);
         vm.recordLogs();
         for (uint256 i; i < 200 && !(game.gameOver() && _jackpotPaid()); ++i) _mine(30_000_000);
         assertTrue(game.gameOver() && _jackpotPaid(), "deterministic fallback finished");
@@ -669,9 +669,9 @@ contract TerminalLoanPendingBatchTest is TerminalLoanBase {
         assertLt(cursorAfterOrdinary, 20, "and part is still pending");
 
         // A stalled normal loan consumer cannot postpone the hard completion deadline.
-        for (uint256 i; i < 14 && !game.livenessTriggered(); ++i) vm.warp(vm.getBlockTimestamp() + 1 days);
+        for (uint256 i; i < 30 && !game.livenessTriggered(); ++i) vm.warp(vm.getBlockTimestamp() + 1 days);
         assertTrue(game.livenessTriggered(), "hard completion deadline");
-        assertLt(vm.getBlockTimestamp(), requestedAt + 14 days, "the unfinished daily round predates this request");
+        assertLt(vm.getBlockTimestamp(), requestedAt + 30 days, "the unfinished daily round predates this request");
         assertEq(game.nextMinerAction(), ACTION_TERMINAL);
         for (uint256 i; i < 300 && !(game.gameOver() && _jackpotPaid()); ++i) _mine(30_000_000);
         assertTrue(game.gameOver() && _jackpotPaid(), "terminal payout bypasses the unfinished normal batch");

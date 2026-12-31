@@ -72,18 +72,22 @@ represents 1 ETH and gets a 10,000-bps fraction rather than 9,999 bps. Its bonus
 increases by 0.000045 ETH, not merely one wei.
 
 Each ordinary purchase picks one box type: small, medium or large (1x/5x/25x the purchase level's
-ticket price, resolved at purchase) or a custom of 0.01–2,000 ETH in 0.001 ETH steps, 1–100 boxes
-(input `[quantity:7][kind:2][customUnits:21]`). The queue stores one 85-bit entry per order, three
-per storage word: wallet ID, per-box units, a 12-bit activity-score code (exact to 2,042, then
-14-point steps to 30,000), the boost (the capped uplift in whole basis points of the order, rounded
-down), quantity and the distress flag (set only on a direct buy order that fits whole inside its
-level's remaining distress need, `_boxDistressShares`). Logical position `p`
+ticket price, resolved at purchase) or a custom of 0.01–2,000 ETH in 0.001 ETH steps, 1–1,000 boxes
+(input `[quantity:7][kind:2][customUnits:21][quantityHigh:3]`, the quantity being
+`quantityHigh * 128 + quantity`). The queue stores 85-bit entries of at most 50 boxes, three per
+storage word: wallet ID, per-box units, a 12-bit activity-score code (exact to 2,042, then
+14-point steps to 30,000), the boost (the capped uplift in whole basis points of the purchase,
+rounded down), quantity and the distress flag (set only on a direct purchase that fits whole inside
+its level's remaining distress need, `_boxDistressShares`). A larger purchase appends several
+entries in the same transaction, equal except for the last one's quantity; each is settled on its
+own, so the per-order limits (one EV allowance draw, the FLIP win limit) apply to each entry.
+Logical position `p`
 lives in word `p / 3` at bit `(p % 3) * 85`; write counts, `boxCursor`, event tags and seeds stay in
 logical positions, so the worker admits, settles and resumes one order at a time at any lane. A
 lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants (whale, lazy and
 deity passes) floor per box to whole units and stay inside the 2,000 ETH cap by their
 formulas; a whale purchase of up to 1,000 paid passes folds its 10% box leg to `min(quantity, 100)`
-boxes of at most 4 ETH. Redemption, daily AFKing, direct and recirculated boxes never enter the
+boxes of at most 4 ETH, so at most two entries. Redemption, daily AFKing, direct and recirculated boxes never enter the
 queue and carry full-width wei amounts. The activity multiplier runs from 90% to 145%: below 100% it
 scales the whole box, and above 100% it scales only the allowance-eligible share, the rest paying
 100%. A multi-box order applies its bonus-eligible share in whole basis points of the order, rounded
@@ -192,7 +196,7 @@ as distributable. Unresolved orders are forfeited: `degenesisActive` clears with
 
 ## Purchase timing and pool acceleration
 
-The 30-game-day purchase deadline and the 14-day deadlines are in [the architecture
+The 30-game-day purchase deadline and the 30-day hard-stall deadlines are in [the architecture
 introduction](ARCHITECTURE.md#game-days-deadlines-and-the-ending).
 
 Ordinary purchase dailies budget 4% of the future pool, split 75% to ticket backing in the next
@@ -374,13 +378,14 @@ double again. The bounty is Coinflip credit (`MinerBounty`). Any caller may mine
 caller who waits for a higher multiplier leaves the work open to every other caller.
 
 Admission bounds live in `MineFlipGasBounds` (cold-path, including new-state gas, with no reservoir
-assumed unless a constant says so). Among the largest: `LEVEL_ONE_DRAW` 7.7M, `DAILY_APPLY` 7.2M,
+assumed unless a constant says so). Among the largest: a 50-box order 13.95M (`HUMAN_ENTRY_GAS`
+3.2M plus 50 times `HUMAN_BOX_GAS` 215k), `LEVEL_ONE_DRAW` 7.7M, `DAILY_APPLY` 7.2M,
 `TRANSITION_CLOSE` 6.2M, `TICKET_ROUND_MAX` 5.1M, `JACKPOT_BATTLE_DRAW` 4.7M,
 `TICKET_DIRECT_ROUND_GAS_MAX` 4.4M (each further 32-winner direct ticket award round; at
 Glamsterdam a round that creates up to 80 new slots can cost 9.742M and needs a reservoir, a higher
 multiplier or a call in which it is the call's first unit of work),
 `RNG_DAILY_REQUEST` 4.4M (plus `GNRUS_TICKET_PURCHASE` 2.125M on a request that can end the
-purchase phase), `BAF_AWARD_GROUP` 3.6M, `BAF_VAULT_SETTLE` 3.5M, `HUMAN_ENTRY_GAS` 3.2M,
+purchase phase), `BAF_AWARD_GROUP` 3.6M, `BAF_VAULT_SETTLE` 3.5M,
 `RNG_TERMINAL_REQUEST` 3.1M and `CRAPS_SEAT_GAS_MAX` 2.8M. Trusted holder exits that read stETH
 (`BoundedCall.stethBalanceOrZero`, used by the Vault, sDGNRS and GNRUS) revert
 `InsufficientExecutionGas` unless `gasleft()` is at least `STETH_READ_MIN_GAS + CALL_OVERHEAD +
@@ -763,8 +768,8 @@ change its auto-rebuy settings (`RngLocked`), and sDGNRS's perpetual auto-rebuy 
 results settle. The same gate governs the carry: `claimCoinflipCarry` withdraws it, and a player's
 gameplay FLIP burn spends it after wallet FLIP and banked winnings, only once the day's flip is
 applied. Auto-rebuy stays on and the rest keeps rolling. Transfers and claims never reach the carry,
-and protocol accounts spend theirs only through their timed backing routes. 14 days without a
-completed daily session, or a request whose word is not in use 14 days after it was sent, ends the
+and protocol accounts spend theirs only through their timed backing routes. 30 days without a
+completed daily session, or a request whose word is not in use 30 days after it was sent, ends the
 game deterministically. `_endingReason`, `_vrfDead` and the NatSpec of
 `DegenerusGameGameOverModule.runGameOverAdvance` state the implemented behavior.
 

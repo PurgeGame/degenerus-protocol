@@ -32,7 +32,10 @@ contract HumanOrderGasSeed is DegenerusGame, GameStateSeeds {
     function seedOrder(address player, uint256 input, uint256 entropy) external {
         uint48 idx = _seedSealedBoxRead(player, entropy);
         uint256 word;
-        if (input != 0) (word,) = _decodeBoxOrder(input, 100);
+        if (input != 0) {
+            (word,) = _decodeBoxOrder(input, 100);
+            word |= _boxOrderQuantity(input) << LB_QTY_SHIFT;
+        }
         word |= uint256(_walletIdOf(player))
             | BoxOrderLib.scoreCode(ActivityCurveLib.ACTIVITY_EFFECTIVE_CAP_POINTS) << LB_SCORE_SHIFT;
         uint256[] storage q = boxQueue[idx];
@@ -82,7 +85,7 @@ contract HumanOrderGasSeed is DegenerusGame, GameStateSeeds {
         digest = keccak256(abi.encode(_claimableOf(_walletIdOf(player)), boonPacked[_walletIdOf(player)], mintPacked_[_walletIdOf(player)],
             _getCurrentPrizePool(), _getNextPrizePool(), _getFuturePrizePool(),
             humanReadComplete, boxCursor, boxReadCount));
-        for (uint24 lvl = 100; lvl <= 150; ++lvl) {
+        for (uint24 lvl = 100; lvl <= 199; ++lvl) {
             digest = keccak256(abi.encode(digest, _entriesOwedTotal(lvl, _walletIdOf(player))));
         }
     }
@@ -109,10 +112,10 @@ contract HumanOrderNativeGasTest is DeployProtocol {
 
     function test_RepricedFreshCapEntryBounds() public {
         require(vm.envOr("FOUNDRY_ISOLATE", false), "requires isolated transactions");
-        uint256[5] memory orders = [BoxOrderLib.boSmalls(1), BoxOrderLib.boSmalls(100),
-            BoxOrderLib.boLarges(100),
-            BoxOrderLib.boCustoms(100, 10 ether),
-            BoxOrderLib.boCustoms(100, 2_000 ether)];
+        uint256[5] memory orders = [BoxOrderLib.boSmalls(1), BoxOrderLib.boSmalls(50),
+            BoxOrderLib.boLarges(50),
+            BoxOrderLib.boCustoms(50, 10 ether),
+            BoxOrderLib.boCustoms(50, 2_000 ether)];
         // Every case is measured cold before the first recorded replay of the test: a recording
         // leaves the accounts and slots it touched warm for the rest of the test.
         uint256[] memory cold = new uint256[](orders.length * 16);
@@ -310,21 +313,21 @@ contract HumanOrderNativeGasTest is DeployProtocol {
     /// @dev Entry cost is concave in its box count (first-touch and per-level writes saturate),
     ///      so the linear declared bound is checked at intermediate counts too.
     function test_ColdBoxCountTable() public {
-        uint8[7] memory counts = [2, 3, 5, 20, 35, 50, 70];
+        uint8[7] memory counts = [2, 3, 5, 12, 20, 35, 45];
         for (uint256 i; i < counts.length; ++i) {
             _sweep(string.concat(vm.toString(uint256(counts[i])), " x 10 ETH boxes"),
                 BoxOrderLib.boCustoms(counts[i], 10 ether), 48);
         }
     }
 
-    /// @dev The maximum entry: 100 saturated boxes over many words, every run cold.
-    function test_ColdHundredBoxSweep() public {
-        _sweep("100 x 10 ETH boxes", BoxOrderLib.boCustoms(100, 10 ether), 64);
+    /// @dev The maximum entry: 50 saturated boxes over many words, every run cold.
+    function test_ColdFiftyBoxSweep() public {
+        _sweep("50 x 10 ETH boxes", BoxOrderLib.boCustoms(50, 10 ether), 64);
     }
 
-    /// @dev 100 large presets (25 ticket prices each at level 100).
-    function test_ColdHundredLargePresetSweep() public {
-        _sweep("100 large presets", BoxOrderLib.boLarges(100), 48);
+    /// @dev 50 large presets (25 ticket prices each at level 100).
+    function test_ColdFiftyLargePresetSweep() public {
+        _sweep("50 large presets", BoxOrderLib.boLarges(50), 48);
     }
 
     /// @dev The whole production worker over one maximum entry
@@ -335,13 +338,13 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         uint256 peakTail;
         for (uint256 i; i < 16; ++i) {
             uint256 word = uint256(keccak256(abi.encode("worker envelope", i)));
-            (uint256 atomic,) = this.coldAtomic(BoxOrderLib.boCustoms(100, 10 ether), word);
+            (uint256 atomic,) = this.coldAtomic(BoxOrderLib.boCustoms(50, 10 ether), word);
             assertTrue(vm.revertToState(base));
-            host.seedOrder(PLAYER, BoxOrderLib.boCustoms(100, 10 ether), word);
+            host.seedOrder(PLAYER, BoxOrderLib.boCustoms(50, 10 ether), word);
             coolBoxOpenAccounts(vm);
             (bool done, uint256 worker) = host.measuredWork{gas: 25_000_000}(20_000_000);
             assertTrue(done, "single-entry queue completes");
-            assertLe(worker, _entryBound(100) + GasBounds.HUMAN_TAIL_GAS, "worker exceeds entry plus tail");
+            assertLe(worker, _entryBound(50) + GasBounds.HUMAN_TAIL_GAS, "worker exceeds entry plus tail");
             // The consolidated worker can save an external atomic-call frame.
             // Measure only positive overhead; the envelope remains an upper bound.
             uint256 tail = worker > atomic ? worker - atomic : 0;
@@ -357,10 +360,10 @@ contract HumanOrderNativeGasTest is DeployProtocol {
     ///      maximum indivisible order, cold, across committed words, so dispatch, admission and
     ///      return are bound as a caller sees them (about 70k over the atomic worker). Sampled
     ///      words do not reach the all-ETH-spin branch; that worst case remains bounded by the
-    ///      component envelope behind HUMAN_ENTRY_GAS + 100 x HUMAN_BOX_GAS (MineFlipGasBounds).
-    function test_HundredBoxOrderCompletesInsideTransactionCap() public {
-        uint256[3] memory orders = [BoxOrderLib.boCustoms(100, 10 ether),
-            BoxOrderLib.boCustoms(100, 2_000 ether), BoxOrderLib.boLarges(100)];
+    ///      component envelope behind HUMAN_ENTRY_GAS + 50 x HUMAN_BOX_GAS (MineFlipGasBounds).
+    function test_FiftyBoxOrderCompletesInsideTransactionCap() public {
+        uint256[3] memory orders = [BoxOrderLib.boCustoms(50, 10 ether),
+            BoxOrderLib.boCustoms(50, 2_000 ether), BoxOrderLib.boLarges(50)];
         uint256 peak;
         for (uint256 i; i < orders.length; ++i) {
             for (uint256 w; w < 24; ++w) {
@@ -370,7 +373,7 @@ contract HumanOrderNativeGasTest is DeployProtocol {
                 assertTrue(vm.revertToStateAndDelete(snap));
             }
         }
-        emit log_named_uint("peak cold 100-box mineRun, intrinsic included", peak);
+        emit log_named_uint("peak cold 50-box mineRun, intrinsic included", peak);
         emit log_named_uint("headroom under the 2^24 transaction cap", NO_RESERVOIR_GAS_LIMIT - peak);
     }
 
@@ -386,13 +389,13 @@ contract HumanOrderNativeGasTest is DeployProtocol {
         game.mineRun{gas: NO_RESERVOIR_GAS_LIMIT - MINE_RUN_INTRINSIC}(0);
         used = start - gasleft() + MINE_RUN_INTRINSIC;
         vm.etch(address(game), type(HumanOrderGasSeed).runtimeCode);
-        assertEq(host.entriesLeft(), 0, "the 100-box order completed inside one transaction");
+        assertEq(host.entriesLeft(), 0, "the 50-box order completed inside one transaction");
     }
 
-    function test_Cold100SaturatedCustomBoxes() public {
-        _probe(BoxOrderLib.boCustoms(100, 10 ether), 0xBEEF1234);
+    function test_Cold50SaturatedCustomBoxes() public {
+        _probe(BoxOrderLib.boCustoms(50, 10 ether), 0xBEEF1234);
     }
-    function test_Cold100LargePresets() public {
-        _probe(BoxOrderLib.boLarges(100), 0xBEEF1234);
+    function test_Cold50LargePresets() public {
+        _probe(BoxOrderLib.boLarges(50), 0xBEEF1234);
     }
 }

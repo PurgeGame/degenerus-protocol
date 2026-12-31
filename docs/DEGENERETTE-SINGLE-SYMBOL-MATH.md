@@ -3,8 +3,9 @@
 Paid bets accept **ETH (currency 0) and FLIP (currency 1)**. The player picks a hero symbol; the
 hero lane's color is **wild**. Each house lane is wild with probability **1/16**. Every symbol match
 scores one point, colors score by equality or wilds, and each house wild adds **25%** to the payout.
-There is no paid-payout ceiling: a fully boosted jackpot pays slightly above 1,000,000× the paid
-stake.
+The payout factor has no ceiling: a fully boosted jackpot pays slightly above 1,000,000× the paid
+stake. Settlement changes the form of large wins, not their factor: ETH beyond a round's cap goes
+into a box, and FLIP beyond 50,000,000 in one bet becomes high-roller Craps passes at their value.
 
 Ordinary return is approximately **90–99.9%** with activity; ETH adds **5 percentage points**
 through flat high-score additions. WWXRP internal box/foil reward spins use the same reels and
@@ -86,8 +87,8 @@ rigSeed    = H(SPIN_RIG, rewardSeed)
 FLIP survival (`H(BET_SURVIVAL, rngWord, betId)`) and award rounding (`H(BET_ROUND, rngWord,
 betId)`) use their own tagged domains keyed by the bet id, which is scoped to the RNG buffer the bet
 queued in (see [DEGENERETTE-BET-QUEUE.md](DEGENERETTE-BET-QUEUE.md)). Shared reels do not imply
-identical final FLIP awards. Activity, stake boons, ETH caps and downstream reward draws also affect
-settlement independently.
+identical final FLIP awards. Activity, stake boons, ETH caps, the FLIP win limit and downstream
+reward draws also affect settlement independently.
 
 ### Daily jackpot hero weights
 

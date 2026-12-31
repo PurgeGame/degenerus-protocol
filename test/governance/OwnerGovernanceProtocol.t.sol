@@ -288,7 +288,7 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
     }
 
     /// @dev Votes swap the coordinator for as long as a word can still count. One second before the
-    ///      14-day VRF-dead deadline a passing vote swaps; from the deadline on, through the dead
+    ///      30-day VRF-dead deadline a passing vote swaps; from the deadline on, through the dead
     ///      ending and after game over, the same vote reverts. The subscription the game ended with
     ///      stays in place, so the final sweep refunds its ETH to the Vault.
     function test_SwapVotesCloseAtTheVrfDeadDeadline() public {
@@ -299,7 +299,7 @@ contract OwnerGovernanceProtocolTest is DeployProtocol {
         mockVRF.fundSubscriptionWithNative{value: 5 ether}(sub);
         address before = admin.coordinator();
         // Nobody mines, so no day completes and no request is pending when the ending begins.
-        uint256 deadline = uint256(game.lastVrfProcessed()) + 14 days;
+        uint256 deadline = uint256(game.lastVrfProcessed()) + 30 days;
 
         vm.warp(deadline - 3 days);
         address next = address(new MockVRFCoordinator());

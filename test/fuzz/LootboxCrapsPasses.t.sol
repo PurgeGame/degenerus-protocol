@@ -183,7 +183,9 @@ contract LootboxCrapsPasses is CompleteDayFixture {
         uint256 fellBack;
         for (uint48 i = 1; i <= n; ++i) {
             uint256 word = uint256(keccak256(abi.encode("big-c", i)));
-            Vm.Log[] memory logs = _openLogs(player, uint48(i & 1), word, 200 ether);
+            // 5 ETH rounds to passes, but reaches neither the ticket limit (its second roll can
+            // land on passes) nor the FLIP limit (which pays passes).
+            Vm.Log[] memory logs = _openLogs(player, uint48(i & 1), word, 5 ether);
             (bool f1,,,) = _passEventIn(logs);
             if (f1) ++big;
             if (_spinsIn(logs, id, ETH_SPIN) != 0) continue;

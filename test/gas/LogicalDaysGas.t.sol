@@ -78,7 +78,7 @@ contract LogicalDaysGasTest is DegenesisDeployProtocol {
         vm.warp(block.timestamp + 1 days);
         game.mineRun(0);
         assertTrue(game.rngLocked());
-        vm.warp(block.timestamp + 14 days);
+        vm.warp(block.timestamp + 30 days);
         emit log_named_uint("terminal_entry", this.measure(address(game), player, abi.encodeWithSignature("mineRun(uint32)", uint32(0))));
         assertTrue(game.livenessTriggered());
     }

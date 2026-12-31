@@ -77,11 +77,11 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
     ///         appends the entry. Outside distress the ordinary split is final here; in distress
     ///         (`need` > 0) the caller prices it after the ticket leg (`_boxDistressShares`).
     /// @param buyerId The buyer's wallet ID.
-    /// @param boxOrder Packed purchase input: [quantity:7][kind:2][customUnits:21].
+    /// @param boxOrder Packed purchase input: [quantity:7][kind:2][customUnits:21][quantityHigh:3].
     /// @return costWei Total wei the order costs.
     /// @return shares Prize-pool shares packed as (future << 128) | next; zero in distress.
     /// @return flipCredit Any biggest-box bounty claim, to join the buyer's flip credit.
-    /// @return word The in-flight entry word, still missing its score.
+    /// @return word The in-flight entry word, still missing its score and quantity.
     /// @return need The level's remaining distress need (`_distressNeed`), zero outside distress.
     function _beginBoxOrder(uint32 buyerId, uint256 boxOrder)
         internal
@@ -98,7 +98,7 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
         // at a milestone price would clear the floor on its own. With presets out and the
         // candidate a single box, no quantity of small buys can reach it.
         if ((boxOrder >> BO_KIND_SHIFT) & 3 == BO_KIND_CUSTOM) {
-            uint256 candidate = (boxOrder >> BO_UNITS_SHIFT) * LB_VALUE_UNIT;
+            uint256 candidate = _boxOrderUnits(boxOrder) * LB_VALUE_UNIT;
             if (candidate >= BIGGEST_BOX_MIN_ETH) {
                 flipCredit = coinflip.armRecord(RECORD_KIND_LUCKBOX, buyerId, candidate);
             }

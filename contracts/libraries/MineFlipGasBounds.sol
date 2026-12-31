@@ -81,7 +81,8 @@ library MineFlipGasBounds {
     // Conservative full-walk envelope (up to 90 resolved days) for the 45-day Vault
     // checkpoint and x0 seal, including the Game stamp.
     uint256 internal constant BAF_VAULT_SETTLE = 3_500_000;
-    // Forced all-gold grand prize with distinct traits and fresh buffer: 2.263M.
+    // Forced all-gold grand prize with distinct traits and fresh buffer: 2.263M, and about 0.12M more
+    // when its FLIP passes the win limit and banks passes.
     uint256 internal constant FOIL_PACK = 3_000_000;
     // One full 50-entry field checkpoint, cold initialization or final seal: 3.870M.
     uint256 internal constant JACKPOT_BATTLE_DRAW = 4_700_000;
@@ -146,22 +147,25 @@ library MineFlipGasBounds {
     uint256 internal constant SUBSCRIBER_WHALE_GAS = 2_800_000;
     // Subscriber cursor, flush and return reserve, including fresh state.
     uint256 internal constant SUBSCRIBER_TAIL_GAS = 250_000;
-    // Cold AFKing opening, forced ETH spin with a recirculated box and its EV allowance
-    // accounting.
-    uint256 internal constant AFKING_OPEN_GAS = 950_000;
+    // Cold AFKing opening. Forced worst box: an ETH spin whose recirculated box passes its ticket
+    // limit, so it queues tickets and pays a FLIP second outcome past the box limit, for an owner
+    // with nothing stored: 1.20M Glamsterdam with nine new slots, 1.59M with every slot it may find
+    // empty priced as new.
+    uint256 internal constant AFKING_OPEN_GAS = 1_750_000;
     // Empty-run reads and cursor arithmetic.
     uint256 internal constant AFKING_SKIP_GAS = 20_000;
     // AFKing checkpoint and return reserve.
     uint256 internal constant AFKING_TAIL_GAS = 100_000;
-    // One atomic human order, including a cold fresh EV allowance read-modify-write. Forced
-    // worst 100-box order: every box a winning ETH spin, the recirculated boxes queueing tickets
-    // on all 51 levels; 9.86M Osaka for the whole transaction. At Glamsterdam each of the 51
-    // queue appends can open a new queue word and a new wallet's owed words are new, 97,920
-    // each. ENTRY + 100 x BOX reserves 15.7M. This rare 100-box operation is an accepted
-    // Glamsterdam state-gas exception to the 10M checkpoint target.
+    // One atomic human order of at most 50 boxes, including a cold fresh EV allowance
+    // read-modify-write. Forced worst order: every box a winning ETH spin whose recirculated box is
+    // over its ticket limit and queues on a level of its own, so 50 queue appends each open a new
+    // slot beside the wallet's new owed words, 97,920 each: 11.86M Glamsterdam, 12.44M with every
+    // slot it may find empty priced as new. ENTRY + 50 x BOX reserves 13.95M; priced the same way,
+    // 1, 5, 13, 20 and 30 such boxes measure 1.37M, 2.38M, 4.64M, 6.40M and 8.52M. This rare order
+    // is an accepted Glamsterdam state-gas exception to the 10M checkpoint target.
     uint256 internal constant HUMAN_ENTRY_GAS = 3_200_000;
     // Per-box term; ENTRY covers concave first-touch costs and the EV allowance.
-    uint256 internal constant HUMAN_BOX_GAS = 125_000;
+    uint256 internal constant HUMAN_BOX_GAS = 215_000;
     // Human order cursor and return reserve.
     uint256 internal constant HUMAN_TAIL_GAS = 80_000;
     /// @dev Degenesis dispatch, expiry, three boon deliveries, return and companion event.
@@ -195,17 +199,21 @@ library MineFlipGasBounds {
     uint256 internal constant DEGENESIS_TERMINAL_GAS = 580_000;
     // Bound day's word into a fresh degenesisWord slot, with the gate reads: 120.4k.
     uint256 internal constant DEGENESIS_WORD_COPY_GAS = 145_000;
-    // Forced cold winning/recirculating one-spin bet.
-    uint256 internal constant DEGENERETTE_ETH_BASE_GAS = 1_200_000;
+    // Forced cold one-spin bet with its tail: it pays the owner before it a FLIP win and an ETH win,
+    // then scores 7 or more on a box past its ticket limit whose second outcome passes the FLIP
+    // limit: 2.04M Glamsterdam with every slot it may find empty priced as new.
+    uint256 internal constant DEGENERETTE_ETH_BASE_GAS = 2_250_000;
     // Each further capped winning spin, with the sDGNRS pool read and transfer of a spin scoring
     // 7 or more; base covers first-touch writes.
     uint256 internal constant DEGENERETTE_ETH_SPIN_GAS = 14_000;
-    // Cold base plus two fresh FLIP slots, with margin.
-    uint256 internal constant DEGENERETTE_FLIP_BASE_GAS = 400_000;
+    // Forced cold one-spin bet with its tail: it pays the owner before it a FLIP win and an ETH win,
+    // then wins past the FLIP limit, so it banks passes: 1.09M Glamsterdam with every slot it may
+    // find empty priced as new.
+    uint256 internal constant DEGENERETTE_FLIP_BASE_GAS = 1_100_000;
     // Each additional FLIP spin.
     uint256 internal constant DEGENERETTE_FLIP_SPIN_GAS = 5_000;
-    // Fresh cold FLIP mint plus 40k record frame, with margin.
-    uint256 internal constant DEGENERETTE_RECORD_GAS = 350_000;
+    // Forced cold bounty chain past the FLIP limit: a fresh balance and banked passes, 354.8k.
+    uint256 internal constant DEGENERETTE_RECORD_GAS = 420_000;
     // After the last admitted bet: the last owner's FLIP mint and claimable credit, the pool
     // write-back, the bet cursor, the RNG completion check and return.
     uint256 internal constant DEGENERETTE_TAIL_GAS = 150_000;
@@ -227,9 +235,9 @@ library MineFlipGasBounds {
     uint256 internal constant DECIMATOR_SAMPLE_SKIP_GAS_MAX = 15_000;
     // Cold four-cohort initialization including worker frame: 89.0k Glamsterdam, 59.8k Osaka.
     uint256 internal constant DECIMATOR_PLAN_GAS_MAX = 125_000;
-    // Conservative sum of setup, gold grand prize, fresh budget and the golden-ticket arm, which
-    // itself runs in the first ETH group: 596.0k.
-    uint256 internal constant JACKPOT_SETUP_GAS = 750_000;
+    // Setup, fresh budget and a gold grand whose FLIP passes the win limit and banks passes:
+    // 688.2k Glamsterdam, 786.2k with every slot it may find empty priced as new.
+    uint256 internal constant JACKPOT_SETUP_GAS = 900_000;
     // Read-only winner planning and worker frame.
     uint256 internal constant JACKPOT_PLAN_GAS = 120_000;
     // Final jackpot accounting and return reserve.

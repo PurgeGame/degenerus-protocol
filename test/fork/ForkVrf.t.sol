@@ -371,9 +371,9 @@ contract ForkVrfTest is ForkDeployProtocol {
         }
         assertTrue(game.rngLocked(), "fixture: daily request pending");
 
-        // Fourteen days unanswered: the deterministic ending, then the sweep 30 days later. No
+        // Thirty days unanswered: the deterministic ending, then the sweep 30 days later. No
         // request is ever answered here.
-        vm.warp(vm.getBlockTimestamp() + 15 days);
+        vm.warp(vm.getBlockTimestamp() + 31 days);
         for (uint256 i; i < 400 && !game.gameOver(); ++i) {
             vm.prank(keeper);
             try game.mineRun(0) {} catch (bytes memory reason) {

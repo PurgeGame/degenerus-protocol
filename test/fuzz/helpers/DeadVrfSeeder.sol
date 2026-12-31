@@ -12,7 +12,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         TQ.retireCompleted(address(this), lvl);
         uint24 day = _wallDay();
         purchaseStartDay = day - 10;
-        dailyIdx = day - 15;
+        dailyIdx = day - 31;
         level = lvl;
         jackpotPhaseFlag = false;
         lastPurchaseDay = false;
@@ -21,7 +21,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         rngWordCurrent = RNG_WORD_WAITING;
         _setRngRequest(777);
         _setRngSessionPublished(false);
-        rngRequestTime = uint48(block.timestamp - 15 days);
+        rngRequestTime = uint48(block.timestamp - 31 days);
         ticketsFullyProcessed = true;
         prizePoolFrozen = false;
     }
@@ -72,15 +72,15 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         deadUncreatedLeft = left;
     }
 
-    /// @dev Day `s` (30 days ago) is stuck in processing with its word delivered (and, if
+    /// @dev Day `s` (31 days ago) is stuck in processing with its word delivered (and, if
     ///      `applied`, already recorded); nothing has sealed since, so the deadman has fired.
     function seedStuckDay(uint24 lvl, uint256 word, bool applied) external returns (uint24 s) {
         uint24 day = _wallDay();
-        s = day - 30;
+        s = day - 31;
         purchaseStartDay = s - 5;
         dailyIdx = s;
         dailyComplete = false;
-        lastDailyCompletedAt = uint48(block.timestamp - 30 days);
+        lastDailyCompletedAt = uint48(block.timestamp - 31 days);
         rngRequestDay = s;
         level = lvl;
         jackpotPhaseFlag = false;
@@ -91,7 +91,7 @@ contract DeadVrfSeeder is DegenerusGame, BucketSeed {
         _setRngRequest(777);
         // Publication commits as its own unit before the stuck apply, so a delivered word is in use.
         _setRngSessionPublished(word >= 2);
-        rngRequestTime = uint48(block.timestamp - 30 days);
+        rngRequestTime = uint48(block.timestamp - 31 days);
         _recordDailyRng(s, applied ? word : 0);
         if (applied) coinflip.processCoinflipPayouts(0, word, s);
         ticketsFullyProcessed = true;

@@ -242,7 +242,11 @@ test-hardhat` include the structural prerequisites.
 | Coinflip bank, carry and ride-bonus ledger | `test/fuzz/invariant/FlipCarryAccounting.inv.t.sol`, `test/fuzz/invariant/FlipCarryDegenesis.inv.t.sol`, `test/fuzz/invariant/FlipCarryWidths.inv.t.sol` |
 | Mining-call judge and first-unit admission gas | `test/fuzz/helpers/ChainCallJudge.sol`, `test/fuzz/ChainCallJudge.t.sol` |
 | Unjustified endings | `test/fuzz/helpers/EndingWitness.sol`, `test/fuzz/EndingWitnessTarget.t.sol`, `test/fuzz/invariant/AdvanceLiveness.inv.t.sol`, `test/fuzz/invariant/AnyInputSafety.inv.t.sol` |
-| 100-box human order inside one transaction | `test/gas/HumanOrderNativeGas.t.sol` |
+| 50-box human order inside one transaction | `test/gas/HumanOrderNativeGas.t.sol` |
+| Purchases above 50 boxes, split into orders | `test/fuzz/BoxOrderSplit.t.sol` |
+| Box ticket limit and its second roll | `test/gas/BoxTicketShare.t.sol`, `test/gas/BoxTicketSplit.t.sol`, `test/gas/RoundTicketLimit.t.sol` |
+| FLIP win limits | `test/gas/FlipWinLimit.t.sol` |
+| Dearest limited bets and AFKing boxes | `test/gas/BoxLimitBetGas.t.sol`, `test/gas/SubscriberAfkingNativeGas.t.sol` |
 | DGVE governance | `test/governance/` |
 
 A bounded test run does not establish a universal proof. Imported helper suites may execute in
@@ -306,7 +310,8 @@ it:
   held to the unit's bound, with one exception: purchase-day jackpot setup that resolves a golden
   grand in the same call as the game's first write of the daily ticket budget word and of a foil
   draw word holds its first-write figure to `JACKPOT_SETUP_GAS + JACKPOT_TAIL_GAS`
-  (`test/gas/JackpotEthNativeUnits.t.sol::test_GlamsterdamPurchaseSetupGrandResolve`).
+  (`test_GlamsterdamPurchaseSetupGrandResolve` and
+  `test_GlamsterdamPurchaseSetupGrandAboveFlipLimit` in `test/gas/JackpotEthNativeUnits.t.sol`).
 - A registered wallet (`PessimalRaise.declareWallet`): its balance word keeps the 1-wei sentinel
   written at registration and its wallets element keeps its address.
 
@@ -402,25 +407,24 @@ successful judged or capped call (at most a transaction's gas) is recorded with 
 recording and must commit work: some storage slot must end the call with a value different from the
 one it started with, outside the caller's FLIP reward credit. The one success that may commit
 nothing is a refused request or terminal attempt (the selected action is a request or Terminal, and
-an inner call reverted). An action whose declared minimum exceeds the cap, the 100-box human order,
-is drawn at the cap; `HumanOrderNativeGas` separately completes a maximum order cold inside one
-transaction. Half the judged calls draw a calibration (0.25x, below 1x, above 1x or 4x): below 1x a
-gas refusal is accepted, since a continuation admitted on a scaled estimate may overrun and roll
-back its worker, and at 1x and above the rule is unchanged. `judgeCheck` also fails when a
-dependency mock records a call that arrived below the protocol's admission. While work remains, an
-ample call of 2^32 gas follows, so handlers keep their pace; that pacing call is counted and must
-not revert, but is not checked for committed work. Once a run records a call, Foundry records every
-storage access until the run ends, so the judge switches off the mapping-slot recording that
-state-diff recording also starts and drops each call's record after it. At the end of every run
-`ChainStallProbe` drives the engine to quiescence on a snapshot in transaction-sized calls,
-delivering outstanding VRF words; every success must commit work, a ticket call that strictly lowers
-the active read queue's owed total is ranked, and any other call spends a 1,000-call budget, so work
-that changes state without finishing is flagged. The drain is one transaction, whose writes Foundry
-holds until it ends, so a ranked drain stops, accepted, once it has spent 100 billion gas or the
-test's gas runs short; AdvanceLiveness's deep replays drain the largest known backlog in full.
-`EndingWitness` re-derives the 14-day deadman, the 14-day unpublished request and the 30-day
-purchase timeout, including the next-pool target, its century floor and the pending credit of a
-frozen pool, from raw storage:
+an inner call reverted). An action whose declared minimum exceeded the cap would be drawn at the
+cap; `HumanOrderNativeGas` separately completes a maximum 50-box order cold inside one transaction.
+Half the judged calls draw a calibration (0.25x, below 1x, above 1x or 4x): below 1x a gas refusal
+is accepted, since a continuation admitted on a scaled estimate may overrun and roll back its
+worker, and at 1x and above the rule is unchanged. `judgeCheck` also fails when a dependency mock
+records a call that arrived below the protocol's admission. While work remains, an ample call of
+2^32 gas follows, so handlers keep their pace; that pacing call is counted and must not revert, but
+is not checked for committed work. Once a run records a call, Foundry records every storage access
+until the run ends, so the judge switches off the mapping-slot recording that state-diff recording
+also starts and drops each call's record after it. At the end of every run `ChainStallProbe` drives
+the engine to quiescence on a snapshot in transaction-sized calls, delivering outstanding VRF words;
+every success must commit work, a ticket call that strictly lowers the active read queue's owed
+total is ranked, and any other call spends a 1,000-call budget, so work that changes state without
+finishing is flagged. The drain is one transaction, whose writes Foundry holds until it ends, so a
+ranked drain stops, accepted, once it has spent 100 billion gas or the test's gas runs short;
+AdvanceLiveness's deep replays drain the largest known backlog in full. `EndingWitness` re-derives
+the 30-day deadman, the 30-day unpublished request and the 30-day purchase timeout, including the
+next-pool target, its century floor and the pending credit of a frozen pool, from raw storage:
 AdvanceLiveness and AnyInputSafety fail when terminal state latches with no ending due, and
 AdvanceLiveness also requires an idle, sealed day to have requested its wall day and stamped its
 completion. AnyInputSafety's guided claim doors steer claims that random input does not reach to

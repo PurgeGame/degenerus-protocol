@@ -61,7 +61,7 @@ contract LootboxOpenGoldens is LootboxDriveFixture {
         assertEq(BoxOrderLib.boScore(RecyclingState.boxEntry(address(game), gi, 0)), 2, "golden fixture: whale's frozen score");
     }
 
-    /// @dev Fixed word ("golden_word", 28): nine plain boxes of twelve, five
+    /// @dev Fixed word ("golden_word", 28): nine plain boxes of twelve, seven
     ///      queued levels, one DGNRS batch. Values are pinned below.
     function test_goldensUnderOneWord() public {
         address whale = _goldenFixture();
@@ -106,20 +106,20 @@ contract LootboxOpenGoldens is LootboxDriveFixture {
         }
 
         assertEq(nOpened, 9, "nine boxes opened plainly on this word");
-        uint24[9] memory levels = [uint24(4), 3, 2, 2, 6, 5, 49, 4, 2];
-        uint32[9] memory tickets = [uint32(1981), 0, 1105, 3251, 1252, 1253, 1207, 1963, 1224];
+        uint24[9] memory levels = [uint24(9), 3, 7, 2, 72, 37, 88, 4, 7];
+        uint32[9] memory tickets = [uint32(990), 0, 552, 3251, 191, 492, 738, 1963, 612];
         uint256[9] memory flips = [uint256(0), 0, 0, 0, 0, 0, 0, 0, 0];
         for (uint256 k; k < 9; k++) {
             assertEq(opened[k].amount, 135_495e12, "box amount: 0.15 ETH at 9033 bps");
             assertEq(opened[k].level, levels[k], "target level");
             assertEq(opened[k].tickets, tickets[k], "ticket variance roll");
             assertEq(opened[k].flip, flips[k], "FLIP branch");
-            assertEq(opened[k].up, k == 3 || k == 4, "Bernoulli round-up");
+            assertEq(opened[k].up, k >= 3 && k <= 5, "Bernoulli round-up");
         }
-        assertEq(nQueued, 5, "five lanes queued");
-        uint24[5] memory expectedLevels = [uint24(2), 4, 5, 6, 49];
-        uint32[5] memory expectedEntries = [uint32(224), 152, 48, 52, 48];
-        for (uint256 k; k < 5; ++k) {
+        assertEq(nQueued, 7, "seven lanes queued");
+        uint24[7] memory expectedLevels = [uint24(2), 4, 7, 9, 37, 72, 88];
+        uint32[7] memory expectedEntries = [uint32(132), 76, 44, 36, 20, 8, 28];
+        for (uint256 k; k < 7; ++k) {
             assertEq(qLevel[k], expectedLevels[k], "queued target");
             assertEq(qEntries[k], expectedEntries[k], "whole-ticket entries");
         }
@@ -131,16 +131,16 @@ contract LootboxOpenGoldens is LootboxDriveFixture {
 
     /// @dev Word 68 was selected independently from the raw domain hashes to include
     ///      two flat FLIP rolls and eight plain parent boxes, with no recirculated child
-    ///      box, and four flushed levels.
+    ///      box, and five flushed levels.
     function _checkWord68Box(uint256 k, uint256 a, uint24 lvl, uint32 sc, uint256 fl, bool u) internal pure {
-        uint24[8] memory level = [uint24(1), 2, 4, 5, 4, 5, 22, 2];
-        uint32[8] memory tickets = [uint32(3048), 1211, 0, 1351, 0, 629, 689, 0];
+        uint24[8] memory level = [uint24(6), 7, 9, 5, 4, 10, 37, 7];
+        uint32[8] memory tickets = [uint32(1524), 605, 0, 1351, 0, 314, 315, 0];
         uint256[8] memory flip = [uint256(0), 0, 6200, 0, 9700, 0, 0, 0];
         assertEq(a, 135_495e12, "box amount");
         assertEq(lvl, level[k], "target level");
         assertEq(sc, tickets[k], "ticket variance roll");
         assertEq(fl, flip[k], "FLIP branch");
-        assertEq(u, k == 6, "Bernoulli round-up");
+        assertFalse(u, "Bernoulli round-up");
     }
 
     function test_goldensUnderWord68() public {
@@ -164,10 +164,10 @@ contract LootboxOpenGoldens is LootboxDriveFixture {
                 _checkWord68Box(nO, a, lvl, sc, fl, u);
                 nO++;
             } else if (t == QUEUED && uint32(uint256(logs[i].topics[1])) == whaleId) {
-                assertLt(nQ, 4, "four lanes");
+                assertLt(nQ, 5, "five lanes");
                 (uint24 lvl, uint32 e) = abi.decode(logs[i].data, (uint24, uint32));
-                uint24[4] memory lanes = [uint24(1), 2, 5, 22];
-                uint32[4] memory entries = [uint32(120), 48, 76, 28];
+                uint24[5] memory lanes = [uint24(5), 6, 7, 10, 37];
+                uint32[5] memory entries = [uint32(52), 60, 24, 12, 12];
                 assertEq(lvl, lanes[nQ], "flushed lane level");
                 assertEq(e, entries[nQ], "flushed lane entries");
                 nQ++;
@@ -176,7 +176,7 @@ contract LootboxOpenGoldens is LootboxDriveFixture {
             }
         }
         assertEq(nO, 8, "eight plain parent boxes; no recirculated child");
-        assertEq(nQ, 4, "four lanes flushed");
+        assertEq(nQ, 5, "five lanes flushed");
         assertEq(nP, 0, "no ordinary pass delivery");
     }
 }

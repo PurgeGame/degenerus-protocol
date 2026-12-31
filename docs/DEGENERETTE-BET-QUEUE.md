@@ -87,7 +87,9 @@ byte of `score (bits 0-3) | house wild count (bits 4-6)`; bit 7 is zero. Traits 
 lane format (`[0][wild][color][symbol]` per byte, quadrant = byte position; the player's hero lane
 is its only wild) and `resultTraits` is the spin-0 house ticket in the same format. Per-spin payouts
 are recomputable off-chain from each spin's score and wild count, the bet word's stake-per-spin and
-currency, and its activity score; this one event itemizes a bet's spins. `PayoutCapped(uint32
+currency, and its activity score; this one event itemizes a bet's spins. A FLIP bet's `totalPayout`
+is what it mints: at most 50,000,000 FLIP and less than one pass more, the rest of the win being
+credited as high-roller Craps passes (`CrapsPassesCredited`). `PayoutCapped(uint32
 indexed playerId, uint256 cappedEthPayout, uint256 excessConverted)` is emitted for an ETH spin
 whose cash leg exceeds the pool cap; `excessConverted` is that spin's whole lootbox share (split
 remainder plus cap overflow).
@@ -100,11 +102,16 @@ bet's own id, so no choice made after the word lands can change them. Bets on th
 spin's player ticket until it scores 7 or more; from there each bet draws its own ticket, keyed by its
 id ([own cards](DEGENERETTE-SINGLE-SYMBOL-MATH.md#own-cards-from-score-7)). A few payout legs read live
 state instead, so the order bets settle in can shift their size: the ETH leg is capped by the index's
-allowance, the S>=7 sDGNRS award is a share of the live Reward pool, and the win box and affiliate legs
-price at the open level (`level + 1`). The allowance is a fifth of the future pool at the index's first
-ETH win. Each win takes at most half of what is left of it (10% of the pool for the first), and the rest
-of the win is paid as lootboxes. Each win is charged on its own, rounded up to 0.001 ETH, so neither the
-number of runs nor money arriving between them changes what a bet is paid in ETH.
+allowance, the S>=7 sDGNRS award is a share of the live Reward pool, the win box and affiliate legs
+price at the open level (`level + 1`), and a win box above 10 ETH rolls tickets for at most a tenth of
+the live future pool. The bets' own ETH wins are written back before each win box, so that limit does
+not depend on where a mining call stops. What the allowance moved from ETH into the box rolls tickets
+only up to three times the ETH the bet's wins took, counted before the activity multiplier and the
+box's boon share; the rest takes the box's second roll, so many bets sharing one winning card cannot
+bury a level. The allowance is a fifth of the future pool at the index's first ETH win. Each win takes
+at most half of what is left of it (10% of the pool for the first), and the rest of the win is paid as
+lootboxes. Each win is charged on its own, rounded up to 0.001 ETH, so neither the number of runs nor
+money arriving between them changes what a bet is paid in ETH.
 The sweep fixes that order: it resolves a queue strictly in id order, so no caller can move a bet
 ahead of an earlier one to claim a bigger share of a live-priced leg.
 

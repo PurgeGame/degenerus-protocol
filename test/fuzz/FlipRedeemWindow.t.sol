@@ -143,7 +143,7 @@ contract FlipRedeemWindowTest is DeployProtocol {
         uint256 deadline = uint48(
             uint256(vm.load(address(game), bytes32(GameSlots.LAST_DAILY_COMPLETED_AT)))
                 >> (GameSlots.LAST_DAILY_COMPLETED_AT_OFFSET * 8)
-        ) + 14 days;
+        ) + 30 days;
         vm.warp(deadline - 1);
         assertFalse(game.livenessTriggered(), "the game is not ending one second earlier");
         assertTrue(_redeem(), "the open window still admits a redeem");

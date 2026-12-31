@@ -22,6 +22,7 @@ contract CompactOrderGasSeed is DegenerusGame, GameStateSeeds {
     function seedOrders(address player, uint256 input, uint256[] calldata codes, uint256 entropy) external {
         uint48 idx = _seedSealedBoxRead(player, entropy);
         (uint256 fields,) = _decodeBoxOrder(input, 100);
+        fields |= _boxOrderQuantity(input) << LB_QTY_SHIFT;
         uint256[] storage q = boxQueue[idx];
         uint256 base;
         assembly ("memory-safe") {
@@ -74,10 +75,10 @@ contract CompactOrderGasSeed is DegenerusGame, GameStateSeeds {
 }
 
 /// @title LootboxCompactOrderLivenessGas -- compact order opens at the input extremes
-/// @notice The 2,000 ETH per-box cap at 100 boxes, with the 12-bit score code at its extremes
+/// @notice The 2,000 ETH per-box cap at 50 boxes, with the 12-bit score code at its extremes
 ///         (0, the last exact code 2,042, and 4,039, the activity cap's code), opened cold over
-///         many words by the production opener against the entry bound HUMAN_ENTRY_GAS + 100 x
-///         HUMAN_BOX_GAS on Osaka and on the no-reservoir Glamsterdam total (whose rare 100-box
+///         many words by the production opener against the entry bound HUMAN_ENTRY_GAS + 50 x
+///         HUMAN_BOX_GAS on Osaka and on the no-reservoir Glamsterdam total (whose rare 50-box
 ///         excess over 10M is the accepted exception). Three such entries packed in one queue
 ///         word (lanes 0, 1, 2, mixed codes) then run through the production human-box worker at
 ///         an allowance that admits exactly one entry: each call must resolve exactly that entry
@@ -104,7 +105,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
 
     function test_Max2000EthBoxesAtScoreCodeExtremes() public {
         uint256[3] memory codes = [uint256(0), 2042, 4039];
-        uint256 bound = GasBounds.HUMAN_ENTRY_GAS + 100 * GasBounds.HUMAN_BOX_GAS;
+        uint256 bound = GasBounds.HUMAN_ENTRY_GAS + 50 * GasBounds.HUMAN_BOX_GAS;
         // Every case is measured cold before the first recorded replay of the test: a recording
         // leaves the accounts and slots it touched warm for the rest of the test.
         uint256[] memory cold = new uint256[](codes.length * 8);
@@ -116,7 +117,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
                 uint256 beforeGas = gasleft();
                 uint256 boxes = host.rawAtomic{gas: 25_000_000}(0);
                 cold[k * 8 + w] = beforeGas - gasleft();
-                assertEq(boxes, 100, "100 boxes");
+                assertEq(boxes, 50, "50 boxes");
                 vm.revertToStateAndDelete(base);
             }
         }
@@ -138,7 +139,7 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
                 if (total > peakTotal) peakTotal = total;
                 if (osaka > codePeak) codePeak = osaka;
                 PessimalRaise.check(string.concat("eth_2000_box_entry code ", vm.toString(codes[k]), " w ",
-                    vm.toString(w)), "HUMAN_ENTRY_GAS + 100 x HUMAN_BOX_GAS", bound, osaka, total,
+                    vm.toString(w)), "HUMAN_ENTRY_GAS + 50 x HUMAN_BOX_GAS", bound, osaka, total,
                     PessimalRaise.raise(osaka, acc, address(game)));
                 assertLe(osaka, bound, "Osaka entry within its bound");
                 assertLe(total, bound, "no-reservoir Glamsterdam entry within its bound");
@@ -146,14 +147,14 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
             }
             emit log_named_uint(string.concat("score code ", vm.toString(codes[k]), ": peak cold osaka"), codePeak);
         }
-        emit log_named_uint("100 x 2,000 ETH entry: peak cold osaka", peakOsaka);
-        emit log_named_uint("100 x 2,000 ETH entry: peak no-reservoir glamsterdam", peakTotal);
-        emit log_named_uint("entry bound HUMAN_ENTRY_GAS + 100 x HUMAN_BOX_GAS", bound);
+        emit log_named_uint("50 x 2,000 ETH entry: peak cold osaka", peakOsaka);
+        emit log_named_uint("50 x 2,000 ETH entry: peak no-reservoir glamsterdam", peakTotal);
+        emit log_named_uint("entry bound HUMAN_ENTRY_GAS + 50 x HUMAN_BOX_GAS", bound);
     }
 
-    /// @dev One 100 x 2,000 ETH order at score code `code` under the word of case (`k`, `w`).
+    /// @dev One 50 x 2,000 ETH order at score code `code` under the word of case (`k`, `w`).
     function _seedExtreme(uint256 code, uint256 k, uint256 w) private {
-        host.seedOrders(PLAYER, BoxOrderLib.boCustoms(100, MAX_BOX), _codes1(code),
+        host.seedOrders(PLAYER, BoxOrderLib.boCustoms(50, MAX_BOX), _codes1(code),
             uint256(keccak256(abi.encode("compact-extreme", k, w))));
         assertEq(BoxOrderLib.boScoreCode(host.entryAt(0)), code, "seeded code");
         assertEq(BoxOrderLib.boSizeWei(host.entryAt(0)), MAX_BOX, "2,000 ETH per box");
@@ -166,9 +167,9 @@ contract LootboxCompactOrderLivenessGas is DeployProtocol {
         codes[1] = 2042 + seed % 1998;
         codes[2] = 4039;
         uint256 perBox = seed >> 16 & 1 == 0 ? MAX_BOX : (10 + (seed >> 32) % 1_999_990) * 0.001 ether;
-        host.seedOrders(PLAYER, BoxOrderLib.boCustoms(100, perBox), codes, uint256(keccak256(abi.encode(seed))));
+        host.seedOrders(PLAYER, BoxOrderLib.boCustoms(50, perBox), codes, uint256(keccak256(abi.encode(seed))));
         for (uint256 i; i < 3; ++i) assertEq(BoxOrderLib.boScoreCode(host.entryAt(i)), codes[i], "lane code");
-        uint256 allowance = GasBounds.HUMAN_ENTRY_GAS + 100 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS
+        uint256 allowance = GasBounds.HUMAN_ENTRY_GAS + 50 * GasBounds.HUMAN_BOX_GAS + GasBounds.HUMAN_TAIL_GAS
             + MineFlipGas.CHECK_RESERVE + 100_000;
         for (uint256 i; i < 3; ++i) {
             coolBoxOpenAccounts(vm);

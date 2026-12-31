@@ -274,7 +274,7 @@ RULINGS = {
     "LOAN-WORD-TIMING": "taking, repaying or seizing a loan after seeing the word is within the rules "
                         "(loan-word-timing-within-rules.md; borrowing added USER 2026-12-13)",
     "SMURF-ACCOUNTS": "extra IDs of one owner are one person",
-    "VRF-STALL-14D": "findings that need a 14-day VRF stall are out of scope",
+    "VRF-STALL-14D": "findings that need a 30-day VRF stall are out of scope (label from the earlier 14-day deadline)",
     "COINFLIP-RAW-WORD": "the coin win bit is the raw word plus nudges",
     "REWARDS-UNCAPPED": "rewards are never capped to a budget",
     "EXTERNAL-DEPENDENCY": "VRF, stETH and LINK are non-hostile dependencies; other outside state is bounded",

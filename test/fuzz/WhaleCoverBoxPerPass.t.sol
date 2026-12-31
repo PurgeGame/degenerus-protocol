@@ -8,7 +8,7 @@ import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegenerusGameMintStreakUtils} from "../../contracts/modules/DegenerusGameMintStreakUtils.sol";
 
 /// @title Whale pass boxes: one box per pass bought, folded to at most 100
-/// @notice A pass purchase appends its own queue entry of min(passes, 100) equal boxes sharing 10%
+/// @notice A pass purchase appends min(passes, 100) equal boxes in entries of at most 50, sharing 10%
 ///         of the price paid, each floored to whole 0.001 ETH. A lazy pass records one box; the
 ///         bulk-buy bonus passes never add a box, the count keys on money in. Up to 1,000 paid
 ///         passes per purchase; tickets, Craps credit and the DGNRS reward follow the paid count.
@@ -38,7 +38,13 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         uint256 before = RecyclingState.boxCount(address(game), wb);
         vm.prank(who);
         game.purchaseWhalePass{value: price}(0, q, bytes32(0));
-        assertEq(RecyclingState.boxCount(address(game), wb), before + 1, "a pass purchase appends one entry");
+        assertEq(RecyclingState.boxCount(address(game), wb), before + (q > 50 ? 2 : 1), "one entry per 50 boxes");
+        if (q > 50) {
+            uint256 first = RecyclingState.boxEntry(address(game), wb, before);
+            assertEq(first.boCount(), 50, "the first entry is full");
+            assertEq(first.boSizeWei(), _perBox(q), "both entries hold the same size");
+            assertEq(first.boId(), game.walletIdOf_g3120(who), "the first entry is the buyer's");
+        }
     }
 
     /// @dev Expected per-box value: 10% of the price over min(q, 100) boxes, floored to 0.001 ETH.
@@ -61,7 +67,7 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         address who = makeAddr("hundred");
         _buyWhale(who, 100);
         uint256 word = _lastEntry(who);
-        assertEq(word.boCount(), 100, "boxes follow money in, not bonus passes");
+        assertEq(word.boCount(), 50, "two entries of 50: boxes follow money in, not bonus passes");
         assertEq(word.boSizeWei(), 0.24 ether, "box size is per paid pass");
     }
 
@@ -71,7 +77,7 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         address who = makeAddr("hundredone");
         _buyWhale(who, 101);
         uint256 word = _lastEntry(who);
-        assertEq(word.boCount(), 100, "the box leg folds to 100 boxes");
+        assertEq(word.boCount(), 50, "the box leg folds to two entries of 50");
         assertEq(word.boSizeWei(), 0.242 ether, "the 10% total floors per box");
         (uint256 normal,) = crapsBattle.passCreditsOf(who);
         assertEq(normal, 101, "Craps credit follows the paid quantity");
@@ -87,7 +93,7 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         uint256 dgnrsBefore = sdgnrs.balanceOf(who);
         _buyWhale(who, 1000);
         uint256 word = _lastEntry(who);
-        assertEq(word.boCount(), 100, "100 boxes");
+        assertEq(word.boCount(), 50, "two entries of 50");
         assertEq(word.boSizeWei(), 2.4 ether, "240 ETH over 100 boxes");
         (uint256 normal,) = crapsBattle.passCreditsOf(who);
         assertEq(normal, 1000, "Craps credit follows the paid quantity");
@@ -118,7 +124,7 @@ contract WhaleCoverBoxPerPass is DeployProtocol {
         address who = makeAddr("fuzz");
         _buyWhale(who, q);
         uint256 word = _lastEntry(who);
-        assertEq(word.boCount(), q > 100 ? 100 : q, "count = min(passes, 100)");
+        assertEq(word.boCount(), q > 100 ? 50 : (q - 1) % 50 + 1, "the last entry completes min(passes, 100)");
         assertEq(word.boSizeWei(), _perBox(q), "per-box value = floor(10% / boxes)");
     }
 }

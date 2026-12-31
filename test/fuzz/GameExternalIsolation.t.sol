@@ -100,7 +100,7 @@ contract GameIsolationHost is DegenerusGame {
     }
     function seedTerminal(bool drain) external {
         level = 10; dailyIdx = _wallDay() - 31;
-        lastDailyCompletedAt = uint48(block.timestamp - (drain ? 14 days : 0));
+        lastDailyCompletedAt = uint48(block.timestamp - (drain ? 30 days : 0));
         degenesisClosed = 7; _setRngComplete(false); _setRngTerminal();
         _clearRngRequest(); _setRngSessionPublished(false);
         rngRequestDay = 0; rngRequestTime = 0; rngWordCurrent = RNG_WORD_WAITING;
@@ -370,7 +370,7 @@ contract GameExternalIsolationTest is DeployProtocol {
         }
     }
 
-    function test_TerminalRefusalsCannotPreventFourteenDayEnding() public {
+    function test_TerminalRefusalsCannotPreventThirtyDayEnding() public {
         // Each fault mode is asked twice: by the arming call and by the retry a day later.
         vm.expectCall(address(mockVRF), abi.encodeWithSelector(IVRFCoordinator.requestRandomWords.selector), uint64(10));
         for (uint8 mode = 1; mode <= 7; ++mode) {
@@ -385,7 +385,7 @@ contract GameExternalIsolationTest is DeployProtocol {
             game.mineRun{gas: 10_000_000}(0);
             (uint24 retryDay, uint48 retryOrigin, bool retryActive) = host.requestIdentity();
             assertEq(retryDay, day); assertEq(retryOrigin, origin); assertFalse(retryActive);
-            vm.warp(uint256(origin) + 14 days + 1);
+            vm.warp(uint256(origin) + 30 days + 1);
             for (uint256 i; i < 10 && !game.gameOver(); ++i) game.mineRun{gas: 12_000_000}(0);
             assertTrue(game.gameOver(), "the dead ending remains reachable");
             vm.revertToState(snap);

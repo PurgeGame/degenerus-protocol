@@ -7115,9 +7115,9 @@
     "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
     "scope": "DegenerusGameDegeneretteModule._localboxResolveEthSpinFromBox",
     "kind": "opcode-or-value",
-    "expression": "ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall( abi.encodeWithSelector( IDegenerusGameLootboxModule.resolveLootboxDirect.selector, playerId, lootboxShare, EntropyLib.hash2(RngTags.SPIN_RECIRC, seed), activityScore ) )",
+    "expression": "ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall( abi.encodeWithSelector( IDegenerusGameLootboxModule.resolveLootboxDirect.selector, playerId, lootboxShare, EntropyLib.hash2(RngTags.SPIN_RECIRC, seed), activityScore, 0 ) )",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Resolved-bet memory record carries the same frozen bet, word, payout accumulators and recipient IDs; extracted local box entry names preserve the original payout body and rollback framing."
+    "review": "P9_COMPONENT_ROUTE: Resolved-bet memory record carries the same frozen bet, word, payout accumulators and recipient IDs; extracted local box entry names preserve the original payout body and rollback framing. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
@@ -7163,9 +7163,9 @@
     "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
     "scope": "DegenerusGameDegeneretteModule._resolveBetWork",
     "kind": "recipient-helper",
-    "expression": "_boxResolveLootboxDirect( c.playerId, c.totals.betLootboxShare, EntropyLib.hash3(RngTags.BET_BOX, c.rngWord, c.betId), c.activityScore )",
+    "expression": "_boxResolveLootboxDirect( c.playerId, c.totals.betLootboxShare, EntropyLib.hash3(RngTags.BET_BOX, c.rngWord, c.betId), c.activityScore, c.acc.noTickets )",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Resolved-bet memory record carries the same frozen bet, word, payout accumulators and recipient IDs; extracted local box entry names preserve the original payout body and rollback framing."
+    "review": "P9_COMPONENT_ROUTE: Resolved-bet memory record carries the same frozen bet, word, payout accumulators and recipient IDs; extracted local box entry names preserve the original payout body and rollback framing. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
@@ -7174,6 +7174,22 @@
     "expression": "_flushOwner(c.acc)",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Resolved-bet memory record carries the same frozen bet, word, payout accumulators and recipient IDs; extracted local box entry names preserve the original payout body and rollback framing."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
+    "scope": "DegenerusGameDegeneretteModule._resolveBetWork",
+    "kind": "recipient-helper",
+    "expression": "_flipWin(c.playerId, _flipSpinChain( c.playerId, recordBounty * TOKEN_MATH_SCALE, c.activityScore, EntropyLib.hash3(RngTags.BET_RECORD, c.rngWord, c.betId), c.symbol, BOX_SPIN_TYPE_RECORD ))",
+    "count": 1,
+    "review": "FLIP_WIN_LIMIT: private helper edge; returns the FLIP still to pay and banks what is above 50M as high-roller passes for the same recipient ID."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
+    "scope": "DegenerusGameDegeneretteModule._resolveBetWork",
+    "kind": "recipient-helper",
+    "expression": "_flipWin(c.playerId, rounded)",
+    "count": 1,
+    "review": "FLIP_WIN_LIMIT: private helper edge; returns the FLIP still to pay and banks what is above 50M as high-roller passes for the same recipient ID."
   },
   {
     "path": "contracts/modules/DegenerusGameDegeneretteModule.sol",
@@ -7438,6 +7454,14 @@
     "expression": "coinflip.creditFlip_g317(id, flipOut)",
     "count": 1,
     "review": "Interface-bound selector call. Review target authorization, argument forwarding, caller/value context and rollback at the implementation. The selected-profile dispatch is listed in docs/MODULE-MAP.md; this site inventory does not prove ABI preservation."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameFoilCore.sol",
+    "scope": "DegenerusGameFoilCore._foilSpin",
+    "kind": "recipient-helper",
+    "expression": "_flipWin(id, abi.decode(data, (uint256)))",
+    "count": 1,
+    "review": "FLIP_WIN_LIMIT: private helper edge; returns the FLIP still to pay and banks what is above 50M as high-roller passes for the same recipient ID."
   },
   {
     "path": "contracts/modules/DegenerusGameFoilCore.sol",
@@ -7953,6 +7977,14 @@
   },
   {
     "path": "contracts/modules/DegenerusGameJackpotDrawModule.sol",
+    "scope": "DegenerusGameJackpotDrawModule.payGoldenTicket",
+    "kind": "recipient-helper",
+    "expression": "_flipWin(winner, flipCredit)",
+    "count": 1,
+    "review": "FLIP_WIN_LIMIT: private helper edge; returns the FLIP still to pay and banks what is above 50M as high-roller passes for the same recipient ID."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameJackpotDrawModule.sol",
     "scope": "DegenerusGameJackpotDrawModule.runBafAwards",
     "kind": "external",
     "expression": "jackpots.bafHeadWinner(c.lvl, c.word, slot)",
@@ -8307,17 +8339,17 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule._resolveLootboxCommon",
     "kind": "recipient-helper",
-    "expression": "_settleLootboxRoll( id, index, mainAmount, amount, targetLevel, seed, payColdBustConsolation, distressEth, totalPackedEth, targetLevel >= currentLevel + 5, activityScore, allowEthSpin, currentLevel, acc )",
+    "expression": "_settleLootboxRoll( id, index, mainAmount, amount, targetLevel, seed, payColdBustConsolation, distressEth, totalPackedEth, targetLevel >= currentLevel + BOX_NEAR_LEVELS, activityScore, allowEthSpin, currentLevel, acc )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
-    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "scope": "DegenerusGameLootboxModule._rollOther",
     "kind": "external",
     "expression": "dgnrs.poolBalance(IsDGNRS.Pool.Lootbox)",
     "count": 1,
-    "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
+    "review": "MOVED: body moved unchanged out of _resolveLootboxRoll into _rollOther; same target, arguments and rollback. BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
@@ -8329,19 +8361,19 @@
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
-    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "scope": "DegenerusGameLootboxModule._rollOther",
     "kind": "recipient-helper",
     "expression": "_callFlipSpins(id, stake, activityScore, EntropyLib.hash2(RngTags.BOX_FLIP_SPIN, seed))",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
+    "review": "MOVED: body moved unchanged out of _resolveLootboxRoll into _rollOther; same target, arguments and rollback. P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
-    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "scope": "DegenerusGameLootboxModule._rollOther",
     "kind": "recipient-helper",
     "expression": "_callWwxrpSpin( id, _boxWwxrpSpinStake(amount), activityScore, EntropyLib.hash2(RngTags.BOX_WWXRP_SPIN, seed) )",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
+    "review": "MOVED: body moved unchanged out of _resolveLootboxRoll into _rollOther; same target, arguments and rollback. P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
@@ -8353,11 +8385,11 @@
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
-    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "scope": "DegenerusGameLootboxModule._rollOther",
     "kind": "recipient-helper",
     "expression": "_rollCrapsPasses(id, _largeFlipOut(amount, seed, currentLevel), amount, seed, activityScore, acc)",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
+    "review": "MOVED: body moved unchanged out of _resolveLootboxRoll into _rollOther; same target, arguments and rollback. P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
@@ -8382,6 +8414,38 @@
     "expression": "_callWwxrpSpin( id, _boxWwxrpSpinStake(amount), activityScore, EntropyLib.hash2(RngTags.BOX_PASS_SPIN, seed) )",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameLootboxModule.sol",
+    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "kind": "recipient-helper",
+    "expression": "_rollOther(id, amount, roll, seed, activityScore, currentLevel, acc)",
+    "count": 1,
+    "review": "BOX_TICKET_SHARE: private helper edge inside one box roll. Same owner ID, frozen seed and accumulator as the roll it was split from; the external boundaries it reaches are listed under the callee."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameLootboxModule.sol",
+    "scope": "DegenerusGameLootboxModule._resolveLootboxRoll",
+    "kind": "recipient-helper",
+    "expression": "_rollTickets(id, amount, targetPrice, seed, isFarFuture, activityScore, currentLevel, acc)",
+    "count": 2,
+    "review": "BOX_TICKET_SHARE: private helper edge inside one box roll. Same owner ID, frozen seed and accumulator as the roll it was split from; the external boundaries it reaches are listed under the callee. Two exclusive branches: a ticket roll, and an ETH-spin roll on a box that may not spin."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameLootboxModule.sol",
+    "scope": "DegenerusGameLootboxModule._rollTickets",
+    "kind": "recipient-helper",
+    "expression": "_rollRest(id, amount, amount - part, seed, activityScore, currentLevel, acc)",
+    "count": 1,
+    "review": "BOX_TICKET_SHARE: private helper edge inside one box roll. Same owner ID, frozen seed and accumulator as the roll it was split from; the external boundaries it reaches are listed under the callee. Only for the part above the ticket limit."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameLootboxModule.sol",
+    "scope": "DegenerusGameLootboxModule._rollRest",
+    "kind": "recipient-helper",
+    "expression": "_rollOther(id, rest, roll, seed, activityScore, currentLevel, acc)",
+    "count": 1,
+    "review": "BOX_TICKET_SHARE: private helper edge inside one box roll. Same owner ID, frozen seed and accumulator as the roll it was split from; the external boundaries it reaches are listed under the callee. Called at most once per box, never back into tickets."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
@@ -8435,9 +8499,9 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule.resolveLootboxDirect",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore)",
+    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore, noTickets)",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
+    "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
@@ -8582,6 +8646,14 @@
     "expression": "payoutSteth.transfer(to, amount)",
     "count": 1,
     "review": "BASELINE: typed protocol/external call retained from the reviewed call census; any expression/count change requires reachability review."
+  },
+  {
+    "path": "contracts/modules/DegenerusGamePayoutUtils.sol",
+    "scope": "DegenerusGamePayoutUtils._flipWin",
+    "kind": "external",
+    "expression": "IFlipWinPasses(ContractAddresses.CRAPS).creditPasses(id, 0, uint32(passes))",
+    "count": 1,
+    "review": "FLIP_WIN_LIMIT: credit-only door on the pinned Craps contract. OnlyGame is met under delegatecall, both lanes saturate, no external call and no revert, so it is safe bare inside the daily advance, the bet sweep and a foil claim."
   },
   {
     "path": "contracts/modules/DegenerusGameRngModule.sol",
@@ -8779,7 +8851,7 @@
     "path": "contracts/modules/DegenerusGameWhaleModule.sol",
     "scope": "DegenerusGameWhaleModule._deliverWhalePass",
     "kind": "recipient-helper",
-    "expression": "_recordLootboxEntry( buyerId, lootboxAmount, uint8(quantity > MAX_BOXES_PER_ORDER ? MAX_BOXES_PER_ORDER : quantity) )",
+    "expression": "_recordLootboxEntry( buyerId, lootboxAmount, uint8(quantity > WHALE_MAX_BOXES ? WHALE_MAX_BOXES : quantity) )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -9859,9 +9931,9 @@
     "path": "contracts/modules/GameBoxInternals.sol",
     "scope": "GameBoxInternals._boxResolveLootboxDirect",
     "kind": "recipient-helper",
-    "expression": "_componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveLootboxDirect.selector, id, amount, rngWord, activityScore))",
+    "expression": "_componentDelegate(ContractAddresses.GAME_LOOTBOX_MODULE, abi.encodeWithSelector(IDegenerusGameLootboxModule.resolveLootboxDirect.selector, id, amount, rngWord, activityScore, noTickets))",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Box component boundary passes the committed word/seed and frozen order inputs unchanged to its named module pin; same-group override executes the local implementation. The retained self-delegate rollback/recirculation frame is separate."
+    "review": "P9_COMPONENT_ROUTE: Box component boundary passes the committed word/seed and frozen order inputs unchanged to its named module pin; same-group override executes the local implementation. The retained self-delegate rollback/recirculation frame is separate. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/modules/GameBoxInternals.sol",
@@ -11171,9 +11243,9 @@
     "path": "contracts/profiles/eip170/Eip170Lootbox.sol",
     "scope": "Eip170Lootbox._boxResolveLootboxDirect",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore)",
+    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore, noTickets)",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile."
+    "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/profiles/eip170/Eip170TicketFoil.sol",
@@ -11211,9 +11283,9 @@
     "path": "contracts/profiles/glamsterdam/GlamsterdamBox.sol",
     "scope": "GlamsterdamBox._boxResolveLootboxDirect",
     "kind": "recipient-helper",
-    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore)",
+    "expression": "_localboxResolveLootboxDirect(id, amount, rngWord, activityScore, noTickets)",
     "count": 1,
-    "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile."
+    "review": "P9_COMPONENT_ROUTE: Compile-time shell override calls the shared component directly with identical arguments. It introduces no storage or dynamic recipient selection; constructor bootstrap is the same five affiliate arrays in the combined Coinflip profile. The last argument is the part of the box that may not roll tickets (a round's ETH cap excess); it only sizes the split."
   },
   {
     "path": "contracts/profiles/glamsterdam/GlamsterdamBox.sol",

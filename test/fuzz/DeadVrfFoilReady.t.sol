@@ -91,7 +91,7 @@ contract DeadVrfFoilReadyTest is DeadVrfFixture {
     }
 
     function _checkSplit() private {
-        assertTrue(game.livenessTriggered(), "request unanswered 15 days");
+        assertTrue(game.livenessTriggered(), "request unanswered 31 days");
         _endGame();
         (uint256 pot, uint256 total) = _checkTally();
         _checkClaims(pot, total);

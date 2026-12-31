@@ -157,7 +157,7 @@ contract LootboxCompactQueueTest is BoxQueueFixture {
                 bound(r >> 32, 1, 2_000_000),
                 bound(r >> 64, 0, 4039),
                 bound(r >> 80, 0, 2500),
-                bound(r >> 96, 1, 100),
+                bound(r >> 96, 1, 50),
                 (r >> 112) & 1 == 1
             );
             host.appendEntry(e[i], 0);
@@ -380,7 +380,7 @@ contract LootboxCompactQueueTest is BoxQueueFixture {
         assertEq(BoxOrderLib.boUnits(_lastEntry()), 2_000_000);
         host.grant(alice, 400 ether, 0, false, 100);
         assertEq(BoxOrderLib.boUnits(_lastEntry()), 4_000);
-        assertEq(BoxOrderLib.boCount(_lastEntry()), 100);
+        assertEq(BoxOrderLib.boCount(_lastEntry()), 50, "100 boxes are two entries of 50");
     }
 
     // =========================================================================
@@ -515,7 +515,7 @@ contract CompactProducerFixture is LevelJumpFixture {
     }
 }
 
-/// @title Producer bounds of the 2,000 ETH / 100-box queued limits, through the real purchase paths
+/// @title Producer bounds of the 2,000 ETH / 50-box queued limits, through the real purchase paths
 contract LootboxCompactProducerBoundsTest is EtchedGameTest {
     CompactProducerFixture private fixture;
 
@@ -558,7 +558,7 @@ contract LootboxCompactProducerBoundsTest is EtchedGameTest {
         vm.prank(buyer);
         game.purchaseWhalePass{value: 4_000 ether}(0, 1000, bytes32(0));
         uint256 e = _lastEntry(buyer);
-        assertEq(BoxOrderLib.boCount(e), 100);
+        assertEq(BoxOrderLib.boCount(e), 50, "two entries of 50");
         assertEq(BoxOrderLib.boSizeWei(e), 4 ether, "the 4 ETH per-box maximum");
         assertEq(game.nextPrizePoolView() + game.futurePrizePoolView() - nextBefore - futureBefore, 4_000 ether,
             "the full price funds the pools, independent of the represented boxes");
@@ -570,7 +570,7 @@ contract LootboxCompactProducerBoundsTest is EtchedGameTest {
         vm.prank(boon);
         game.purchaseWhalePass{value: price}(0, 1000, bytes32(0));
         e = _lastEntry(boon);
-        assertEq(BoxOrderLib.boCount(e), 100);
+        assertEq(BoxOrderLib.boCount(e), 50, "two entries of 50");
         assertEq(BoxOrderLib.boSizeWei(e), (price / 10) / 100 / 0.001 ether * 0.001 ether, "floored per box");
         assertEq(game.afkingFundingOf(boon), 0, "the discounted quote was charged exactly");
     }

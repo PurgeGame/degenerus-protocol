@@ -72,14 +72,14 @@ contract JackpotStoredBoardTest is Test {
         h.replaceHeroAfterSeal();
         vm.warp((uint256(ContractAddresses.DEPLOY_DAY_BOUNDARY) + 101 + stalledDays) * 1 days);
         MineFlipGas.Result memory r = earlyBird
-            ? h.runEarlyBirdTickets(WORD, 1_000_000)
-            : h.runDailyJackpotTickets(WORD, 1_000_000);
+            ? h.runEarlyBirdTickets(WORD, 1_150_000)
+            : h.runDailyJackpotTickets(WORD, 1_150_000);
         assertTrue(r.progressed);
         assertFalse(r.done);
         assertEq(h.work().traits, sealedBoard, "both legs retain the recorded board without rerolling");
         assertEq(h.work().lvl, earlyBird ? 5 : 4, "award source level is independent of draw source level");
 
-        r = earlyBird ? h.runEarlyBirdTickets(WORD, 1_000_000) : h.runDailyJackpotTickets(WORD, 1_000_000);
+        r = earlyBird ? h.runEarlyBirdTickets(WORD, 1_150_000) : h.runDailyJackpotTickets(WORD, 1_150_000);
         assertFalse(r.progressed, "a refused continuation preserves its checkpoint");
         assertEq(h.work().traits, sealedBoard);
     }

@@ -1994,10 +1994,10 @@ abstract contract MineFlipHarness is DeployProtocol {
                 game.mineRun{gas: 30_000_000}(0);
             }
         }
-        // No purchase timeout: let the game sit without a completed day until the 14-day stall
+        // No purchase timeout: let the game sit without a completed day until the 30-day stall
         // ends it.
-        emit log_string("fixture: the purchase timeout did not fire; the 14-day stall ends the game");
-        vm.warp(t + 15 days);
+        emit log_string("fixture: the purchase timeout did not fire; the 30-day stall ends the game");
+        vm.warp(t + 31 days);
         assertTrue(game.livenessTriggered(), "fixture: the stall ended the game");
     }
 

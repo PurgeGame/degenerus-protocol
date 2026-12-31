@@ -372,7 +372,7 @@ contract RedemptionForwardBatchesTest is RedemptionFixture {
         assertEq(settling, first);
         fulfilled = mockVRF.lastRequestId(); // never answered
 
-        vm.warp(vm.getBlockTimestamp() + 14 days);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
         assertTrue(game.livenessTriggered(), "unanswered for the dead window");
         for (uint256 i; i < 200 && !game.gameOver(); ++i) game.mineRun(0);
         assertTrue(game.gameOver(), "deterministic ending reached game over");

@@ -318,7 +318,7 @@ contract AcquiredAccountPayoutsTest is AccountFixture {
         } else {
             ext.x_delegate(
                 lootbox,
-                abi.encodeCall(DegenerusGameLootboxModule.resolveLootboxDirect, (id, 10 ether, word, uint16(0)))
+                abi.encodeCall(DegenerusGameLootboxModule.resolveLootboxDirect, (id, 10 ether, word, uint16(0), 0))
             );
         }
     }

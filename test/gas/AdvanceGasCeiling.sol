@@ -157,7 +157,7 @@ abstract contract AdvanceGasCeilingBase is DeployProtocol {
         // Fund the contract so the terminal jackpot pool reaches the 305-winner geometry.
         vm.deal(address(game), GAME_FUNDS);
 
-        // Purchase timeout is due, while the independent fourteen-day deadline remains fresh.
+        // Purchase timeout is due, while the independent thirty-day deadline remains fresh.
         vm.warp(vm.getBlockTimestamp() + 1 days);
         assertTrue(game.livenessTriggered(), "thirty completed purchase days select the ending");
     }

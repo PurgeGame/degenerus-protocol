@@ -232,9 +232,9 @@ contract ChainCallJudgeTest is DeployProtocol {
         }
     }
 
-    function test_capIsOsakaLessIntrinsicAndHumanBoxesSitsAboveIt() public view {
+    function test_capIsOsakaLessIntrinsicAndHumanBoxesFitsBelowIt() public view {
         assertEq(probe.TX_GAS_CAP(), 16_756_216);
-        assertGt(MineFlipAdmission.minGas(MineFlipAdmission.HUMAN_BOXES, false), probe.TX_GAS_CAP());
+        assertLt(MineFlipAdmission.minGas(MineFlipAdmission.HUMAN_BOXES, false), probe.TX_GAS_CAP());
     }
 
     function test_successWhileSelectionIsIdleIsFlagged() public {

@@ -41,10 +41,10 @@ contract DegenesisLivenessHandler is Test {
 
     uint256 internal constant DAY_OFFSET = 82_620;
     uint256 internal constant MAX_GAS = 30_000_000;
-    /// @dev This horizon deliberately permits the 14-day no-completed-session deadline.
+    /// @dev This horizon deliberately permits the 30-day no-completed-session deadline.
     ///      Answering a request does not complete its consumers or reset that deadline.
-    uint256 internal constant MAX_SIM_DAYS = 22;
-    uint256 internal constant COMPLETION_DEADLINE = 14 days;
+    uint256 internal constant MAX_SIM_DAYS = 38;
+    uint256 internal constant COMPLETION_DEADLINE = 30 days;
     uint256 internal constant FORCE_FULFILL_AFTER = 9 days;
     uint256 internal constant LEVEL_ONE_SEED = 60 ether;
     /// @dev Completion runs in chunks of 300 judged calls; 40 chunks is the 12,000-call bound.
@@ -89,7 +89,7 @@ contract DegenesisLivenessHandler is Test {
     uint256 public ghost_minGasCalls; // calls given exactly the action's minimum
     uint256 public ghost_tightSteps; // cheapest-progressing calls
     uint256 public ghost_belowMinOtherReverts; // below-minimum reverts that are not gas refusals
-    uint256 public ghost_bigBoxBuys; // a 2,000 ETH box or a 100-box order
+    uint256 public ghost_bigBoxBuys; // a 2,000 ETH box or a 1,000-box purchase
     uint256 public ghost_flipBuys; // FLIP-paid ticket buys
     uint256 public ghost_whaleBuys;
     uint256 public ghost_degenesisBuys;
@@ -169,7 +169,7 @@ contract DegenesisLivenessHandler is Test {
         _buyTickets(_actor(actorSeed), bound(qtySeed, 1, 40));
     }
 
-    /// @dev One type per order: small, medium, large presets or a custom, 1 to 100 boxes; the
+    /// @dev One type per order: small, medium, large presets or a custom, 1 to 1,000 boxes; the
     ///      custom reaches the 2,000 ETH per-box cap.
     function actBuyLootbox(uint256 actorSeed, uint256 kindSeed, uint256 qtySeed, uint256 sizeSeed)
         external
@@ -178,7 +178,7 @@ contract DegenesisLivenessHandler is Test {
         if (game.gameOver()) return;
         address a = _actor(actorSeed);
         uint256 kind = kindSeed % 5;
-        uint256 qty = kindSeed >> 8 & 3 == 0 ? 100 : bound(qtySeed, 1, 100);
+        uint256 qty = kindSeed >> 8 & 3 == 0 ? 1000 : bound(qtySeed, 1, 1000);
         uint256 order;
         uint256 value;
         (,,,, uint256 price) = game.purchaseInfo_g1027();
@@ -203,7 +203,7 @@ contract DegenesisLivenessHandler is Test {
         }
         vm.prank(a);
         try game.purchaseOrderFor{value: value}(0, 0, order, bytes32(0), MintPaymentKind.DirectEth, false) {
-            if (qty == 100 || kind == 4) ++ghost_bigBoxBuys;
+            if (qty == 1000 || kind == 4) ++ghost_bigBoxBuys;
         } catch {}
     }
 
@@ -698,7 +698,7 @@ contract DegenesisLivenessHandler is Test {
     }
 
     /// @dev Records when each new request appeared; answers one left open longer than
-    ///      FORCE_FULFILL_AFTER (VRF eventually delivers inside its 14-day timeout).
+    ///      FORCE_FULFILL_AFTER (VRF eventually delivers inside its 30-day timeout).
     function _trackRequest() internal {
         uint256 id = vrf.lastRequestId();
         if (id != _lastReq) {

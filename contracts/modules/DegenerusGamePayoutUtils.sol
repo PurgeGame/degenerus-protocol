@@ -28,8 +28,29 @@ import {IStETH} from "../interfaces/IStETH.sol";
 import {DegenerusGameStorage} from "../storage/DegenerusGameStorage.sol";
 import {ContractAddresses} from "../ContractAddresses.sol";
 
+interface IFlipWinPasses {
+    function creditPasses(uint32 id, uint32 normal, uint32 high) external;
+}
+
 /// @dev Shared payout helpers for jackpot-related modules.
 abstract contract DegenerusGamePayoutUtils is DegenerusGameStorage {
+    /// @dev The most FLIP one golden ticket, foil grand, foil match, FLIP bet or record-bounty chain
+    ///      pays, plus less than one pass's worth.
+    uint256 internal constant FLIP_WIN_MAX = 50_000_000;
+
+    /// @dev Bank whole high-roller passes for the part of a FLIP win above FLIP_WIN_MAX. Craps
+    ///      never reverts this call for the Game.
+    /// @return The FLIP still to pay: the limit plus what is left under one pass.
+    function _flipWin(uint32 id, uint256 flip) internal returns (uint256) {
+        if (flip <= FLIP_WIN_MAX) return flip;
+        uint256 above = flip - FLIP_WIN_MAX;
+        uint256 passes = above / HIGH_ROLLER_DAY_PASS_VALUE;
+        if (passes == 0) return flip;
+        if (passes > type(uint32).max) passes = type(uint32).max;
+        IFlipWinPasses(ContractAddresses.CRAPS).creditPasses(id, 0, uint32(passes));
+        return FLIP_WIN_MAX + above % HIGH_ROLLER_DAY_PASS_VALUE;
+    }
+
     IStETH internal constant payoutSteth = IStETH(ContractAddresses.STETH_TOKEN);
     function _transferSteth(address to, uint256 amount) internal {
         if (amount == 0) return;

@@ -17,17 +17,17 @@ import {
  * jackpot phase, then exercise the two clocks that govern liveness there.
  *
  * A jackpot phase in progress is never ended by the purchase deadline (the only VRF-alive
- * ending). The one thing that overrides it is the hard stall: fourteen days without a completed
+ * ending). The one thing that overrides it is the hard stall: thirty days without a completed
  * day always takes the dead-VRF deterministic ending, even if the VRF would still answer.
  *
- *   - Inside the stall window (no day completed for < 14 days) the jackpot phase continues
+ *   - Inside the stall window (no day completed for < 30 days) the jackpot phase continues
  *     and liveness stays false.
- *   - Once the stall reaches fourteen days the hard stall fires, overriding the phase.
+ *   - Once the stall reaches thirty days the hard stall fires, overriding the phase.
  *     mineFlip then reaches the terminal path and drains to terminal fund release even
  *     mid-jackpot, rather than bricking.
  *
  * The stall is measured from the last completed day (dailySessionState), which the warps below
- * move to exactly the 13- and 14-day thresholds.
+ * move to exactly the 29- and 30-day thresholds.
  */
 describe("LivenessMidJackpot", function () {
   this.timeout(600_000);
@@ -48,7 +48,7 @@ describe("LivenessMidJackpot", function () {
   }
 
   /**
-   * Repeatedly call mineFlip until gameOver latches. A 14-day stall always takes the dead-VRF
+   * Repeatedly call mineFlip until gameOver latches. A 30-day stall always takes the dead-VRF
    * deterministic ending (no VRF request, no wait for a word): the terminal drain walks its
    * cohorts one checkpoint per call and then latches gameOver.
    */
@@ -111,43 +111,43 @@ describe("LivenessMidJackpot", function () {
     );
   });
 
-  it("productive pause holds at exactly the 13-day stall (deadman not yet fired)", async function () {
+  it("productive pause holds at exactly the 29-day stall (deadman not yet fired)", async function () {
     const fixture = await loadFixture(deployAtJackpot);
     const { game } = fixture;
 
     expect(await game.jackpotPhase()).to.equal(true);
 
-    // Warp the stall to 13 days: the hard stall fires at 14, so
+    // Warp the stall to 29 days: the hard stall fires at 30, so
     // it stays unfired and the jackpot phase continues.
-    const warpDays = 13 - (await stallDays(game));
+    const warpDays = 29 - (await stallDays(game));
     expect(warpDays).to.be.greaterThan(0);
     await advanceTime(warpDays * 86400);
 
-    expect(await stallDays(game)).to.equal(13);
+    expect(await stallDays(game)).to.equal(29);
     expect(await game.jackpotPhase()).to.equal(true);
     expect(await game.livenessTriggered()).to.equal(
       false,
-      "13-day stall: deadman not yet fired, in-phase clock still suppressed"
+      "29-day stall: deadman not yet fired, in-phase clock still suppressed"
     );
   });
 
-  it("VRF-death deadman overrides the jackpot pause once the stall reaches fourteen days", async function () {
+  it("VRF-death deadman overrides the jackpot pause once the stall reaches thirty days", async function () {
     const fixture = await loadFixture(deployAtJackpot);
     const { game } = fixture;
 
     expect(await game.jackpotPhase()).to.equal(true);
 
-    // Warp the stall to 14 days: the hard stall fires. jackpotPhaseFlag is still set,
+    // Warp the stall to 30 days: the hard stall fires. jackpotPhaseFlag is still set,
     // yet liveness flips true because the hard stall takes the dead-VRF ending.
-    const warpDays = 14 - (await stallDays(game));
+    const warpDays = 30 - (await stallDays(game));
     expect(warpDays).to.be.greaterThan(0);
     await advanceTime(warpDays * 86400);
 
-    expect(await stallDays(game)).to.equal(14);
+    expect(await stallDays(game)).to.equal(30);
     expect(await game.jackpotPhase()).to.equal(true);
     expect(await game.livenessTriggered()).to.equal(
       true,
-      "14-day stall: deadman overrides the in-phase jackpot pause"
+      "30-day stall: deadman overrides the in-phase jackpot pause"
     );
   });
 
@@ -159,7 +159,7 @@ describe("LivenessMidJackpot", function () {
     expect(await game.gameOver()).to.equal(false);
 
     // Warp past the deadman, then drive mineFlip to the terminal drain.
-    await advanceTime(14 * 86400);
+    await advanceTime(30 * 86400);
     expect(await game.livenessTriggered()).to.equal(true);
 
     const reached = await driveToGameOver(game, deployer);

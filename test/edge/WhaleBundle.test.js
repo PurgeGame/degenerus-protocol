@@ -144,8 +144,8 @@ describe("WhaleBundle", function () {
         .connect(alice)
         .purchaseWhalePass(0, 1000, hre.ethers.ZeroHash, { value: eth(2400) });
       const events = await getEvents(tx, whaleModule, "LootBoxBuy");
-      expect(events.length).to.equal(1);
-      expect(events[0].args.amount).to.equal(eth(240), "the funded 10% is announced unfloored");
+      expect(events.length).to.equal(2, "100 boxes are two entries of 50");
+      expect(events[0].args.amount + events[1].args.amount).to.equal(eth(240), "the funded 10% is announced unfloored");
       expect(await game.afkingFundingOf(alice.address)).to.equal(0n, "charged exactly the quoted price");
     });
 

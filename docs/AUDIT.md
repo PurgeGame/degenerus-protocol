@@ -209,7 +209,7 @@ WWXRP value, supply, balances or draw weighting are excluded, whatever the vault
 A way for someone without the owner's authority to use those powers, and a path where WWXRP moves
 ETH, stETH, sDGNRS or tickets, or pays FLIP beyond what its draws pay by rule, remain in scope. See
 [the audit boundaries](../SECURITY.md#audit-boundaries). Findings that need a VRF outage approaching
-the 14-day hard-stall window, such as a word delivered in the last moments before that deadline, are
+the 30-day hard-stall window, such as a word delivered in the last moments before that deadline, are
 excluded; shorter outages are assessed on their own facts. Style-only reports and gas
 micro-optimizations are not audit priorities; see [out_of_scope.txt](../out_of_scope.txt).
 
@@ -273,6 +273,10 @@ Amounts:
   are not findings; wrong accounting or a stopped game is.
 - **Degenerette ETH bets return more than 100% on average at high activity scores** ([the
   math](DEGENERETTE-SINGLE-SYMBOL-MATH.md)). Most of a large win is paid as boxes.
+- **Limits that are a share of a pool read the pool when the reward settles.** The ticket part of a box above 10 ETH
+  and the ETH a Degenerette round pays follow the future pool at that moment. Someone who already sees the random word
+  can add ETH to the pool first, so that more of a big box rolls tickets instead of the second roll. The added ETH stays
+  in the pool, and the box still rolls tickets for at most a tenth of it.
 - **A foil pack bought with a low activity score or in a short level returns less than it costs on average.**
   Other ticket holders gain the difference.
 - **A record pool can be taken in steps.** Every order at least 20% above the last mark takes its share, so a big

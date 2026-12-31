@@ -406,9 +406,9 @@ contract TicketLifecycleTest is DeployProtocol {
     }
 
     /// @notice Purchase many lootboxes with diverse entropy seeds, open all, and verify that
-    ///         at least one far roll (offset 5-50) routes to the FF key. Then drive levels
+    ///         at least one far roll (offset 10-98) routes to the FF key. Then drive levels
     ///         forward and verify all FF queues for processed levels are drained.
-    /// @dev Lootbox far roll (offset 5-50) queues to FF key, drained by ticket work once the mint
+    /// @dev Lootbox far roll (offset 10-98) queues to FF key, drained by ticket work once the mint
     ///      ceiling reaches the level.
     ///
     ///      Each purchase is its own queue entry; the sweep seeds each box off a per-entry root
@@ -449,7 +449,7 @@ contract TicketLifecycleTest is DeployProtocol {
 
         // The selected roll: buyer 0, a fresh wallet, now owes entries on a far-future key in the band.
         bool buyer0Far = false;
-        for (uint24 lvl = 6; lvl <= 51 && !buyer0Far; lvl++) {
+        for (uint24 lvl = 11; lvl <= 99 && !buyer0Far; lvl++) {
             if (_ticketsOwed(lvl | TICKET_FAR_FUTURE_BIT, lboxBuyers[0]) > 0) buyer0Far = true;
         }
         assertTrue(buyer0Far, "the selected far roll queued buyer 0 on a far-future key");
@@ -1599,18 +1599,18 @@ contract TicketLifecycleTest is DeployProtocol {
     }
 
     /// @notice Pick an rngWord whose FIRST box for `player` takes the ticket path and lands in the
-    ///         far band (offset 5-50).
+    ///         far band (offset 10-98).
     /// @dev SELECTION ONLY — it decides which word to inject, never what the test accepts. The
     ///      assertion reads the real far-future entries. Mirrors the production roll of the entry
     ///      sweep (`seed = hash3(BOX_OPEN, root, nonce)`, see `_boxSeed`; far iff
-    ///      `uint16(seed) % 100 < 20`, tickets iff `uint16(seed >> 40) % 20 < 8`), which is why a
+    ///      `uint16(seed) % 100 < 25`, tickets iff `uint16(seed >> 40) % 20 < 8`), which is why a
     ///      drift in that mapping surfaces as a failed far-future assertion rather than as a
     ///      quietly-vacuous pass.
     function _farRollWord(uint48 buffer, address player) internal view returns (uint256) {
         for (uint256 n = 1; n < 10_000; ++n) {
             uint256 w = uint256(keccak256(abi.encode("SRC-05", n)));
             uint256 seed = _boxSeed(w, buffer, player, 1);
-            if (uint16(seed) % 100 < 20 && uint16(seed >> 40) % 20 < 8) return w;
+            if (uint16(seed) % 100 < 25 && uint16(seed >> 40) % 20 < 8) return w;
         }
         revert("no far-roll word found");
     }
@@ -1751,13 +1751,13 @@ contract TicketLifecycleTest is DeployProtocol {
     /// @notice Pick a word whose FIRST box for `player` takes the ticket path and lands at offset 0
     ///         of the near band, i.e. on the live mint level (always within the mint ceiling).
     /// @dev SELECTION ONLY, like `_farRollWord`: the assertions still read the real queues.
-    ///      Mirrors `_rollTargetLevel` (near iff `uint16(seed) % 100 >= 20`, offset
-    ///      `uint8(seed >> 16) % 5`) and `_resolveLootboxRoll` (tickets iff `uint16(seed >> 40) % 20 < 8`).
+    ///      Mirrors `_rollTargetLevel` (near iff `uint16(seed) % 100 >= 25`, offset
+    ///      `uint8(seed >> 16) % 10`) and `_resolveLootboxRoll` (tickets iff `uint16(seed >> 40) % 20 < 8`).
     function _nearRollWord(uint48 buffer, address player) internal view returns (uint256) {
         for (uint256 n = 1; n < 10_000; ++n) {
             uint256 w = uint256(keccak256(abi.encode("SRC-04", n)));
             uint256 seed = _boxSeed(w, buffer, player, 1);
-            if (uint16(seed) % 100 >= 20 && uint8(seed >> 16) % 5 == 0 && uint16(seed >> 40) % 20 < 8) return w;
+            if (uint16(seed) % 100 >= 25 && uint8(seed >> 16) % 10 == 0 && uint16(seed >> 40) % 20 < 8) return w;
         }
         revert("no near-roll ticket word found");
     }

@@ -22,7 +22,7 @@ contract SweepBoundaryHost is DegenerusGame {
 }
 
 /// @title FinalSweepBoundary -- the final sweep runs at exactly GO_TIME + 30 days, never earlier
-/// @notice A real hard-stall ending (14 days without a completed day) runs through mineRun until
+/// @notice A real hard-stall ending (30 days without a completed day) runs through mineRun until
 ///         the terminal payout stamps GO_TIME (`_finishTerminalPayout`). The sweep delay is the
 ///         literal `30 days` in two places: `_nextMinerAction` selects Terminal after game over
 ///         only when `block.timestamp >= GO_TIME + 30 days`, and `_handleFinalSweep` returns
@@ -49,8 +49,8 @@ contract FinalSweepBoundaryTest is DeployProtocol {
         vm.prank(SAVER);
         game.depositAfkingFunding{value: SAVED}(saverId);
         _completeDay();
-        // No completed day for 14 days: the hard-stall ending.
-        vm.warp(vm.getBlockTimestamp() + 15 days);
+        // No completed day for 30 days: the hard-stall ending.
+        vm.warp(vm.getBlockTimestamp() + 31 days);
         assertTrue(game.livenessTriggered(), "fixture: hard stall triggered");
         for (uint256 i; i < 256 && game.gameOverTimestamp() == 0; ++i) {
             _fulfillPending();

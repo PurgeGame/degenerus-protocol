@@ -358,7 +358,7 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
     }
 
     /// @notice Live level-3 game with open loans, coinflip stakes and an sDGNRS batch; no one cranks
-    ///         for 31 days. That is a hard stall (no day completed for 14 days): VRF would answer, but
+    ///         for 31 days. That is a hard stall (no day completed for 30 days): VRF would answer, but
     ///         the ending always takes the deterministic path. Then the 30-day final sweep, then
     ///         post-game-over claims and burns.
     function testGameOverHardStall() public {
@@ -403,7 +403,7 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
         uint256 idleDays = 30;
         (bool complete,, uint48 completedAt) = game.dailySessionState();
         assertTrue(complete, "every day completed");
-        assertLt(block.timestamp, uint256(completedAt) + 14 days, "no hard stall: days kept completing");
+        assertLt(block.timestamp, uint256(completedAt) + 30 days, "no hard stall: days kept completing");
         uint256 requestsAtDeadline = mockVRF.lastRequestId();
         uint24 d = _today();
         uint256 rounds;

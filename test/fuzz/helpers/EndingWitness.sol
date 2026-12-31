@@ -9,8 +9,8 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 /// @title EndingWitness -- was a terminal latch due when the engine took it?
 /// @notice Read raw Game storage immediately before a mining call, at the same timestamp,
 ///         and re-derive from this file's own arithmetic whether a documented ending could
-///         fire: the deadman (14 days after the last certified daily completion), a VRF
-///         request left unpublished for 14 days, or the purchase timeout (30 logical days
+///         fire: the deadman (30 days after the last certified daily completion), a VRF
+///         request left unpublished for 30 days, or the purchase timeout (30 logical days
 ///         into a purchase phase whose next pool, with the pending credit of a frozen pool, is
 ///         still at or below its target). If the engine latches terminal state (`gameOver`
 ///         or the terminal entry bit) across a call for which `due` was false, the ending was
@@ -25,7 +25,7 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 library EndingWitness {
     Vm private constant VM = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
-    uint256 internal constant VRF_DEAD_TIMEOUT = 14 days;
+    uint256 internal constant VRF_DEAD_TIMEOUT = 30 days;
     uint256 internal constant PURCHASE_TIMEOUT_DAYS = 30;
     uint256 internal constant CENTURY_FLOOR_BPS = 20_000;
     uint256 internal constant CENTURY_FLOOR_MID_BPS = 15_000;

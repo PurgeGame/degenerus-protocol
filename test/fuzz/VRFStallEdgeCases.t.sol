@@ -50,7 +50,7 @@ contract VRFStallEdgeCases is LogicalDaysFixture {
         assertEq(uint24(afterHeader >> 24), 2);
         (,,uint48 afterCompleted) = game.dailySessionState();
         assertEq(afterCompleted, completed);
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         assertTrue(game.livenessTriggered());
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.Terminal));
     }

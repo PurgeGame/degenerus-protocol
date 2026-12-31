@@ -61,7 +61,7 @@ The powers in full:
   advance could therefore prefer the replacement. That is accepted: the replacement is a new random
   word, never a chosen one. A coordinator swap that re-issues a request gives it one fresh retry, usable 20 hours
   after the swap, so a request the new coordinator answers within that time cannot be replaced; the
-  swap does not move the 14-day VRF-dead deadline. Once that deadline has passed, or the
+  swap does not move the 30-day VRF-dead deadline. Once that deadline has passed, or the
   final draw's word has arrived, no swap can execute.
 - Propose a VRF coordinator swap after 44 hours of stall. The community proposal path opens only
   after a seven-day stall and requires the proposer to hold at least 0.5% of sDGNRS voting supply;
@@ -142,7 +142,7 @@ balance. Daily, retry, Craps and terminal requests are not balance-gated.
 Rotating to a lane with a higher maximum gas price or premium does not update the compiled
 constants. The subscription must have enough ETH for the selected coordinator's actual billing.
 Underfunding can leave requests unanswered until `donateVrf` or a direct top-up funds them; retry,
-rotation and the 14-day ending retain their existing rules. Credit pricing and refill sources are
+rotation and the 30-day ending retain their existing rules. Credit pricing and refill sources are
 described in [Native randomness funding](ECONOMIC_DISCLOSURES.md#native-randomness-funding).
 
 ## Audit boundaries

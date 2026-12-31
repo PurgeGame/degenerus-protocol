@@ -63,12 +63,12 @@ contract PurchaseDeadlineTest is Test {
         assertTrue(h.liveness(), "nothing thaws an ending that has started");
     }
 
-    function test_FundedPhasesOnlyFaceFourteenDayHardDeadline() public {
+    function test_FundedPhasesOnlyFaceThirtyDayHardDeadline() public {
         uint48 nowTs = uint48(vm.getBlockTimestamp());
         for (uint8 phase = 1; phase <= 2; ++phase) {
             h.seed(5, 31, true, nowTs); h.phase(phase);
-            vm.warp(uint256(nowTs) + 14 days - 1); assertFalse(h.liveness());
-            vm.warp(uint256(nowTs) + 14 days); assertTrue(h.liveness());
+            vm.warp(uint256(nowTs) + 30 days - 1); assertFalse(h.liveness());
+            vm.warp(uint256(nowTs) + 30 days); assertTrue(h.liveness());
         }
     }
 }

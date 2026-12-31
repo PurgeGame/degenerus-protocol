@@ -70,7 +70,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     /// @param betId The bet's id within `index` (queue position + 1).
     /// @param totalPayout Total payout across all spins. For a FLIP bet the summed spin
     ///        payouts double or zero on the bet's survival flip, then collapse to a whole-FLIP
-    ///        floor or, above FLIP_ROUND_THRESHOLD, a 100-FLIP multiple (FlipRoundLib).
+    ///        floor or, above FLIP_ROUND_THRESHOLD, a 100-FLIP multiple (FlipRoundLib). What a
+    ///        FLIP bet wins above FLIP_WIN_MAX is banked as Craps passes and is not in it.
     /// @param resultTraits The spin-0 house result traits.
     /// @param spins Five bytes per spin, spin 0 first: the player's traits (4 bytes,
     ///        big-endian), then score S (low 4 bits, 1-9) | house wild count W (bits 4-6).
@@ -108,7 +109,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     ///        bit 224 = FLIP survival flag (1 = the survival flip won; unused for WWXRP/ETH).
     ///        The hero lane is the player lane with its wild bit (0x40) set.
     /// @param payout Total reward: WWXRP requested (before WWXRP's gameMintScale), FLIP (returned to the box caller and credited
-    ///        through coinflip at flush; a record-bounty chain joins its bettor's batched mint), or the ETH
+    ///        through coinflip at flush; a record-bounty chain joins its bettor's batched mint), before
+    ///        any FLIP win limit, or the ETH
     ///        gross (= ethShare + the recirc).
     /// @param ethShare ETH credited to the player's claimable winnings (0 for WWXRP/FLIP). The
     ///        recirculated remainder is derivable as `payout - ethShare` (ETH only); that recirc
@@ -147,6 +149,11 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     ///      future pool in ETH, measured at the round's first ETH win. Each win takes at most half
     ///      of what is left of that.
     uint256 private constant ROUND_CAP_DIVISOR = 5;
+
+    /// @dev A placed bet's box rolls tickets for at most this many times the ETH its wins took, so
+    ///      one round rolls tickets for at most three fifths of the future pool. Both count the box
+    ///      before its activity multiplier.
+    uint256 private constant BOX_TICKETS_PER_ETH = 3;
 
     /// @dev Referrer's FLIP credit on the box value of S>=5 ETH spins (4.26%).
     uint16 private constant AFFILIATE_BOX_BPS = 426;
@@ -237,7 +244,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
     ///      the next bet belongs to someone else or the call ends (additive, so the result
     ///      equals per-spin writes). The prize-pool decrement runs against a running local:
     ///      read once at the first ETH win, decremented in memory per spin (so each spin's
-    ///      ETH_WIN_CAP_BPS cap sees the shrinking pool), written back once at flush.
+    ///      ETH_WIN_CAP_BPS cap sees the shrinking pool), written back at flush and before each
+    ///      win box, whose ticket limit reads the stored pool.
     ///      Lootbox-share is NOT accumulated here — it is summed PER betId and resolved once
     ///      per bet inside _resolveBetWork (resolution-batch-invariant).
     struct ResolveAcc {
@@ -250,6 +258,7 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         uint256 runningFuture; // running futurePrizePool
         bool placedBets; // the round cap applies (box spins roll their own card)
         uint256 roundLeft; // the round's remaining allowance in LR_ETH_SCALE; placed bets only
+        uint256 noTickets; // the part of this bet's box that may not roll tickets; placed bets only
     }
 
     /// @dev Per-bet results kept together to bound stack use across the payout calls.
@@ -484,7 +493,7 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         // a losing bet pays zero whether resolved or abandoned, so selective resolution
         // earns nothing. The accumulator holds exactly this bet's payout once (added per
         // spin), so doubling adds it again and zeroing subtracts it back out. The outcome
-        // reads off DegeneretteResolved: totalPayout vs the payouts its packed spins imply.
+        // reads off DegeneretteResolved: totalPayout is zero or not.
         if (c.currency == CURRENCY_FLIP && c.totals.totalPayout != 0) {
             if (EntropyLib.hash3(RngTags.BET_SURVIVAL, c.rngWord, c.betId) & 1 == 1) {
                 c.acc.flipMint += c.totals.totalPayout;
@@ -512,6 +521,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
                     EntropyLib.hash3(RngTags.BET_ROUND, c.rngWord, c.betId)
                 )
                 : c.totals.totalPayout;
+            // Per bet, not at the flush: the flush depends on where a mining call stops.
+            rounded = _flipWin(c.playerId, rounded);
             if (rounded > c.totals.totalPayout) {
                 c.acc.flipMint += rounded - c.totals.totalPayout;
             } else if (rounded < c.totals.totalPayout) {
@@ -526,12 +537,17 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
         if (c.totals.betLootboxShare > 0) {
             // The bet-win recirc box itemizes its contents via LootBoxOpened (like every box path)
             // so the per-box FLIP datum is recoverable.
+            // The box limits its tickets by the stored futurepool, so this round's ETH wins go
+            // back first: the limit must not depend on where a mining call stops.
+            _flushPool(c.acc);
             _boxResolveLootboxDirect(
                 c.playerId,
                 c.totals.betLootboxShare,
                 EntropyLib.hash3(RngTags.BET_BOX, c.rngWord, c.betId),
-                c.activityScore
+                c.activityScore,
+                c.acc.noTickets
             );
+            c.acc.noTickets = 0;
         }
 
         // Affiliate reward: 4.26% of the box value from high-match (s>=5) ETH spins, as FLIP
@@ -566,14 +582,14 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
             // The cursor retires this claim. A later flagged bet overwrites the
             // side slot; an unflagged bet never reads it when the buffer is reused.
             // The chain's FLIP joins the owner's batched mint, which pays the owner's payee.
-            c.acc.flipMint += _flipSpinChain(
+            c.acc.flipMint += _flipWin(c.playerId, _flipSpinChain(
                 c.playerId,
                 recordBounty * TOKEN_MATH_SCALE,
                 c.activityScore,
                 EntropyLib.hash3(RngTags.BET_RECORD, c.rngWord, c.betId),
                 c.symbol,
                 BOX_SPIN_TYPE_RECORD
-            );
+            ));
         }
     }
 
@@ -661,6 +677,12 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
             if (ethShare > maxEth) {
                 lootboxShare += ethShare - maxEth;
                 ethShare = maxEth;
+                // A win in full takes a quarter in ETH, so its box is at most three times that.
+                // What the cap moves into the box beyond this rolls no tickets: otherwise bets
+                // sharing one card could bury the next levels in tickets, box by box.
+                if (acc.placedBets && lootboxShare > ethShare * BOX_TICKETS_PER_ETH) {
+                    acc.noTickets += lootboxShare - ethShare * BOX_TICKETS_PER_ETH;
+                }
                 emit PayoutCapped(playerId, ethShare, lootboxShare);
             }
             unchecked {
@@ -1231,7 +1253,8 @@ abstract contract DegenerusGameDegeneretteModule is GameBoxInternals,
                     playerId,
                     lootboxShare,
                     EntropyLib.hash2(RngTags.SPIN_RECIRC, seed),
-                    activityScore
+                    activityScore,
+                    0
                 )
             );
             if (!ok) {

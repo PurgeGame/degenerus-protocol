@@ -37,7 +37,8 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     }
 
     function decode(uint256 boxOrder, uint24 lvl) external pure returns (uint256 lanes, uint256 cost) {
-        return _decodeBoxOrder(boxOrder, lvl);
+        (lanes, cost) = _decodeBoxOrder(boxOrder, lvl);
+        lanes |= _boxOrderQuantity(boxOrder) << LB_QTY_SHIFT;
     }
 
     function activeLevel() external view returns (uint24) { return _activeTicketLevel(); }
@@ -78,7 +79,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     /// @dev Append an arbitrary entry word through the production append (for entries no
     ///      affordable purchase can build, such as maximum-size customs).
     function appendEntry(uint256 word, uint256 pendingWei) external returns (uint48 buffer, uint32 position) {
-        return _appendBoxEntry(word, pendingWei, false);
+        return _appendBoxEntries(word & ~(LB_QTY_MASK << LB_QTY_SHIFT), _boxEntryCount(word), pendingWei, false);
     }
 
     function setLevel(uint24 lvl) external { level = lvl; }
@@ -109,7 +110,7 @@ contract QueueHost is GamePurchaseBox, DegenerusGame {
     function direct(uint32 id, uint256 amount, uint256 rngWord) external {
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
             abi.encodeWithSignature(
-                "resolveLootboxDirect(uint32,uint256,uint256,uint16)", id, amount, rngWord, uint16(0)
+                "resolveLootboxDirect(uint32,uint256,uint256,uint16,uint256)", id, amount, rngWord, uint16(0), uint256(0)
             )
         );
         if (!ok) assembly ("memory-safe") { revert(add(data, 32), mload(data)) }

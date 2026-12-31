@@ -236,7 +236,7 @@ abstract contract GamePurchase is
     /// @dev Handles payment routing, affiliates, and queues.
     /// @param buyerId Recipient of the purchased items.
     /// @param entryQuantityScaled Purchase units: 100 = one entry (a quarter ticket), 400 = one whole ticket.
-    /// @param boxOrder Packed box order: [quantity:7][kind:2][customUnits:21].
+    /// @param boxOrder Packed box order: [quantity:7][kind:2][customUnits:21][quantityHigh:3].
     /// @param affiliateCode Referral code for affiliate attribution.
     /// @param payKind Payment kind selector (ETH/claimable/combined).
     function _purchase(
@@ -584,8 +584,7 @@ abstract contract GamePurchase is
             quote,
             buyerId
         );
-        // The ordinary leg's cost is the quote above: same input, same active level.
-        if (boxWord != 0) _appendBoxOrder(boxWord, cost - quote.ticketCost);
+        if (boxWord != 0) _appendBoxOrder(boxWord, boxOrder);
     }
 
     /// @dev Phase flag, level, whole-ticket price at the active purchase level, and the
@@ -626,11 +625,11 @@ abstract contract GamePurchase is
             quote,
             payerId
         );
-        if (boxWord != 0) _appendBoxOrder(boxWord, _boxQuote(boxOrder));
+        if (boxWord != 0) _appendBoxOrder(boxWord, boxOrder);
     }
 
     // ---- Box-order legs ----
-    // Each purchase builds one entry word and appends it after its last leg.
+    // Each purchase builds one entry word and appends it after its last leg, once per 50 boxes.
 
     /// @dev Price a purchase's ordinary leg at the active level, for the overpay cap and the
     ///      paid-admission spend. Validates the input exactly as `_beginBoxOrder` will.
@@ -638,10 +637,19 @@ abstract contract GamePurchase is
         if (boxOrder != 0) (, cost) = _decodeBoxOrder(boxOrder, _activeTicketLevel());
     }
 
-    /// @dev Append a purchase's completed entry and announce its ordinary leg.
-    function _appendBoxOrder(uint256 word, uint256 ordinaryCost) private {
-        (uint48 index, uint32 position) = _appendBoxEntry(word, ordinaryCost, true);
-        if (ordinaryCost != 0) emit LootBoxBuy(uint32(word), index, position, ordinaryCost);
+    /// @dev Append a purchase's boxes and announce each entry. `word` is complete except for its
+    ///      quantity; every entry carries the same size, score, boost and distress.
+    function _appendBoxOrder(uint256 word, uint256 boxOrder) private {
+        uint256 left = _boxOrderQuantity(boxOrder);
+        uint256 size = ((word >> LB_UNITS_SHIFT) & LB_UNITS_MASK) * LB_VALUE_UNIT;
+        (uint48 index, uint32 position) = _appendBoxEntries(word, left, left * size, true);
+        unchecked {
+            while (left > MAX_BOXES_PER_ORDER) {
+                emit LootBoxBuy(uint32(word), index, position++, MAX_BOXES_PER_ORDER * size);
+                left -= MAX_BOXES_PER_ORDER;
+            }
+            emit LootBoxBuy(uint32(word), index, position, left * size);
+        }
     }
 
     struct PurchaseWork {

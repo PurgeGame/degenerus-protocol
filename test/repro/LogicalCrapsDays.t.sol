@@ -17,7 +17,7 @@ contract LogicalCrapsDaysTest is LogicalDaysFixture {
         uint256 request = _requestLogical();
         mockVRF.fulfillRandomWords(request, 0xC0FFEE);
         (,,uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         for (uint256 i; i < 100 && !game.gameOver(); ++i) game.mineRun(0);
         assertTrue(game.gameOver());
         assertEq(crapsBattle.bonusCursorOf(slot), 0, "terminal Game never executes the battle");

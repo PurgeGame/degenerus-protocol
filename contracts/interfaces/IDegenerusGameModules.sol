@@ -309,11 +309,13 @@ interface IDegenerusGameLootboxModule {
     /// @param amount Amount associated with the lootbox
     /// @param rngWord Random word for lootbox resolution
     /// @param activityScore Frozen activity score in whole points for the EV multiplier (caller-snapshotted)
+    /// @param noTickets The part of `amount` that may not roll tickets
     function resolveLootboxDirect(
         uint32 id,
         uint256 amount,
         uint256 rngWord,
-        uint16 activityScore
+        uint16 activityScore,
+        uint256 noTickets
     ) external payable;
 
     /// @notice Resolves an sDGNRS redemption's full lootbox leg (auth, reserve debit, pool

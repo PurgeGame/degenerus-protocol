@@ -149,7 +149,7 @@ contract DegradeTerminalRetiredStampTest is DeployProtocol {
         vm.etch(address(game), realCode);
         _fixture(abi.encodeCall(RetiredStampSeeder.retireBuffer, (tlvl)));
 
-        assertTrue(game.livenessTriggered(), "request unanswered 15 days");
+        assertTrue(game.livenessTriggered(), "request unanswered 31 days");
         for (uint256 i; i < 20 && !game.gameOver(); ++i) game.mineRun(0);
         assertTrue(game.gameOver(), "dead ending reached game over");
 

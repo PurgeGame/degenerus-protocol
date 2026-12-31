@@ -150,7 +150,7 @@ contract LogicalGameDaysTest is LogicalDaysFixture {
         }
         _fixture(abi.encodeCall(LogicalDayHeaders.reserveClaims, (claimantId, uint128(7 ether), uint128(5 ether))));
         (,,uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + (stuck < 5 ? 14 days : 1 days));
+        vm.warp(uint256(completed) + (stuck < 5 ? 30 days : 1 days));
         // Exercise the trigger-to-closure window in all seven exits.
         _syncCoinflipFixtureDay(game.currentDayView_g542950());
         address late = address(0x1A7E);
@@ -180,7 +180,7 @@ contract LogicalGameDaysTest is LogicalDaysFixture {
             }
             assertEq(mockVRF.lastRequestId(), 0, "the coordinator never accepted the terminal request");
             assertFalse(game.gameOver(), "normal ending still waits for unavailable entropy");
-            vm.warp(uint256(completed) + 14 days);
+            vm.warp(uint256(completed) + 30 days);
         }
         assertTrue(game.livenessTriggered(), "ending takes precedence");
         assertEq(game.nextMinerAction(), uint8(DegenerusGameStorage.MinerAction.Terminal));

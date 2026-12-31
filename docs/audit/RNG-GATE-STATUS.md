@@ -149,7 +149,7 @@ Ruled classes (each needs a line that names its input and pins its writers, or a
 - Quests roll at the request from the prior applied word.
 - Taking, repaying or seizing a loan after seeing the word is within the rules.
 - The gate treats several accounts of one owner as one actor. Playing through several accounts is allowed.
-- Findings that need a 14-day VRF stall are out of scope; the governance coordinator swap may redraw an
+- Findings that need a 30-day VRF stall are out of scope; the governance coordinator swap may redraw an
   undelivered request after a stall.
 - The coin win bit is the raw word plus nudges; rewards are never capped to a budget.
 - VRF, stETH and LINK are non-hostile dependencies; other outside state is bounded.

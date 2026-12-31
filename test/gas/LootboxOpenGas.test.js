@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Box-opening gas witnesses through mineFlip, the single engine door. Real purchases and VRF
-// callbacks create one ordinary box or the maximum 100-box order. Each measured receipt is a
+// callbacks create one ordinary box or the maximum 50-box order. Each measured receipt is a
 // separate cold transaction, including intrinsic gas. The engine's human-box stage admits whole
 // entries while the call's remaining gas covers the next entry's declared bound, so each measured
 // call starts at that stage with a realistic 10M allowance (or one sized for exactly one maximum
@@ -21,11 +21,11 @@ import { eth, ZERO_BYTES32 } from "../helpers/testUtils.js";
 const OPEN_GAS_ALLOWANCE = 10_000_000n;
 // MineFlipGasBounds: HUMAN_ENTRY_GAS, HUMAN_BOX_GAS, HUMAN_TAIL_GAS (one entry's admission bound).
 const HUMAN_ENTRY_GAS = 3_200_000n;
-const HUMAN_BOX_GAS = 125_000n;
+const HUMAN_BOX_GAS = 215_000n;
 const HUMAN_TAIL_GAS = 80_000n;
-// A maximum entry reserves 15.7M including fresh state. One 16.2M call opens it,
+// A maximum entry reserves 13.95M including fresh state. One 14.45M call opens it,
 // then leaves the next owner's whole order queued for its own transaction.
-const MAX_ORDER_BOXES = 100n;
+const MAX_ORDER_BOXES = 50n;
 const MAX_ORDER_FRAME_GAS = 500_000n;
 const ONE_MAX_ENTRY_ALLOWANCE = HUMAN_ENTRY_GAS + MAX_ORDER_BOXES * HUMAN_BOX_GAS + MAX_ORDER_FRAME_GAS;
 // Intrinsic gas, calldata, Game -> miner -> AFK module dispatch, the empty consumer stages
@@ -34,7 +34,7 @@ const ENGINE_OVERHEAD_GAS = 100_000n;
 const MINER_TICKETS = 4n; // DegenerusGameStorage.MinerAction.Tickets
 const TICKET_CHECKPOINT_GAS = 3_000_000;
 // Clears the AFKing consumer stage (its genesis ring scan) but cannot admit a human entry
-// (declared >= 3.325M plus the engine's worker and return reserves).
+// (declared >= 3.415M plus the engine's worker and return reserves).
 const AFKING_STAGE_GAS = 1_300_000;
 const WORD = 266266n;
 const root = async (name) => {
@@ -96,7 +96,7 @@ async function prepare(f, buyers, count, singleCustom) {
   await f.game.mineRun(0, { gasLimit: 1_000_000 });
   // The buyers' real tickets were frozen into the read cohort by the mid-day request. Their
   // drain is a keeper-only checkpoint that precedes every box stage; a bounded allowance
-  // admits a ticket round but not a 100-box entry (declared 15.7M), so it stays unopened.
+  // admits a ticket round but not a 50-box entry (declared 13.95M), so it stays unopened.
   for (let i = 0; i < 10 && (await f.game.rngConsumerStage_g379()) === 0n; i++) {
     expect(await f.game.nextMinerAction(), "only the ticket checkpoint precedes the boxes").to.equal(MINER_TICKETS);
     await f.game.mineRun(0, { gasLimit: TICKET_CHECKPOINT_GAS });
@@ -174,13 +174,13 @@ describe("LootboxOpenGas — mineFlip box opening and maximum-size order", funct
     await expectNoFurtherOpening(f, state);
   });
 
-  it("opens two maximum 100-box orders in separate bounded cold transactions without skipping the second owner", async function () {
+  it("opens two maximum 50-box orders in separate bounded cold transactions without skipping the second owner", async function () {
     const f = await loadFixture(readyDailyFixture);
-    const state = await prepare(f, [f.alice, f.bob], 100n, false);
-    const first = await measureOpen(f, state, f.alice, 0, 100n, ONE_MAX_ENTRY_ALLOWANCE);
+    const state = await prepare(f, [f.alice, f.bob], 50n, false);
+    const first = await measureOpen(f, state, f.alice, 0, 50n, ONE_MAX_ENTRY_ALLOWANCE);
     expect(await boxCursorOf(f.game), "budget break leaves the next owner's entry unopened").to.equal(1n);
     expect(await f.game.boxIndexComplete(state.index)).to.equal(false);
-    const second = await measureOpen(f, state, f.bob, 1, 100n, ONE_MAX_ENTRY_ALLOWANCE);
+    const second = await measureOpen(f, state, f.bob, 1, 50n, ONE_MAX_ENTRY_ALLOWANCE);
     expect(second.blockNumber).to.be.gt(first.blockNumber);
     expect(await f.game.boxIndexComplete(state.index)).to.equal(true);
     await expectNoFurtherOpening(f, state);

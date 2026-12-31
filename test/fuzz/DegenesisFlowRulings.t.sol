@@ -246,11 +246,11 @@ contract DegenesisOneTypePerBuy is DegenesisFixture {
         assertTrue(_buyBox(BoxOrderLib.boCustom(2_000 ether), 2_000 ether), "the 2,000 ETH maximum buys");
 
         uint256[8] memory bad = [
-            BoxOrderLib.boInput(0, 1, 0) | (uint256(1) << 30), // second field above the input
+            BoxOrderLib.boInput(0, 1, 0) | (uint256(1) << 33), // second field above the input
             BoxOrderLib.boSmalls(1) | (BoxOrderLib.boMeds(1) << 30), // a second kind packed above
             BoxOrderLib.boInput(1, 1, 50), // a preset carrying units
             BoxOrderLib.boInput(3, 0, 50), // custom with zero count
-            BoxOrderLib.boInput(0, 101, 0), // 101 boxes
+            BoxOrderLib.boInput(0, 1_001, 0), // 1,001 boxes
             BoxOrderLib.boInput(3, 1, 9), // below 0.01 ETH
             BoxOrderLib.boInput(3, 1, 2_000_001), // above 2,000 ETH
             BoxOrderLib.boInput(3, 1, 10) | (uint256(1) << 255)

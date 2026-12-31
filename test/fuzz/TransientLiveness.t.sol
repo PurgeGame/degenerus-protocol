@@ -46,7 +46,7 @@ contract TransientLivenessUnitTest is Test {
     }
     function test_HardStallIgnoresTargetRescueAndPhase() public {
         for (uint8 phase; phase < 3; ++phase) {
-            h.seed(5, 0, false, uint48(vm.getBlockTimestamp() - 14 days));
+            h.seed(5, 0, false, uint48(vm.getBlockTimestamp() - 30 days));
             h.pool(100 ether); h.phase(phase);
             assertEq(uint8(h.reason()), uint8(DegenerusGameStorage.EndingReason.HardStall));
         }
@@ -57,12 +57,12 @@ contract TransientLivenessUnitTest is Test {
         assertFalse(h.liveness());
     }
     function test_PublishedWordCannotExtendHardDeadline() public {
-        h.seed(5, 3, false, uint48(vm.getBlockTimestamp() - 14 days));
+        h.seed(5, 3, false, uint48(vm.getBlockTimestamp() - 30 days));
         h.commitment(uint48(vm.getBlockTimestamp()), true);
         assertTrue(h.liveness());
     }
     function test_RequestRetryCannotExtendHardDeadline() public {
-        h.seed(5, 3, false, uint48(vm.getBlockTimestamp() - 14 days));
+        h.seed(5, 3, false, uint48(vm.getBlockTimestamp() - 30 days));
         h.commitment(uint48(vm.getBlockTimestamp()), false);
         assertTrue(h.liveness());
     }

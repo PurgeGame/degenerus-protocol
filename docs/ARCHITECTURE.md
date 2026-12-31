@@ -164,12 +164,12 @@ nudges)` records the apply. Mid-day requests apply no nudge.
 `retryRng` (Admin, once, 20 hours after the later of the request and its coordinator-swap
 re-issue) is transport-only: it spends the single retry and replaces the request ID. It runs no
 seal or buffer swap and does not move `rngRequestTime`, so the logical day, request kind,
-committed cohort and 14-day timeout origin are unchanged. A coordinator swap
+committed cohort and 30-day timeout origin are unchanged. A coordinator swap
 (`updateVrfCoordinatorAndSub`) re-issues an undelivered request the same way and leaves a
 delivered word in place. The re-issue re-arms the retry and stamps `vrfReissuedAt`, which only
 the retry reads, so the retry is due 20 hours after the swap. Neither path recommits a cohort;
 purchases made after the original seal stay in the next cohort. A normal ending's terminal request
-can still be swapped. Once its word is delivered, or the 14-day deadline has passed, no further word
+can still be swapped. Once its word is delivered, or the 30-day deadline has passed, no further word
 can count and the swap reverts.
 
 ### Settlement boundaries
@@ -183,7 +183,7 @@ drains the future pool separately, leaving current-level queues for the daily re
 during a turbo last-purchase window. Without one, the pool freezes when the last purchase day latches
 (at the seal, or inside a turbo transition's own request), and the last-purchase transition drains it
 in the ordinary sweep before any jackpot, the early-bird draw included. An unanswered request keeps
-the 14-day deterministic ending.
+the 30-day deterministic ending.
 Early-created tickets leave the unminted future-queue jackpot-battle draw. No extra request is
 scheduled for ticket minting.
 
@@ -217,9 +217,9 @@ day has begun, if the next pool, with the credit waiting in a frozen pool, is st
 target (`_endingReason`). A funded
 last-purchase/jackpot phase can finish beyond that boundary.
 
-Two wall-clock deadlines are independent of logical days (`_VRF_DEAD_TIMEOUT` = 14 days): no daily
-session completed within 14 days of the last completion (`_vrfDeadmanFired`), or an unpublished
-request 14 days after it was first sent (`_vrfDead`; retries and re-issues keep the original send
+Two wall-clock deadlines are independent of logical days (`_VRF_DEAD_TIMEOUT` = 30 days): no daily
+session completed within 30 days of the last completion (`_vrfDeadmanFired`), or an unpublished
+request 30 days after it was first sent (`_vrfDead`; retries and re-issues keep the original send
 time). Either gives `EndingReason.HardStall`, even if VRF would still answer.
 
 The ending, in order:

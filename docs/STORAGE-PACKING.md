@@ -72,7 +72,7 @@ Source: [contracts/storage/DegenerusGameStorage.sol](../contracts/storage/Degene
 | `lootboxRngPacked` | 120–151; 152–183; 184–223 | Box count; bet count; pending whole FLIP. |
 | `lootboxRngPacked` | 224–231; 232–239; 240–247; 248; 250–251 | Mid-day kind; dead ending; terminal level latch; terminal request; Craps pending per buffer. |
 | `boxQueue[buffer]` | Three 85-bit lanes at 85k | Lane: ID 0–31, value units 32–52, score code 53–64, boost 65–76, quantity 77–83, distress 84. Bit 255 unused. |
-| `boxOrder (input)` | 0–6; 7–8; 9–29 | Quantity; kind; custom units (`BO_*`). |
+| `boxOrder (input)` | 0–6; 7–8; 9–29; 30–32 | Quantity mod 128; kind; custom units; quantity / 128 (`BO_*`). |
 | `degeneretteQueue[buffer]` | Two 128-bit lanes at 128k | Lane: ID 0–31; symbol 32–36; spins 37–41; currency 42; record 43; activity 44–59; stake 60–123; reserved 124–127. |
 | `ticketQueue[key] header` | 0–31; 32–55; six 32-bit lanes from 56 | Queued-owner count; exact level; the last word's IDs while it has fewer than seven. Array payload is eight uint32 IDs per word, not eight Solidity elements. |
 | `ticketPending[id]` | Four 42-bit lanes at 0, 42, 84, 126 | Even A/B then odd A/B: remainder 0–7; owed 8–39; snap 40; present 41. |

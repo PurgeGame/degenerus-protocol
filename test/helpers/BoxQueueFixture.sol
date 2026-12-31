@@ -6,6 +6,7 @@ import {DeployProtocol} from "../fuzz/helpers/DeployProtocol.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {EntropyLib} from "../../contracts/libraries/EntropyLib.sol";
 import {MineFlipGas} from "../../contracts/libraries/MineFlipGas.sol";
+import {BoxOrderLib} from "./BoxOrderLib.sol";
 import {QueueHost} from "./BoxQueueHost.sol";
 
 /// @dev Purchase, drain and seed-prediction helpers for the queued-box suites. The suite's setUp
@@ -29,7 +30,7 @@ abstract contract BoxQueueFixture is DeployProtocol {
         uint256 cost = _cost(boxOrder);
         vm.prank(who);
         host.purchaseOrderFor{value: cost}(0, 0, boxOrder, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(host.boxWriteCount(), position + 1, "one purchase, one entry");
+        assertEq(host.boxWriteCount(), position + (BoxOrderLib.boInputCount(boxOrder) + 49) / 50, "one entry per 50 boxes");
     }
 
     function _id(address who) internal view returns (uint32) { return host.walletIdOf_g3120(who); }
@@ -54,9 +55,9 @@ abstract contract BoxQueueFixture is DeployProtocol {
     ///      rolled target level. Boxes here are large enough that the pass branch pays a pass.
     function _rollOf(uint256 seed, uint24 currentLevel) internal pure returns (bool emits, uint24 target) {
         uint256 rangeRoll = uint16(seed) % 100;
-        target = rangeRoll < 20
-            ? currentLevel + uint24(uint16(seed >> 24) % 46 + 5)
-            : currentLevel + uint24(uint8(seed >> 16) % 5);
+        target = rangeRoll < 25
+            ? currentLevel + uint24(uint16(seed >> 24) % 89 + 10)
+            : currentLevel + uint24(uint8(seed >> 16) % 10);
         uint256 path = uint16(seed >> 40) % 20;
         emits = path <= 10 || path == 14 || path == 15 || path == 16;
     }

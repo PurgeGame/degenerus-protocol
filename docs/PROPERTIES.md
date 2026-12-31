@@ -195,7 +195,7 @@ daily words.
   `DegenerusGameGameOverModule.updateVrfCoordinatorAndSub`: re-issues only an undelivered request
   (`rngWordCurrent == RNG_WORD_WAITING`); a re-issue of either kind re-arms the retry and stamps
   `vrfReissuedAt`; it leaves `rngRequestTime` and nudges; once the
-  terminal word is delivered, the 14-day VRF-dead deadline has passed or the game is over it
+  terminal word is delivered, the 30-day VRF-dead deadline has passed or the game is over it
   reverts, so no swap executes and the subscription stays where it is.
 - **Tests.**
   - `test/fuzz/RngTransportCommitmentModel.t.sol::testFuzz_RetryPreservesCommitmentAndRejectsStaleResponse`
@@ -212,7 +212,7 @@ daily words.
     (`OnlyAdmin` for any other caller), `::testAdminRetryRejectsDeliveredUnpublishedEntropy`
     ("delivered entropy cannot be replaced"), `::testDailyRetryIsSingleShot`
   - `test/fuzz/VRFCore.t.sol::test_coordinatorSwapRestartsTheDailyRetryClock` ("Swap leaves the
-    retry unspent"); `::test_coordinatorSwapRetryKeepsTheVrfDeadDeadline` ("VRF dead 14 days
+    retry unspent"); `::test_coordinatorSwapRetryKeepsTheVrfDeadDeadline` ("VRF dead 30 days
     after the first request, not the swap");
     `test/fuzz/VrfRotationLiveness.t.sol::test_midDaySwapRestartsTheRetryClock`,
     `::test_midDayReissueAnsweredInTimeNeedsNoRetry` ("no replacement for a delivered word");
@@ -383,10 +383,10 @@ committed prefix.
   - Terminal-loan no-revert obligations: [Account loans](ACCOUNT-LOANS.md#settlement-at-game-over)
   - `test/fuzz/BoxOpeningNeverReverts.t.sol::testFuzz_BoxOrdersOpenWithoutRevertAtLaunch`,
     `BoxOpeningNeverRevertsMatureTest::testFuzz_BoxOrdersOpenWithoutRevertAtAMatureLevel` ("box
-    opening reverted on its inputs", "every bought box was opened"): one to three real orders of any
-    accepted kind, quantity and custom size, with fuzzed score code, boost and distress bit inside
-    the writers' domains and a fuzzed word, opened by 16,777,216-gas mineRun calls at level 0 and at
-    a mature level
+    opening reverted on its inputs", "every bought box was opened"): one to three real purchases of any
+    accepted kind and quantity (1 to 1,000) and of custom sizes up to 200,000 ETH in all, with
+    fuzzed score code, boost and distress bit inside the writers' domains and a fuzzed word, opened
+    by 16,777,216-gas mineRun calls at level 0 and at a mature level
 
 ## Ending
 
@@ -394,24 +394,24 @@ committed prefix.
 
 - **Implementation.** `Storage._endingReason`, `_livenessTriggered`, `_vrfDeadmanFired`
   (`lastDailyCompletedAt + _VRF_DEAD_TIMEOUT`), `_vrfDead` (unpublished request, `rngRequestTime +
-  _VRF_DEAD_TIMEOUT`), `_PURCHASE_TIMEOUT_DAYS = 30`, `_VRF_DEAD_TIMEOUT = 14 days`,
+  _VRF_DEAD_TIMEOUT`), `_PURCHASE_TIMEOUT_DAYS = 30`, `_VRF_DEAD_TIMEOUT = 30 days`,
   `_nextMinerAction` (sweep at `GO_TIME + 30 days`). `DegenerusGameGameOverModule`: terminal entry
   (latch, loan step), `_handleGameOverDrain`, `_finishTerminalPayout` (stamps `GO_TIME`),
   `_handleFinalSweep` (`goTime + 30 days`, once). The final-sweep delay is the literal `30 days` in
   both places, not a named constant.
-- **Tests: 14-day hard stall.**
+- **Tests: 30-day hard stall.**
   - `test/repro/ChainPinTerminal.t.sol::test_FT4_WordDeliveredAfterTheWindowIsDiscarded` (the
-    GameOver module over seeded storage: `_vrfDead` false at `sent + 14 days − 1`, true at
-    `sent + 14 days`)
-  - `test/fuzz/DeadVrfEnding.t.sol::test_stallAcrossDeadlineWaitsForTheVrfDeadWindow` ("14 days
-    unanswered"; storage harness; at `sent + 14 days − 1` the earlier completion deadline has
+    GameOver module over seeded storage: `_vrfDead` false at `sent + 30 days − 1`, true at
+    `sent + 30 days`)
+  - `test/fuzz/DeadVrfEnding.t.sol::test_stallAcrossDeadlineWaitsForTheVrfDeadWindow` ("30 days
+    unanswered"; storage harness; at `sent + 30 days − 1` the earlier completion deadline has
     already fired, so it orders the two clocks)
   - `test/fuzz/DeadVrfEnding.t.sol::test_retryBitKeepsTheWindowAndTheDay`,
-    `::test_middayRequestUnansweredFourteenDaysIsDeadAndStaysLatched` (storage harness)
+    `::test_middayRequestUnansweredThirtyDaysIsDeadAndStaysLatched` (storage harness)
   - `test/fuzz/DeadVrfEnding.t.sol::test_unansweredMiddayRequestAtDeadlineEndsDeterministically`
-    (real engine: a mid-day request unanswered for 14 days ends with the deterministic payout)
+    (real engine: a mid-day request unanswered for 30 days ends with the deterministic payout)
   - `test/fuzz/StallDaysNeverHappened.t.sol::test_LateEntropyCannotRescueExpiredProgressDeadline`
-  - `test/fuzz/PurchaseDeadline.t.sol::test_FundedPhasesOnlyFaceFourteenDayHardDeadline`
+  - `test/fuzz/PurchaseDeadline.t.sol::test_FundedPhasesOnlyFaceThirtyDayHardDeadline`
 - **Tests: 30-day purchase timeout.**
   - `test/fuzz/PurchaseDeadline.t.sol::test_BothLevelZeroAndLaterLevelsUseThirtyCompletedDays`
     ("completion window stays open for rescue")

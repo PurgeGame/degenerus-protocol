@@ -139,16 +139,16 @@ contract RngTransportCommitmentModelTest is Test {
 
     function test_RetrySpentLeavesDeadVrfBoundary() public {
         game.seed(address(coordinator), 7, false, 0, false, 0, ORIGIN);
-        vm.warp(ORIGIN + 14 days - 1);
+        vm.warp(ORIGIN + 30 days - 1);
         assertFalse(game.dead(), "one second before original deadline");
         game.markRetrySpent();
         assertFalse(game.dead(), "a spent retry does not move the deadline earlier");
-        vm.warp(ORIGIN + 14 days);
+        vm.warp(ORIGIN + 30 days);
         assertTrue(game.dead(), "original deadline is inclusive after a spent retry");
         // Repeating it must never restart or extend the timer.
         game.markRetrySpent();
         assertTrue(game.dead(), "repeated retry marking never refreshes the timer");
-        vm.warp(ORIGIN + 14 days + 1);
+        vm.warp(ORIGIN + 30 days + 1);
         assertTrue(game.dead(), "deadline stays passed");
     }
 

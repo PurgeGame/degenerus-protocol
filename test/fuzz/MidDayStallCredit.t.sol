@@ -347,16 +347,16 @@ contract MidDayStallCreditTest is StallCreditBase {
         _endsOnTheGameOverPath("the normal ending stays reachable");
     }
 
-    /// @notice A gap that nobody ever closes ends at the deadman, 14 days after the last
+    /// @notice A gap that nobody ever closes ends at the deadman, 30 days after the last
     ///         completed day.
     function test_idleGapEndsAtTheExactCompletionDeadline() public {
         _seed(5);
         uint24 day = game.currentDayView_g542950() + 1;
         _sealDay(day);
         (,, uint48 completed) = game.dailySessionState();
-        vm.warp(uint256(completed) + 14 days - 1);
+        vm.warp(uint256(completed) + 30 days - 1);
         assertFalse(game.livenessTriggered());
-        vm.warp(uint256(completed) + 14 days);
+        vm.warp(uint256(completed) + 30 days);
         assertTrue(game.livenessTriggered());
         _endsOnTheGameOverPath("hard timeout bypasses normal work");
     }
@@ -368,7 +368,7 @@ contract MidDayStallCreditTest is StallCreditBase {
         _sealDay(x);
         _middayRequest();
         _answer();
-        _warpToDay(x + 14);
+        _warpToDay(x + 30);
         assertTrue(game.livenessTriggered(), "deadman");
         _endsOnTheGameOverPath("the advance takes the game-over path");
     }
@@ -433,11 +433,11 @@ contract MidDayStallCreditTest is StallCreditBase {
         _middayRequest();
         _answer();
         _adv(); // publishes the word
-        _warpToDay(x + 20);
+        _warpToDay(x + 36);
         assertFalse(_vrfDead(), "published: not dead");
     }
 
-    /// @notice A mid-day word that nobody publishes within 14 days of its request is dead, even
+    /// @notice A mid-day word that nobody publishes within 30 days of its request is dead, even
     ///         though the coordinator answered it.
     function test_unpublishedMiddayWordIsDeadAfterTheWindow() public {
         _seed(5);
@@ -445,8 +445,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         _sealDay(x);
         _middayRequest();
         _answer();
-        _warpToDay(x + 20);
-        assertTrue(_vrfDead(), "answered but unpublished for 14 days: dead");
+        _warpToDay(x + 36);
+        assertTrue(_vrfDead(), "answered but unpublished for 30 days: dead");
     }
 
     /// @notice The ending's terminal request is refused by the coordinator: the VRF-dead window
@@ -477,8 +477,8 @@ contract MidDayStallCreditTest is StallCreditBase {
         assertEq(_dayOf(ts), x + 1, "the refusal started the VRF-dead window");
         assertFalse(_vrfDead(), "not yet");
 
-        _warpDays(15);
-        assertTrue(_vrfDead(), "fourteen days after the refusal VRF is dead");
+        _warpDays(31);
+        assertTrue(_vrfDead(), "thirty days after the refusal VRF is dead");
         _adv();
         (, bool goDead) = _latches();
         assertTrue(goDead, "the deterministic ending latched");

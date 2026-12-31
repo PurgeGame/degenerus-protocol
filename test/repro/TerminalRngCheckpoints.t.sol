@@ -148,7 +148,7 @@ contract TerminalRngCheckpointsTest is Test {
         (uint24 againDay, uint48 againAt,,) = h.identity();
         assertEq(againDay, day);
         assertEq(againAt, at);
-        vm.warp(uint256(at) + 14 days + 1);
+        vm.warp(uint256(at) + 30 days + 1);
         assertTrue(h.dead());
     }
 
@@ -166,7 +166,7 @@ contract TerminalRngCheckpointsTest is Test {
         (uint24 againDay, uint48 againAt,,) = h.identity();
         assertEq(againDay, day);
         assertEq(againAt, at);
-        vm.warp(uint256(at) + 14 days + 1);
+        vm.warp(uint256(at) + 30 days + 1);
         assertTrue(h.dead());
     }
 }

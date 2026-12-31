@@ -402,11 +402,11 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
         revert("no allowance up to 9.5M admits the next chunk");
     }
     function test_RedemptionThenAffordableHumanBoxSharesOneCall() public {
-        uint256 pos = _buyHuman(address(0xB0C1), 40);
+        uint256 pos = _buyHuman(address(0xB0C1), 25);
         uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() * 16 / 1000); _resolve(day, 175, 99); _commitWord(99);
         // The keeper is paid only the engine's measured-gas reward for the shared call; the claim
-        // and this affordable 40-box order clear the unpaid first 1M with the
+        // and this affordable 25-box order clear the unpaid first 1M with the
         // fixture's committed rolls on the consolidated implementation.
         vm.fee(1 gwei);
         (uint256 reward, uint256 used) = _keeperMine(10_000_000);
@@ -417,7 +417,7 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
         assertGt(reward, 0, "keeper paid for the shared call");
     }
     function test_OversizedFirstHumanBoxWaitsAndRedemptionsCommit() public {
-        uint256 pos = _buyHuman(address(0xB0C2), 100);
+        uint256 pos = _buyHuman(address(0xB0C2), 50);
         uint32 day = _openBatch();
         _newBurners(2, sdgnrs.totalSupply() * 16 / 1000);
         _resolve(day, 175, 99); _commitWord(99);
@@ -427,7 +427,7 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
         emit log_named_uint("maximum_redemption_admission_boundary_allowance", boundary);
         vm.prank(keeper); game.mineRun{gas: boundary}(0);
         (uint256 count, uint256 cursor, bool complete) = _boxState(pos);
-        assertEq(count, 100); assertEq(cursor, 0); assertFalse(complete);
+        assertEq(count, 50); assertEq(cursor, 0); assertFalse(complete);
         assertGt(sdgnrs.pendingRedemptionEthValue(), 0, "next maximum claim retains its reserve");
         assertTrue(sdgnrs.redemptionSettlementPending_g153837());
         for (uint256 i; i < 4 && count != 0; ++i) {
@@ -440,8 +440,8 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
     function test_ColdMaximumRedemptionDefersWholeHumanOrderAtMeasuredBoundary() public {
         uint32 day = _openBatch();
         _burn(alice, sdgnrs.totalSupply() * 16 / 1000);
-        uint256 first = _buyHuman(address(0xB0C4), 100);
-        uint256 second = _buyHuman(address(0xB0C5), 64);
+        uint256 first = _buyHuman(address(0xB0C4), 50);
+        uint256 second = _buyHuman(address(0xB0C5), 50);
         _resolve(day, 175, 99); _commitWord(99);
         vm.cool(address(game)); vm.cool(address(sdgnrs)); vm.cool(address(coinflip)); vm.cool(address(mockStETH));
         vm.cool(ContractAddresses.GAME_AFKING_MODULE); vm.cool(ContractAddresses.GAME_LOOTBOX_MODULE);
@@ -449,7 +449,7 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
         vm.cool(ContractAddresses.GAME_BOON_MODULE); vm.cool(ContractAddresses.GAME_DEGENERETTE_MODULE);
         // At the measured boundary (the smallest allowance admitting the maximum claim, declared
         // 600k plus the bounded human-order cost) the call succeeds and settles the claim, and its remaining allowance
-        // cannot admit the next whole 100-box order. The boundary is a realistic allowance (<= 10M).
+        // cannot admit the next whole 50-box order. The boundary is a realistic allowance (<= 10M).
         uint256 boundary = _boundaryAllowance(10_000_000);
         emit log_named_uint("maximum_redemption_admission_boundary_allowance", boundary);
         vm.prank(keeper);
@@ -459,7 +459,7 @@ contract RedemptionBatchingTest is RedemptionSettlementBase {
         emit log_named_uint("cold_maximum_redemption_call_gas_including_intrinsic", used);
         assertEq(sdgnrs.pendingRedemptionEthValue(), 0);
         (uint256 count, uint256 cursor,) = _boxState(first);
-        assertEq(count, 100, "next indivisible order remains whole"); assertEq(cursor, 0);
+        assertEq(count, 50, "next indivisible order remains whole"); assertEq(cursor, 0);
         // Both orders fit individually; continuation follows their committed FIFO.
         for (uint256 i; i < 3 && count != 0; ++i) {
             vm.prank(keeper); game.mineRun{gas: 10_000_000}(0);

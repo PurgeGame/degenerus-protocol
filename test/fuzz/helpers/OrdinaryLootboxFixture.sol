@@ -62,6 +62,6 @@ abstract contract OrdinaryLootboxFixture is DeployProtocol {
     }
 
     function _target(uint256 seed) internal pure returns (uint24) {
-        return uint16(seed) % 100 < 20 ? 6 + uint16(seed >> 24) % 46 : 1 + uint8(seed >> 16) % 5;
+        return uint16(seed) % 100 < 25 ? 11 + uint16(seed >> 24) % 89 : 1 + uint8(seed >> 16) % 10;
     }
 }

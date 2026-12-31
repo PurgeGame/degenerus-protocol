@@ -832,7 +832,8 @@ abstract contract DegenerusGameFoilCore is
         // nothing — crediting its (empty) return here would be a decode revert, so it is
         // routed by selector.
         if (selector == IDegenerusGameDegeneretteModule.resolveFlipSpinsFromBox.selector) {
-            uint256 flipOut = abi.decode(data, (uint256));
+            // Above the FLIP win limit the rest is banked as Craps passes.
+            uint256 flipOut = _flipWin(id, abi.decode(data, (uint256)));
             if (flipOut != 0) coinflip.creditFlip_g317(id, flipOut);
         } else if (
             selector == IDegenerusGameDegeneretteModule.resolveWwxrpSpinFromBox.selector

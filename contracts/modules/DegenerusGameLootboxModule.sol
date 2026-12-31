@@ -86,7 +86,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param amount The ETH amount of the lootbox (in wei)
     /// @param futureLevel The target level for future tickets
     /// @param futureTickets The pre-Bernoulli scaled (× QTY_SCALE) future ticket count
-    /// @param flip The total FLIP tokens awarded (whole FLIP)
+    /// @param flip Flat FLIP this box rolled (whole FLIP), before its settlement's FLIP limit;
+    ///        a spin's FLIP is in its own BoxSpin
     /// @param roundedUp True iff the Bernoulli round-up incremented the awarded
     ///        whole-ticket count by 1
     event LootBoxOpened(
@@ -109,7 +110,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
 
     /// @notice A lootbox entry rolled Craps day passes. `day` is the future day one of them was
     ///         placed on, or zero where none could be — in which case every pass was banked as
-    ///         credit instead. Emitted once per entry, never once per box.
+    ///         credit instead. Emitted once per entry, never once per box. The high-roller count
+    ///         includes the passes that FLIP above the entry's limit turned into.
     event LootBoxCrapsPasses(uint32 indexed id, uint32 normal, uint32 highRoller, uint24 day);
 
     // =========================================================================
@@ -134,10 +136,10 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      `resolveLootboxDirect` rolls (roll 19 pays tickets there instead of the ETH spin).
     uint16 private constant LOOTBOX_TICKET_ROLL_BPS = 19_678;
     /// @dev Budget weighting by target-level distance, applied to the ticket roll budget.
-    ///      Far-future ticket rolls (20% of ticket rolls) capture 30% of the aggregate
-    ///      ticket budget at 1.5x; near rolls take 0.875x. EV-neutral across the 20%/80%
-    ///      far/near split (0.8*0.875 + 0.2*1.5 = 1.0), so total ticket value is unchanged.
-    uint16 private constant LOOTBOX_TICKET_FAR_BUDGET_BPS = 15_000;
+    ///      Far-future ticket rolls (25% of ticket rolls) capture 34.375% of the aggregate
+    ///      ticket budget at 1.375x; near rolls take 0.875x. EV-neutral across the 25%/75%
+    ///      far/near split (0.75*0.875 + 0.25*1.375 = 1.0), so total ticket value is unchanged.
+    uint16 private constant LOOTBOX_TICKET_FAR_BUDGET_BPS = 13_750;
     uint16 private constant LOOTBOX_TICKET_NEAR_BUDGET_BPS = 8750;
     /// @dev 1% chance for tier 1 ticket variance (5.25x mean)
     uint16 private constant LOOTBOX_TICKET_VARIANCE_TIER1_CHANCE_BPS = 100;
@@ -236,8 +238,9 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     // Box purchase entries (pass bundles, delegatecalled from the Whale module)
     // =========================================================================
     //
-    // Every purchase builds one complete entry word and appends it once to the write buffer.
-    // No purchase reads, merges into or moves an earlier entry.
+    // Every purchase builds one complete entry word and appends it to the write buffer, once per
+    // 50 boxes with the last entry holding the rest. No purchase reads, merges into or moves an
+    // earlier entry.
 
     /// @dev Portion of a box's EV reserved for the boon/pass draw (10%), capped. The haircut
     ///      is taken here because it comes off each box's reward amount; the DRAW itself lives
@@ -254,15 +257,14 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     event LootBoxBuy(uint32 indexed buyer, uint48 indexed index, uint32 position, uint256 amount);
 
     /// @notice Append a system-granted box entry — the pass purchases.
-    ///         A grant is `count` boxes of equal value (`count == 0` is one box). Each grant is
-    ///         its own entry.
+    ///         A grant is `count` boxes of equal value (`count == 0` is one box), appended as
+    ///         entries of at most MAX_BOXES_PER_ORDER boxes.
     /// @dev Delegatecall entrypoint of the Whale module; runs in the Game's
     ///      storage context. Each box floors to whole LB_VALUE_UNITs; the remainder is reward-side
     ///      only, since the paid and credited ETH stays in the callers' accounting. A grant below
     ///      one unit per box appends nothing, consumes no boost and never blocks the caller; a full
     ///      write buffer also appends nothing (after any boost is consumed) and never blocks. The
-    ///      producers bound every grant to LB_UNITS_MAX per box and MAX_BOXES_PER_ORDER boxes;
-    ///      nothing here re-checks those bounds.
+    ///      producers bound every grant to LB_UNITS_MAX per box; nothing here re-checks that bound.
     /// @param id Player receiving the boxes (registered; its mint word is already loaded).
     /// @param amountWei Box spend in wei.
     /// @param score Caller's activity-score snapshot.
@@ -276,14 +278,20 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint8 count
     ) external payable {
         if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();
-        uint256 qty = count == 0 ? 1 : count;
-        uint256 units = amountWei / (qty * LB_VALUE_UNIT);
+        uint256 left = count == 0 ? 1 : count;
+        uint256 units = amountWei / (left * LB_VALUE_UNIT);
         if (units == 0) return;
-        uint256 word = uint256(id) | (units << LB_UNITS_SHIFT) | (_scoreCode(score) << LB_SCORE_SHIFT)
-            | (qty << LB_QTY_SHIFT);
+        uint256 word = uint256(id) | (units << LB_UNITS_SHIFT) | (_scoreCode(score) << LB_SCORE_SHIFT);
         if (boost) word |= (_consumeBoxBoost(id, amountWei) * 10_000 / amountWei) << LB_BOOST_SHIFT;
-        (uint48 idx, uint32 position) = _appendBoxEntry(word, amountWei, false);
+        (uint48 idx, uint32 position) = _appendBoxEntries(word, left, amountWei, false);
         if (position == BOX_QUEUE_FULL) return;
+        // Each entry announces its share of the spend; the last one takes the division remainders.
+        while (left > MAX_BOXES_PER_ORDER) {
+            uint256 share = amountWei * MAX_BOXES_PER_ORDER / left;
+            emit LootBoxBuy(id, idx, position++, share);
+            amountWei -= share;
+            left -= MAX_BOXES_PER_ORDER;
+        }
         emit LootBoxBuy(id, idx, position, amountWei);
     }
 
@@ -305,24 +313,24 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      fungible lanes collapse to a single call each, and tickets collapse to one write per
     ///      distinct target level. DGNRS is the sole exception: it is checkpointed before an
     ///      ETH spin because that spin can recursively open another box against the same pool.
-    ///      That asymmetry is the point of the count model — a hundred boxes for one player share
-    ///      every per-player slot, where a hundred players would each pay for their own cold set.
+    ///      That asymmetry is the point of the count model — fifty boxes for one player share
+    ///      every per-player slot, where fifty players would each pay for their own cold set.
     ///
     ///      Tickets index by level OFFSET from the open level. `_rollTargetLevel` only ever
-    ///      produces `base + 0..4` (80%) or `base + 5..50` (20%), so a fixed 51-wide lane is
+    ///      produces `base + 0..9` (75%) or `base + 10..98` (25%), so a fixed 99-wide lane is
     ///      exhaustive. A touched-lane bitmap makes settlement proportional to distinct winning
-    ///      levels rather than scanning all 51 lanes.
+    ///      levels rather than scanning all 99 lanes.
     struct BoxAcc {
         uint256 flip;
         uint256 dgnrs;
         uint256 wwxrp;
         uint256 dgnrsPool; // Lootbox-pool snapshot, read once per recursion-delimited batch
         bool dgnrsPoolLoaded;
-        // One bit per non-zero ticket lane. The counters stay unpacked for cheap per-roll
-        // updates; bit-scanning makes the final flush proportional to distinct winning levels
-        // and keeps it in ascending-level event/write order.
-        uint64 ticketTouched;
-        uint32[51] tickets;
+        // One bit per non-zero ticket lane: bit-scanning makes the final flush proportional to
+        // distinct winning levels and keeps it in ascending-level event/write order. The uint32
+        // counters pack eight to a word, so a single box does not allocate 99 words for one.
+        uint256 ticketTouched;
+        uint256[13] tickets;
         // Craps day passes this entry rolled, by denomination. Accumulated across the batch and
         // delivered in ONE call at the end — a winning box does not reach out to Craps on its own.
         uint32 passNormal;
@@ -330,6 +338,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         // The entry owner's wallet ID, handed to a nested ETH spin so it needs no lookup.
         uint32 id;
         address payee; // Filled only when a token payout needs it.
+        uint256 noTickets; // ETH of the box that may not roll tickets; card-win boxes only
     }
 
     /// @dev Resolve a token recipient once per entry, only on a path that transfers tokens.
@@ -396,12 +405,16 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     function _flushBoxAcc(uint32 id, BoxAcc memory acc, uint24 currentLevel) private {
         uint256 touched = acc.ticketTouched;
         while (touched != 0) {
-            // Find the least-significant set bit in six bounded steps (all lanes are 0..50),
+            // Find the least-significant set bit in seven bounded steps (all lanes are 0..98),
             // then clear it. This walks only populated lanes, in ascending lane order.
             uint256 scan = touched;
             uint256 offset;
+            if (uint64(scan) == 0) {
+                offset = 64;
+                scan >>= 64;
+            }
             if (uint32(scan) == 0) {
-                offset = 32;
+                offset += 32;
                 scan >>= 32;
             }
             if (uint16(scan) == 0) {
@@ -422,7 +435,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             }
             if ((scan & 1) == 0) offset += 1;
 
-            uint32 whole = acc.tickets[offset];
+            uint32 whole = uint32(acc.tickets[offset >> 3] >> ((offset & 7) << 5));
             _queueEntries(id, currentLevel + uint24(offset), wholeTicketsToEntries(whole), false);
             unchecked {
                 touched &= touched - 1;
@@ -435,10 +448,23 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             // read as box ETH.
             if (paid != 0) emit LootBoxDgnrsBatch(id, acc.dgnrs, paid);
         }
+        if (acc.flip > BOX_FLIP_MAX) {
+            // Whole high-roller passes take what is above the limit; under one pass stays FLIP.
+            uint256 above = acc.flip - BOX_FLIP_MAX;
+            uint256 passes = above / HIGH_ROLLER_DAY_PASS_VALUE + acc.passHigh;
+            acc.passHigh = passes > type(uint32).max ? type(uint32).max : uint32(passes);
+            acc.flip = BOX_FLIP_MAX + above % HIGH_ROLLER_DAY_PASS_VALUE;
+        }
         if (acc.flip != 0) coinflip.creditFlip_g317(id, acc.flip);
         if (acc.wwxrp != 0) wwxrp.creditPrize(id, acc.wwxrp);
         if ((acc.passNormal | acc.passHigh) != 0) _deliverPasses(id, acc);
     }
+
+    /// @dev The most FLIP one settlement pays: a queued entry of up to 50 boxes, a redemption's
+    ///      order, or a single AFKing, bet or recirculated box on its own. A pass is one seat a day, so a
+    ///      huge win reaches the game over months instead of at once. The events of the rolls show
+    ///      their FLIP before this limit; `LootBoxCrapsPasses` includes the passes it turned into.
+    uint256 private constant BOX_FLIP_MAX = 5_000_000;
 
     /// @dev Hand the entry's whole pass award to the craps table in ONE call — not one per winning
     ///      box — and let it place at most one of them on tomorrow.
@@ -462,14 +488,13 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     function _addBoxTickets(BoxAcc memory acc, uint256 offset, uint32 whole) private pure {
         if (whole == 0) return;
 
-        uint32 prior = acc.tickets[offset];
-        if (prior == 0) {
-            acc.ticketTouched |= uint64(uint256(1) << offset);
-        }
-
-        uint256 lane = uint256(prior) + whole;
+        acc.ticketTouched |= uint256(1) << offset;
+        uint256 shift = (offset & 7) << 5;
+        uint256 word = acc.tickets[offset >> 3];
+        uint256 lane = uint256(uint32(word >> shift)) + whole;
         uint256 laneCap = uint256(type(uint32).max) >> 2;
-        acc.tickets[offset] = lane > laneCap ? uint32(laneCap) : uint32(lane);
+        if (lane > laneCap) lane = laneCap;
+        acc.tickets[offset >> 3] = (word & ~(uint256(type(uint32).max) << shift)) | (lane << shift);
     }
 
     /// @dev Roll `count` boxes of `size` wei each, then draw their boons as one batch. Every box
@@ -570,16 +595,22 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param rngWord RNG word to use for resolution
     /// @param activityScore Whole-point activity score frozen at commitment by the caller —
     ///        degenerette passes the score snapshotted at bet time. Never a live read.
-    function resolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
+    /// @param noTickets The part of `amount` that may not roll tickets: what a round's ETH cap
+    ///        moved into a bet's box. It takes a second roll if the box rolls tickets.
+    function resolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore, uint256 noTickets)
         external
         payable
     {
-        _localboxResolveLootboxDirect(id, amount, rngWord, activityScore);
+        _localboxResolveLootboxDirect(id, amount, rngWord, activityScore, noTickets);
     }
 
-    function _localboxResolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
-        internal
-    {
+    function _localboxResolveLootboxDirect(
+        uint32 id,
+        uint256 amount,
+        uint256 rngWord,
+        uint16 activityScore,
+        uint256 noTickets
+    ) internal {
         // Delegatecall-only: address(this) == GAME under the nested dispatch. A direct call on the
         // deployed module would trap the in-flight msg.value (the amount==0 early-return path).
         if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();
@@ -589,8 +620,10 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         // Freeze-safe seed: only the committed rngWord, which the caller domain-separates per
         // resolution (Degenerette mixes the immutable betId), feeds it. No live,
         // post-word-reveal input enters the seed, so neither claim timing nor a
-        // futurePrizePool nudge can re-roll the outcome. No live day is read here either —
-        // boon expiry uses the boon path's own currentDay.
+        // futurePrizePool nudge can re-roll it. The live futurePrizePool does set how much of a
+        // ticket roll above 10 ETH takes the second roll (`_ticketPart`), which is a payout input
+        // like the ETH-win cap. No live day is read here either — boon expiry uses the boon
+        // path's own currentDay.
         uint256 seed = EntropyLib.hash2(RngTags.BOX_DIRECT, rngWord);
         uint24 targetLevel = _rollTargetLevel(currentLevel, seed);
 
@@ -603,6 +636,10 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         // `LootBoxOpened` summary unconditionally (gated only by the spin suppression downstream).
         BoxAcc memory acc;
         acc.id = id;
+        // Held and free ETH share the activity multiplier and the boon budget in proportion.
+        if (noTickets != 0) {
+            acc.noTickets = ((scaledAmount - _lootboxBoonBudget(scaledAmount)) * noTickets) / amount;
+        }
         _resolveLootboxCommon(
             id, 0, scaledAmount, targetLevel, currentLevel, seed, false, 0, 0, activityScore, false, acc
         );
@@ -735,24 +772,33 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     // Internal Helper Functions
     // =========================================================================
 
+    /// @dev Levels a near roll spans, the open level first. A far roll starts right after them.
+    uint256 private constant BOX_NEAR_LEVELS = 10;
+
+    /// @dev Levels a box can reach, the open level first. The farthest is `level + 99`: far
+    ///      tickets live in a ring of 100 levels, so no box reaches a level whose lane or queue
+    ///      an unfinished level may still hold.
+    uint256 private constant BOX_LEVEL_SPAN = 99;
+
     /// @dev Roll a target level for lootbox resolution.
-    ///      80% chance: 0-4 levels above base. 20% chance: 5-50 levels above base.
+    ///      75% chance: 0-9 levels above base. 25% chance: 10-98 levels above base.
     ///      Bit budget (consumed from `seed`):
     ///        - rangeRoll: bits[0..15]   via uint16(seed)         % 100   (bias 0.05%)
-    ///        - near-level offset: bits[16..23] via uint8(seed >> 16) % 5 (bias 0.39%)
-    ///        - far-level offset:  bits[24..39] via uint16(seed >> 24) % 46 (bias 0.05%)
+    ///        - near-level offset: bits[16..23] via uint8(seed >> 16) % 10 (26/256 for the
+    ///          first six levels, 25/256 for the last four)
+    ///        - far-level offset:  bits[24..39] via uint16(seed >> 24) % 89 (bias 0.14%)
     /// @param baseLevel The base level to roll from
     /// @param seed Per-resolution 256-bit keccak seed (derived by the caller before the target-level roll)
     /// @return targetLevel The rolled target level
     function _rollTargetLevel(uint24 baseLevel, uint256 seed) private pure returns (uint24 targetLevel) {
         uint256 rangeRoll = uint16(seed) % 100;
-        if (rangeRoll < 20) {
-            // 20% chance: far future (5-50 levels ahead)
-            uint256 farOffset = uint16(seed >> 24) % 46;
-            targetLevel = baseLevel + uint24(farOffset + 5);
+        if (rangeRoll < 25) {
+            // 25% chance: far future (10-98 levels ahead)
+            uint256 farOffset = uint16(seed >> 24) % (BOX_LEVEL_SPAN - BOX_NEAR_LEVELS);
+            targetLevel = baseLevel + uint24(farOffset + BOX_NEAR_LEVELS);
         } else {
-            // 80% chance: near future (0-4 levels ahead)
-            uint256 nearOffset = uint8(seed >> 16) % 5;
+            // 75% chance: near future (0-9 levels ahead)
+            uint256 nearOffset = uint8(seed >> 16) % BOX_NEAR_LEVELS;
             targetLevel = baseLevel + uint24(nearOffset);
         }
     }
@@ -785,16 +831,16 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      redemptionWord. Direct opens use hash2(BOX_DIRECT, callerSeed); AFKing uses
     ///      hash3(BOX_AFKING, word, subscriberId). The resulting seed is bit-sliced:
     ///        bits[0..15]    rangeRoll % 100         (_rollTargetLevel)
-    ///        bits[16..23]   near-offset % 5         (_rollTargetLevel)
-    ///        bits[24..39]   far-offset % 46         (_rollTargetLevel)
+    ///        bits[16..23]   near-offset % 10        (_rollTargetLevel)
+    ///        bits[24..39]   far-offset % 89         (_rollTargetLevel)
     ///        bits[40..55]   pathRoll % 20           (_resolveLootboxRoll)
     ///        bits[56..79]   tierRoll % 1000         (_lootboxDgnrsReward sub-call)
     ///        bits[80..95]   varianceRoll % 20       (_largeFlipOut)
     ///        bits[96..119]  ticketVariance % 10000  (_ticketVarianceBps)
     ///        bits[224..255] fracRoundUp % 100      (_settleLootboxRoll ticket whole-collapse;
     ///        uint32 window, bias ~2e-8)
-    ///      One box, one roll: no split and no second chunk. The boon draw is not sliced from
-    ///      this seed: the Boon module gates on hash3(BOX_BOON_LANE, boonSeed, nonce) >> 120 and
+    ///      A ticket roll over its limit takes a second roll on hash2(BOX_REST, seed), which is
+    ///      sliced the same way. The boon draw is not sliced from this seed: the Boon module gates on hash3(BOX_BOON_LANE, boonSeed, nonce) >> 120 and
     ///      takes the type from its bits 152..183.
     ///      Orders use hash2(BOX_BOON, orderRoot); single-box resolvers pass
     ///      their independently keyed box seed. Spin sub-actions use their named RngTags
@@ -827,8 +873,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint256 boonBudget = _lootboxBoonBudget(amount);
         uint256 mainAmount = amount - boonBudget;
 
-        // One box, one roll, at the box's own size. A target >= base + 5 is a far-future roll
-        // (near offsets are 0-4), which weights the ticket budget up.
+        // One target and one first roll, at the box's own size. A target >= base + 10 is a far-future roll
+        // (near offsets are 0-9), which weights the ticket budget up.
         _settleLootboxRoll(
             id,
             index,
@@ -839,7 +885,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             payColdBustConsolation,
             distressEth,
             totalPackedEth,
-            targetLevel >= currentLevel + 5,
+            targetLevel >= currentLevel + BOX_NEAR_LEVELS,
             activityScore,
             allowEthSpin,
             currentLevel,
@@ -851,7 +897,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      bonus + single Bernoulli whole-collapse, adding the whole tickets (at `rollLevel`)
     ///      and the FLIP to `acc`, which `_flushBoxAcc` queues and credits once per entry; and
     ///      one LootBoxOpened. `rollAmount` drives the reward calc;
-    ///      `fullAmount` fills the event's amount field. One box resolves here exactly once.
+    ///      `fullAmount` fills the event's amount field. One box resolves here exactly once; a
+    ///      ticket roll over its limit takes its second roll inside (`_rollRest`).
     /// @param id Wallet ID receiving rewards.
     /// @param index Entry tag (see `LootBoxOpened.lootboxIndex`) — event tag only.
     /// @param rollAmount This roll's ETH chunk (the box's main amount, boon budget removed).
@@ -864,7 +911,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///        (pre-EV-scaling basis).
     /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator of the
     ///        distress bonus).
-    /// @param isFarFuture True when rollLevel is far-future (>= base + 5) — weights the ticket budget.
+    /// @param isFarFuture True when rollLevel is far-future (>= base + 10) — weights the ticket budget.
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette
     ///        spin rolls.
     /// @param allowEthSpin When false, the 5% ETH-spin roll awards tickets instead.
@@ -935,7 +982,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             }
             // Accumulated by level offset, flushed once per distinct level by `_flushBoxAcc`.
             // Saturated, never checked-overflowed: one roll's `whole` fits uint32 by the roll
-            // cap, but a hundred accumulated rolls need not — and a checked revert here would
+            // cap, but fifty accumulated rolls need not — and a checked revert here would
             // wedge the sweep on this entry forever (first-entry-always-runs retries it every
             // call). The cap keeps `wholeTicketsToEntries`' `<< 2` in range too. Reachable
             // only at economically absurd (though encodable) order sizes; saturation matches
@@ -950,11 +997,68 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
 
         acc.flip += flipAmount;
 
-        // Every box roll emits exactly one settlement event. Spin rolls (WWXRP / FLIP-spins /
+        // Every first roll emits exactly one settlement event; a ticket roll over its limit adds
+        // BoxRestRolled and whatever its second roll emits. Spin rolls (WWXRP / FLIP-spins /
         // ETH-spin) are recorded by their own single BoxSpin event from the Degenerette module, so
         // the (all-zero) LootBoxOpened is suppressed for them; every other roll emits LootBoxOpened.
         if (!wasSpin) {
             emit LootBoxOpened(id, index, fullAmount, rollLevel, scaledWholeTickets, flipAmount, roundedUp);
+        }
+    }
+
+    /// @dev Boxes up to this size roll tickets in full and never read the pool.
+    uint256 private constant BOX_TICKETS_FREE = 10 ether;
+    /// @dev Above it, at most futurePrizePool / 10 of one box rolls tickets.
+    uint256 private constant BOX_TICKETS_POOL_DIVISOR = 10;
+    /// @dev The value one second roll counts at most for sDGNRS.
+    uint256 private constant BOX_REST_DGNRS_MAX = 200 ether;
+
+    /// @notice A box that may not roll tickets in full: `rest` of its `amount` took a second roll.
+    ///         `amount` is what the box rolls with, after its activity multiplier and less its boon
+    ///         budget; `LootBoxOpened` reports the whole box.
+    /// @param roll The second roll, 8..18, read like the first (see `_resolveLootboxRoll`).
+    event BoxRestRolled(uint32 indexed id, uint256 amount, uint256 rest, uint8 roll);
+
+    /// @dev The part of a ticket roll that rolls tickets. One level buried under many futurepools
+    ///      of tickets might never fill, which ends the game; the luckiest roll makes about 18 ETH
+    ///      of tickets from 1 ETH (22 with the distress bonus), so once the pool holds 100 ETH one
+    ///      box stays under about two futurepools.
+    /// @param noTickets What a card win's box may not roll at any size (`resolveLootboxDirect`).
+    function _ticketPart(uint256 amount, uint256 noTickets) private view returns (uint256) {
+        amount = amount > noTickets ? amount - noTickets : 0;
+        if (amount <= BOX_TICKETS_FREE) return amount;
+        uint256 most = _getFuturePrizePool() / BOX_TICKETS_POOL_DIVISOR;
+        if (most < BOX_TICKETS_FREE) most = BOX_TICKETS_FREE;
+        return amount < most ? amount : most;
+    }
+
+    /// @dev Second roll for the part of a box that may not roll tickets: the first roll's other
+    ///      outcomes at their own odds, without the ETH spin (3 sDGNRS, 3 WWXRP spin, 1 FLIP,
+    ///      2 Craps passes, 2 FLIP spins, of 11). Adds everything to `acc` except flat FLIP.
+    /// @return flipOut Flat FLIP, rounded and reported with the box's own award.
+    function _rollRest(
+        uint32 id,
+        uint256 amount,
+        uint256 rest,
+        uint256 seed,
+        uint16 activityScore,
+        uint24 currentLevel,
+        BoxAcc memory acc
+    ) private returns (uint256 flipOut) {
+        seed = EntropyLib.hash2(RngTags.BOX_REST, seed);
+        uint256 roll = 8 + uint16(seed >> 40) % 11;
+        emit BoxRestRolled(id, amount, rest, uint8(roll));
+        if (roll < 11 && rest > BOX_REST_DGNRS_MAX) rest = BOX_REST_DGNRS_MAX;
+        uint256 dgnrsOut;
+        uint256 wwxrpOut;
+        bool wasSpin;
+        (flipOut, dgnrsOut, wwxrpOut, wasSpin) = _rollOther(id, rest, roll, seed, activityScore, currentLevel, acc);
+        acc.dgnrs += dgnrsOut;
+        acc.wwxrp += wwxrpOut;
+        // A spin's winnings are already whole and rounded, and its own BoxSpin event reports them.
+        if (wasSpin) {
+            acc.flip += flipOut;
+            flipOut = 0;
         }
     }
 
@@ -971,8 +1075,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param amount The roll's main amount (box amount less the boon budget)
     /// @param targetPrice Price at the rolled target level (ticket legs only)
     /// @param seed The box's 256-bit keccak seed (sliced inline)
-    /// @param isFarFuture True when this roll's target level is far-future (>= base + 5),
-    ///        weighting the ticket budget up (1.5x) vs near (0.875x).
+    /// @param isFarFuture True when this roll's target level is far-future (>= base + 10),
+    ///        weighting the ticket budget up (1.375x) vs near (0.875x).
     /// @param activityScore Frozen whole-point activity score threaded from the box commitment;
     ///        scales the spin ROI / EV exactly as a regular bet's snapshot does.
     /// @param allowEthSpin When false (recirc boxes), roll 19 awards tickets instead of an
@@ -1009,8 +1113,68 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint256 roll = uint16(seed >> 40) % 20;
         if (roll < 8) {
             // 40% chance: tickets (returned as scaled × QTY_SCALE).
-            ticketsOut = _lootboxTicketCount(_ticketBudget(amount, isFarFuture), targetPrice, seed);
-        } else if (roll < 11) {
+            (ticketsOut, flipOut) = _rollTickets(id, amount, targetPrice, seed, isFarFuture, activityScore, currentLevel, acc);
+        } else if (roll < 19) {
+            (flipOut, dgnrsOut, wwxrpOut, wasSpin) = _rollOther(id, amount, roll, seed, activityScore, currentLevel, acc);
+        } else {
+            // 5% chance: one ETH Degenerette spin (queued, redemption and AFKing boxes only). On
+            // `resolveLootboxDirect` boxes (allowEthSpin=false) this awards tickets instead, so no
+            // ETH-pool RMW occurs inside a deferred-flush context. Stake = the ticket budget it
+            // replaces (EV-equal to those tickets), in wei.
+            if (allowEthSpin) {
+                uint256 ethStake = (_ticketBudget(amount, isFarFuture) * _ticketVarianceBps(seed)) / 10_000;
+                if (ethStake != 0) {
+                    // The ETH spin may recursively resolve a recirculated lootbox, whose own
+                    // accumulator debits Pool.Lootbox immediately. Settle the parent's pending
+                    // DGNRS first so the child cannot price against tokens already promised to
+                    // the parent. Clear before the external interaction so the final entry flush
+                    // cannot pay this batch twice.
+                    uint256 pendingDgnrs = acc.dgnrs;
+                    if (pendingDgnrs != 0) {
+                        acc.dgnrs = 0;
+                        uint256 paid = _creditDgnrsReward(acc, pendingDgnrs);
+                        if (paid != 0) emit LootBoxDgnrsBatch(id, pendingDgnrs, paid);
+                    }
+                    _callEthSpin(id, ethStake, activityScore, EntropyLib.hash2(RngTags.BOX_ETH_SPIN, seed));
+                    // The child may have changed Pool.Lootbox even when the parent had nothing
+                    // pending. Force any later parent DGNRS roll to observe the live balance.
+                    acc.dgnrsPoolLoaded = false;
+                    wasSpin = true;
+                }
+            } else {
+                (ticketsOut, flipOut) =
+                    _rollTickets(id, amount, targetPrice, seed, isFarFuture, activityScore, currentLevel, acc);
+            }
+        }
+    }
+
+    /// @dev Tickets for the part of the box that may roll them, and a second roll for the rest.
+    function _rollTickets(
+        uint32 id,
+        uint256 amount,
+        uint256 targetPrice,
+        uint256 seed,
+        bool isFarFuture,
+        uint16 activityScore,
+        uint24 currentLevel,
+        BoxAcc memory acc
+    ) private returns (uint32 ticketsOut, uint256 flipOut) {
+        uint256 part = _ticketPart(amount, acc.noTickets);
+        ticketsOut = _lootboxTicketCount(_ticketBudget(part, isFarFuture), targetPrice, seed);
+        if (part != amount) flipOut = _rollRest(id, amount, amount - part, seed, activityScore, currentLevel, acc);
+    }
+
+    /// @dev The outcomes that are neither tickets nor the ETH spin, `roll` 8..18.
+    function _rollOther(
+        uint32 id,
+        uint256 amount,
+        uint256 roll,
+        uint256 seed,
+        uint16 activityScore,
+        uint24 currentLevel,
+        BoxAcc memory acc
+    ) private returns (uint256 flipOut, uint256 dgnrsOut, uint256 wwxrpOut, bool wasSpin) {
+        if (roll < 11) {
             // 15% chance: DGNRS tokens. Returned rather than credited — the entry credits each
             // recursion-delimited batch once. Each roll prices against that batch's snapshot
             // MINUS what earlier rolls already claimed, reproducing sequential-purchase economics:
@@ -1052,34 +1216,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             if (stake != 0) {
                 flipOut = _callFlipSpins(id, stake, activityScore, EntropyLib.hash2(RngTags.BOX_FLIP_SPIN, seed));
                 wasSpin = true;
-            }
-        } else {
-            // 5% chance: one ETH Degenerette spin (queued, redemption and AFKing boxes only). On
-            // `resolveLootboxDirect` boxes (allowEthSpin=false) this awards tickets instead, so no
-            // ETH-pool RMW occurs inside a deferred-flush context. Stake = the ticket budget it
-            // replaces (EV-equal to those tickets), in wei.
-            if (allowEthSpin) {
-                uint256 ethStake = (_ticketBudget(amount, isFarFuture) * _ticketVarianceBps(seed)) / 10_000;
-                if (ethStake != 0) {
-                    // The ETH spin may recursively resolve a recirculated lootbox, whose own
-                    // accumulator debits Pool.Lootbox immediately. Settle the parent's pending
-                    // DGNRS first so the child cannot price against tokens already promised to
-                    // the parent. Clear before the external interaction so the final entry flush
-                    // cannot pay this batch twice.
-                    uint256 pendingDgnrs = acc.dgnrs;
-                    if (pendingDgnrs != 0) {
-                        acc.dgnrs = 0;
-                        uint256 paid = _creditDgnrsReward(acc, pendingDgnrs);
-                        if (paid != 0) emit LootBoxDgnrsBatch(id, pendingDgnrs, paid);
-                    }
-                    _callEthSpin(id, ethStake, activityScore, EntropyLib.hash2(RngTags.BOX_ETH_SPIN, seed));
-                    // The child may have changed Pool.Lootbox even when the parent had nothing
-                    // pending. Force any later parent DGNRS roll to observe the live balance.
-                    acc.dgnrsPoolLoaded = false;
-                    wasSpin = true;
-                }
-            } else {
-                ticketsOut = _lootboxTicketCount(_ticketBudget(amount, isFarFuture), targetPrice, seed);
             }
         }
     }

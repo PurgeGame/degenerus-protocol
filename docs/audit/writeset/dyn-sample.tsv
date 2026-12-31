@@ -132,7 +132,7 @@ test/fuzz/DeadVrfEnding.t.sol	test_backlogWordIsNeverDead	ran
 test/fuzz/DeadVrfEnding.t.sol	test_deadlineFiresOnceCaughtUpOrOnceTheEndingStarted	ran
 test/fuzz/DeadVrfEnding.t.sol	test_deadlineWaitsOutADayThatAlreadyHasItsWord	ran
 test/fuzz/DeadVrfEnding.t.sol	test_middayRequestPastDeadmanUsesDeterministicEnding	ran
-test/fuzz/DeadVrfEnding.t.sol	test_middayRequestUnansweredFourteenDaysIsDeadAndStaysLatched	ran
+test/fuzz/DeadVrfEnding.t.sol	test_middayRequestUnansweredThirtyDaysIsDeadAndStaysLatched	ran
 test/fuzz/DeadVrfEnding.t.sol	test_onlyAPublishedWordKeepsVrfAlivePastTheWindow	ran
 test/fuzz/DeadVrfEnding.t.sol	test_retryBitKeepsTheWindowAndTheDay	ran
 test/fuzz/DeadVrfEnding.t.sol	test_stallAcrossDeadlineWaitsForTheVrfDeadWindow	ran

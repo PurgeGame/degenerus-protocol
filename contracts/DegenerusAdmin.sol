@@ -676,7 +676,7 @@ contract DegenerusAdmin {
     }
 
     /// @notice Check if a proposal's votes and the VRF stall allow execution (view-only).
-    /// @dev The Game has the last word: once its terminal word has arrived or its 14-day VRF-dead
+    /// @dev The Game has the last word: once its terminal word has arrived or its 30-day VRF-dead
     ///      deadline has passed it refuses every swap, which this view does not check.
     /// @param proposalId ID of the proposal.
     /// @return True if the vote and stall conditions are met.

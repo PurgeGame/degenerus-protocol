@@ -39,12 +39,12 @@ contract ChainPinGoHarness is DegenerusGameGameOverModule {
         dailyIdx = day;
         dailyComplete = true;
         lastDailyRequestWallDay = day - 1;
-        lastDailyCompletedAt = uint48(block.timestamp - (m & 4 != 0 ? 14 days : 1 days));
+        lastDailyCompletedAt = uint48(block.timestamp - (m & 4 != 0 ? 30 days : 1 days));
         lastPurchaseDay = m & 64 != 0;
         _setLevelPrizePool(level, 10 ether);
         _setPrizePools(m & 2 != 0 ? 11 ether : 9 ether, 0);
         if (m & 8 != 0) {
-            rngRequestTime = uint48(block.timestamp - 15 days);
+            rngRequestTime = uint48(block.timestamp - 31 days);
             _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
             _setRngSessionPublished(false);
             rngWordCurrent = RNG_WORD_WAITING;
@@ -175,7 +175,7 @@ contract ChainPinRouterTest is Test {
     function _sweepTime(bool mustBeTerminal, string memory label) private {
         uint256 base = block.timestamp;
         uint256 snap = vm.snapshotState();
-        uint256[9] memory offsets = [uint256(0), 1 hours, 1 days, 13 days, 14 days, 14 days + 1, 29 days, 45 days, 400 days];
+        uint256[9] memory offsets = [uint256(0), 1 hours, 1 days, 29 days, 30 days, 30 days + 1, 44 days, 60 days, 400 days];
         for (uint256 i; i < offsets.length; ++i) {
             vm.warp(base + offsets[i]);
             _assertTerminalOrWait(label);
@@ -220,7 +220,7 @@ contract ChainPinRouterTest is Test {
         _sweepTime(true, "dead route");
     }
 
-    /// @dev A request not in use 14 days after its send is dead even when its word was
+    /// @dev A request not in use 30 days after its send is dead even when its word was
     ///      delivered; the delivered word is discarded and the ending is the deterministic one.
     function test_FT4_WordDeliveredAfterTheWindowIsDiscarded() public {
         h.seedCase(1 | 16);
@@ -229,11 +229,11 @@ contract ChainPinRouterTest is Test {
         uint24 day = h.today();
 
         assertEq(h.action(), ACTION_WAIT, "waiting inside the window");
-        vm.warp(sent + 14 days - 1);
+        vm.warp(sent + 30 days - 1);
         assertFalse(h.vrfDeadView());
         assertEq(h.action(), ACTION_TERMINAL, "daily completion deadline precedes the younger request timeout");
-        vm.warp(sent + 14 days);
-        assertTrue(h.vrfDeadView(), "the window ends 14 days after the send");
+        vm.warp(sent + 30 days);
+        assertTrue(h.vrfDeadView(), "the window ends 30 days after the send");
         assertEq(h.action(), ACTION_TERMINAL);
 
         h.deliver(LATE);
@@ -389,7 +389,7 @@ contract ChainPinSeeder is DeadVrfSeeder {
 
     function pinDayWord(uint24 day) external view returns (uint256) { return _recordedDailyWord(day); }
 
-    /// @dev A mid-day request unanswered for 15 days (no daily lock), so purchase writers are not
+    /// @dev A mid-day request unanswered for 31 days (no daily lock), so purchase writers are not
     ///      stopped by anything but the liveness trigger.
     function pinSeedDeadMidday(uint24 lvl) external {
         TQ.retireCompleted(address(this), lvl);
@@ -405,7 +405,7 @@ contract ChainPinSeeder is DeadVrfSeeder {
         vrfRequestId = 777;
         _setRngRequest(vrfRequestId == 0 ? 1 : vrfRequestId);
         _setRngSessionPublished(false);
-        rngRequestTime = uint48(block.timestamp - 15 days);
+        rngRequestTime = uint48(block.timestamp - 31 days);
         ticketsFullyProcessed = true;
         prizePoolFrozen = false;
     }
@@ -551,7 +551,7 @@ contract ChainPinTerminalFlowTest is DeadVrfFixture {
     function _assertActionSet(string memory label) private {
         uint256 base = block.timestamp;
         uint256 snap = vm.snapshotState();
-        uint256[7] memory offsets = [uint256(0), 1 hours, 1 days, 13 days, 14 days + 1, 45 days, 400 days];
+        uint256[7] memory offsets = [uint256(0), 1 hours, 1 days, 29 days, 30 days + 1, 60 days, 400 days];
         for (uint256 i; i < offsets.length; ++i) {
             vm.warp(base + offsets[i]);
             uint8 a = game.nextMinerAction();
@@ -563,14 +563,14 @@ contract ChainPinTerminalFlowTest is DeadVrfFixture {
 
     // ---------------------------------------------------------------- dead clock (production Game)
 
-    function test_FT4_LateWordAfterFourteenDaysNeverAppliesAndTheEndingIsDeterministic() public {
+    function test_FT4_LateWordAfterThirtyDaysNeverAppliesAndTheEndingIsDeterministic() public {
         uint256 req = _toRequestSent(3, 40);
         Id memory a = _id();
         assertTrue(a.active && a.swap == 1 && a.reqDay != 0, "request armed and active");
         assertEq(a.reqTime, block.timestamp, "armed in the same call that sent it");
         _assertActionSet("request in flight");
 
-        vm.warp(uint256(a.reqTime) + 14 days);
+        vm.warp(uint256(a.reqTime) + 30 days);
         assertTrue(game.livenessTriggered());
         mockVRF.fulfillRandomWords(req, LATE);
         assertGt(_id().word, 1, "the late word reached the Game");
@@ -838,7 +838,7 @@ contract ChainPinTerminalFlowTest is DeadVrfFixture {
         uint256 req = _toRequestSent(3, 40);
         _chk("sent");
         Id memory a = _id();
-        vm.warp(uint256(a.reqTime) + 14 days);
+        vm.warp(uint256(a.reqTime) + 30 days);
         mockVRF.fulfillRandomWords(req, LATE);
         _chk("late word delivered");
         for (uint256 i; i < 60 && !game.gameOver(); ++i) {

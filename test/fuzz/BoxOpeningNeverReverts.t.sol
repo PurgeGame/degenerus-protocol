@@ -41,7 +41,7 @@ abstract contract BoxOpeningNeverRevertsBase is DeployProtocol {
 
     struct Order {
         uint8 kind;
-        uint8 qty;
+        uint16 qty;
         uint32 units;
         uint16 scoreCode;
         uint16 boostBps;
@@ -52,9 +52,10 @@ abstract contract BoxOpeningNeverRevertsBase is DeployProtocol {
     uint256 private answerSeed;
 
     function _boxInput(Order memory o) private pure returns (uint256) {
-        uint256 qty = bound(o.qty, 1, 100);
+        uint256 qty = bound(o.qty, 1, 1_000);
         uint256 kind = o.kind % 4;
-        uint256 units = kind == 3 ? bound(o.units, 10, 2_000_000) : 0;
+        // Orders above 100 boxes keep the largest order's 200,000 ETH, which bounds the drive's length.
+        uint256 units = kind == 3 ? bound(o.units, 10, qty > 100 ? 200_000_000 / qty : 2_000_000) : 0;
         return BoxOrderLib.boInput(kind, qty, units);
     }
 
@@ -71,12 +72,19 @@ abstract contract BoxOpeningNeverRevertsBase is DeployProtocol {
         vm.prank(buyers[i]);
         // Overpay is credited to the buyer's AFKing funding, so a generous value is exact.
         game.purchaseOrderFor{value: 300_000 ether}(0, 0, input, bytes32(0), MintPaymentKind.DirectEth, false);
-        assertEq(RecyclingState.boxCount(address(game), buffer), position + 1, "the purchase queued one entry");
-        uint256 entry = RecyclingState.boxEntry(address(game), buffer, position);
-        boxes = BoxOrderLib.boCount(entry);
-        entry = BoxOrderLib.boEntry(BoxOrderLib.boId(entry), BoxOrderLib.boUnits(entry),
-            bound(o.scoreCode, 0, SCORE_CODE_MAX), bound(o.boostBps, 0, BOOST_MAX), boxes, o.distress);
-        RecyclingState.storeBoxEntry(address(game), buffer, position, entry);
+        uint256 bought = bound(o.qty, 1, 1_000);
+        uint256 end = RecyclingState.boxCount(address(game), buffer);
+        assertEq(end, position + (bought + 49) / 50, "the purchase queued one entry per 50 boxes");
+        for (; position < end; ++position) {
+            uint256 entry = RecyclingState.boxEntry(address(game), buffer, position);
+            uint256 count = BoxOrderLib.boCount(entry);
+            assertLe(count, 50, "an entry holds at most 50 boxes");
+            boxes += count;
+            entry = BoxOrderLib.boEntry(BoxOrderLib.boId(entry), BoxOrderLib.boUnits(entry),
+                bound(o.scoreCode, 0, SCORE_CODE_MAX), bound(o.boostBps, 0, BOOST_MAX), count, o.distress);
+            RecyclingState.storeBoxEntry(address(game), buffer, position, entry);
+        }
+        assertEq(boxes, bought, "every bought box is queued");
     }
 
     /// @dev One engine call, as an external self-call so its recorded logs are freed on return.

@@ -86,17 +86,16 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
     // Packing
     // =========================================================================
 
-    /// @notice Input validation: every kind at quantities 1 and 100; zero input is no leg; a zero
-    ///         count, 101, high bits, a preset carrying units and custom units outside 10..2,000,000
+    /// @notice Input validation: every kind at quantities 1 and 1,000; zero input is no leg; a zero
+    ///         count, 1,001, high bits, a preset carrying units and custom units outside 10..2,000,000
     ///         (including the 21-bit maximum) reject; custom 10 and 2,000,000 accept.
     function test_Packing_InputCodecBounds() public {
         uint24 lvl = host.activeLevel();
         uint256 price = PriceLookupLib.priceForLevel(lvl);
         uint256[3] memory mult = [uint256(1), 5, 25];
         for (uint256 k; k < 3; ++k) {
-            for (uint256 q = 1; q <= 100; q += 99) {
+            for (uint256 q = 1; q <= 1000; q += 999) {
                 (uint256 fields, uint256 cost) = host.decode(BoxOrderLib.boInput(k, q, 0), lvl);
-                assertEq(BoxOrderLib.boCount(fields), q, "quantity field");
                 assertEq(BoxOrderLib.boSizeWei(fields), mult[k] * price, "preset value at the purchase level");
                 assertEq(cost, q * mult[k] * price, "cost = quantity x per-box value");
                 assertEq(uint32(fields), 0, "no wallet ID from the decoder");
@@ -108,24 +107,24 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
         (f2, c2) = host.decode(BoxOrderLib.boInput(3, 1, 2_000_000), lvl);
         assertEq(BoxOrderLib.boUnits(f2), 2_000_000);
         assertEq(c2, 2_000 ether);
-        (f2, c2) = host.decode(BoxOrderLib.boInput(3, 100, 2_000_000), lvl);
-        assertEq(c2, 200_000 ether, "100 maximum boxes in one order");
+        (f2, c2) = host.decode(BoxOrderLib.boInput(3, 1000, 2_000_000), lvl);
+        assertEq(c2, 2_000_000 ether, "1,000 maximum boxes in one purchase");
 
         bytes4 e = bytes4(keccak256("E()"));
         uint256[13] memory bad = [
             BoxOrderLib.boInput(0, 0, 0) | (uint256(1) << 7), // a kind with zero count
             BoxOrderLib.boInput(3, 0, 50), // custom with zero count
-            BoxOrderLib.boInput(0, 101, 0), // 101
-            uint256(127), // 127 smalls: inside the 7-bit field, over the cap
+            BoxOrderLib.boInput(0, 1001, 0), // 1,001
+            BoxOrderLib.boInput(0, 1023, 0), // the 10-bit quantity maximum
             BoxOrderLib.boInput(0, 1, 1), // preset carrying units
             BoxOrderLib.boInput(2, 1, 2_000_000), // preset carrying units
             BoxOrderLib.boInput(3, 1, 0),
             BoxOrderLib.boInput(3, 1, 9),
             BoxOrderLib.boInput(3, 1, 2_000_001),
             BoxOrderLib.boInput(3, 1, 2_097_151), // 21-bit mask maximum
-            BoxOrderLib.boInput(0, 1, 0) | (uint256(1) << 30), // first high bit
+            BoxOrderLib.boInput(0, 1, 0) | (uint256(1) << 33), // first high bit
             BoxOrderLib.boInput(3, 1, 10) | (uint256(1) << 255),
-            BoxOrderLib.boInput(3, 1, 10) | (uint256(1) << 30)
+            BoxOrderLib.boInput(3, 1, 10) | (uint256(1) << 33)
         ];
         for (uint256 i; i < bad.length; ++i) {
             vm.expectRevert(e);
@@ -190,8 +189,8 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
         assertEq(BoxOrderLib.boSizeWei(host.entryAt(b, p)), 2_000 ether);
         _drain(WORD);
         (uint256 count, uint256 cursor, bool complete) = host.readState();
-        assertEq(count, 2);
-        assertEq(cursor, 2);
+        assertEq(count, 3, "100 boxes are two entries");
+        assertEq(cursor, 3);
         assertTrue(complete);
     }
 
@@ -447,15 +446,15 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
     // =========================================================================
 
     /// @notice A cover after a full manual order is its own one-box entry; repeated covers are
-    ///         repeated entries; a 100-pass bundle is 100 equal boxes; a grant under 0.001 ETH per
+    ///         repeated entries; a 100-pass bundle is two entries of 50 equal boxes; a grant under 0.001 ETH per
     ///         box appends nothing and does not revert.
     function test_Grants_CoversAndPassBundles() public {
         (uint48 b, uint256 p) = _buy(alice, BoxOrderLib.boSmalls(100));
         uint256 manual = host.entryAt(b, p);
         host.grant(alice, 0.3 ether + 7, 100, false, 0);
         host.grant(alice, 0.2 ether, 100, false, 0);
-        uint256 c1 = host.entryAt(b, p + 1);
-        uint256 c2 = host.entryAt(b, p + 2);
+        uint256 c1 = host.entryAt(b, p + 2);
+        uint256 c2 = host.entryAt(b, p + 3);
         assertEq(host.entryAt(b, p), manual, "manual entry untouched");
         assertEq(BoxOrderLib.boCount(c1), 1, "count 0 stores one box");
         assertEq(BoxOrderLib.boCount(c2), 1);
@@ -464,9 +463,11 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
 
         _buy(bob, BoxOrderLib.boSmalls(1)); // registered, as every pass buyer is
         host.grant(bob, 100 * 0.04 ether + 99, 100, true, 100);
-        uint256 bundle = host.entryAt(b, p + 4);
+        assertEq(host.boxWriteCount(), p + 7, "two bundle entries");
+        assertEq(host.entryAt(b, p + 5), host.entryAt(b, p + 6), "equal entries");
+        uint256 bundle = host.entryAt(b, p + 5);
         assertEq(BoxOrderLib.boId(bundle), _id(bob));
-        assertEq(BoxOrderLib.boCount(bundle), 100);
+        assertEq(BoxOrderLib.boCount(bundle), 50);
         assertEq(BoxOrderLib.boSizeWei(bundle), 0.04 ether);
 
         uint256 count = host.boxWriteCount();

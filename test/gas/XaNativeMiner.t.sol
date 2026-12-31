@@ -13,7 +13,7 @@ import {PessimalRaise} from "../helpers/PessimalRaise.sol";
 import {PeripheralSlots} from "../helpers/PeripheralSlots.sol";
 import {SealTailSpillSeed} from "./PurchaseSealTailGas.t.sol";
 
-/// @dev Three sealed 100-box orders ensure work exceeds the unpaid million-gas floor.
+/// @dev Three sealed 50-box orders ensure work exceeds the unpaid million-gas floor.
 ///      Removed before execution/export: the benchmark runs only production bytecode.
 contract XaNativeMinerSeed is DegenerusGame {
     function seed(address player, address miner) external {
@@ -40,7 +40,8 @@ contract XaNativeMinerSeed is DegenerusGame {
         _lrWrite(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK, 0);
         _lrWrite(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK, 0);
         _lrWrite(LR_MID_DAY_SHIFT, LR_MID_DAY_MASK, 0);
-        (uint256 word,) = _decodeBoxOrder(BoxOrderLib.boSmalls(100), 100);
+        (uint256 word,) = _decodeBoxOrder(BoxOrderLib.boSmalls(50), 100);
+        word |= uint256(50) << LB_QTY_SHIFT;
         word |= uint256(_walletIdOf(player))
             | BoxOrderLib.scoreCode(ActivityCurveLib.ACTIVITY_EFFECTIVE_CAP_POINTS) << LB_SCORE_SHIFT;
         word |= word << LB_ENTRY_BITS | word << (2 * LB_ENTRY_BITS);

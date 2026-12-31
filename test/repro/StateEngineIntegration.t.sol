@@ -118,9 +118,9 @@ contract StateEngineIntegrationTest is RedemptionCloseTools {
         (,,,, uint256 price) = game.purchaseInfo_g1027();
         for (uint256 i; i < 6; ++i) {
             address player = address(uint160(0xB0000 + i));
-            vm.deal(player, price * 100);
+            vm.deal(player, price * 50);
             vm.prank(player);
-            game.purchaseOrderFor{value: price * 100}(0, 0, BoxOrderLib.boSmalls(100), bytes32(0), MintPaymentKind.DirectEth, false);
+            game.purchaseOrderFor{value: price * 50}(0, 0, BoxOrderLib.boSmalls(50), bytes32(0), MintPaymentKind.DirectEth, false);
         }
         vm.deal(ALICE, 1 ether);
         vm.prank(ALICE);

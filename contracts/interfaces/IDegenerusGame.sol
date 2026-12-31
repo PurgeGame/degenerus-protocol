@@ -124,8 +124,8 @@ interface IDegenerusGame {
     function gameOver() external view returns (bool);
 
     /// @notice Whether the liveness-timeout game-over trigger is currently active.
-    /// @dev Any phase: true once 14 days pass without a completed day, or an unpublished VRF
-    ///      request is 14 days old. Purchase phase: also true once the level's purchase phase has
+    /// @dev Any phase: true once 30 days pass without a completed day, or an unpublished VRF
+    ///      request is 30 days old. Purchase phase: also true once the level's purchase phase has
     ///      run 30 game days without meeting the prize target (and the wall day has rolled past
     ///      the last completed day).
     function livenessTriggered() external view returns (bool);
@@ -528,9 +528,10 @@ interface IDegenerusGame {
     ///      operator gets its own refund). Box and pass payouts go to the account's payee.
     /// @param id Account receiving the purchases (0 = caller).
     /// @param entryQuantityScaled Scaled entry quantity (400 units = 1 whole ticket; 0 to skip).
-    /// @param boxOrder Packed box order (0 to skip): [quantity:7][kind:2][customUnits:21];
-    ///        kind 0/1/2 small/medium/large preset, 3 custom of customUnits x 0.001 ETH per box
-    ///        (10..2,000,000 units); quantity 1-100; every bit at or above 30 zero.
+    /// @param boxOrder Packed box order (0 to skip): [quantity:7][kind:2][customUnits:21]
+    ///        [quantityHigh:3], low bits first; kind 0/1/2 small/medium/large preset, 3 custom of
+    ///        customUnits x 0.001 ETH per box (10..2,000,000 units); quantityHigh x 128 + quantity
+    ///        is 1-1,000; every bit at or above 33 zero.
     /// @param affiliateCode Affiliate/referral code for all purchases.
     /// @param payKind Payment method (DirectEth, Claimable, or Combined).
     /// @param foil True to additively buy one foil pack (10x the ticket price, scaled by the

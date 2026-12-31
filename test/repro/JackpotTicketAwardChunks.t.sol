@@ -39,9 +39,9 @@ contract JackpotTicketAwardChunksTest is Test {
     uint256 private constant EXPECTED_GROUP_ADMISSION = 3_615_600; // bound + tail + 2,000 engine margin
     // Admits the plan (120k + tail) but never a group (3.4336M + tail + 2k).
     uint256 private constant BELOW_GROUP = 3_000_000;
-    // Admits setup (750k + tail + 2k) with headroom for the call's own entry spend; a group never
+    // Admits setup (900k + tail + 2k) with headroom for the call's own entry spend; a group never
     // follows, it needs 3.6156M.
-    uint256 private constant SETUP_CALL = 1_032_000;
+    uint256 private constant SETUP_CALL = 1_182_000;
     bytes32 private constant TICKET_WIN = keccak256("JackpotTicketWin(uint32,uint24,uint16,uint32,uint24,uint256,bool)");
 
     uint256 private dataStart;
@@ -362,8 +362,8 @@ contract JackpotTicketChunkGasTest is ReproGlamsterdam {
     uint256 private constant N = 192;
     uint256 private constant CHUNK = GasBounds.JACKPOT_TICKET_AWARD_CHUNK;
     address private constant DEITY = address(0xDE17);
-    // Admits setup (750k + tail + 2k) with headroom for the call's own entry spend.
-    uint256 private constant SETUP_CALL = 1_032_000;
+    // Admits setup (900k + tail + 2k) with headroom for the call's own entry spend.
+    uint256 private constant SETUP_CALL = 1_182_000;
     // From a set-up leg, admits the plan and one eight-winner group (3.6156M admission), never the leg.
     uint256 private constant MID_LEG_CALL = 4_000_000;
     uint8 private trait;

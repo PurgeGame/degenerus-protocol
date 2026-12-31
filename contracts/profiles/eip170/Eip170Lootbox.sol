@@ -14,8 +14,8 @@ contract Eip170Lootbox is DegenerusGameLootboxModule {
         _localboxResolveAfkingBox(id, amount, rngWord, activityScore);
     }
 
-    function _boxResolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore)
+    function _boxResolveLootboxDirect(uint32 id, uint256 amount, uint256 rngWord, uint16 activityScore, uint256 noTickets)
         internal virtual override {
-        _localboxResolveLootboxDirect(id, amount, rngWord, activityScore);
+        _localboxResolveLootboxDirect(id, amount, rngWord, activityScore, noTickets);
     }
 }

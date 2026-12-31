@@ -29,7 +29,7 @@ contract CompactQueueHarness is DegenerusGameStorage {
     }
 
     function append(uint256 entry) external returns (uint48 buffer, uint32 position) {
-        return _appendBoxEntry(entry, 0, false);
+        return _appendBoxEntries(entry & ~(LB_QTY_MASK << LB_QTY_SHIFT), _boxEntryCount(entry), 0, false);
     }
 
     function entryAt(uint48 buffer, uint256 position) external view returns (uint256) {
@@ -58,7 +58,7 @@ contract ScoreCodeHarness is DegenerusGameBoxModule {
 
 /// @title DegenesisCompactArithmeticTest -- symbolic proofs for the compact order encodings
 /// @notice Real code (called through harnesses that inherit it unchanged):
-///         - box queue: `_appendBoxEntry` / `_boxEntryAt` (85-bit lanes, three per word);
+///         - box queue: `_appendBoxEntries` / `_boxEntryAt` (85-bit lanes, three per word);
 ///         - purchase input: `_decodeBoxOrder` (0.001-ETH units, quantity, per-box cap, cost);
 ///         - score code: `_scoreCode` / `_scoreFromCode` (12-bit piecewise code, bounds,
 ///           monotonicity, error).
@@ -97,6 +97,7 @@ contract DegenesisCompactArithmeticTest is Test {
         e0 &= ENTRY_MASK;
         e1 &= ENTRY_MASK;
         e2 &= ENTRY_MASK;
+        vm.assume(_isEntry(e0) && _isEntry(e1) && _isEntry(e2));
         buffer &= 1;
         uint32 base = group * 3;
         h.setWriteState(base, buffer);
@@ -117,6 +118,12 @@ contract DegenesisCompactArithmeticTest is Test {
         assertEq(h.writeCount(), uint256(base) + 3);
     }
 
+    /// @dev A queue entry holds 1 to 50 boxes.
+    function _isEntry(uint256 entry) private pure returns (bool) {
+        uint256 qty = (entry >> 77) & 0x7F;
+        return qty >= 1 && qty <= 50;
+    }
+
     /// @notice A mid-word append ORs into its own lane only: the earlier lanes of the word and
     ///         the neighbouring words are unchanged.
     function check_boxQueue_laneIsolation(uint32 group, uint256 lane0, uint256 e, uint256 prevWord, uint256 nextWord)
@@ -125,6 +132,7 @@ contract DegenesisCompactArithmeticTest is Test {
         vm.assume(group > 0 && group < (uint32(1) << 30));
         lane0 &= ENTRY_MASK;
         e &= ENTRY_MASK;
+        vm.assume(_isEntry(e));
         h.setWriteState(group * 3 + 1, 0);
         h.seedWord(0, group - 1, prevWord);
         h.seedWord(0, group, lane0);
@@ -148,43 +156,42 @@ contract DegenesisCompactArithmeticTest is Test {
     // Purchase input decode: units, quantity, cost (real code)
     // =====================================================================
 
-    /// @notice Any bit at or above 30 rejects the order: it lands in the units field, which a
-    ///         preset requires to be zero and a custom caps at 2,000,000.
+    /// @notice Any bit at or above 33 rejects the order: it makes the quantity at least 1,024.
     function check_decode_rejectsHighBits(uint256 low, uint256 high, uint24 lvl) public view {
-        low &= (uint256(1) << 30) - 1;
-        vm.assume(high != 0 && high < (uint256(1) << 226));
-        try h.decode(low | (high << 30), lvl) returns (uint256, uint256) {
+        low &= (uint256(1) << 33) - 1;
+        vm.assume(high != 0 && high < (uint256(1) << 223));
+        try h.decode(low | (high << 33), lvl) returns (uint256, uint256) {
             assert(false);
         } catch {}
     }
 
-    /// @notice A custom order is accepted exactly for 1..100 boxes of 10..2,000,000 units, and its
-    ///         fields hold exactly the units and quantity in their lanes and nothing else.
-    function check_decode_custom(uint8 qty, uint32 units, uint24 lvl) public view {
-        uint256 q = qty & 0x7F;
+    /// @notice A custom order is accepted exactly for 1..1,000 boxes of 10..2,000,000 units, and its
+    ///         fields hold exactly the units in their lane and nothing else.
+    function check_decode_custom(uint16 qty, uint32 units, uint24 lvl) public view {
+        uint256 q = qty & 0x3FF;
         uint256 u = units & 0x1FFFFF;
-        bool ok = q >= 1 && q <= 100 && u >= 10 && u <= UNITS_MAX;
-        try h.decode(q | (uint256(3) << 7) | (u << 9), lvl) returns (uint256 fields, uint256) {
+        bool ok = q >= 1 && q <= 1000 && u >= 10 && u <= UNITS_MAX;
+        try h.decode((q & 0x7F) | (uint256(3) << 7) | (u << 9) | ((q >> 7) << 30), lvl) returns (uint256 fields, uint256) {
             assert(ok);
-            assert(fields == (u << 32) | (q << 77));
+            assert(fields == u << 32);
         } catch {
             assert(!ok);
         }
     }
 
-    /// @notice A preset (small, medium, large) is accepted exactly for 1..100 boxes with a zero
-    ///         units field, and stores 1..6,000 units (at most 25 x the 0.24 ETH top price) and its
-    ///         quantity in their lanes and nothing else.
-    function check_decode_preset(uint8 qty, uint8 kind, uint24 lvl) public view {
+    /// @notice A preset (small, medium, large) is accepted exactly for 1..1,000 boxes with a zero
+    ///         units field, and stores 1..6,000 units (at most 25 x the 0.24 ETH top price) in
+    ///         their lane and nothing else.
+    function check_decode_preset(uint16 qty, uint8 kind, uint24 lvl) public view {
         vm.assume(kind < 3);
-        uint256 q = qty & 0x7F;
-        try h.decode(q | (uint256(kind) << 7), lvl) returns (uint256 fields, uint256) {
-            assert(q >= 1 && q <= 100);
+        uint256 q = qty & 0x3FF;
+        try h.decode((q & 0x7F) | (uint256(kind) << 7) | ((q >> 7) << 30), lvl) returns (uint256 fields, uint256) {
+            assert(q >= 1 && q <= 1000);
             uint256 u = (fields >> 32) & 0x1FFFFF;
             assert(u >= 10 && u <= 6000);
-            assert(fields == (u << 32) | (q << 77));
+            assert(fields == u << 32);
         } catch {
-            assert(q == 0 || q > 100);
+            assert(q == 0 || q > 1000);
         }
     }
 

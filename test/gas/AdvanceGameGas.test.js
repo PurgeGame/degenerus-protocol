@@ -615,7 +615,7 @@ describe("AdvanceGame Gas Benchmarks", function () {
       // complete (the read-cohort gate), so start from a settled first daily cycle.
       const { game, deployer, mockVRF, alice } = await loadFixture(readyDailyFixture);
 
-      // A full 100-box order at the level-0 price (1 ETH): pending box value must reach the
+      // A 100-box purchase (two orders) at the level-0 price (1 ETH): pending box value must reach the
       // mid-day threshold for mineFlip to select the request without donor credit.
       await game
         .connect(alice)

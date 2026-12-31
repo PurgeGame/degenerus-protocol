@@ -100,11 +100,11 @@ contract MiningDeadmanDispatchTest is Test {
             h.seed(DegenerusGameStorage.MinerAction(i));
             assertEq(uint8(h.action()), i, "non-vacuity: the intended live action is selected");
             uint256 started = vm.getBlockTimestamp();
-            vm.warp(started + 14 days - 1);
+            vm.warp(started + 30 days - 1);
             assertFalse(h.ending(), "no early hard deadline");
             vm.mockCallRevert(ContractAddresses.SDGNRS, redemption, abi.encodeWithSignature("BrokenView()"));
             vm.mockCallRevert(ContractAddresses.CRAPS, maintenance, abi.encodeWithSignature("BrokenView()"));
-            vm.warp(started + 14 days);
+            vm.warp(started + 30 days);
             assertTrue(h.ending());
             assertEq(
                 uint8(h.action()),
@@ -181,7 +181,7 @@ contract MiningDeadmanRecoveryTest is DeployProtocol {
     function test_FinalSweepWaitsForStethTransfersAndRetriesWithoutLosingFunds() public {
         vm.prank(address(game));
         mockStETH.submit{value: 10 ether}(address(0));
-        vm.warp(vm.getBlockTimestamp() + 14 days);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
         _finishEnding();
         uint256[] memory refs = new uint256[](1);
         refs[0] = (uint256(1) << 248) | (uint256(queueKey) << 32) | playerId;
@@ -216,7 +216,7 @@ contract MiningDeadmanRecoveryTest is DeployProtocol {
         vm.expectRevert(failure);
         game.mineRun{gas: 10_000_000}(0);
         assertFalse(game.gameOver());
-        vm.warp(vm.getBlockTimestamp() + 14 days);
+        vm.warp(vm.getBlockTimestamp() + 30 days);
         assertEq(game.minerAction(), uint8(DegenerusGameStorage.MinerAction.Terminal));
         // Keep the fault installed throughout recovery. No live ticket worker may be required.
         _finishEnding();

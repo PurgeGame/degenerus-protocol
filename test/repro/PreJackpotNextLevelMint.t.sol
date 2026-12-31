@@ -689,19 +689,19 @@ contract PreJackpotNextLevelMintTerminalTest is PreJackpotNextLevelMintFixture {
         assertTrue(_traitDigest() != first, "changing only the fresh word must change the generated traits");
     }
 
-    function test_unansweredEarlyRequestStillEndsDeterministicallyAfterFourteenDays() public {
+    function test_unansweredEarlyRequestStillEndsDeterministicallyAfterThirtyDays() public {
         _seed(8, false, false, true);
         _requestPaidMidday();
         uint256 sent = vm.getBlockTimestamp();
         _buyCurrent(carol);
 
-        vm.warp(sent + 14 days - 1);
+        vm.warp(sent + 30 days - 1);
         assertFalse(game.livenessTriggered(), "target-met purchase phase remains live inside the timeout");
         assertFalse(game.gameOver());
         assertEq(_minted(NEXT, bob), 0, "stalled next-level traits remain uncreated");
 
-        vm.warp(sent + 14 days);
-        assertTrue(game.livenessTriggered(), "fourteen unanswered days enable deterministic exit");
+        vm.warp(sent + 30 days);
+        assertTrue(game.livenessTriggered(), "thirty unanswered days enable deterministic exit");
         vm.recordLogs();
         for (uint256 i; i < 30 && !game.gameOver(); ++i) {
             game.mineRun(0);

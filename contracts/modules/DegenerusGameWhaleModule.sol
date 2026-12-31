@@ -172,8 +172,11 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
     /// @dev Paid passes one whale purchase may carry (player route and the sDGNRS automatic
     ///      purchase alike). Bounds the Craps credit and the local reward recurrence; the
     ///      aggregate ticket award is one range walk regardless. The bundled boxes fold to at
-    ///      most MAX_BOXES_PER_ORDER whatever the quantity.
+    ///      most WHALE_MAX_BOXES whatever the quantity.
     uint256 private constant WHALE_MAX_QUANTITY = 1000;
+
+    /// @dev Boxes one whale purchase brings at most: two queue entries.
+    uint256 private constant WHALE_MAX_BOXES = 100;
 
     /// @dev sDGNRS's automatic purchase spends at most this fraction of its game-side claimable
     ///      (1/4): `budget = claimable / SDGNRS_WHALE_BUDGET_DIVISOR`.
@@ -211,8 +214,8 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
      *        awardQty = paid quantity plus the bulk bonus below.
      *      - Bulk buy: every 5 passes in one purchase award one more pass's entries; the
      *        price, lootbox, DGNRS, affiliate and Craps credit follow the paid quantity.
-     *      - Lootbox: 10% of price, as its own queue entry of min(quantity, 100) equal boxes
-     *        (at most 4 ETH each, floored to whole 0.001 ETH).
+     *      - Lootbox: 10% of price, as min(quantity, 100) equal boxes in queue entries of
+     *        at most 50 (at most 4 ETH each, floored to whole 0.001 ETH).
      *      - Below level 10: one Craps day-pass credit per pass purchased, banked at the
      *        table (credit-only, spendable via applyCrapsPasses). Keys on passes bought,
      *        not price paid, so a boon-discounted purchase earns the same.
@@ -300,7 +303,7 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
      *      `SUBSCRIBER_WHALE_GAS` before it runs.
      *
      *      Liveness: a terminal game buys nothing. Everything the delivery touches is revert-free
-     *      for a claimable-funded protocol buyer (its bundled boxes append as their own entry and
+     *      for a claimable-funded protocol buyer (its bundled boxes append as their own entries and
      *      are never refused): the quote is within
      *      claimable, the affiliate code is blank (vault default, recycle-rate leg only), the
      *      seat bit was latched at genesis, and the Craps door saturates instead of reverting.
@@ -501,10 +504,10 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         }
 
         // Lootbox: 10% of price over one box per pass bought, folded to at most
-        // MAX_BOXES_PER_ORDER boxes (at most 4 ETH each).
+        // WHALE_MAX_BOXES boxes (at most 4 ETH each).
         uint256 lootboxAmount = (totalPrice * WHALE_LOOTBOX_BPS) / 10_000;
         _recordLootboxEntry(
-            buyerId, lootboxAmount, uint8(quantity > MAX_BOXES_PER_ORDER ? MAX_BOXES_PER_ORDER : quantity)
+            buyerId, lootboxAmount, uint8(quantity > WHALE_MAX_BOXES ? WHALE_MAX_BOXES : quantity)
         );
         // Below level 10 (passLevel == level + 1, invariant across this call) every pass
         // bought banks one Craps day-pass credit on the table's credit-only door.
@@ -1058,7 +1061,7 @@ contract DegenerusGameWhaleModule is DegenerusGameMintStreakUtils {
         // ticket-price), combining with ticket spend for the participation floor.
         _recordLootboxUnits(buyerId, lootboxAmount);
 
-        // The boxes themselves are appended by the Lootbox module as one entry — one place owns
+        // The boxes themselves are appended by the Lootbox module — one place owns
         // the entry word encoding, and boons stay ON for the pass bundle.
         (bool ok, bytes memory data) = ContractAddresses.GAME_LOOTBOX_MODULE.delegatecall(
             abi.encodeWithSelector(

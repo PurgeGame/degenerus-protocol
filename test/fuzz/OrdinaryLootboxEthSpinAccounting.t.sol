@@ -111,7 +111,7 @@ contract OrdinaryLootboxEthSpinAccountingTest is OrdinaryLootboxFixture {
         if (uint16(seed >> 40) % 20 != 19) return (e, false);
         // Frozen score 2 gives 90.33% box EV; 10% is reserved for the boon draw.
         uint256 budget = 0.812_97 ether * 19_678 / 10_000;
-        budget = budget * (_target(seed) >= 6 ? 15_000 : 8750) / 10_000;
+        budget = budget * (_target(seed) >= 11 ? 13_750 : 8750) / 10_000;
         e.stake = budget * _variance(seed) / 10_000;
         e.spinSeed = _hash(17, seed);
         uint256 hero = Ref.randomHero(e.spinSeed);

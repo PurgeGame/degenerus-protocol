@@ -97,7 +97,7 @@ the day's stored coinflip result, nudges included.
 its result. Settlement uses that cohort's word until completion. A retry replaces transport state
 without swapping queues, changing the logical day, or restarting the original timeout. Coordinator
 rotation preserves a delivered word and reissues only an unanswered request. The prior request ID
-then loses callback authority. Rotation closes once the ending's word is delivered, the 14-day
+then loses callback authority. Rotation closes once the ending's word is delivered, the 30-day
 VRF-dead deadline has passed or the game is over: from then on it reverts.
 
 **Boundary.** The callback has no local write-once guard for an accepted ID. It relies on the
@@ -414,7 +414,8 @@ Coverage: [carry accounting](../test/fuzz/invariant/FlipCarryAccounting.inv.t.so
 ## 10. Ordinary lootboxes and nested rewards
 
 **Lifecycle.** A purchase validates box size/count, funds it, snapshots activity and applicable
-uplift, and queues an order on the write buffer. The request commits its count. After redemption
+uplift, and queues it on the write buffer as orders of at most 50 boxes, up to 1,000 boxes a
+purchase. The request commits their count. After redemption
 and AFKing work, the human-box worker stores the advanced cursor and then resolves each order from
 the read word, in one transaction.
 The lootbox module delivers tickets, token rewards, boons, passes or bounded generated spins.
@@ -426,7 +427,8 @@ snapshots. Orders cannot be moved to a known word. Activity uplift above baselin
 per-level allowance, except for daily AFKing boxes, which the subscription's daily quantity bounds
 instead. Queue counts hide old payload on reuse. Atomic order resolution and bounded nested
 reward paths keep a partially processed order from duplicating rewards on retry. Direct/recirculated
-paths terminate the relevant recursive ETH-spin opportunity with tickets.
+paths terminate the relevant recursive ETH-spin opportunity with tickets. A ticket roll above its
+limit takes one second roll that yields neither tickets nor an ETH spin, so it opens no further box.
 
 **Boundary.** Token reward pools and prescribed live funding caps can affect realized reward size.
 Queued orders use quantized amounts/activity and have documented rounding effects. Unresolved boxes
@@ -774,7 +776,7 @@ lender sets on an acquired account has no effect. Each settled loan retires once
 horizon. A protected redemption reserve is not lending liquidity. Account-wide seizure preserves
 the tickets/history under one ID instead of copying collateral into two accounts. Cursor ordering
 prevents a due account from receiving and withdrawing the new phase's payouts before settlement.
-New loans close 48 hours after the last completed daily session, before the 14-day hard-stall ending.
+New loans close 48 hours after the last completed daily session, before the 30-day hard-stall ending.
 
 **Boundary.** At the due level, a borrower may fund automatic repayment after seeing a delivered
 word; that is permitted. Ticket face value is not guaranteed liquidation recovery. A purchase-timeout
@@ -856,7 +858,8 @@ inputs; renderer failures cannot change the record pool's accounting.
 
 **Boundary.** Bounties depend on the remaining pool and record rules, not an uncapped promise.
 Winning a trophy does not give control over protocol funds. A Biggest Degenerette record's FLIP waits
-beside its bet and is staked on a FLIP spin chain when that bet resolves, so it can pay nothing. The
+beside its bet and is staked on a FLIP spin chain when that bet resolves, so it can pay nothing; it
+pays at most 50,000,000 FLIP and the rest as high-roller Craps passes. The
 other record rewards are credited as Coinflip stakes when the record is set.
 
 Sources: [record engine](../contracts/modules/CoinflipCore.sol),
@@ -964,7 +967,7 @@ Coverage: [final sweep cash-out](../test/gas/GnrusFinalSweepGas.t.sol),
 ## 28. Ending, terminal claims and final retirement
 
 **Trigger.** The purchase timeout is based on 30 logical purchase days, session completion and a
-later wall reset with the goal still unmet. Hard-stall checks separately use 14 days without a
+later wall reset with the goal still unmet. Hard-stall checks separately use 30 days without a
 completed daily session, an active request not yet published within its original timeout, or an
 expired refused terminal-request timer. Receipt of a callback alone does not complete a day. Funded
 last-purchase/jackpot work has its own completion rules.

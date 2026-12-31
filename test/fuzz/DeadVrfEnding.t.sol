@@ -87,9 +87,9 @@ contract DeadVrfLivenessHarness is DegenerusGameStorage {
     }
 }
 
-/// @notice The trigger's three causes: a request unanswered for 14 days (VRF dead), 14 days
+/// @notice The trigger's three causes: a request unanswered for 30 days (VRF dead), 30 days
 ///         without a completed day, and the purchase deadline — which fires only once the game
-///         has caught up, so a stall across it has the whole 14-day window to recover.
+///         has caught up, so a stall across it has the whole 30-day window to recover.
 contract DeadVrfLivenessTest is Test {
     DeadVrfLivenessHarness private h;
 
@@ -103,11 +103,11 @@ contract DeadVrfLivenessTest is Test {
         uint48 sent = uint48(block.timestamp - 2 days);
         h.seed(5, 32, sent, 3, 0, 0);
         assertFalse(h.liveness(), "past the deadline but behind: the deadline waits");
-        vm.warp(uint256(sent) + 14 days - 1);
+        vm.warp(uint256(sent) + 30 days - 1);
         assertFalse(h.vrfDead(), "the request is still inside its window");
         assertTrue(h.liveness(), "prior completion hard deadline precedes the later request timeout");
-        vm.warp(uint256(sent) + 14 days);
-        assertTrue(h.vrfDead(), "14 days unanswered");
+        vm.warp(uint256(sent) + 30 days);
+        assertTrue(h.vrfDead(), "30 days unanswered");
         assertTrue(h.liveness(), "VRF dead ends the game");
     }
 
@@ -116,28 +116,28 @@ contract DeadVrfLivenessTest is Test {
         h.seed(5, 32, sent, 3, 0, 0);
         h.markRetrySpent();
         assertFalse(h.liveness(), "a spent retry does not end the grace");
-        vm.warp(uint256(sent) + 14 days - 1);
+        vm.warp(uint256(sent) + 30 days - 1);
         assertFalse(h.vrfDead(), "the request is still inside its window");
         assertTrue(h.liveness(), "retry cannot extend the prior completion deadline");
-        vm.warp(uint256(sent) + 14 days);
+        vm.warp(uint256(sent) + 30 days);
         assertTrue(h.vrfDead(), "the window runs from the original send");
         assertTrue(h.liveness(), "VRF dead ends the game");
     }
 
     function test_backlogWordIsNeverDead() public {
-        uint48 sent = uint48(block.timestamp - 20 days);
-        h.seed(5, 10, sent, 20, 2, 0xB0B);
+        uint48 sent = uint48(block.timestamp - 35 days);
+        h.seed(5, 10, sent, 35, 2, 0xB0B);
         h.applyWordFor(sent, 0xB0B);
         assertFalse(h.vrfDead(), "an applied word is not a dead VRF");
         assertTrue(h.liveness(), "published entropy cannot extend the daily hard-progress deadline");
     }
 
     function test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() public {
-        h.seed(5, 10, uint48(block.timestamp - 15 days), 15, 2, 0xB0B);
-        assertTrue(h.vrfDead(), "delivered but not published within 14 days: dead");
-        h.seed(5, 10, uint48(block.timestamp - 15 days), 15, 2, 0);
-        assertTrue(h.vrfDead(), "nothing delivered for 14 days: dead");
-        h.seed(5, 10, uint48(block.timestamp - 15 days), 15, 2, 0xB0B);
+        h.seed(5, 10, uint48(block.timestamp - 31 days), 31, 2, 0xB0B);
+        assertTrue(h.vrfDead(), "delivered but not published within 30 days: dead");
+        h.seed(5, 10, uint48(block.timestamp - 31 days), 31, 2, 0);
+        assertTrue(h.vrfDead(), "nothing delivered for 30 days: dead");
+        h.seed(5, 10, uint48(block.timestamp - 31 days), 31, 2, 0xB0B);
         h.publish();
         assertFalse(h.vrfDead(), "a published word is in use: not dead");
     }
@@ -164,11 +164,11 @@ contract DeadVrfLivenessTest is Test {
         assertTrue(h.liveness(), "an ending in progress keeps it on");
     }
 
-    function test_middayRequestUnansweredFourteenDaysIsDeadAndStaysLatched() public {
-        uint48 sent = uint48(block.timestamp - 15 days);
-        h.seed(5, 10, sent, 15, 0, 0);
+    function test_middayRequestUnansweredThirtyDaysIsDeadAndStaysLatched() public {
+        uint48 sent = uint48(block.timestamp - 31 days);
+        h.seed(5, 10, sent, 31, 0, 0);
         h.seedMiddayRequest(sent);
-        assertTrue(h.vrfDead(), "no promotion rescues a mid-day request: 14 days unanswered is dead");
+        assertTrue(h.vrfDead(), "no promotion rescues a mid-day request: 30 days unanswered is dead");
         h.startEnding();
         assertTrue(h.vrfDead(), "a terminal ending cannot promote it and times out");
         h.latchDeadMidday();
@@ -229,7 +229,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
 
     function test_deadEndingSplitsThePotDeterministically() public {
         _seedHoldings();
-        assertTrue(game.livenessTriggered(), "request unanswered 15 days");
+        assertTrue(game.livenessTriggered(), "request unanswered 31 days");
         _endGame();
 
         (uint256 pot, uint256 total, uint256 created, uint256 uncreated, uint256 traits,) = _state();
@@ -394,7 +394,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         _endGame();
     }
 
-    /// @dev Real flow: a daily request with no word published for 14 days ends the game
+    /// @dev Real flow: a daily request with no word published for 30 days ends the game
     ///      deterministically. A word that arrives after the window, before anyone advanced,
     ///      is never published or applied.
     function test_wordDeliveredAfterTheWindowIsDiscarded() public {
@@ -408,8 +408,8 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         uint256 req = mockVRF.lastRequestId();
         assertTrue(game.rngLocked(), "day R requested");
 
-        vm.warp(block.timestamp + 14 days);
-        assertTrue(game.livenessTriggered(), "VRF dead after 14 days with nothing delivered");
+        vm.warp(block.timestamp + 30 days);
+        assertTrue(game.livenessTriggered(), "VRF dead after 30 days with nothing delivered");
         mockVRF.fulfillRandomWords(req, 0xDEAD); // lands late, before anyone advanced
         assertTrue(game.livenessTriggered(), "a word not published inside the window keeps VRF dead");
         vm.recordLogs();
@@ -428,7 +428,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         uint256 req = mockVRF.lastRequestId();
         assertTrue(game.rngLocked(), "day R requested");
 
-        vm.warp(block.timestamp + 14 days);
+        vm.warp(block.timestamp + 30 days);
         for (uint256 i; i < 64 && !game.gameOver(); ++i) game.mineRun(0);
         assertTrue(game.gameOver(), "dead ending reached game over");
         uint256 vrf = uint256(vm.load(address(game), bytes32(GameSlots.VRF_REQUEST_ID)));
@@ -441,7 +441,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         assertEq(game.rngWordForDay(r), 0, "the late word was never applied");
     }
 
-    /// @dev A day stuck in processing (VRF fine) past the 14-day completion deadline: the ending
+    /// @dev A day stuck in processing (VRF fine) past the 30-day completion deadline: the ending
     ///      is the deterministic one, so it requests no new word and leaves the stuck day's word
     ///      as it was. `applied` false = the stuck transaction was the one that would have applied it.
     function _stuckDayEndsWithoutANewRequest(bool applied) private {
@@ -495,7 +495,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
 
     /// @dev The deadline path runs before the normal new-day promotion of a stalled mid-day
     ///      request. If that mid-day request never answers, its day already has a daily word;
-    ///      the terminal path must still declare it dead after 14 days and keep liveness latched.
+    ///      the terminal path must still declare it dead after 30 days and keep liveness latched.
     function test_unansweredMiddayRequestAtDeadlineEndsDeterministically() public {
         _seedDeadline(30); // target unmet on the deadline day
 
@@ -529,9 +529,9 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         game.mineRun(0); // terminal path latches and waits on the mid-day request
         assertFalse(game.gameOver(), "the request is still inside its window");
 
-        vm.warp(sent + 14 days - 1);
+        vm.warp(sent + 30 days - 1);
         assertFalse(game.gameOver());
-        vm.warp(sent + 14 days);
+        vm.warp(sent + 30 days);
         vm.recordLogs();
         _endGame();
         assertTrue(_sawPayoutFixed(vm.getRecordedLogs()), "dead mid-day request uses deterministic payout");
@@ -601,7 +601,7 @@ contract DeadVrfEndingTest is DeadVrfFixture {
     /// @dev A lootbox-only mid-day request (no ticket cohort swapped) sent on the deadline day
     ///      and never answered by the old coordinator. Governance swaps in a working one: the
     ///      swap must re-issue that request, so the ending is the normal VRF one rather than
-    ///      the deterministic one 14 days later.
+    ///      the deterministic one 30 days later.
     function test_lootboxOnlyMiddayRequestIsReissuedBySwap() public {
         _seedDeadline(30);
         _runDay(mockVRF);

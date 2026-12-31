@@ -1,9 +1,9 @@
 # Randomness inputs and domain separation
 
 Every hash that derives a value from VRF entropy is `EntropyLib.hashN(RngTags.X, ...)`: Keccak-256
-over 32-byte ABI words (`hash2`..`hash4`), with the numeric domain constant first. The 111 domains
+over 32-byte ABI words (`hash2`..`hash4`), with the numeric domain constant first. The 113 domains
 are defined once in [`contracts/libraries/RngTags.sol`](../../contracts/libraries/RngTags.sol)
-(values 1–116; 58, 61, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
+(values 1–117; 58, 61, 68 and 106 are unassigned). A tagged hash takes either the raw word or a seed
 already derived from it: the payout seed stored with each [foil draw](#foil-packs) and the
 direct-award round seed feed later tagged hashes, and the uint64 LCG inside each sixteen-entry
 [ticket group](#ticket-generation) expands a tagged seed without further hashing. The only use of a
@@ -42,7 +42,7 @@ in the Game itself (no delegatecall) and does three things: it requires the coor
 packed above the coordinator address in one storage slot (slot 21); and it stores the raw word in
 `rngWordCurrent`. ID 0 and superseded IDs return without reverting. Raw words 0 and 1 are ignored,
 which leaves the request pending for its retry; a terminal request has no retry, so it waits for a
-coordinator swap or the 14-day ending. A request whose returned ID has zero low 64 bits is
+coordinator swap or the 30-day ending. A request whose returned ID has zero low 64 bits is
 treated as refused at request time (`_boundedVrfRequest`). A consumed session keeps its answered ID,
 and `LootboxRngApplied(index, word, requestId)` reports the low 64 bits. Publication, nudge
 application and the automatic consumer drains run later in `mineRun`; timed claims use separate
@@ -282,10 +282,10 @@ game-over value.
 
 ### Endings without a word
 
-There is no entropy fallback. A VRF request whose word is not in use (published by `mineRun`) 14
+There is no entropy fallback. A VRF request whose word is not in use (published by `mineRun`) 30
 days after it was sent ends the game deterministically with no word, whether the word never came or
 came and was never published; a word delivered after that point is discarded, and the terminal
-level's tickets share the pot (`claimDeadVrf`). Fourteen days without a completed daily session end
+level's tickets share the pot (`claimDeadVrf`). Thirty days without a completed daily session end
 the game on the same path even while the coordinator answers; that ending settles no loans and sends
 no terminal request. A normal ending draws only on a terminal word it requested itself after
 liveness froze purchases. Terminal entry never invokes Craps. The ending checks and routing are in
@@ -307,10 +307,11 @@ word.
 
 | Consumer | Root or domain | Sharing / fixed inputs |
 | --- | --- | --- |
-| Queued box entry root | `H(BOX_ORDER, sessionWord, position)` | One 85-bit entry per purchase, three per storage word; `sessionWord` is the published word of the entry's buffer; `position` is the logical entry position (never the word index or lane), fixed by the append before the buffer's word is requested. The event tag is `1 << 46 \| position << 1 \| buffer`. The frozen activity score is a 12-bit code and is a payout input, never a seed input |
+| Queued box entry root | `H(BOX_ORDER, sessionWord, position)` | One 85-bit entry per 50 boxes of a purchase (the last holds the rest), three per storage word; `sessionWord` is the published word of the entry's buffer; `position` is the logical entry position (never the word index or lane), fixed by the append before the buffer's word is requested. The event tag is `1 << 46 \| position << 1 \| buffer`. The frozen activity score is a 12-bit code and is a payout input, never a seed input |
 | Ordinary box roll | `H(BOX_OPEN, entryRoot, nonce)` | Nonce is the box's 1-based position in its order; size excluded; the wallet ID is read from the entry and is not a hash input |
 | Ordinary box boon | `H(BOX_BOON, entryRoot)`, then `H(BOX_BOON_LANE, boonSeed, nonceBase + i)` | Box `n` draws at boon nonce `n - 1`; separate from reward rolls and craps scatter. Direct reward and AFKing boxes skip the `BOX_BOON` hop and draw at `H(BOX_BOON_LANE, boxSeed, 0)`. Bits 120..151 gate the hit at the box's chance; bits 152..183 pick the type |
 | Box secondary draws | `BOX_WWXRP_SPIN`, `BOX_FLIP_SPIN`, `BOX_ETH_SPIN`, `BOX_PASS_SPIN`, `BOX_PASS_ROUND`, `BOX_ROUND` | Each `H(tag, boxSeed)`; stake only sizes the payout |
+| Box above its ticket limit | `restSeed = H(BOX_REST, boxSeed)`; outcome `8 + bits 40..55 % 11`, then the box draws above on `restSeed` | A box above 10 ETH rolls tickets for at most a tenth of the live futurePrizePool (never under 10 ETH), and a placed bet's box for at most three times the ETH its wins took. Both are payout inputs: they set how much of a ticket roll takes the second outcome, none included, never which outcome it is |
 | Direct reward box | `H(BOX_DIRECT, word)` | The caller supplies a bound word: `H(BET_BOX, betWord, betId)` for a Degenerette bet, `H(SPIN_RECIRC, spinSeed)` for an ETH-spin recirculation |
 | AFKing box | `H(BOX_AFKING, sessionWord, subscriberWalletId)` | Published session word at open; the stamp is recorded before fulfillment; amount excluded |
 | Redemption box | `H(REDEMPTION_BOX, sessionWord, beneficiaryWalletId)` (sDGNRS) is the entry root of the same `BOX_OPEN` / `BOX_BOON` rolls | Beneficiary ID committed at the burn; roll amount `H(REDEMPTION_AMOUNT, word)`; synthetic flip `H(REDEMPTION_FLIP, word)` |
