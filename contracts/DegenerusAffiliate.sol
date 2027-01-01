@@ -683,7 +683,7 @@ contract DegenerusAffiliate {
     /// @dev Book `scaled` to the owner's level earnings and roll the winner of `shareBase`.
     ///      Returns the winner's credit (share plus its quest reward), or 0 when nothing is owed:
     ///      no share, or the rolled winner is the buyer. A buyer without a referrer pays its share
-    ///      to VAULT or SDGNRS with no quest hop.
+    ///      to VAULT, SDGNRS or GNRUS with no quest hop.
     function _settleShare(
         uint256 ref,
         bytes32 routeCode,
@@ -867,8 +867,8 @@ contract DegenerusAffiliate {
      *      (A 75% / U1 20% / U2 5%), floored with the remainder to A so the parts never exceed `sumB`.
      *      `skipU1`/`skipU2` reduce that upline's share for the rare case where the upline is itself
      *      the sub; the freed portion folds into A's remainder (A is never the sub — self-referral
-     *      resolves to VAULT). Subs with no referrer, or referred to the Vault, split 50/50
-     *      VAULT/sDGNRS with no leaderboard write.
+     *      resolves to VAULT). Subs with no referrer, or referred to the Vault, split in thirds
+     *      among VAULT, sDGNRS and GNRUS with no leaderboard write.
      *      The split is fixed (no roll, no seed). The recipients are the sub's referrer chain as
      *      stored when the claim runs, and the leaderboard level is the one current then.
      *      Recipients are paid directly via `creditFlip` by wallet ID (FLIP; no ETH/`claimablePool` touch).
@@ -897,12 +897,13 @@ contract DegenerusAffiliate {
     ///      through `routeCode`.
     function _claimRun(uint32[] calldata subs, uint256 start, uint256 end, uint32 a, bytes32 routeCode) private {
         if (a == VAULT_ID) {
-            // No referrer, or referred to the Vault: no upline and no leaderboard write. 50/50
-            // VAULT/sDGNRS, remainder to VAULT (whole FLIP).
+            // No referrer, or referred to the Vault: no upline and no leaderboard write. Thirds to
+            // VAULT, sDGNRS and GNRUS, remainder to VAULT (whole FLIP).
             (uint256 baseSum, , ) = _drainSubs(subs, start, end, 0);
             if (baseSum == 0) return;
-            uint256 sdgnrsShare = baseSum / 2;
-            _affiliateCreditFlipPair(VAULT_ID, baseSum - sdgnrsShare, SDGNRS_ID, sdgnrsShare);
+            uint256 third = baseSum / 3;
+            _affiliateCreditFlipPair(VAULT_ID, baseSum - 2 * third, SDGNRS_ID, third);
+            if (third != 0) _affiliateCreditFlip(GNRUS_ID, third);
             return;
         }
         uint24 lvl = afkingDrain.currentLvl() + 1;
@@ -1080,9 +1081,9 @@ contract DegenerusAffiliate {
         if (accepted != 0) _recordScore(ownerId, total, accepted, lvl);
     }
 
-    /// @dev Roll the purchase winner on the (wall day, buyer ID, route code) entropy: VAULT/SDGNRS
-    ///      evenly for a buyer without a referrer, else 75% owner, 20% upline1, 5% upline2. The wall
-    ///      day is the cheapest day source; the roll only needs to vary daily. A GNRUS ticket
+    /// @dev Roll the purchase winner on the (wall day, buyer ID, route code) entropy: VAULT, SDGNRS
+    ///      and GNRUS evenly for a buyer without a referrer, else 75% owner, 20% upline1, 5% upline2.
+    ///      The wall day is the cheapest day source; the roll only needs to vary daily. A GNRUS ticket
     ///      donation (GNRUS sender resolved to its donor) pays the donor outright.
     function _purchaseWinner(bytes32 code, uint32 ownerId, uint32 buyerId, bool noReferrer, uint256 word)
         private returns (uint32 winner, uint256 updatedWord)
@@ -1092,7 +1093,8 @@ contract DegenerusAffiliate {
             AFFILIATE_ROLL_TAG, GameTimeLib.currentDayIndex(), buyerId, code
         )));
         if (noReferrer) {
-            return (entropy % 2 == 0 ? VAULT_ID : SDGNRS_ID, word);
+            uint256 pick = entropy % 3;
+            return (pick == 0 ? VAULT_ID : pick == 1 ? SDGNRS_ID : GNRUS_ID, word);
         }
         uint256 roll = entropy % 20;
         if (roll < 15) return (ownerId, word);

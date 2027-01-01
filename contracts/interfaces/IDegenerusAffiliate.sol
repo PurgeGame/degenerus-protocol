@@ -74,8 +74,8 @@ interface IDegenerusAffiliate {
     /// @param lbRecycledFlip Lootbox-leg recycled spend in FLIP base units.
     /// @param lbFreshScore Activity score tapering the lootbox-fresh leg (0 = no taper).
     /// @return winnerId Wallet ID of the single rolled recipient of the pooled affiliate share
-    ///         (VAULT 1 or SDGNRS 2, rolled evenly, when the buyer has no referrer); 0 when no
-    ///         share accrued.
+    ///         (VAULT 1, SDGNRS 2 or GNRUS 3, rolled evenly, when the buyer has no referrer); 0
+    ///         when no share accrued.
     /// @return winnerCredit FLIP owed the winner (share + quest reward); 0 if none or
     ///         winnerId == senderId.
     /// @return playerKickback FLIP kickback owed the buyer (summed across legs).
@@ -97,8 +97,8 @@ interface IDegenerusAffiliate {
     /// @dev Permissionless. Consecutive subs sharing a direct affiliate `A` form one run, its chain
     ///      resolved once. Each sub settles atomically at the Game storage owner, which pays the sub
     ///      and returns its base; a run's total splits 75/20/5 (floored, remainder to A) and pays
-    ///      A / U1 / U2 directly via `creditFlip_g317`; no-referrer subs split 50/50 VAULT/sDGNRS. Fixed
-    ///      split (no roll, no seed). The leaderboard credits A once per run, at `currentLvl() + 1`.
+    ///      A / U1 / U2 directly via `creditFlip_g317`; no-referrer subs split in thirds among VAULT,
+    ///      sDGNRS and GNRUS. Fixed split (no roll, no seed). The leaderboard credits A once per run, at `currentLvl() + 1`.
     /// @param subs Afking subscribers to settle, in any order.
     function claim(uint32[] calldata subs) external;
     function defaultCodeById(uint32 id) external pure returns (bytes32);

@@ -763,6 +763,14 @@
     "path": "contracts/DegenerusAffiliate.sol",
     "scope": "DegenerusAffiliate._claimRun",
     "kind": "recipient-helper",
+    "expression": "_affiliateCreditFlip(GNRUS_ID, third)",
+    "count": 1,
+    "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
+  },
+  {
+    "path": "contracts/DegenerusAffiliate.sol",
+    "scope": "DegenerusAffiliate._claimRun",
+    "kind": "recipient-helper",
     "expression": "_affiliateCreditFlip(uint32(uplines >> 32), u2Share)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
@@ -771,7 +779,7 @@
     "path": "contracts/DegenerusAffiliate.sol",
     "scope": "DegenerusAffiliate._claimRun",
     "kind": "recipient-helper",
-    "expression": "_affiliateCreditFlipPair(VAULT_ID, baseSum - sdgnrsShare, SDGNRS_ID, sdgnrsShare)",
+    "expression": "_affiliateCreditFlipPair(VAULT_ID, baseSum - 2 * third, SDGNRS_ID, third)",
     "count": 1,
     "review": "Optimization item 2: internal helper edge; transitive actual external boundaries are individually classified in opt/item2/external-call-classification.json. Preserve existing caller authorization, settlement ordering and rollback."
   },

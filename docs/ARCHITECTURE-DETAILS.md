@@ -284,7 +284,7 @@ the caller). Settlement pays the base to the member's referrer chain as stored a
 75/20/5 to the referrer and its two uplines (an upline that is the member itself takes no share;
 its part goes to the referrer), and scores it on the referrer's leaderboard at the level after the
 current one, for all unsettled days at once. A member with no referrer, or referred
-to the Vault (wallet ID 1), splits it evenly between the Vault and sDGNRS and adds no leaderboard
+to the Vault (wallet ID 1), splits it evenly among the Vault, sDGNRS and GNRUS and adds no leaderboard
 score, while a purchase by a buyer without a referrer adds its commission basis to the Vault's
 leaderboard score. A subscription stores and locks no referral, so a member whose referral is still
 unset can later be referred, and its unsettled base then goes to that chain. A daily subscriber

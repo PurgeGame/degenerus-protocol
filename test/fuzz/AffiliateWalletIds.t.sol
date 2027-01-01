@@ -258,8 +258,8 @@ abstract contract AffiliateIdFixture is DeployProtocol, CallTrace {
         bytes32 route = stored == 0 ? code : bytes32(stored);
         if (route == 0 || route == LOCKED) route = VAULT_CODE;
         if (stored == 1 || (stored == 0 && code == 0)) {
-            uint256 parity = _entropy(hint, VAULT_CODE) % 2;
-            while (_entropy(id, VAULT_CODE) % 2 != parity) vm.warp(vm.getBlockTimestamp() + 1 days);
+            uint256 pick = _entropy(hint, VAULT_CODE) % 3;
+            while (_entropy(id, VAULT_CODE) % 3 != pick) vm.warp(vm.getBlockTimestamp() + 1 days);
         } else {
             uint8 branch = _class(hint, route);
             while (_class(id, route) != branch) vm.warp(vm.getBlockTimestamp() + 1 days);
@@ -707,6 +707,24 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
     // 5. Forged default words and the sentinel code
     // =====================================================================
 
+    /// @dev A buyer without a referrer pays its share to VAULT, SDGNRS or GNRUS. Over forty such
+    ///      buyers on one day each of the three is paid, and nobody else.
+    function test_NoReferrerShareRollsAmongVaultSdgnrsAndGnrus() public {
+        uint256[4] memory wins;
+        for (uint256 i; i < 40; ++i) {
+            address buyer = address(uint160(0xA11CE000 + i));
+            vm.startStateDiffRecording();
+            _buy(buyer, bytes32(0));
+            (,, uint32 w, uint256 credit) = _pair(vm.stopAndReturnStateDiff());
+            assertTrue(w >= 1 && w <= 3, "the share goes to VAULT, SDGNRS or GNRUS");
+            assertGt(credit, 0, "a share is paid");
+            ++wins[w];
+        }
+        assertGt(wins[1], 0, "VAULT is paid");
+        assertGt(wins[2], 0, "SDGNRS is paid");
+        assertGt(wins[3], 0, "GNRUS is paid");
+    }
+
     function test_ForgedDefaultWordLocksBuyerToVault() public {
         address victim = makeAddr("victim");
         address attacker = makeAddr("attacker");
@@ -725,7 +743,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         assertEq(_stakeEvents(logs, aid), 0, "nothing credited to the forged ID");
         assertEq(_registrations(acc), 0, "no registration");
         (,, uint32 w,) = _pair(acc);
-        assertTrue(w == 1 || w == 2, "the share goes to VAULT or SDGNRS");
+        assertTrue(w >= 1 && w <= 3, "the share goes to VAULT, SDGNRS or GNRUS");
 
         address other = makeAddr("forgedRefer");
         vm.expectRevert(DegenerusAffiliate.UnknownCode.selector);
@@ -758,7 +776,7 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         (uint32 w,,) = _payCombined(forged, buyer, senderId, 1, 4000);
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         assertEq(_refWord(buyer), 1, "locked");
-        assertTrue(w == 1 || w == 2, "protocol winner");
+        assertTrue(w >= 1 && w <= 3, "protocol winner");
         assertEq(_id(address(low)), before, "no registration of the forged owner");
         assertEq(_registrations(acc), 0);
     }
@@ -1160,16 +1178,16 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
 
     function test_NoReferrerPaysProtocolIdsWithoutQuestHop() public {
         address b = makeAddr("noRef");
-        for (uint256 parity; parity < 2; ++parity) {
+        for (uint256 pick; pick < 3; ++pick) {
             uint32 sid = 10_000_000;
-            while (_entropy(sid, VAULT_CODE) % 2 != parity) ++sid;
+            while (_entropy(sid, VAULT_CODE) % 3 != pick) ++sid;
             vm.startStateDiffRecording();
             uint256 kb = _pay(4000, bytes32(0), b, sid, 1);
             Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
             assertEq(kb, 0);
             bytes[] memory credits = _affiliateCredits(acc);
             assertEq(credits.length, 1);
-            _assertCredit(credits[0], parity == 0 ? 1 : 2, 1000);
+            _assertCredit(credits[0], uint32(pick) + 1, 1000);
             assertEq(_calls(acc, address(affiliate), address(quests), quests.handleAffiliate_g2566281.selector).length, 0);
         }
     }
@@ -1300,9 +1318,10 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         affiliate.claim(subs);
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         bytes[] memory c = _affiliateCredits(acc);
-        assertEq(c.length, 2);
-        _assertCredit(c[0], 1, 105);
-        _assertCredit(c[1], 2, 105);
+        assertEq(c.length, 3);
+        _assertCredit(c[0], 1, 70);
+        _assertCredit(c[1], 2, 70);
+        _assertCredit(c[2], 3, 70);
     }
 
     /// @dev sub -> CL_A (a) -> u1 (default) -> u2 (default, locked).
@@ -1380,12 +1399,14 @@ contract AffiliateWalletIdsTest is AffiliateIdFixture {
         affiliate.claim(subs);
         Vm.AccountAccess[] memory acc = vm.stopAndReturnStateDiff();
         bytes[] memory c = _affiliateCredits(acc);
-        assertEq(c.length, 5);
+        assertEq(c.length, 6);
         _assertCredit(c[0], _id(a), 1050);
         _assertCredit(c[1], _id(u1), 280);
         _assertCredit(c[2], _id(u2), 70);
-        _assertCredit(c[3], 1, 700);
-        _assertCredit(c[4], 2, 700);
+        // 1400 in thirds: 466 each to sDGNRS and GNRUS, the remainder 468 to the Vault.
+        _assertCredit(c[3], 1, 468);
+        _assertCredit(c[4], 2, 466);
+        _assertCredit(c[5], 3, 466);
     }
 
     function test_ClaimDuplicateSubDrainsOnce() public {
