@@ -18,6 +18,9 @@ library TwinLogMask {
     bytes32 internal constant MINER_WORK = keccak256("MinerWork(address,uint8,uint256,uint256)");
     bytes32 internal constant MINER_BOUNTY = keccak256("MinerBounty(uint8,address,uint256)");
     bytes32 internal constant TRANSFER = keccak256("Transfer(address,address,uint256)");
+    bytes32 internal constant BOX_REST = keccak256("BoxRestRolled(uint32,uint256,uint256,uint8)");
+    bytes32 internal constant BOX_OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
+    bytes32 internal constant ENTRIES_QUEUED = keccak256("EntriesQueued(uint32,uint24,uint32)");
 
     /// @dev Bit i set = the i-th 32-byte data word is a live-read amount.
     function amountMask(address emitter, bytes32 topic0) internal pure returns (uint256) {
@@ -47,6 +50,9 @@ library TwinLogMask {
         if (topic0 == keccak256("PoolsSettled(uint24,uint24,uint24,uint256,uint256,uint256,uint256,uint256,uint256)")) {
             return 0xfc;
         }
+        // BoxRestRolled(id, amount, rest, roll): the part above the box ticket limit, a tenth of the
+        // live future pool (word 1). The box's amount and its second roll stay.
+        if (topic0 == BOX_REST) return 1 << 1;
         // GameOverDrained(level, available, claimablePool): the drained balances (words 1, 2).
         if (topic0 == keccak256("GameOverDrained(uint24,uint256,uint256)")) return 0x6;
         return 0;
@@ -65,7 +71,11 @@ library TwinLogMask {
         m.topics = l.topics;
         m.data = bytes.concat(l.data);
         if (l.topics.length == 0) return m;
-        uint256 mask = amountMask(l.emitter, l.topics[0]);
+        zero(m, amountMask(l.emitter, l.topics[0]));
+    }
+
+    /// @dev Zeroes the data words of `m` named by `mask`.
+    function zero(Vm.Log memory m, uint256 mask) internal pure {
         bytes memory d = m.data;
         for (uint256 w; mask != 0 && (w + 1) * 32 <= d.length; ++w) {
             if (mask & (uint256(1) << w) == 0) continue;
@@ -93,7 +103,7 @@ library TwinLogMask {
 ///         (MinerWork, MinerBounty) marks a chunk boundary and is taken out of both sequences;
 ///         every other record is kept and compared word for word, except the data words
 ///         `TwinLogMask.amountMask` names for one (emitter, event) pair, each with its reason
-///         there. A control world under another word must differ from world A, so the
+///         there, and the ticket count of a box above the ticket limit (`_maskTicketLimit`). A control world under another word must differ from world A, so the
 ///         comparison can see a changed selection.
 ///
 ///         What these twins do not witness: a selection the word makes that only a later claim
@@ -131,6 +141,10 @@ abstract contract RngSweepTwin is RngDoorSweep {
     bool internal twinDailyApplied;
     /// @dev Set once the positive control (another word) has run in this test.
     bool internal twinControlled;
+    /// @dev The owner of the limited box being reported, and the owners of every limited box in this
+    ///      world. Each world starts from the snapshot, so both start empty.
+    bytes32 internal twinLimitedBox;
+    mapping(bytes32 => bool) internal twinLimited;
 
     // ------------------------------------------------------------------ fixture driving
 
@@ -189,11 +203,14 @@ abstract contract RngSweepTwin is RngDoorSweep {
     }
 
     /// @dev Plays day by day until a daily request promotes `fromLevel` to the next level, and
-    ///      leaves that request pending. Returns the number of days played.
+    ///      leaves that request pending. Returns the number of days played. On each day at
+    ///      `fromLevel`, SWEEP_A first draws tickets for the next level, so it holds a complete bingo
+    ///      row when the request goes out.
     function _twinClimbToTransition(uint24 fromLevel, uint256 maxDays, uint256 boxEth) internal returns (uint256 d) {
         for (; d < maxDays; ++d) {
-            _twinClimbDay(boxEth);
             uint24 before = game.currentLvl();
+            if (before == fromLevel) _twinDrawBingoTickets(6000 + d);
+            _twinClimbDay(boxEth);
             _twinToDayStart();
             _twinMineToRequest();
             if (game.rngLocked() && before == fromLevel && game.currentLvl() == fromLevel + 1) return d;
@@ -201,6 +218,20 @@ abstract contract RngSweepTwin is RngDoorSweep {
             _twinSettle(5000 + d);
         }
         revert("fixture: the transition request never came");
+    }
+
+    /// @dev 500 tickets for SWEEP_A, drawn by a mid-day request of their own. A bingo row needs all
+    ///      eight colors of one symbol, and the rarest color of a given symbol is on about 1 ticket in
+    ///      1,024 per quadrant. The day's own box and bet come after it and wait for the daily word.
+    function _twinDrawBingoTickets(uint256 salt) internal {
+        (,,, bool locked, uint256 price) = game.purchaseInfo_g1027();
+        if (locked) return;
+        vm.prank(SWEEP_A);
+        game.purchaseOrderFor{value: price * 500}(0, 200_000, 0, bytes32(0), MintPaymentKind.DirectEth, false);
+        _twinBox(2 ether);
+        uint256 before = mockVRF.lastRequestId();
+        _twinSettle(salt);
+        require(mockVRF.lastRequestId() > before, "fixture: the mid-day request drew the tickets");
     }
 
     function _twinBuy(uint256 qty) internal {
@@ -466,13 +497,34 @@ abstract contract RngSweepTwin is RngDoorSweep {
                     if (t0 == _appliedTopic() && _word(logs[j].data, 1) == word) ++w.applied;
                     if (t0 == T_DAILY_APPLIED) twinDailyApplied = true;
                 }
-                _push(w, TwinLogMask.masked(logs[j]));
+                Vm.Log memory m = TwinLogMask.masked(logs[j]);
+                _maskTicketLimit(m);
+                _push(w, m);
             }
             if (_wordConsumed()) break;
         }
         assertTrue(_wordConsumed(), "twin: the word was consumed within the call cap");
         assertEq(w.applied, 1, string.concat("twin: the crank applied the delivered word once: ", _pointName(point)));
         if (point != POINT_NONE) assertTrue(swept, "twin: the sweep ran in this world");
+    }
+
+    /// @dev A box above the ticket limit rolls tickets for the live limit only, so its ticket count,
+    ///      whether that count was rounded up, and the entries its owner is then queued follow a live
+    ///      read. Every other box keeps these words; the owner, the level, the FLIP and the second
+    ///      roll always stay.
+    function _maskTicketLimit(Vm.Log memory m) internal {
+        if (m.emitter != ContractAddresses.GAME || m.topics.length < 2) return;
+        bytes32 t0 = m.topics[0];
+        bytes32 id = m.topics[1];
+        if (t0 == TwinLogMask.BOX_REST) {
+            twinLimitedBox = id;
+            twinLimited[id] = true;
+        } else if (t0 == TwinLogMask.BOX_OPENED) {
+            if (twinLimitedBox == id) TwinLogMask.zero(m, (1 << 2) | (1 << 4));
+            twinLimitedBox = 0;
+        } else if (t0 == TwinLogMask.ENTRIES_QUEUED && twinLimited[id]) {
+            TwinLogMask.zero(m, 1 << 1);
+        }
     }
 
     function _pointName(uint8 point) internal pure returns (string memory) {

@@ -70,7 +70,8 @@ contract DegeneretteRoundCap is DeployProtocol {
         outcome = 0;
         // Zero asks for the smallest allowance that settles a bet.
         if (gasEach == 0) gasEach = DQ.oneBetAllowance(vm, address(game), address(this));
-        while (resolved < bets && runs < 200) {
+        // The smallest calls settle one bet each.
+        while (resolved < bets && runs < 2 * bets + 200) {
             uint256 before = _future();
             vm.recordLogs();
             game.mineRun{gas: gasEach}(0);
@@ -86,7 +87,9 @@ contract DegeneretteRoundCap is DeployProtocol {
                 ++paying;
             }
             ++runs;
-            if (topUp != 0) _setFuture(_future() + topUp);
+            // The first ETH win opens the round's allowance from the pool of that moment; a small call
+            // before it may settle no bet, so money arrives only once the round is paying.
+            if (topUp != 0 && paying != 0) _setFuture(_future() + topUp);
         }
         assertEq(resolved, bets, "every bet resolved");
         emit log_named_uint("payout runs", runs);

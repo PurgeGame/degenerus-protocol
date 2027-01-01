@@ -123,7 +123,7 @@ contract ChainPinWorkers is DeployProtocol {
         uint256 callsC;
         Recs memory c;
         bytes32 digestC;
-        for (uint256 start = 900_000; start <= 1_400_000; start += 20_000) {
+        for (uint256 start = 1_950_000; start <= 3_200_000; start += 25_000) {
             vm.revertToState(atDegenerette);
             (callsC, c) = _resolveAndSettle(start, true);
             digestC = _digest();

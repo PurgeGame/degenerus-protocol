@@ -309,8 +309,12 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
         Tuple[2] memory t;
         bool found;
         uint256 searched;
+        uint256 firstBoard;
+        // Every later board is another word for the same next day: level 1 does not stay open long.
         for (; searched < 60 && !found; ++searched) {
-            if (searched > 0) day = _nextBoardDay(foilLevel);
+            if (searched == 1) firstBoard = vm.snapshotState();
+            if (searched > 1) assertTrue(vm.revertToState(firstBoard));
+            if (searched > 0) day = _nextBoardDay(foilLevel, searched);
             (t, found) = _findPoolMovingTuples(day, foilLevel, searched == 0);
         }
         emit log_named_uint("sealed boards searched", searched);
@@ -439,7 +443,8 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
     /// @dev Completes one more day; its sealed draw must still be at the packs' level. The daily word is
     ///      chosen by a search over candidate words: the board's payout seed is `hash2(FOIL_PAYOUT, word)`,
     ///      and the chosen word gives two of the packs' lines an ETH payout spin that can score 7 or more.
-    function _nextBoardDay(uint24 lvl) private returns (uint24 day) {
+    ///      Each `attempt` searches other words.
+    function _nextBoardDay(uint24 lvl, uint256 attempt) private returns (uint24 day) {
         vm.warp(vm.getBlockTimestamp() + 1 days + 1);
         for (uint256 i; i < 300 && !game.rngLocked(); ++i) {
             _fulfillIfPending();
@@ -447,7 +452,7 @@ contract DgnrsRewardPoolDoorsAfterRequest is AfterRequestBase {
             if (!ok) break;
         }
         assertTrue(game.rngLocked(), "fixture: the next daily request is out");
-        uint256 word = spinCheck.pairWord(vm.getBlockTimestamp(), _foilIds);
+        uint256 word = spinCheck.pairWord(uint256(keccak256(abi.encode(vm.getBlockTimestamp(), attempt))), _foilIds);
         mockVRF.fulfillRandomWords(mockVRF.lastRequestId(), word);
         _completeDay(uint256(keccak256(abi.encode("rpd-next", vm.getBlockTimestamp()))) | 2);
         day = game.currentDayView_g542950();

@@ -19,8 +19,9 @@ contract OpenBountyCarry is DeployProtocol {
     bytes32 private constant STAKE_UPDATED_SIG =
         keccak256("CoinflipStakeUpdated(uint32,uint24,uint256,uint256)");
     bytes32 private constant MINER_WORK_SIG = keccak256("MinerWork(address,uint8,uint256,uint256)");
-    /// @dev A realistic per-call allowance for the split leg.
-    uint256 private constant SPLIT_ALLOWANCE = 3_000_000;
+    /// @dev A realistic per-call allowance for the split leg: past the reserve for one AFKing opening
+    ///      (1.75M), a call still works through more than the unpaid first million.
+    uint256 private constant SPLIT_ALLOWANCE = 3_800_000;
 
     function setUp() public {
         _deployProtocol();
