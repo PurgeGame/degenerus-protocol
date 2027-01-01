@@ -286,7 +286,7 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
         host.seedDistress(true);
         host.seedNeed(1.5 ether);
         assertTrue(host.distress());
-        // Fits whole inside the need: all of it to next, and the entry carries the bonus.
+        // Fits whole inside the need: all of it to next, on last-day terms.
         uint256 next0 = host.nextPrizePoolView();
         uint256 future0 = host.futurePrizePoolView();
         (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
@@ -294,6 +294,7 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
         assertEq(host.nextPrizePoolView() - next0, 1 ether, "whole box to next");
         assertEq(host.futurePrizePoolView(), future0, "no future share");
         assertEq(host.need(), 0.5 ether, "need left");
+        assertEq(BoxOrderLib.boBoostBps(host.entryAt(b, p)), 1000, "the last-day 10%");
         // Crosses the need: the needed part to next, the rest at the ordinary split, no bonus.
         next0 = host.nextPrizePoolView();
         future0 = host.futurePrizePoolView();
@@ -312,6 +313,22 @@ contract LootboxPurchaseQueueTest is BoxQueueFixture {
         assertFalse(host.distress());
         (b, p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
         assertFalse(BoxOrderLib.boDistress(host.entryAt(b, p)));
+    }
+
+    /// @notice The last-day 10% covers the whole order and adds to a live boost, which still stops at 10 ETH.
+    function test_Modifiers_LastDayBonusAddsToABoost() public {
+        _buy(alice, BoxOrderLib.boSmalls(1)); // registers alice
+        vm.warp(block.timestamp + 260 days);
+        host.seedDistress(true);
+        host.seedNeed(200 ether);
+        host.seedBoost(alice, 3); // 25%
+        (uint48 b, uint256 p) = _buy(alice, BoxOrderLib.boCustom(1 ether));
+        assertEq(BoxOrderLib.boBoostBps(host.entryAt(b, p)), 3500, "25% + 10%");
+        (b, p) = _buy(alice, BoxOrderLib.boCustom(40 ether));
+        assertEq(BoxOrderLib.boBoostBps(host.entryAt(b, p)), 1000, "10% of all 40 ETH");
+        host.seedBoost(alice, 3);
+        (b, p) = _buy(alice, BoxOrderLib.boCustom(40 ether));
+        assertEq(BoxOrderLib.boBoostBps(host.entryAt(b, p)), 1625, "25% of 10 ETH + 10% of 40 ETH");
     }
 
     /// @notice A combined ticket + box purchase counts its own ticket next share against the

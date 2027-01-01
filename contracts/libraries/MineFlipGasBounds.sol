@@ -42,6 +42,10 @@ library MineFlipGasBounds {
     // the purchase phase; the miner admission and the refill tail add it for exactly those requests.
     // Worst measured (x99 with WWXRP entry, 35 days): 0.512M Osaka, 1.636M Glamsterdam total.
     uint256 internal constant GNRUS_TICKET_PURCHASE = 2_125_000;
+    // The request that opens a level's last day also stores sDGNRS's last-day box order: 66k Osaka, 191k
+    // Glamsterdam. It never prices a Degenesis cohort or ends the purchase phase, so it needs no
+    // allowance of its own: with a paid craps field and a redemption close 0.641M Osaka, 1.704M
+    // Glamsterdam, and 4.074M with every slot it writes at its costliest (4.142M with a refill).
     uint256 internal constant RNG_DAILY_REQUEST = 4_400_000;
     // Rest of a fresh daily request after its refill. Measured 1.542M (refill day, funding call
     // and request included); plus the Degenesis-pricing and redemption-close extras admitted on top.
@@ -319,6 +323,13 @@ library MineFlipGasBounds {
     uint256 internal constant LOAN_SEIZE = 280_000;
     // Cursor and pending-flag writes, game over's loan cursor, event and return.
     uint256 internal constant LOAN_SEIZE_TAIL = 60_000;
+    // One unopened box order turned into terminal tickets: a cold entry, its event and at most three
+    // new words (owed, queue lane, queue header), 97,920 each at Glamsterdam.
+    // One cold order with the call's own frame: 81k Osaka, 265k Glamsterdam, 373k at its costliest;
+    // seven: 268k, 1.068M, 1.176M.
+    uint256 internal constant BOX_TO_TICKETS = 400_000;
+    // Box cursor and write-count writes and return.
+    uint256 internal constant BOX_TO_TICKETS_TAIL = 60_000;
     // Game over's loan scan: one due level's cold count read and step.
     uint256 internal constant LOAN_TERMINAL_LEVEL = 10_000;
 }

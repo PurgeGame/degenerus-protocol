@@ -194,9 +194,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///      The flat FLIP roll alone against the spins is 41:59.
     uint16 private constant LOOTBOX_FLIP_SPINS_STAKE_BPS = 7060;
 
-    /// @dev Distress-mode ticket bonus in basis points (25%).
-    uint16 private constant DISTRESS_TICKET_BONUS_BPS = 2500;
-
     // =========================================================================
     // Lootbox Opening Functions
     // =========================================================================
@@ -357,7 +354,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint24 currentLevel;
         uint256 evBps;
         uint256 boostBps;
-        uint256 distressBps;
         uint256 adjBps;
         BoxAcc acc; // the entry's shared reward accumulator
         uint16 score;
@@ -365,9 +361,9 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint256 boonSeed; // the order's boon draws use (boonSeed, 0 .. count - 1): box n at n - 1
     }
 
-    /// @dev Draw the order's EV allowance, then resolve its `count` boxes of `size` wei each for
-    ///      wallet `c.id` off `c.rootWord`, then settle the order. The caller fills the order's
-    ///      identity, level, frozen score, boost and distress into `c`. Box `n` (1-based) seeds
+    /// @dev Draw the order's EV allowance (a last-day order comes with `adjBps` set), then resolve its
+    ///      `count` boxes of `size` wei each for wallet `c.id` off `c.rootWord`, then settle the order.
+    ///      The caller fills the order's identity, level, frozen score and boost into `c`. Box `n` (1-based) seeds
     ///      from hash3(BOX_OPEN, rootWord, n) and the order's boon draws from
     ///      hash2(BOX_BOON, rootWord). The queued position or redemption beneficiary is
     ///      already bound in that root. Every box resolves as its OWN roll.
@@ -378,7 +374,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         // permissionless bounty opens every ready box as soon as it can. One allowance draw
         // covers the WHOLE order before the first roll, including before any nested ETH-spin box.
         c.evBps = _lootboxEvMultiplierFromScore(c.score);
-        if (c.evBps > LOOTBOX_EV_NEUTRAL_BPS) {
+        if (c.evBps > LOOTBOX_EV_NEUTRAL_BPS && c.adjBps == 0) {
             // System-grant dust stays in the funded pools; only represented boxes draw EV.
             uint256 nominal = size * count;
             if (nominal != 0) c.adjBps = _drawEvBenefit(c.id, c.currentLevel, nominal) * 10_000 / nominal;
@@ -517,7 +513,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             scaled = c.evBps <= LOOTBOX_EV_NEUTRAL_BPS
                 ? (boosted * c.evBps) / 10_000
                 : (adjWei * c.evBps) / 10_000 + (boosted - adjWei);
-            uint256 distressEth = (boosted * c.distressBps) / 10_000;
 
             for (uint256 i; i < count; ++i) {
                 // Seed = domain + the entry's committed root (fixed before the buffer's word is
@@ -532,8 +527,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
                     c.currentLevel,
                     seed,
                     true,
-                    distressEth,
-                    boosted,
                     c.score,
                     true,
                     c.acc
@@ -577,7 +570,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         c.currentLevel = currentLevel;
         c.score = uint16(_scoreFromCode((entry >> LB_SCORE_SHIFT) & LB_SCORE_MASK));
         c.boostBps = (entry >> LB_BOOST_SHIFT) & LB_BOOST_MASK;
-        if (entry & LB_DISTRESS != 0) c.distressBps = 10_000;
+        // A last-day order takes the full score bonus on all of it and leaves the allowance alone.
+        if (entry & LB_DISTRESS != 0) c.adjBps = 10_000;
         _rollOrder(
             c, _boxEntryCount(entry), ((entry >> LB_UNITS_SHIFT) & LB_UNITS_MASK) * LB_VALUE_UNIT
         );
@@ -641,7 +635,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             acc.noTickets = ((scaledAmount - _lootboxBoonBudget(scaledAmount)) * noTickets) / amount;
         }
         _resolveLootboxCommon(
-            id, 0, scaledAmount, targetLevel, currentLevel, seed, false, 0, 0, activityScore, false, acc
+            id, 0, scaledAmount, targetLevel, currentLevel, seed, false, activityScore, false, acc
         );
         // Single-box entry: the accumulator exists for uniformity, and flushing it
         // here keeps every reward credit on one path.
@@ -722,8 +716,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///           unit daily cap bounds these boxes instead.
     ///
     ///      `amount` is the unboosted stamped spend. Tail flags match a queued box (the cold-bust
-    ///      WWXRP consolation pays and the ETH spin is allowed) except the distress bonus, which
-    ///      the stamp-only box never records.
+    ///      WWXRP consolation pays and the ETH spin is allowed).
     /// @param id Box owner (resolved by the GameAfkingModule open leg from the subscription).
     /// @param amount The stamped spend in wei.
     /// @param rngWord The active published session word, retained until all pending boxes finish.
@@ -757,7 +750,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         BoxAcc memory acc;
         acc.id = id;
         _resolveLootboxCommon(
-            id, 0, scaledAmount, targetLevel, currentLevel, seed, true, 0, 0, activityScore, true, acc
+            id, 0, scaledAmount, targetLevel, currentLevel, seed, true, activityScore, true, acc
         );
         // Single-box entry: the accumulator exists for uniformity, and flushing it
         // here keeps every reward credit on one path.
@@ -849,8 +842,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     ///        roll's `_boxWwxrpStake` in WWXRP; `true` for every box order (queued entries and
     ///        the redemption order, through `_rollBoxes`) and `resolveAfkingBox`, `false` only
     ///        for `resolveLootboxDirect`, which stays silent on cold-bust
-    /// @param distressEth The order's ETH when it carries the distress marker, else 0 (pre-EV-scaling basis)
-    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator of the distress bonus)
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette spin rolls
     ///        (WWXRP / FLIP-spins / ETH-spin); identical to the score the box committed.
     /// @param allowEthSpin When false (recirc entry), the 5% ETH-spin roll awards tickets
@@ -864,8 +855,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint24 currentLevel,
         uint256 seed,
         bool payColdBustConsolation,
-        uint256 distressEth,
-        uint256 totalPackedEth,
         uint16 activityScore,
         bool allowEthSpin,
         BoxAcc memory acc
@@ -883,8 +872,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
             targetLevel,
             seed,
             payColdBustConsolation,
-            distressEth,
-            totalPackedEth,
             targetLevel >= currentLevel + BOX_NEAR_LEVELS,
             activityScore,
             allowEthSpin,
@@ -893,8 +880,8 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         );
     }
 
-    /// @dev Settle ONE reward roll: the reward-type draw, then (for a ticket roll) the distress
-    ///      bonus + single Bernoulli whole-collapse, adding the whole tickets (at `rollLevel`)
+    /// @dev Settle ONE reward roll: the reward-type draw, then (for a ticket roll) the
+    ///      single Bernoulli whole-collapse, adding the whole tickets (at `rollLevel`)
     ///      and the FLIP to `acc`, which `_flushBoxAcc` queues and credits once per entry; and
     ///      one LootBoxOpened. `rollAmount` drives the reward calc;
     ///      `fullAmount` fills the event's amount field. One box resolves here exactly once; a
@@ -907,10 +894,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
     /// @param rollSeed This box's seed.
     /// @param payColdBustConsolation Whether a ticket-path cold-bust (`whole == 0`) pays the
     ///        roll's `_boxWwxrpStake` in WWXRP.
-    /// @param distressEth The order's ETH when it carries the distress marker, else 0
-    ///        (pre-EV-scaling basis).
-    /// @param totalPackedEth Total packed lootbox ETH (pre-EV-scaling basis, denominator of the
-    ///        distress bonus).
     /// @param isFarFuture True when rollLevel is far-future (>= base + 10) — weights the ticket budget.
     /// @param activityScore Frozen whole-point activity score threaded to the Degenerette
     ///        spin rolls.
@@ -927,8 +910,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
         uint24 rollLevel,
         uint256 rollSeed,
         bool payColdBustConsolation,
-        uint256 distressEth,
-        uint256 totalPackedEth,
         bool isFarFuture,
         uint16 activityScore,
         bool allowEthSpin,
@@ -959,16 +940,6 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
 
         bool roundedUp;
         if (scaledWholeTickets != 0) {
-            // Distress ticket bonus: 25% extra for an order that carries the distress marker.
-            if (distressEth != 0 && totalPackedEth != 0) {
-                uint256 bonus =
-                    (uint256(scaledWholeTickets) * distressEth * DISTRESS_TICKET_BONUS_BPS) / (totalPackedEth * 10_000);
-                if (bonus != 0) {
-                    // Saturate at the uint32 ceiling instead of wrapping (see _lootboxTicketCount).
-                    uint256 boosted = uint256(scaledWholeTickets) + bonus;
-                    scaledWholeTickets = boosted > type(uint32).max ? type(uint32).max : uint32(boosted);
-                }
-            }
             // Collapse scaled tickets to whole via a single Bernoulli round-up on bits[224..255]
             // of THIS roll's seed — a uint32 window, negligible % QTY_SCALE modulo bias (~2e-8);
             // `scaledWholeTickets` stays at the scaled value for the event emit.
@@ -1021,7 +992,7 @@ abstract contract DegenerusGameLootboxModule is GameBoxInternals, GamePurchaseBo
 
     /// @dev The part of a ticket roll that rolls tickets. One level buried under many futurepools
     ///      of tickets might never fill, which ends the game; the luckiest roll makes about 18 ETH
-    ///      of tickets from 1 ETH (22 with the distress bonus), so once the pool holds 100 ETH one
+    ///      of tickets from 1 ETH, so once the pool holds 100 ETH one
     ///      box stays under about two futurepools.
     /// @param noTickets What a card win's box may not roll at any size (`resolveLootboxDirect`).
     function _ticketPart(uint256 amount, uint256 noTickets) private view returns (uint256) {

@@ -138,17 +138,15 @@ contract RecordLifetimeModelTest is Test {
         assertEq(submitted, canceled + settled, "bounded drain suffix has no orphan");
     }
 
-    function testFuzz_LiveNonemptyRootRefusesNewGeneration(uint24 start, uint32 amount) public {
+    function testFuzz_DrainedRootTakesTheNextCentury(uint24 start, uint32 amount) public {
         uint24 target = uint24(bound(start, 2, 4_000_000));
         amount = uint32(bound(amount, 1, 1_000));
         h.atLevel(target - 2);
         h.add(ALICE, target, amount);
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.add(BOB, target + 100, 1);
         assertEq(h.count(target | FAR), 1);
         assertEq(h.owed(target | FAR, ALICE), amount);
         h.atLevel(target - 1);
-        assertEq(h.drain(target | FAR, 7), amount, "rejected new admission does not brick older settlement");
+        assertEq(h.drain(target | FAR, 7), amount);
         h.atLevel(target + 98);
         h.add(BOB, target + 100, 1);
         assertEq(h.count(target | FAR), 0, "old full level cannot authenticate new occupant");

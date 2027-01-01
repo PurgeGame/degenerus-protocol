@@ -8259,7 +8259,7 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule._localboxResolveAfkingBox",
     "kind": "recipient-helper",
-    "expression": "_resolveLootboxCommon( id, 0, scaledAmount, targetLevel, currentLevel, seed, true, 0, 0, activityScore, true, acc )",
+    "expression": "_resolveLootboxCommon( id, 0, scaledAmount, targetLevel, currentLevel, seed, true, activityScore, true, acc )",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
@@ -8291,7 +8291,7 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule._localboxResolveLootboxDirect",
     "kind": "recipient-helper",
-    "expression": "_resolveLootboxCommon( id, 0, scaledAmount, targetLevel, currentLevel, seed, false, 0, 0, activityScore, false, acc )",
+    "expression": "_resolveLootboxCommon( id, 0, scaledAmount, targetLevel, currentLevel, seed, false, activityScore, false, acc )",
     "count": 1,
     "review": "P9_COMPONENT_ROUTE: Local box implementation is reached through the reviewed compile-time hook; fixed recipient IDs, EV accounting, spin/boon inputs and the existing recirculation frame remain in the shared body."
   },
@@ -8307,7 +8307,7 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule._resolveLootboxCommon",
     "kind": "recipient-helper",
-    "expression": "_settleLootboxRoll( id, index, mainAmount, amount, targetLevel, seed, payColdBustConsolation, distressEth, totalPackedEth, targetLevel >= currentLevel + BOX_NEAR_LEVELS, activityScore, allowEthSpin, currentLevel, acc )",
+    "expression": "_settleLootboxRoll( id, index, mainAmount, amount, targetLevel, seed, payColdBustConsolation, targetLevel >= currentLevel + BOX_NEAR_LEVELS, activityScore, allowEthSpin, currentLevel, acc )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -8371,7 +8371,7 @@
     "path": "contracts/modules/DegenerusGameLootboxModule.sol",
     "scope": "DegenerusGameLootboxModule._rollBoxes",
     "kind": "recipient-helper",
-    "expression": "_resolveLootboxCommon( c.id, c.index, scaled, _rollTargetLevel(c.currentLevel, seed), c.currentLevel, seed, true, distressEth, boosted, c.score, true, c.acc )",
+    "expression": "_resolveLootboxCommon( c.id, c.index, scaled, _rollTargetLevel(c.currentLevel, seed), c.currentLevel, seed, true, c.score, true, c.acc )",
     "count": 1,
     "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
   },
@@ -8742,6 +8742,30 @@
     "expression": "_requestVrfWord(rngLockedFlag ? VRF_REQUEST_CONFIRMATIONS : VRF_MIDDAY_CONFIRMATIONS, MineFlipGas.fromCall(4))",
     "count": 1,
     "review": "P7A: explicit call-local meter and scaled admission/tail; target, value, bounded return prefix, authorization and rollback policy retained. Prior scope review: TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameRngModule.sol",
+    "scope": "DegenerusGameRngModule._sdgnrsBuysLastDay",
+    "kind": "recipient-helper",
+    "expression": "_effectiveQuestStreak(SDGNRS_WALLET_ID)",
+    "count": 1,
+    "review": "LAST_DAY: storage-only view on the fixed Quests contract for sDGNRS itself; no recipient, no value."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameRngModule.sol",
+    "scope": "DegenerusGameRngModule._sdgnrsBuysLastDay",
+    "kind": "recipient-helper",
+    "expression": "_playerActivityScore(SDGNRS_WALLET_ID, _effectiveQuestStreak(SDGNRS_WALLET_ID))",
+    "count": 1,
+    "review": "LAST_DAY: score view over Game storage and the fixed Affiliate and Quests views, for sDGNRS itself; no recipient, no value."
+  },
+  {
+    "path": "contracts/modules/DegenerusGameRngModule.sol",
+    "scope": "DegenerusGameRngModule.requestDailyRng_g8190",
+    "kind": "recipient-helper",
+    "expression": "_sdgnrsBuysLastDay()",
+    "count": 1,
+    "review": "LAST_DAY: once per level, in the request that opens its last day, after the redemption close and the Coinflip mirror and before the coordinator. Moves sDGNRS's own balance to the next pool and stores one held box order; only fixed protocol views are called."
   },
   {
     "path": "contracts/modules/DegenerusGameRngUtils.sol",
@@ -12334,5 +12358,53 @@
     "expression": "game.currentLvl()",
     "count": 1,
     "review": "PINNED: view of the calling Game's own level, one storage read; final once the game is over."
+  },
+  {
+    "path": "contracts/modules/GameEntryInternals.sol",
+    "scope": "GameEntryInternals._gameSaveLevelWithSteth",
+    "kind": "recipient-helper",
+    "expression": "_componentDelegate(ContractAddresses.GAME_PURCHASE_MODULE, abi.encodeWithSelector(IGamePurchaseModule.saveLevelWithSteth.selector, buyerId, boxOrder, affiliateCode))",
+    "count": 1,
+    "review": "P9_COMPONENT_ROUTE: Player facade route enters its compile-time hook; caller and value preserved by the default delegate helper, called directly by the Glamsterdam shell."
+  },
+  {
+    "path": "contracts/modules/GameFacade.sol",
+    "scope": "GameFacade.saveLevelWithSteth",
+    "kind": "recipient-helper",
+    "expression": "_gameSaveLevelWithSteth(id, boxOrder, affiliateCode)",
+    "count": 1,
+    "review": "P9_COMPONENT_ROUTE: Player facade route enters its compile-time hook; caller and value preserved by the default delegate helper, called directly by the Glamsterdam shell."
+  },
+  {
+    "path": "contracts/modules/GamePurchaseEntries.sol",
+    "scope": "GamePurchaseEntries.saveLevelWithSteth",
+    "kind": "recipient-helper",
+    "expression": "_saveLevelWithSteth(buyerId, boxOrder, affiliateCode)",
+    "count": 1,
+    "review": "P9_COMPONENT_ROUTE: Player facade route enters its compile-time hook; caller and value preserved by the default delegate helper, called directly by the Glamsterdam shell."
+  },
+  {
+    "path": "contracts/profiles/glamsterdam/GlamsterdamGame.sol",
+    "scope": "GlamsterdamGame._gameSaveLevelWithSteth",
+    "kind": "recipient-helper",
+    "expression": "_saveLevelWithSteth(buyerId, boxOrder, affiliateCode)",
+    "count": 1,
+    "review": "P9_COMPONENT_ROUTE: Player facade route enters its compile-time hook; caller and value preserved by the default delegate helper, called directly by the Glamsterdam shell."
+  },
+  {
+    "path": "contracts/modules/GamePurchase.sol",
+    "scope": "GamePurchase._saveLevelWithSteth",
+    "kind": "external",
+    "expression": "payoutSteth.transferFrom(msg.sender, address(this), rest)",
+    "count": 1,
+    "review": "OFF-CRANK: last-day stETH purchase by the player. Fixed stETH target; a failure reverts only that purchase. The ETH due is credited and spent in the same call."
+  },
+  {
+    "path": "contracts/modules/GamePurchase.sol",
+    "scope": "GamePurchase._saveLevelWithSteth",
+    "kind": "recipient-helper",
+    "expression": "_componentDelegate(ContractAddresses.GAME, abi.encodeWithSelector( IDegenerusGame.purchaseOrderFor.selector, buyerId, uint256(0), boxOrder, affiliateCode, MintPaymentKind.DirectEth, false ))",
+    "count": 1,
+    "review": "OFF-CRANK: the ordinary purchase entry on the Game itself, by the same caller with the same value. The stETH credit made just before is spent in it; a failure reverts the whole buy."
   }
 ]

@@ -302,7 +302,11 @@ contract StethLossLiveness is RedemptionFixture {
     }
 
     function _claimAll() private {
-        address[6] memory who = [driver, borrower, subscriber, bystander, address(sdgnrs), ContractAddresses.CREATOR];
+        // GNRUS is a holder: a buyer without a referrer pays it one time in three, it buys tickets with
+        // that FLIP and wins ETH, so the uncovered part of the credits can be its own.
+        address[7] memory who = [
+            driver, borrower, subscriber, bystander, address(sdgnrs), ContractAddresses.CREATOR, ContractAddresses.GNRUS
+        ];
         for (uint256 i; i < who.length; ++i) {
             if (claimDeadShares) _claimDeadShares(who[i]);
             uint256 owed = game.claimableWinningsOf(who[i]);

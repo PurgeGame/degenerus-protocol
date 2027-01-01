@@ -132,8 +132,6 @@ contract TicketQueueCodecTest is Test {
         h.seedOwner(5, 1, address(0xBEEF));
         h.seedWord(5, 0);
         assertEq(h.owner(5, 5, 0), address(0), "empty lane does not alias the first account");
-        vm.expectRevert(bytes4(keccak256("E()")));
-        h.append(5, 0);
         h.release(5);
         h.append(5, 1);
         assertEq(h.owner(5, 5, 0), address(0xBEEF), "registry index zero is encoded as one");

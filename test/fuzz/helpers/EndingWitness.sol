@@ -18,8 +18,8 @@ import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 /// @dev Mirrors `DegenerusGameStorage._endingReason`, including `_prizePoolTarget`: the
 ///      previous level's recorded pool (zero once its recycled slot holds another level, as
 ///      the engine reads it), raised at century levels to the curved multiple of the newest
-///      completed century's pool. Constants mirror `_VRF_DEAD_TIMEOUT`,
-///      `_PURCHASE_TIMEOUT_DAYS` and the `CENTURY_FLOOR_*` curve. The inputs are the
+///      completed century's pool, at most the cap. Constants mirror `_VRF_DEAD_TIMEOUT`,
+///      `_PURCHASE_TIMEOUT_DAYS`, the `CENTURY_FLOOR_*` curve and `PRIZE_POOL_TARGET_CAP`. The inputs are the
 ///      engine's own clocks; `AdvanceLivenessHandler` separately checks that an idle,
 ///      sealed day stamped its completion, so the deadman clock cannot go stale silently.
 library EndingWitness {
@@ -32,6 +32,7 @@ library EndingWitness {
     uint256 internal constant CENTURY_FLOOR_TOP_BPS = 13_000;
     uint256 internal constant CENTURY_FLOOR_MID_THRESHOLD = 500_000 ether;
     uint256 internal constant CENTURY_FLOOR_TOP_THRESHOLD = 1_000_000 ether;
+    uint256 internal constant PRIZE_POOL_TARGET_CAP = 50_000_000 ether;
 
     uint256 private constant TERMINAL_ENTRY_BIT = 253; // rngFlagsAndNudges bit 13
     uint256 private constant REQUEST_ACTIVE_BIT = 254; // rngFlagsAndNudges bit 14
@@ -98,6 +99,11 @@ library EndingWitness {
 
     /// @notice The next-pool target `nextPrizePool` must exceed for `purchaseLvl` (>= 1).
     function prizePoolTarget(address game, uint24 purchaseLvl) internal view returns (uint256 target) {
+        target = _uncappedTarget(game, purchaseLvl);
+        if (target > PRIZE_POOL_TARGET_CAP) target = PRIZE_POOL_TARGET_CAP;
+    }
+
+    function _uncappedTarget(address game, uint24 purchaseLvl) private view returns (uint256 target) {
         target = GamePoolSlots.read(game, purchaseLvl - 1);
         if (purchaseLvl % 100 != 0) return target;
         uint256 completed = uint256(VM.load(game, bytes32(GameSlots.CENTURY_PRIZE_POOLS)));

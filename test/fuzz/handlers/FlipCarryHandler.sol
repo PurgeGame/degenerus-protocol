@@ -8,6 +8,7 @@ import {FLIP} from "../../../contracts/FLIP.sol";
 import {Coinflip} from "../../../contracts/Coinflip.sol";
 import {DegenerusGame} from "../../../contracts/DegenerusGame.sol";
 import {ContractAddresses} from "../../../contracts/ContractAddresses.sol";
+import {GameTimeLib} from "../../../contracts/libraries/GameTimeLib.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {GameHandler} from "./GameHandler.sol";
 import {VRFHandler} from "../helpers/VRFHandler.sol";
@@ -1111,7 +1112,8 @@ contract FlipCarryHandler is CommonBase, StdUtils {
     struct NoCodeExpect {
         uint256 bonus; // GNRUS's own purchase bonus
         uint256 recycle; // the 10% recycle bonus of a claimable-funded buy of 3+ tickets
-        uint256 share; // the recycled-rate (5%) commission, owed to VAULT or sDGNRS
+        uint256 share; // the recycled-rate (5%) commission, owed to VAULT, sDGNRS or GNRUS
+        uint32 shareId; // which of the three the day's public roll picks
     }
 
     uint256 internal constant DV_NOCODE_GNRUS = 16;
@@ -1119,13 +1121,11 @@ contract FlipCarryHandler is CommonBase, StdUtils {
 
     /// @notice Oracle for a GNRUS purchase WITHOUT a donor code (the Vault's Degenesis budget buying
     ///         GNRUS tickets): ordinary routing. GNRUS keeps its purchase bonus (plus the recycle
-    ///         bonus and its own quest rewards); the commission goes to VAULT or sDGNRS (no
-    ///         referrer); nobody else is credited.
+    ///         bonus and its own quest rewards); the commission goes to the one of VAULT, sDGNRS and
+    ///         GNRUS that the roll picks (no referrer); nobody else is credited.
     function noCodeViolations(VmSafe.Log[] memory logs, NoCodeExpect memory e) public pure returns (uint256 bits) {
-        uint256 gnrusSum;
-        uint256 gnrusQuest;
-        uint256 protocolSum;
-        uint256 protocolQuest;
+        uint256[4] memory sum; // by wallet ID: VAULT 1, sDGNRS 2, GNRUS 3
+        uint256[4] memory quest;
         for (uint256 k; k < logs.length; ++k) {
             VmSafe.Log memory lg = logs[k];
             if (lg.topics.length < 2) continue;
@@ -1133,19 +1133,32 @@ contract FlipCarryHandler is CommonBase, StdUtils {
             uint32 id = uint32(uint256(lg.topics[1]));
             if (lg.emitter == ContractAddresses.COINFLIP && sig == STAKE_SIG) {
                 (uint256 amt, ) = abi.decode(lg.data, (uint256, uint256));
-                if (id == GNRUS_ID) gnrusSum += amt;
-                else if (id == 1 || id == 2) protocolSum += amt;
+                if (id != 0 && id <= GNRUS_ID) sum[id] += amt;
                 else if (amt != 0) bits |= DV_OTHER_PAID;
             } else if (lg.emitter == ContractAddresses.QUESTS && (sig == QUEST_SIG || sig == LEVEL_QUEST_SIG)) {
                 uint256 reward = sig == QUEST_SIG
                     ? _questReward(lg.data)
                     : _levelQuestReward(lg.data);
-                if (id == GNRUS_ID) gnrusQuest += reward;
-                else if (id == 1 || id == 2) protocolQuest += reward;
+                if (id != 0 && id <= GNRUS_ID) quest[id] += reward;
             }
         }
-        if (gnrusSum != e.bonus + e.recycle + gnrusQuest) bits |= DV_NOCODE_GNRUS;
-        if (protocolSum != e.share + protocolQuest) bits |= DV_NOCODE_SHARE;
+        for (uint32 id = 1; id <= GNRUS_ID; ++id) {
+            uint256 want = quest[id] + (id == e.shareId ? e.share : 0);
+            if (id == GNRUS_ID) {
+                if (sum[id] != want + e.bonus + e.recycle) bits |= DV_NOCODE_GNRUS;
+            } else if (sum[id] != want) {
+                bits |= DV_NOCODE_SHARE;
+            }
+        }
+    }
+
+    /// @dev The recipient of a no-referrer GNRUS purchase today: the public roll on the (wall day,
+    ///      buyer ID, VAULT route code), 0 VAULT, 1 sDGNRS, 2 GNRUS.
+    function _noCodeShareId() private view returns (uint32) {
+        uint256 entropy = uint256(keccak256(abi.encodePacked(
+            keccak256("affiliate-payout-roll-v1"), GameTimeLib.currentDayIndex(), GNRUS_ID, bytes32("VAULT")
+        )));
+        return uint32(entropy % 3) + 1;
     }
 
     function _questReward(bytes memory data) private pure returns (uint256 reward) {
@@ -1168,6 +1181,7 @@ contract FlipCarryHandler is CommonBase, StdUtils {
         e.share = (((cost * 1_000) / price) * 500) / 10_000;
         uint256 t0 = coin.totalSupply();
         _drain();
+        e.shareId = _noCodeShareId();
         vm.prank(ContractAddresses.OWNER_GOVERNANCE);
         (bool ok, ) = ContractAddresses.VAULT.call(
             abi.encodeWithSignature("spendDegenesis(uint32,bool,uint256,uint256,uint256)", GNRUS_ID, false, q, 0, cost)

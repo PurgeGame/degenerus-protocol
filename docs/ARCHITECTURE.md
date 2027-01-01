@@ -209,13 +209,15 @@ inputs separately from its committed word.
 Game days are logical: `dailyIdx` advances once, at an accepted daily VRF request, and a stall or
 unattended stretch neither skips nor backfills days. Every level, level 0 included, has a
 30-game-day purchase deadline measured from `purchaseStartDay` (`_PURCHASE_TIMEOUT_DAYS`); level 0's
-timer starts at `MAIN_LAUNCH_DAY`. Reaching `purchaseStartDay + 30` gives direct lootbox orders distress
-terms on their spend up to what the level still needs after the same purchase's tickets
-(`_distressNeed`),
-and game over becomes eligible once that day's session has completed and a later wall-clock reset
-day has begun, if the next pool, with the credit waiting in a frozen pool, is still at or below its
-target (`_endingReason`). A funded
-last-purchase/jackpot phase can finish beyond that boundary.
+timer starts at `MAIN_LAUNCH_DAY`. Reaching `purchaseStartDay + 30` gives direct lootbox orders
+distress terms on their spend up to what the level still needs after the same purchase's tickets
+(`_distressNeed`), and an order within that need plus 0.25 ETH gets them whole. From then until the
+level is full, a request seals bets and Craps as usual but leaves box orders queued
+(`_swapRngBuffers`): they open as boxes once the level is full, or become tickets if the game ends.
+The request that opens that day places sDGNRS's own order first (`_sdgnrsBuysLastDay`). Game over
+becomes eligible once that day's session has completed and a later wall-clock reset day has begun,
+if the next pool, with the credit waiting in a frozen pool, is still at or below its target
+(`_endingReason`). A funded last-purchase/jackpot phase can finish beyond that boundary.
 
 Two wall-clock deadlines are independent of logical days (`_VRF_DEAD_TIMEOUT` = 30 days): no daily
 session completed within 30 days of the last completion (`_vrfDeadmanFired`), or an unpublished
@@ -228,12 +230,14 @@ The ending, in order:
    remains VRF-alive, outstanding account loans settle in later calls, repaying at the current
    manual-repayment price or seizing ([account loans](ACCOUNT-LOANS.md#settlement-at-game-over)), so a
    defaulted borrower's refunds and terminal awards accrue to its lender. The game-over path then
-   requests its own terminal word.
+   requests its own terminal word. Before that request, and before the count on the hard-stall ending,
+   every box order still in the queue becomes tickets of the terminal level, worth what it paid
+   (`_boxesToTickets`).
 2. **Drain.** Terminal setup splits every Degenesis cohort, reserves existing claims and, on the
    deterministic ending below level 10 only, paid deity refunds, releases the Vault's Degenesis
    budget and sDGNRS AFKing funding into the distributable total, sets `gameOver`, burns
-   unallocated inventory and the unvested DGNRS and zeroes the prize pools. Unfinished boxes and
-   bets are abandoned; Craps cannot read a session word after the terminal latch.
+   unallocated inventory and the unvested DGNRS and zeroes the prize pools. Unfinished bets and
+   daily AFKing boxes are abandoned; Craps cannot read a session word after the terminal latch.
 3. **Payout.** With a terminal word, the entire remaining amount budgets the terminal ticket jackpot
    (fixed 152/104/48/1 geometry); unused allocations stay in the Game until the final sweep. Before
    that draw, the terminal level's queued tickets and foil packs receive traits in metered batches; a

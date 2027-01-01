@@ -16,7 +16,7 @@ import {RecyclingState} from "../helpers/RecyclingState.sol";
 ///         open level. Each fuzz run buys one to three real orders through `purchaseOrderFor`
 ///         (kind, quantity and custom size fuzzed over the whole input domain the purchase
 ///         accepts), then overwrites each entry's score code (0 to the code of the 30,000-point
-///         cap), boost (0 to 2,500 bps, the writer's bound) and distress bit with fuzzed values
+///         cap), boost (0 to 3,500 bps, the writers' bound) and distress bit with fuzzed values
 ///         inside the domain the writers produce, answers the day's request with a fuzzed word,
 ///         and drives the engine with ordinary 16,777,216-gas mineRun calls until it is idle.
 ///         Every call must succeed or refuse with NoWork / RngNotReady (answered, then retried),
@@ -31,7 +31,7 @@ abstract contract BoxOpeningNeverRevertsBase is DeployProtocol {
     ///      calls at the largest inputs seen.
     uint256 private constant MAX_CALLS = 20_000;
     uint256 private constant SCORE_CODE_MAX = 4039; // BoxOrderLib.scoreCode(30_000)
-    uint256 private constant BOOST_MAX = 2500;
+    uint256 private constant BOOST_MAX = 3500;
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
     bytes32 private constant OPENED = keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");

@@ -11,6 +11,11 @@ abstract contract GamePurchaseEntries is GamePurchase {
         _purchase(buyerId, entryQuantityScaled, boxOrder, affiliateCode, payKind);
     }
 
+    function saveLevelWithSteth(uint32 buyerId, uint256 boxOrder, bytes32 affiliateCode) external payable {
+        if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();
+        _saveLevelWithSteth(buyerId, boxOrder, affiliateCode);
+    }
+
     function redeemFlip(uint32 id, uint256 entryQuantityScaled) external {
         if (address(this) != ContractAddresses.GAME) revert OnlyDelegatecall();
         _redeemFlip(id, entryQuantityScaled);

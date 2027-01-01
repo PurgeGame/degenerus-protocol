@@ -168,6 +168,7 @@ GAME.reverseFlip(uint256)	PLAYER	doors:test/fuzz/handlers/AnyInputHandler.sol::g
 GAME.runBafJackpot(uint256,uint24,uint256)	CONTRACT:GAME	restricted	
 GAME.runDecimatorJackpot(uint256,uint24,uint256)	CONTRACT:GAME	restricted	
 GAME.runTerminalJackpotWork(uint256,uint24,uint256,uint256)	CONTRACT:GAME	restricted	
+GAME.saveLevelWithSteth(uint32,uint256,bytes32)	PLAYER	test:test/fuzz/LastDayBoxes.t.sol::test_StethPaysTheSaveBuy	
 GAME.setCrapsRngPending_g1406(uint48,bool)	CONTRACT:CRAPS	restricted	
 GAME.setLootboxRngThreshold(uint256)	ROLE:actionVault.isVaultOwner	restricted	
 GAME.setMiddayMaxBasefee(uint256)	ROLE:actionVault.isVaultOwner	restricted	

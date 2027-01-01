@@ -22,9 +22,12 @@ tables and reward curves.
   10%. See `sDGNRS` and `DGNRS` for pool movements and redemption conditions.
 - **What sDGNRS spends on its own.** Once per level after level 0, sDGNRS tops up its prepaid AFKing
   balance to 10 ETH from its claimable and spends up to a quarter of the rest on whale passes in groups
-  of five (1,000 passes at most). Both lower its live redemption backing; the passes' tickets and
-  rewards belong to sDGNRS. Its loans to players come out of the same backing until they are repaid
-  ([account loans](docs/ACCOUNT-LOANS.md)).
+  of five (1,000 passes at most). When a level reaches its last day still short of its target, sDGNRS
+  spends **all of its claimable and its AFKing balance above 1 ETH** on lootboxes, before anyone else can
+  buy and only as far as the level needs it. All of these lower its live redemption backing, the last one
+  possibly to almost nothing; the passes' and boxes' tickets and rewards belong to sDGNRS. Burns handed in
+  before the request that opens that day are priced before it spends. Its loans to players come
+  out of the same backing until they are repaid ([account loans](docs/ACCOUNT-LOANS.md)).
 - **Live sDGNRS redemption.** A burn joins the open batch and is priced when a daily or mid-day
   request closes it: its proportional share of the backing times a rolled whole percentage from **21
   to 175** (mean 98, so on average 2% stays with the remaining holders), limited to the backing
@@ -121,7 +124,7 @@ tables and reward curves.
   - **Settlement and forfeiture.** Orders resolve through the miner engine after their cohort's
     daily word; calculated primary FLIP and sDGNRS amounts are fixed by that word and the frozen
     cohort. FLIP credits remain subject to Coinflip's daily stake cap.
-    **Unopened boxes are forfeited at game over**: their rewards are not claimable against the
+    **Unopened Degenesis boxes are forfeited at game over**: their rewards are not claimable against the
     burned inventory.
   - Ordinary ticket/lootbox prize-pool funding is distinct from the Degenesis allocation.
 - The vault receives prescribed surplus/yield, default-referrer rewards and protocol-owned gameplay
@@ -210,7 +213,8 @@ of those requests on. At other times tickets route to the next level, and FLIP b
 the FLIP purchase window is open. A FLIP purchase opens it when no daily request is in progress and
 the next pool is above the next level's target. GNRUS's FLIP buy at the request that ends a purchase
 phase runs before that request takes the daily lock, so it opens the window whenever GNRUS has
-enough FLIP to buy at least the minimum ticket amount. The request for a level's final jackpot draw
+enough FLIP to buy at least the minimum ticket amount. That buy takes at most 1,000,000 tickets;
+FLIP beyond that stays GNRUS's for later levels. The request for a level's final jackpot draw
 closes the window.
 
 Growth bets cost a fixed 1,000 FLIP, one per wallet ID per level, from a wallet with any past
@@ -361,17 +365,29 @@ Jackpot prize shapes (mechanics in [jackpot legs](docs/ARCHITECTURE-DETAILS.md#j
   no claim.
 
 Every level's purchase target, level 0 included, has a **30-game-day** window from
-`purchaseStartDay` (level 0's starts at `MAIN_LAUNCH_DAY`). From day 30 a direct lootbox order gets
-distress terms on its spend up to what the level still needs to pass its target, after the same
-purchase's tickets: that part goes wholly to the next pool, and an order whose whole cost fits inside
-the need also gets 25% more tickets from its ticket rolls. Spend beyond the need takes the ordinary
-split; AFKing boxes and pass-bundled boxes get no distress terms. The need is read at purchase: on
-day 30, before that day's daily jackpot has moved its 3% of the future pool into the next pool, it
-does not count that transfer, so orders placed then can get distress terms on up to that much more.
-If the target is still unmet, counting ETH paid while a day is in flight, game over becomes eligible
-once that day's session has completed and a later wall-clock reset day has begun. A stall adds no
-game days; 30 days without a completed daily session takes the hard-stall ending instead. Funded
-jackpot phases can extend wall-clock time.
+`purchaseStartDay` (level 0's starts at `MAIN_LAUNCH_DAY`). The target is the previous level's pool,
+never above **50 million ETH**. From level 200 on, an x00 level also has a minimum target, so the
+game grows back at least that far: 2x the pool of the last x00 level, 1.5x if that was above 500,000
+ETH, 1.3x if above 1 million. From day 30 a direct lootbox order gets distress terms on its spend up
+to what the level still needs to pass its target, after the same purchase's tickets: that part goes
+wholly to the next pool. An order that ends at most **0.25 ETH** past the need goes there whole, and
+its boxes get **10% more box value** on top of any boost and the buyer's activity-score bonus on the
+whole order instead of only its first 40 ETH. The bonus adds no ETH: a bigger box comes out of the
+same pools. A larger order takes the ordinary split on its spend beyond the need and is an ordinary
+box order; AFKing boxes and pass-bundled boxes get no distress terms.
+
+From then until the level is full, **boxes wait**: VRF requests settle bets and Craps as usual but
+open no queued box. Once the level is full, the next request opens them. If the game ends instead,
+every box order still in the queue, last-day or not, becomes tickets of the terminal level worth
+what it paid at that level's ticket price; the 10%, the score bonus and any box boost are then lost.
+
+While the need is open, `saveLevelWithSteth` takes an order with those terms in stETH, credited 1:1
+whatever stETH trades at. The need is read at purchase: on day 30, before that day's daily jackpot
+has moved its 3% of the future pool into the next pool, it does not count that transfer, so orders
+placed then can get distress terms on up to that much more. If the target is still unmet, counting
+ETH paid while a day is in flight, game over becomes eligible once that day's session has completed
+and a later wall-clock reset day has begun. A stall adds no game days; 30 days without a completed
+daily session takes the hard-stall ending instead. Funded jackpot phases can extend wall-clock time.
 Ordinary purchase dailies budget **4% of the future pool**, split 75/23/2 between ticket backing,
 ETH prizes and insurance; unpaid ETH prizes stay in the future pool. Level 0 runs a FLIP-only daily
 path. See [the timing and skim

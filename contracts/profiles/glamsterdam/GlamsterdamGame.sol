@@ -15,6 +15,10 @@ contract GlamsterdamGame is GameActions, GameFacade, GamePurchase, GameMiner, Ga
         _purchase(buyerId, entryQuantityScaled, boxOrder, affiliateCode, payKind);
     }
 
+    function _gameSaveLevelWithSteth(uint32 buyerId, uint256 boxOrder, bytes32 affiliateCode) internal override {
+        _saveLevelWithSteth(buyerId, boxOrder, affiliateCode);
+    }
+
     function _gameRedeemFlip(uint32 id, uint256 entryQuantityScaled) internal override {
         _redeemFlip(id, entryQuantityScaled);
     }

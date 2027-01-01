@@ -6,6 +6,7 @@ import {AnyInputHandler} from "../handlers/AnyInputHandler.sol";
 import {RngTwinHandler, RngTwinReport} from "../handlers/RngTwinHandler.sol";
 import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
+import {GameFunding} from "../../helpers/GameFunding.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
 import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
@@ -243,17 +244,31 @@ contract RngTwinWorld is AnyInputSafety {
     }
 
     /// @dev Drive the genesis fixture to its level's last purchase day, send a mid-day request for
-    ///      two box orders, order `eth` of tickets while it is out and deliver its word a day later.
+    ///      two wagers, order `eth` of tickets while it is out and deliver its word a day later. Two
+    ///      box orders wait meanwhile: on a last day no request takes them before the target is met,
+    ///      so without the wagers none would go out. sDGNRS's claimable is taken out the day
+    ///      before, or the request that opens the last day would meet the target with it.
     function _deadlineNight(uint256 eth) internal returns (RngTwinHandler t) {
         t = RngTwinHandler(address(handler));
-        for (uint256 d; d < 40 && !_timesOutAtNextReset(); ++d) _driveDay(9_000 + d);
+        uint32 sd = game.walletIdOf_g3120(address(sdgnrs));
+        for (uint256 d; d < 40 && !_timesOutAtNextReset(); ++d) {
+            if (_lastDayComesNext()) GameFunding.setClaimable(sd, 0);
+            _driveDay(9_000 + d);
+        }
         assertTrue(_timesOutAtNextReset(), "the level's last purchase day is complete and unpaid");
+        // The fixture's words win every flip, 30 days in a row: GNRUS would buy its full million
+        // tickets with that when the level closes, more than four worlds can hold in memory.
+        vm.mockCall(address(coinflip), abi.encodeWithSignature("previewFlipBackingById(uint32)", uint32(3)), abi.encode(0));
         handler.prog_buy(1, 400, 1 ether);
         handler.prog_buy(3, 400, 1 ether);
         uint256 id = mockVRF.lastRequestId();
         handler.prog_mineFlip(0);
+        assertEq(mockVRF.lastRequestId(), id, "no request for waiting box orders alone");
+        handler.gd_placeDegenerette(1, 0, 0, 9, 4, 5);
+        handler.gd_placeDegenerette(3, 0, 0, 9, 4, 6);
+        handler.prog_mineFlip(0);
         assertEq(mockVRF.lastRequestId(), id + 1, "the mid-day request went out");
-        assertTrue(_timesOutAtNextReset(), "the box orders left the target unmet");
+        assertTrue(_timesOutAtNextReset(), "the orders and wagers left the target unmet");
         bytes[] memory d1 = new bytes[](1);
         d1[0] = abi.encodeCall(handler.prog_bigBuy, (2, eth));
         t.scriptWindow(d1, new bytes[](0));
@@ -261,6 +276,12 @@ contract RngTwinWorld is AnyInputSafety {
         t.settle();
         assertEq(t.compared(), t.windows(), "every window was compared");
         assertGe(t.landedD1(78), 1, "the ticket order landed between request and fulfilment");
+    }
+
+    function _lastDayComesNext() internal view returns (bool) {
+        uint256 s0 = uint256(vm.load(address(game), bytes32(GameSlots.PURCHASE_START_DAY)));
+        uint256 next = uint24(s0 >> (GameSlots.DAILY_IDX_OFFSET * 8)) + 1;
+        return next == uint24(s0) + EndingWitness.PURCHASE_TIMEOUT_DAYS;
     }
 
     function _timesOutAtNextReset() internal returns (bool due) {

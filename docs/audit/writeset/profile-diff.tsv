@@ -78,6 +78,7 @@ GAME_PURCHASE_MODULE.clearDebtNow(uint32)	entry	eip170
 GAME_PURCHASE_MODULE.gameOver()	entry	eip170		
 GAME_PURCHASE_MODULE.purchase(uint32,uint256,uint256,bytes32,MintPaymentKind)	entry	eip170		
 GAME_PURCHASE_MODULE.redeemFlip(uint32,uint256)	entry	eip170		
+GAME_PURCHASE_MODULE.saveLevelWithSteth(uint32,uint256,bytes32)	entry	eip170		
 GAME_PURCHASE_MODULE.sweepAccounts(uint32[])	entry	eip170		
 GAME_PURCHASE_MODULE.withdrawAfkingFunding(uint32,uint256)	entry	eip170		
 GAME_TICKET_MODULE.boonPacked()	entry	eip170		

@@ -32,6 +32,7 @@ contract CenturyTargetHarness is DegenerusGameStorage {
 ///         newest entry of centuryPrizePools, empty until the first x00 purchase->jackpot
 ///         transition pushes one: 2x by default, 1.5x above 500k ETH, 1.3x above 1M ETH.
 ///         An empty history imposes no floor, and non-century levels use the plain ratchet.
+///         No target passes 50 million ETH.
 ///
 ///         The target math is pinned against a storage harness, so the table costs no slot
 ///         constants. The redeem gate is pinned against the REAL deployed game, which is
@@ -180,6 +181,33 @@ contract CenturyPoolDoublingTest is DeployProtocol {
         h.pushCentury(100 ether); // century 1
         h.pushCentury(400 ether); // century 2 — the one that must bind
         assertEq(h.target(200), 800 ether, "floor must follow the newest century");
+    }
+
+    /// @notice No level asks for more than 50 million ETH, a century level included.
+    function testTargetStopsAtTheCap() public {
+        CenturyTargetHarness h = _harness(98, 50_000_000 ether);
+        assertEq(h.target(99), 50_000_000 ether, "the cap itself is a normal target");
+        h.setLevelPool(98, 50_000_000 ether - 1);
+        assertEq(h.target(99), 50_000_000 ether - 1, "and nothing changes below it");
+        h.setLevelPool(98, 80_000_000 ether);
+        assertEq(h.target(99), 50_000_000 ether, "a bigger level doesn't raise the next target past it");
+
+        h.setLevelPool(99, 60 ether);
+        h.pushCentury(38_000_000 ether);
+        assertEq(h.target(100), 49_400_000 ether, "1.3x below the cap");
+        h.pushCentury(40_000_000 ether);
+        assertEq(h.target(100), 50_000_000 ether, "1.3x past it stops at the cap");
+    }
+
+    /// @notice In the real game the capped level is full just past 50 million ETH.
+    function testRedeemGateOpensPastTheCap() public {
+        _writeLevel(98);
+        _setLevelPrizePool(98, 80_000_000 ether);
+        assertEq(game.prizePoolTargetView(), 50_000_000 ether);
+        _setNextPool(50_000_000 ether);
+        assertFalse(_redeem(), "exactly at the cap the level isn't full yet");
+        _setNextPool(50_000_000 ether + 1);
+        assertTrue(_redeem(), "one wei more fills it");
     }
 
     // ---------------------------------------------------------------------

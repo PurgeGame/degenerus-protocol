@@ -70,7 +70,7 @@ Source: [contracts/storage/DegenerusGameStorage.sol](../contracts/storage/Degene
 | `lootboxRngPacked` | 0–23; 24–29; 30–37; 38 | Hero request day; three valid-quadrant bits per buffer; basefee ceiling; hero write buffer. |
 | `lootboxRngPacked` | 48–87; 88–119 | Pending ETH and threshold, both in 0.001 ETH units (`LR_*`). |
 | `lootboxRngPacked` | 120–151; 152–183; 184–223 | Box count; bet count; pending whole FLIP. |
-| `lootboxRngPacked` | 224–231; 232–239; 240–247; 248; 250–251 | Mid-day kind; dead ending; terminal level latch; terminal request; Craps pending per buffer. |
+| `lootboxRngPacked` | 224–231; 232–239; 240–247; 248; 249; 250–251 | Mid-day kind; dead ending; terminal level latch; terminal request; box buffer offset; Craps pending per buffer. |
 | `boxQueue[buffer]` | Three 85-bit lanes at 85k | Lane: ID 0–31, value units 32–52, score code 53–64, boost 65–76, quantity 77–83, distress 84. Bit 255 unused. |
 | `boxOrder (input)` | 0–6; 7–8; 9–29; 30–32 | Quantity mod 128; kind; custom units; quantity / 128 (`BO_*`). |
 | `degeneretteQueue[buffer]` | Two 128-bit lanes at 128k | Lane: ID 0–31; symbol 32–36; spins 37–41; currency 42; record 43; activity 44–59; stake 60–123; reserved 124–127. |

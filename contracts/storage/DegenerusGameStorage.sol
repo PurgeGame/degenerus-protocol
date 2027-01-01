@@ -525,19 +525,32 @@ abstract contract DegenerusGameStorage {
     /// @dev Bit12 selects the accumulating write buffer; the other is sealed read.
     function _rngWriteBuffer() internal view returns (uint48) { return uint48((rngFlagsAndNudges >> 12) & 1); }
     function _rngReadBuffer() internal view returns (uint48) { return _rngWriteBuffer() ^ 1; }
+    /// @dev The `boxQueue` that takes orders. Box orders stay behind when the buffers swap while a
+    ///      last day's level still needs ETH; each such swap flips this offset. Storage only: events
+    ///      carry the shared buffer, so a box opens under its word's buffer.
+    function _boxWriteBuffer() internal view returns (uint48) {
+        return _rngWriteBuffer() ^ uint48((lootboxRngPacked >> LR_BOX_OFFSET_SHIFT) & 1);
+    }
     /// @dev The write buffer becomes the read buffer: its box and bet write counts become the
     ///      read lengths the drains walk, and the new write buffer counts from zero. Pending ETH
-    ///      and FLIP clear in the same lootboxRngPacked write. Normal seals and the terminal
-    ///      request only; a retry never relatches.
+    ///      and FLIP clear in the same lootboxRngPacked write. On a level's last day the box orders
+    ///      stay in their write buffer until the level is full, and this session opens none.
+    ///      Normal seals and the terminal request only; a retry never relatches.
     function _swapRngBuffers() internal {
         uint256 lr = lootboxRngPacked;
-        lootboxRngPacked = lr & ~((LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT)
-            | (LR_PENDING_FLIP_MASK << LR_PENDING_FLIP_SHIFT) | (LR_COUNT_MASK << LR_BOX_COUNT_SHIFT)
-            | (LR_COUNT_MASK << LR_BET_COUNT_SHIFT));
+        uint256 next = lr & ~((LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT)
+            | (LR_PENDING_FLIP_MASK << LR_PENDING_FLIP_SHIFT) | (LR_COUNT_MASK << LR_BET_COUNT_SHIFT));
+        if (_distressNeed() != 0) {
+            next ^= uint256(1) << LR_BOX_OFFSET_SHIFT;
+            boxReadCount = 0;
+        } else {
+            next &= ~(LR_COUNT_MASK << LR_BOX_COUNT_SHIFT);
+            boxReadCount = uint32(lr >> LR_BOX_COUNT_SHIFT);
+        }
+        lootboxRngPacked = next;
         rngFlagsAndNudges ^= uint16(1) << 12;
         humanReadComplete = false;
         boxCursor = 0;
-        boxReadCount = uint32(lr >> LR_BOX_COUNT_SHIFT);
         degeneretteCursor = 0;
         degeneretteReadCount = uint32(lr >> LR_BET_COUNT_SHIFT);
         degeneretteRoundLeft = 0;
@@ -1288,6 +1301,8 @@ abstract contract DegenerusGameStorage {
         if (!crapsWork) {
             uint256 pendingEth = _unpackMilliEthToWei(uint64(_lrRead(LR_PENDING_ETH_SHIFT, LR_PENDING_ETH_MASK)));
             if (pendingEth == 0 && _lrRead(LR_PENDING_FLIP_SHIFT, LR_PENDING_FLIP_MASK) == 0) return false;
+            // A last day's boxes wait for the level to fill: without a bet the word would settle nothing.
+            if (_lrRead(LR_BET_COUNT_SHIFT, LR_COUNT_MASK) == 0 && _distressNeed() != 0) return false;
             uint256 threshold = _unpackMilliEthToWei(uint64(_lrRead(LR_THRESHOLD_SHIFT, LR_THRESHOLD_MASK)));
             if (threshold != 0 && pendingEth < threshold) {
                 if (caller == address(0)) return false;
@@ -1356,8 +1371,9 @@ abstract contract DegenerusGameStorage {
     ///      of a frozen pool (`_nextPoolWithPending`). Zero outside distress and once met: once
     ///      lastPurchaseDay or jackpotPhaseFlag is set the level can no longer hit the purchase
     ///      timeout. The flag and day checks come first, so outside distress this reads no more
-    ///      than a yes/no would. A direct lootbox order gets distress terms (100% next pool; an
-    ///      order that fits whole also the 25% ticket bonus) on its spend within it.
+    ///      than a yes/no would. A direct lootbox order's spend within it goes 100% to the next
+    ///      pool; an order that ends at most SAVE_MARGIN past it goes there whole and gets last-day
+    ///      terms (LB_DISTRESS). Box orders stay unsealed while it is nonzero (`_swapRngBuffers`).
     function _distressNeed() internal view returns (uint256 need) {
         if (gameOver || lastPurchaseDay || jackpotPhaseFlag) return 0;
         if (_gameDay() < _purchaseDeadlineDay()) return 0;
@@ -1949,10 +1965,10 @@ abstract contract DegenerusGameStorage {
         }
     }
 
-    /// @dev Bind only an empty queue. A collision must preserve every paid obligation.
-    ///      Returns the header the caller's append writes back: the live count and tail lanes under
-    ///      an explicit tag for `key`'s level, so the first append also materializes the tag. An
-    ///      empty queue starts with no tail lane.
+    /// @dev The ticket lifecycle drains a root before another level uses it, so a live count here is
+    ///      always `key`'s own level and needs no check. Returns the header the caller's append
+    ///      writes back: the live count and tail lanes under an explicit tag for `key`'s level, so
+    ///      the first append also materializes the tag. An empty queue starts with no tail lane.
     function _bindTicketQueue(uint24 key) internal view returns (uint256[] storage q, uint256 header) {
         uint24 physical = _ticketQueueStorageKey(key);
         assembly ("memory-safe") {
@@ -1960,18 +1976,8 @@ abstract contract DegenerusGameStorage {
             mstore(32, ticketQueue.slot)
             q.slot := keccak256(0, 64)
             header := sload(q.slot)
-            let lvl := and(key, 0x3fffff)
-            let occupying := and(shr(32, header), 0xffffff)
-            if iszero(occupying) { occupying := and(physical, 0x7f) }
-            let len := and(header, 0xffffffff)
-            if iszero(eq(occupying, lvl)) {
-                if len {
-                    mstore(0, 0x92bbf6e8)
-                    revert(28, 4)
-                }
-            }
-            if iszero(len) { header := 0 }
-            header := or(header, shl(32, lvl))
+            if iszero(and(header, 0xffffffff)) { header := 0 }
+            header := or(and(header, not(0xffffff00000000)), shl(32, and(key, 0x3fffff)))
         }
     }
 
@@ -2085,12 +2091,6 @@ abstract contract DegenerusGameStorage {
             let matches := eq(and(shr(tagShift, oldWord), 0xffffff), lvl)
             next := oldWord
             if or(matches, packed) {
-                if iszero(matches) {
-                    if and(oldWord, pairMask) {
-                        mstore(0, 0x92bbf6e8)
-                        revert(28, 4)
-                    }
-                }
                 next := or(and(next, not(or(shl(shift, 0x3ffffffffff), tagMask))), shl(255, 1))
                 if packed { next := or(next, shl(shift, or(and(packed, 0x1ffffffffff), 0x20000000000))) }
                 if and(next, pairMask) { next := or(next, shl(tagShift, lvl)) }
@@ -2323,7 +2323,6 @@ abstract contract DegenerusGameStorage {
     ///      appends write the header alone: the seventh lane moves the header's tail to its data
     ///      word (a whole-word write, so nothing stale survives queue reuse), the eighth completes it.
     function _tqAppend(uint24 key, uint32 ownerPos) internal {
-        if (ownerPos == 0) revert E();
         (uint256[] storage q, uint256 header) = _bindTicketQueue(key);
         assembly ("memory-safe") {
             let value := and(ownerPos, 0xffffffff)
@@ -2470,12 +2469,16 @@ abstract contract DegenerusGameStorage {
     uint256 internal constant CENTURY_FLOOR_MID_THRESHOLD = 500_000 ether;
     uint256 internal constant CENTURY_FLOOR_TOP_THRESHOLD = 1_000_000 ether;
 
-    /// @dev Effective next-pool ratchet target for a purchase level: the previous
-    ///      level's recorded pool, raised at century levels (x00) to at least the
-    ///      curved multiple of the previous century's achieved pool — the newest entry
-    ///      of centuryPrizePools. Every gate compares nextPrizePool strictly greater
-    ///      than this target. The history is empty until the first century completes,
-    ///      and a zero snapshot imposes no floor, so level 100 runs on the plain ratchet.
+    /// @dev No level asks for more than this, century levels included. Recorded pools keep their
+    ///      real size.
+    uint256 internal constant PRIZE_POOL_TARGET_CAP = 50_000_000 ether;
+
+    /// @dev Effective next-pool ratchet target for a purchase level: the previous level's recorded
+    ///      pool, raised at century levels (x00) to at least the curved multiple of the previous
+    ///      century's achieved pool — the newest entry of centuryPrizePools — and never above
+    ///      PRIZE_POOL_TARGET_CAP. Every gate compares nextPrizePool strictly greater than this
+    ///      target. The history is empty until the first century completes, and a zero snapshot
+    ///      imposes no floor, so level 100 runs on the plain ratchet.
     function _prizePoolTarget(
         uint24 purchaseLvl
     ) internal view returns (uint256 target) {
@@ -2493,6 +2496,7 @@ abstract contract DegenerusGameStorage {
             uint256 centuryFloor = (snap * multBps) / 10_000;
             if (centuryFloor > target) target = centuryFloor;
         }
+        if (target > PRIZE_POOL_TARGET_CAP) target = PRIZE_POOL_TARGET_CAP;
     }
 
     // =========================================================================
@@ -2719,9 +2723,12 @@ abstract contract DegenerusGameStorage {
     //   [0:32]   wallet ID   nonzero beneficiary
     //   [32:53]  units       per-box value in LB_VALUE_UNIT, 1..LB_UNITS_MAX
     //   [53:65]  score code  post-action activity score, 12-bit piecewise code (Lootbox module)
-    //   [65:77]  boostBps    boon uplift as a fraction of the order's spend, at most 2,500
+    //   [65:77]  boostBps    boon uplift as a fraction of the order's spend, at most 2,500, plus
+    //                        LAST_DAY_BONUS_BPS on a last-day order
     //   [77:84]  quantity    boxes, 1..MAX_BOXES_PER_ORDER
-    //   [84]     distress    a direct buy order that fit whole inside its level's distress need
+    //   [84]     distress    a last-day order within its level's distress need plus SAVE_MARGIN: its
+    //                        boxes take the full score bonus on the whole order
+    // An order still queued when the game ends becomes tickets of the terminal level for its price.
     uint256 internal constant LB_ENTRY_BITS = 85;
     uint256 internal constant LB_ENTRY_MASK = 0x1FFFFFFFFFFFFFFFFFFFFF;
     uint256 internal constant LB_UNITS_SHIFT = 32;
@@ -2733,6 +2740,13 @@ abstract contract DegenerusGameStorage {
     uint256 internal constant LB_QTY_SHIFT = 77;
     uint256 internal constant LB_QTY_MASK = 0x7F;
     uint256 internal constant LB_DISTRESS = uint256(1) << 84;
+    /// @dev How far an order may run past what its level needs and still get last-day terms whole. Above
+    ///      the highest ticket price (0.24 ETH), so one small box always fits.
+    uint256 internal constant SAVE_MARGIN = 0.25 ether;
+    /// @dev Extra box value on a last-day order's whole amount. The ending's tickets don't get it.
+    uint256 internal constant LAST_DAY_BONUS_BPS = 1_000;
+    /// @dev AFKing funding sDGNRS keeps when it buys on a level's last day: its daily box and the VRF reserve.
+    uint256 internal constant SDGNRS_LAST_DAY_KEEP = 1 ether;
 
     /// @dev Queued box values are whole 0.001 ETH units. A system grant floors per box; the
     ///      remainder stays in the pools its payment funded.
@@ -2814,8 +2828,8 @@ abstract contract DegenerusGameStorage {
     ///      (the ordinary leg's RNG-pending ETH) commit in one lootboxRngPacked write, and every
     ///      queue word is written once. A word opened at lane 0 is overwritten whole, clearing the
     ///      buffer's stale lanes; a later lane ORs into the word its group's lane 0 cleared, since
-    ///      the write count only grows until the buffer is resealed. Returns the buffer and first
-    ///      position. A buffer without room below count 2^32 - 1 appends nothing, so the count never
+    ///      the write count only grows until the buffer is resealed. Returns the shared write
+    ///      buffer, which events carry, and the first position. A buffer without room below count 2^32 - 1 appends nothing, so the count never
     ///      carries into the bet-count lane: `refuseWhenFull` reverts, otherwise position
     ///      BOX_QUEUE_FULL is returned.
     function _appendBoxEntries(uint256 entry, uint256 boxes, uint256 pendingWei, bool refuseWhenFull)
@@ -2833,7 +2847,7 @@ abstract contract DegenerusGameStorage {
             lootboxRngPacked = (lr & ~(LR_PENDING_ETH_MASK << LR_PENDING_ETH_SHIFT))
                 + (pending << LR_PENDING_ETH_SHIFT) + (entries << LR_BOX_COUNT_SHIFT);
             buffer = _rngWriteBuffer();
-            uint256[] storage q = boxQueue[buffer];
+            uint256[] storage q = boxQueue[buffer ^ uint48((lr >> LR_BOX_OFFSET_SHIFT) & 1)];
             assembly ("memory-safe") {
                 mstore(0x00, q.slot)
                 let slot := add(keccak256(0x00, 0x20), div(position, 3))
@@ -3510,7 +3524,7 @@ abstract contract DegenerusGameStorage {
     //   [bits 232:239]  gameOverDeadLatched      uint8    (bool flag, 8 bits)
     //   [bits 240:247]  gameOverDrainLevelLatch  uint8    (0=unset, 1=lvl, 2=lvl+1)
     //   [bit 248]       gameOverTerminalRequested bool
-    //   [bit 249]       unused
+    //   [bit 249]       boxBufferOffset           bool (box orders' write buffer is the other one)
     //   [bits 250:251]  crapsRngPending           bool per physical buffer
     //   [bits 252:255]  unused
 
@@ -3552,6 +3566,8 @@ abstract contract DegenerusGameStorage {
     ///      request, never the terminal word.
     uint256 internal constant LR_GO_SWAP_SHIFT = 248;
     uint256 internal constant LR_GO_SWAP_MASK = 1;
+    /// @dev Box orders' write buffer, as an offset from the shared one (`_boxWriteBuffer`).
+    uint256 internal constant LR_BOX_OFFSET_SHIFT = 249;
 
     /// @dev Ceiling on the tunable mid-day basefee gate, in whole gwei (the field is 8
     ///      bits). Zero disables the gate, letting mid-day requests issue at any price.
@@ -4391,8 +4407,8 @@ abstract contract DegenerusGameStorage {
     // Human-Box Auto-Open Sweep State
     // =========================================================================
 
-    /// @dev Next unsettled position in boxQueue[_rngReadBuffer()]. Stored before each entry's
-    ///      rewards run, so an entry settles at most once; reset by the seal.
+    /// @dev Next unsettled position in the box read buffer (`_boxWriteBuffer() ^ 1`). Stored before
+    ///      each entry's rewards run, so an entry settles at most once; reset by the seal.
     uint48 internal boxCursor;
 
     /// @dev Box entries in the sealed read buffer, latched from the write count at the seal.

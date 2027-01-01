@@ -29,6 +29,13 @@ contract EvOpenHost is QueueHost {
 
     function multiplier(uint16 score) external pure returns (uint256) { return _lootboxEvMultiplierFromScore(score); }
 
+    /// @dev One queued box as a last-day order has it once its level fills.
+    function lastDay(uint32 id, uint256 units, uint256 scoreCode) external {
+        _appendBoxEntries(
+            id | units << LB_UNITS_SHIFT | scoreCode << LB_SCORE_SHIFT | LAST_DAY_BONUS_BPS << LB_BOOST_SHIFT | LB_DISTRESS, 1, 0, true
+        );
+    }
+
     function next() external {
         uint48 b = _rngReadBuffer();
         uint256 p = boxCursor;
@@ -171,6 +178,26 @@ contract LootboxEvAtOpenTest is DeployProtocol {
         uint256 lower = eligible > 2 ? eligible - 2 : 0;
         adjusted = spend * (lower * 10_000 / spend) / 10_000;
         assertGe(amount, spend + adjusted * 4500 / 10_000);
+    }
+
+    /// @notice A last-day order takes the whole score bonus and the 10% on all of it, and leaves the allowance alone.
+    function test_LastDayOrderTakesTheFullBonusOnAllOfIt() public {
+        _lastDay(500_000, 4039, 775 ether);
+        _lastDay(500_000, 0, 495 ether); // a low score still counts against it: 90% of 550
+        host.seed(PLAYER, key, 40 ether);
+        _lastDay(10, 4039, 0.0155 ether); // used up by other boxes: no difference
+    }
+
+    function _lastDay(uint256 units, uint256 scoreCode, uint256 expected) private {
+        uint256 used = host.evUsed(id, key);
+        host.lastDay(id, units, scoreCode);
+        host.sealAndPublish(_word(host.writeBuffer(), 0, false));
+        vm.recordLogs();
+        vm.startStateDiffRecording();
+        host.next();
+        assertEq(_capWrites(vm.stopAndReturnStateDiff()), 0);
+        assertEq(_openedAmount(vm.getRecordedLogs()), expected);
+        assertEq(host.evUsed(id, key), used);
     }
 
     function test_GrantDustStaysOutOfTheEvAllowance() public {

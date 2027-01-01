@@ -138,6 +138,7 @@ Deployment aliases: `GAME, GAME_BINGO_MODULE, GAME_MINER_MODULE, GAME_ACTIONS_MO
 | `runTerminalJackpotWork(uint256,uint24,uint256,uint256)` (`0x45f2191b`) | [GameFacade.runTerminalJackpotWork](../contracts/modules/GameFacade.sol) | [DegenerusGameDailyModule](#degenerusgamedailymodule).`runTerminalJackpotWork` |
 | `sampleFarFutureTickets(uint256,uint24,uint24)` (`0x31e724b5`) | [GameFacade.sampleFarFutureTickets](../contracts/modules/GameFacade.sol) | None |
 | `sampleTraitEntries(bool,uint8,uint256)` (`0x344e5d8c`) | [GameFacade.sampleTraitEntries](../contracts/modules/GameFacade.sol) | None |
+| `saveLevelWithSteth(uint32,uint256,bytes32)` (`0xf6816506`) | [GameFacade.saveLevelWithSteth](../contracts/modules/GameFacade.sol) | [DegenerusGame](#degenerusgame).`purchaseOrderFor` |
 | `setCrapsRngPending_g1406(uint48,bool)` (`0x0007265c`) | [GameFacade.setCrapsRngPending_g1406](../contracts/modules/GameFacade.sol) | None |
 | `setLootboxRngThreshold(uint256)` (`0xb2542c6a`) | [GameFacade.setLootboxRngThreshold](../contracts/modules/GameFacade.sol) | None |
 | `setMiddayMaxBasefee(uint256)` (`0xfd719d0b`) | [GameFacade.setMiddayMaxBasefee](../contracts/modules/GameFacade.sol) | None |

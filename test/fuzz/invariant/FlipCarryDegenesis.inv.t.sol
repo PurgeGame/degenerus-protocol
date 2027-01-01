@@ -11,7 +11,7 @@ import {FlipCarryAccountingInvariant} from "./FlipCarryAccounting.inv.t.sol";
 ///         resolves in order from day 2 and the Vault holds a real Degenesis budget. Adds
 ///         `vaultBuysForGnrus`: the Vault spending that budget on GNRUS tickets, the one GNRUS
 ///         purchase made WITHOUT a donor code, whose FLIP must route ordinarily (GNRUS keeps its
-///         bonus, VAULT/sDGNRS take the no-referrer commission, no donor is paid).
+///         bonus, VAULT/sDGNRS/GNRUS take the no-referrer commission, no donor is paid).
 contract FlipCarryDegenesisInvariant is FlipCarryAccountingInvariant, DegenesisWeekOpening {
     function _deployTimestamp() internal pure override(DeployProtocol, DegenesisWeekOpening) returns (uint256) {
         return DEPLOY_TS_DEGENESIS;

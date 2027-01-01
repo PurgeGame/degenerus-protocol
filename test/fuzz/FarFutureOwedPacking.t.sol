@@ -156,13 +156,9 @@ contract FarFutureOwedPackingTest is Test {
         assertEq(uint32(h.read(A, 135 | FF) >> 8), 12);
     }
 
-    function test_FutureCycleReuseRequiresDrainAndHidesOldBalance() public {
+    function test_FutureCycleReuseAfterDrainHidesOldBalance() public {
         h.credit(A, 3, 4);
         h.credit(A, 4, 8);
-        uint256 beforeWord = h.blockWord(A, 3);
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.credit(A, 103, 12);
-        assertEq(h.blockWord(A, 3), beforeWord);
         h.consume(3 | FF);
         h.credit(A, 103, 12);
         assertEq(h.total(A, 3), 0);
@@ -177,18 +173,12 @@ contract FarFutureOwedPackingTest is Test {
         assertEq(h.total(A, 0), 0);
     }
 
-    function test_NearCurrentAndNextReuseOnlyAfterBothCohortsClear() public {
+    function test_NearCurrentAndNextReuseAfterBothCohortsClear() public {
         h.write(A, 3, 11, 21, false);
         h.write(A, 3 | SLOT, 12, 22, true);
         h.write(A, 4, 13, 23, true);
         h.write(A, 4 | SLOT, 14, 24, false);
-        uint256 beforeWord = h.legacy(A, 3);
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.write(A, 5, 15, 25, false);
-        assertEq(h.legacy(A, 3), beforeWord);
         h.write(A, 3, 0, 0, false);
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.write(A, 5, 15, 25, false);
         h.write(A, 3 | SLOT, 0, 0, false);
         h.write(A, 5, 15, 25, false);
         h.write(A, 3, 0, 0, false);

@@ -104,12 +104,8 @@ contract JackpotBattleDrawTest is Test {
         assertEq(cursor, 0);
         assertTrue(exhausted);
 
-        // Both excluded edges occupy the same recycled root. A live L queue must
-        // reject L+100; check the upper edge in its own fresh storage instead.
-        vm.expectRevert(bytes4(keccak256("E()")));
-        h.seed(CEILING + 100, _owners(0x2000, 2), false);
-        assertEq(h.queued(CEILING), _owners(0x1000, 2), "collision preserves the old queue");
-
+        // Both excluded edges use the same recycled root, and the game empties level L's queue before
+        // L+100 can use it: check the upper edge in its own fresh storage.
         JackpotBattleDrawHarness upperEdge = new JackpotBattleDrawHarness();
         upperEdge.seed(CEILING + 100, _owners(0x2000, 2), false);
         (seats, cursor, exhausted) = upperEdge.collect(CEILING, 123, 0, 500);

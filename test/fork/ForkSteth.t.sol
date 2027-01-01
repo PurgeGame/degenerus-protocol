@@ -121,6 +121,11 @@ contract ForkStethTest is ForkDeployProtocol {
         return who.balance + lido.balanceOf(who);
     }
 
+    /// @dev Native ETH held by the game's VRF subscription.
+    function _subscriptionEth() private view returns (uint256 eth) {
+        (, eth,,,) = coordinator.getSubscription(admin.subscriptionId());
+    }
+
     // ------------------------------------------------------------------ staking
 
     /// @notice The advance chain's automatic stake (phase transition) and the vault owner's manual
@@ -261,7 +266,9 @@ contract ForkStethTest is ForkDeployProtocol {
         emit log_named_uint("game stETH at game over", lido.balanceOf(address(game)));
 
         // Claims: drain the game's ETH with the first claims so later ones need the stETH leg.
-        address[4] memory who = [driver, address(this), alice, ContractAddresses.VAULT];
+        // GNRUS claims before the Vault: its winnings are held in ETH (only the Vault's and
+        // sDGNRS's credits may be staked), so left unclaimed they would pay the Vault's claim.
+        address[5] memory who = [driver, address(this), alice, ContractAddresses.GNRUS, ContractAddresses.VAULT];
         uint256 stethLegs;
         uint256 worst;
         for (uint256 i; i < who.length; ++i) {
@@ -283,11 +290,12 @@ contract ForkStethTest is ForkDeployProtocol {
         assertGt(stethLegs, 0, "an ETH-short claim paid through the real stETH fallback");
         emit log_named_uint("worst claim shortfall (wei)", worst);
 
-        // The final sweep, 30 days on: everything leaves the game, stETH first.
+        // The final sweep, 30 days on: everything leaves the game, stETH first. It also cancels
+        // the VRF subscription, and the coordinator sends the ETH left in it to the Vault.
         uint256 v0 = _received(ContractAddresses.VAULT);
         uint256 s0 = _received(ContractAddresses.SDGNRS);
         uint256 g0 = _received(ContractAddresses.GNRUS);
-        uint256 funds = address(game).balance + lido.balanceOf(address(game));
+        uint256 funds = address(game).balance + lido.balanceOf(address(game)) + _subscriptionEth();
         uint256 stethBefore = lido.balanceOf(address(game));
         assertGt(stethBefore, 0, "fixture: the sweep has stETH to move");
         vm.warp(vm.getBlockTimestamp() + 30 days + 1);

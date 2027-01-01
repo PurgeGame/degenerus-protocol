@@ -33,6 +33,7 @@ const excluded = {
     "updateVrfCoordinatorAndSub", "initVrf",
     "spendDegenesis", // Dedicated Vault restricted-budget control.
     "borrow", "clearDebtNow", // The Vault never takes loans.
+    "saveLevelWithSteth", // The Vault orders boxes through purchaseOrderFor, in ETH.
     // Direct DGVE-owner controls.
     "setLootboxRngThreshold", "setMiddayMaxBasefee", "setThanosLevel",
   ],

@@ -574,8 +574,8 @@ contract GameWalletIdCredits is WalletIdTest {
         assertTrue(claimed, "AfkingFlipClaimed emitted");
         (uint256 credited, uint256 others) = _credits(logs, id);
         assertEq(credited, 100, "owed credited by the sub ID");
-        // The unreferred sub's affiliate base (70) splits between the Vault and sDGNRS IDs.
-        assertEq(others, 2, "only the two protocol IDs are credited besides the sub");
+        // The unreferred sub's affiliate base (70) splits in thirds among the Vault, sDGNRS and GNRUS IDs.
+        assertEq(others, 3, "only the three protocol IDs are credited besides the sub");
         assertEq(_lane(id) - before, 100, "stake lane moved");
     }
 

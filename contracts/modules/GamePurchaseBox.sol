@@ -108,19 +108,20 @@ abstract contract GamePurchaseBox is DegenerusGameStorage {
     /// @notice A direct buy order's prize-pool split in distress, packed as (future << 128) | next:
     ///         the part of the order's spend within the level's remaining `need` (less `aheadWei`:
     ///         the same purchase's ticket next share, which lands in the same pool write) goes 100%
-    ///         next and the rest takes the ordinary split; `whole` when the entire order fits, the
-    ///         only case that carries the distress ticket bonus. Every wei of the order lands in one
+    ///         next and the rest takes the ordinary split. An order that ends at most SAVE_MARGIN past
+    ///         the need is `whole`: all of it goes next, on last-day terms, so the order that fills a
+    ///         level never has to match the need to the wei. Every wei of the order lands in one
     ///         pool or the other.
     /// @param costWei The order's box spend.
     /// @param need The level's remaining distress need, read by `_beginBoxOrder`.
     /// @param aheadWei Next-pool credit landing in the same write, ahead of the order.
     /// @return shares Prize-pool shares packed as (future << 128) | next.
-    /// @return whole True when the whole order fits inside the remaining need.
+    /// @return whole True when the whole order fits inside the remaining need plus SAVE_MARGIN.
     function _boxDistressShares(uint256 costWei, uint256 need, uint256 aheadWei) internal pure returns (uint256 shares, bool whole) {
         if (need <= aheadWei) return (_boxSplit(costWei), false);
         unchecked {
             need -= aheadWei;
-            if (costWei <= need) return (costWei, true);
+            if (costWei <= need + SAVE_MARGIN) return (costWei, true);
             // The future half of the spend beyond the need, floored; next takes everything else.
             uint256 future = ((costWei - need) * BOX_SPLIT_FUTURE_BPS) / 10_000;
             return ((future << 128) | (costWei - future), false);

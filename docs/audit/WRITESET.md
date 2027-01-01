@@ -16,8 +16,8 @@ it says where they are needed.
 It is independent of `scripts/lib/rng_flow.py`: it reads solc's own AST and storage layout, not
 SlithIR, and shares no code with the gate.
 
-The table describes the contracts at commit `26046c199` with the metadata text moved to
-`contracts/libraries/Text.sol`, and will be rebuilt if they change again. It is
+The table describes the contracts with the last-day luckbox orders (`saveLevelWithSteth` in
+`contracts/DegenerusGame.sol`), and will be rebuilt if they change again. It is
 evidence for the contracts whose hashes `docs/audit/source-sha256.txt` lists at the build:
 `docs/audit/writeset/SOURCE-DIGEST` records the digest of those lines, and
 `test/unit/test_writeset.py` fails, asking for a regenerated table, when the manifest's contract lines
@@ -213,24 +213,24 @@ Precision refinements (each keeps soundness; each has a self-test):
 - Calling contexts built while a caller's fixpoint was still moving stay in the analysis memo but are not
   in any entry's call graph; every query (`closure`, `why`, the table) walks only the final call graph.
 
-## Results (contracts digest `8dea3c1c9f20...`, as `SOURCE-DIGEST` records)
+## Results (contracts digest `fef51564073c...`, as `SOURCE-DIGEST` records)
 
 | | eip170 | glamsterdam |
 |---|---|---|
 | instances (deployment keys, plus the Vault's two share tokens) | 39 | 24 |
-| entries (external/public functions, getters, receive/fallback) | 730 (168 direct module calls, 341 view/pure) | 661 (94, 318) |
-| (entry, location) write rows | 8,555 | 7,427 |
+| entries (external/public functions, getters, receive/fallback) | 732 (169 direct module calls, 341 view/pure) | 662 (94, 318) |
+| (entry, location) write rows | 8,704 | 7,499 |
 | entries with a TOP write | **0** | **0** |
 | entries with a TOP read | 10 | 10 |
-| calling contexts analysed | 24,382 | 19,772 |
+| calling contexts analysed | 24,901 | 19,971 |
 
 TOP reads: the CRAPS `extsload` / `extsload_g2807007` view entries (any slot, by design), five WWXRP views
 whose `bucket` argument reaches the header slot arithmetic unchecked (`_drawHeaderSlot`, WWXRP.sol:1285;
 the read at index >= 10 is unreachable through `_enterDraw`), and the forwarders that can reach them.
 
 **Profiles.** Entries are matched by logical contract (alias keys) and selector. For every entry present in
-both profiles the writes to real containers are identical. All 137 rows of `profile-diff.tsv` are writes
-to a module contract's own storage, reached only by calling a module directly; 69 eip170 module entries
+both profiles the writes to real containers are identical. All 138 rows of `profile-diff.tsv` are writes
+to a module contract's own storage, reached only by calling a module directly; 70 eip170 module entries
 have no glamsterdam counterpart (glamsterdam folds those modules into the Game).
 
 **Cross-contract raw reads resolve to variables.** CRAPS (LootboxCraps `_extsload`) reads GAME slot 0 (all
@@ -259,17 +259,16 @@ correlation; `msg.data` forwarding; slots in memory struct fields and in memory 
 callee fills; a raw offset inside a static struct array element; allowlist and selector guards;
 recursion; foreign-layout delegatecalls landing by slot; an unresolved slot is TOP.
 
-**The 38 items found missing from rng_flow's writer facts** (`known-misses-check.tsv`): every one of
-the 33 storage items is in the read sets.
-22 are read at the cited line. The other 11 are read elsewhere in the same code, because lines have moved since
-the list was made or because the cited line calls a helper: `_topEntry` (`bafTop`, twice),
-`_recordedDailyWord` (`rngWordByDay`), `_lrRead` (`lootboxRngPacked`, twice), the CRAPS
+**The 38 items found missing from rng_flow's writer facts** (`known-misses-check.tsv`): every one of the 33
+storage items is in the read sets. 17 are read at the cited line. The other 16 are read elsewhere in the
+same code, because lines have moved since the list was made (`dailyIdx`, twice; `traitBucketStale`, four
+times; `rngDayTags`; `dailyHeroWagers`) or because the cited line calls a helper: `_topEntry` (`bafTop`,
+twice), `_recordedDailyWord` (`rngWordByDay`), `_lrRead` (`lootboxRngPacked`, twice), the CRAPS
 `extsload_g2807007` body reached from the Decimator (`_passCreditsById`), and the ticket-queue and
-trait-bucket helpers (`ticketQueue`, `lvlTraitEntry`). The other 5 are not storage (calldata, a
-constant, an amount, a pure function
-of the seed, the WWXRP entrant hash).
+trait-bucket helpers (`ticketQueue`, `lvlTraitEntry`). The other 5 are not storage (calldata, a constant, an
+amount, a pure function of the seed, the WWXRP entrant hash).
 
-**rng_flow writer facts** (`facts-diff.tsv`, over the 535 facts input variables, entry by entry): 2,359
+**rng_flow writer facts** (`facts-diff.tsv`, over the 538 facts input variables, entry by entry): 2,409
 (entry, variable) pairs agree. Facts only (48), four classes:
 - 21: `CRAPS._boostBudget` / `_dayStaked` for donate, enterBattle, throwCraps, ...: rng_flow merges the
   storage-pointer argument of `_storeDayWord(book, ...)` across callers; those entries only pass
@@ -279,8 +278,8 @@ of the seed, the WWXRP entrant hash).
   shutdownVrf, pullAfkingSteth: writes of the entries re-entered from their outside coordinator / refund
   calls (GAME.receive and ADMIN's own entries), which this table keeps as those entries' rows.
 - 2: `ADMIN.refundSource` is a `transient` variable, not storage.
-Table only (1,983):
-- 1,136: direct calls to module contracts (rng_flow has no such entries).
+Table only (2,018):
+- 1,171: direct calls to module contracts (rng_flow has no such entries).
 - 821: the forwarders (allowlisted Vault actions reaching the crank; governance execute).
 - 26: cross-contract chains the facts do not follow, all traced: CRAPS.registerRngSlot_g709 /
   runCrapsMaintenance_g10712 -> GAME.setCrapsRngPending_g1406 -> `_tryCompleteRng`
@@ -340,10 +339,11 @@ Reproduce the dynamic run: in a scratch copy of the tree (node_modules and lib/f
   (`rngLockedFlag`, `ticketWriteSlot`, `prizePoolFrozen`, `gameOver`) have no other writer in either
   profile. The others have
   contract-only (CONTRACT:/ROLE:) writers, and a few have PLAYER writers that need a key or bit-lane argument:
-  `lootboxRngPacked` (purchases, betDegenerette), `rngFlagsAndNudges` (redeemFlip, reverseFlip,
-  ADMIN.vote), `ticketQueue` (purchases, claims, borrow, redemption claims),
+  `lootboxRngPacked` (purchases, saveLevelWithSteth, betDegenerette), `rngFlagsAndNudges` (redeemFlip, reverseFlip,
+  ADMIN.vote), `ticketQueue` (purchases, saveLevelWithSteth, claims, borrow, redemption claims),
   `decBattleRounds`/`decBattleEntries` (COIN.decimatorBurn), `dailyHeroWagers` (betDegenerette).
-- **Writes the facts miss** (`facts-gap-chains.json`): 26 (entry, variable) pairs, each with its call chain;
+- **Writes the facts miss** (`facts-gap-chains.json`): 26 (entry, variable) pairs, each with its call chain (the
+  pairs are this build's; the line numbers are those of the build the chains were traced in);
   among them the CRAPS entries that write `GAME.dailyComplete` and `lastDailyCompletedAt`
   (registerRngSlot_g709 and runCrapsMaintenance_g10712 -> GAME.setCrapsRngPending_g1406 ->
   `_certifyRngComplete`), which any writer list for the daily-completion state must include.

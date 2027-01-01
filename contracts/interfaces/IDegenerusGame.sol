@@ -548,6 +548,16 @@ interface IDegenerusGame {
         bool foil
     ) external payable;
 
+    /// @notice Buy luckboxes with stETH (1:1) on a level's last day, while it still needs ETH.
+    /// @dev Same order, terms and account rule as a DirectEth purchaseOrderFor. msg.value pays first;
+    ///      the caller's stETH pays the rest and needs an allowance of that amount. The order may run up to 0.25 ETH past what the level still needs.
+    /// @param id Account receiving the boxes (0 = caller).
+    /// @param boxOrder Packed box order, as in purchaseOrderFor.
+    /// @param affiliateCode Affiliate/referral code.
+    /// @custom:reverts NotApproved If the caller may not act for `id`.
+    /// @custom:reverts E On any other day, once the level has its ETH, or for an order past that.
+    function saveLevelWithSteth(uint32 id, uint256 boxOrder, bytes32 affiliateCode) external payable;
+
     /// @notice Purchase tickets with FLIP for account `id`.
     /// @dev Entry point for FLIP ticket purchases. Authorized (account rule). The tickets are the
     ///      account's; the FLIP burns from the account's payee (wallet balance, then settled coinflip

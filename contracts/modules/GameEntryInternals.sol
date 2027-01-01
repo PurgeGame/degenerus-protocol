@@ -11,6 +11,10 @@ abstract contract GameEntryInternals is GameComponentCall {
         _componentDelegate(ContractAddresses.GAME_PURCHASE_MODULE, abi.encodeWithSelector(IGamePurchaseModule.purchase.selector, buyerId, entryQuantityScaled, boxOrder, affiliateCode, payKind));
     }
 
+    function _gameSaveLevelWithSteth(uint32 buyerId, uint256 boxOrder, bytes32 affiliateCode) internal virtual {
+        _componentDelegate(ContractAddresses.GAME_PURCHASE_MODULE, abi.encodeWithSelector(IGamePurchaseModule.saveLevelWithSteth.selector, buyerId, boxOrder, affiliateCode));
+    }
+
     function _gameRedeemFlip(uint32 id, uint256 entryQuantityScaled) internal virtual {
         _componentDelegate(ContractAddresses.GAME_PURCHASE_MODULE, abi.encodeWithSelector(IGamePurchaseModule.redeemFlip.selector, id, entryQuantityScaled));
     }

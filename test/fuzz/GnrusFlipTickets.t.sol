@@ -147,6 +147,8 @@ abstract contract GnrusFlipFixture is DeployProtocol {
 }
 
 contract GnrusFlipTicketsTest is GnrusFlipFixture {
+    uint256 private constant GNRUS_MAX_UNITS = 400_000_000; // 1,000,000 whole tickets
+
     function test_earlyTurboDeclaredAtRequestBuysClosingLevel() public {
         _seed(1, 1, 3000, 5000, 7000);
         host.request();
@@ -211,6 +213,26 @@ contract GnrusFlipTicketsTest is GnrusFlipFixture {
             assertEq(host.committedEntries(4), 0);
             assertEq(coinflip.previewClaimCoinflips(ContractAddresses.GNRUS), amount);
         }
+    }
+
+    /// @notice However much FLIP GNRUS holds, it buys at most a million tickets at once; the rest stays.
+    function test_buysAtMostAMillionTicketsAtOnce() public {
+        uint24 day = _seed(4, 0, 300_000_000, 22_000_000_000, 7000);
+        host.request();
+        assertEq(host.committedEntries(4), GNRUS_MAX_UNITS, "1,000,000 whole tickets");
+        assertEq(coinflip.previewFlipBackingById(3), 300_000_000 + 22_000_000_000 - 1_000_000_000, "only those are paid for");
+        (bool enabled,, uint256 carry,) = coinflip.coinflipAutoRebuyInfo(ContractAddresses.GNRUS);
+        assertTrue(enabled);
+        assertEq(carry, 22_000_000_000 - 700_000_000, "the rest of the carry keeps riding the flip");
+        vm.etch(address(coinflip), type(GnrusFlipSeeder).runtimeCode);
+        assertEq(GnrusFlipSeeder(address(coinflip)).stake(day), 7000, "the next day's stake is untouched");
+    }
+
+    function test_exactlyAMillionTicketsSpendsEverything() public {
+        _seed(4, 0, 1_000_000_000, 0, 0);
+        host.request();
+        assertEq(host.committedEntries(4), GNRUS_MAX_UNITS);
+        assertEq(coinflip.previewFlipBackingById(3), 0);
     }
 
     function test_roundingLeavesOnlyUnspendableDust() public {
@@ -280,7 +302,7 @@ contract GnrusFlipTicketsTest is GnrusFlipFixture {
         _seed(4, 0, available, 0, 0);
         host.request();
         uint256 quantity = uint256(available) * 400 / 1000;
-        if (quantity > type(uint32).max) quantity = type(uint32).max;
+        if (quantity > GNRUS_MAX_UNITS) quantity = GNRUS_MAX_UNITS;
         uint256 cost = (quantity * 250 + 99) / 100;
         // At the closing level's 0.01 ether price, 100 scaled entries meet the minimum buy-in.
         if (quantity >= 100) {
@@ -417,7 +439,7 @@ contract GnrusFlipTicketsTest is GnrusFlipFixture {
             coin.transfer(ContractAddresses.GNRUS, wallet);
         }
         uint256 quantity = available * 400 / 1000;
-        if (quantity > type(uint32).max) quantity = type(uint32).max;
+        if (quantity > GNRUS_MAX_UNITS) quantity = GNRUS_MAX_UNITS;
         uint256 cost = (quantity * 250 + 99) / 100;
         uint256 walletUsed = wallet < cost ? wallet : cost;
         uint256 supply = coin.totalSupply();

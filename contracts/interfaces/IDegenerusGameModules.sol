@@ -57,6 +57,9 @@ interface IDegenerusGameRngModule {
     error BelowThreshold();
     error GasTooHigh();
 
+    /// @notice sDGNRS's last-day box order: the event of every box purchase (`GamePurchase`).
+    event LootBoxBuy(uint32 indexed buyer, uint48 indexed index, uint32 position, uint256 amount);
+
     function publishRng_g4514() external;
 
     function requestDailyRng_g8190(uint24 day) external;

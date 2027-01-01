@@ -361,6 +361,7 @@ contract FlipCarryAccountingSelfTest is FlipCarryBase {
         e.bonus = 100;
         e.recycle = 0;
         e.share = 50;
+        e.shareId = 1;
         VmSafe.Log[] memory clean = new VmSafe.Log[](2);
         clean[0] = _stakeLog(3, 100);
         clean[1] = _stakeLog(1, 50);
@@ -374,7 +375,9 @@ contract FlipCarryAccountingSelfTest is FlipCarryBase {
 
         VmSafe.Log[] memory noShare = new VmSafe.Log[](1);
         noShare[0] = _stakeLog(3, 100);
-        assertEq(h.noCodeViolations(noShare, e) & 32, 32, "commission not paid to VAULT/sDGNRS");
+        assertEq(h.noCodeViolations(noShare, e) & 32, 32, "commission not paid to the rolled recipient");
+        e.shareId = 3;
+        assertEq(h.noCodeViolations(clean, e), 48, "commission paid to VAULT on a GNRUS roll");
     }
 
     /// Regression (shrunk campaign sequence): a carry wiped by a resolved-but-unsettled losing day

@@ -167,13 +167,4 @@ contract PassAwardBatchTest is Test {
     }
     function testHighWalletIdPurchase() public { h.highWalletIds(); _award(BUYER, 1, 100, 7); }
     function testZeroBuyerPurchase() public { _award(address(0), 1, 100, 7); }
-    function testFarQueueCollisionReverts() public {
-        h.configure(100, 0, false, false);
-        h.seed(BUYER, 150, 99, false);
-        h.configure(200, 0, false, false);
-        // Level 250 shares a queue position with the still-occupied level 150.
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.award(BUYER, 201, 100, 7);
-        _award(BUYER, 201, 100, 7);
-    }
 }

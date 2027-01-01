@@ -159,7 +159,7 @@ contract BulkTicketCommission is DeployProtocol {
         assertEq(bonus, 1_500 + 375, "15% of the buy and a quarter of the commission");
     }
 
-    function test_NoReferrerPaysTheVaultOrSdgnrsTheLowerCommission() public {
+    function test_NoReferrerPaysTheLowerCommission() public {
         _setLevel(5);
         uint256 cost = _cost(10 * TICKET);
         address who = _buyer();

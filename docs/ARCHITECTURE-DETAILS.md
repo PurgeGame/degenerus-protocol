@@ -51,8 +51,9 @@ its views. The table's normal resolver settles and pays every seat
 
 ## Lootbox activity allowance and order queue
 
-Except for daily AFKing boxes, boxes with an activity-score bonus draw one shared per-(wallet,
-level) allowance. The first 10 ETH of bonus spend takes the full bonus; the bonus then tapers
+Except for daily AFKing boxes and last-day orders, boxes with an activity-score bonus draw one shared
+per-(wallet, level) allowance. An order with last-day terms takes the full bonus on all of it and
+leaves that allowance alone. The first 10 ETH of bonus spend takes the full bonus; the bonus then tapers
 linearly to half at 20 ETH and to neutral at 40 ETH. An allowance-limited box earns the integral of
 that weight over the spend it covers. Allowance draws occur at settlement against the live opening
 level. Ordinary and pass orders freeze their score, per-box value and modifiers at purchase;
@@ -73,27 +74,32 @@ increases by 0.000045 ETH, not merely one wei.
 
 Each ordinary purchase picks one box type: small, medium or large (1x/5x/25x the purchase level's
 ticket price, resolved at purchase) or a custom of 0.01–2,000 ETH in 0.001 ETH steps, 1–1,000 boxes
-(input `[quantity:7][kind:2][customUnits:21][quantityHigh:3]`, the quantity being
-`quantityHigh * 128 + quantity`). The queue stores 85-bit entries of at most 50 boxes, three per
-storage word: wallet ID, per-box units, a 12-bit activity-score code (exact to 2,042, then
-14-point steps to 30,000), the boost (the capped uplift in whole basis points of the purchase,
-rounded down), quantity and the distress flag (set only on a direct purchase that fits whole inside
-its level's remaining distress need, `_boxDistressShares`). A larger purchase appends several
-entries in the same transaction, equal except for the last one's quantity; each is settled on its
-own, so the per-order limits (one EV allowance draw, the FLIP win limit) apply to each entry.
-Logical position `p`
-lives in word `p / 3` at bit `(p % 3) * 85`; write counts, `boxCursor`, event tags and seeds stay in
-logical positions, so the worker admits, settles and resumes one order at a time at any lane. A
-lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants (whale, lazy and
-deity passes) floor per box to whole units and stay inside the 2,000 ETH cap by their
-formulas; a whale purchase of up to 1,000 paid passes folds its 10% box leg to `min(quantity, 100)`
-boxes of at most 4 ETH, so at most two entries. Redemption, daily AFKing, direct and recirculated boxes never enter the
-queue and carry full-width wei amounts. The activity multiplier runs from 90% to 145%: below 100% it
-scales the whole box, and above 100% it scales only the allowance-eligible share, the rest paying
-100%. A multi-box order applies its bonus-eligible share in whole basis points of the order, rounded
-down, while the allowance is debited for the whole draw. A direct box from a Degenerette win or a
-recirculated ETH spin awards tickets on the roll that would otherwise start an ETH spin, and pays no
-WWXRP consolation when a ticket roll rounds to zero.
+(input `[quantity:7][kind:2][customUnits:21][quantityHigh:3]`, the quantity being `quantityHigh *
+128 + quantity`). The queue stores 85-bit entries of at most 50 boxes, three per storage word:
+wallet ID, per-box units, a 12-bit activity-score code (exact to 2,042, then 14-point steps to
+30,000), the boost (the capped uplift in whole basis points of the purchase, rounded down), quantity
+and the distress flag. A direct purchase within its level's remaining distress need plus 0.25 ETH
+(`_boxDistressShares`) sets that flag (`LB_DISTRESS`: the full score bonus on the whole order) and
+adds 1,000 basis points of boost (`LAST_DAY_BONUS_BPS`). While such a need is open, a request leaves
+all box orders in their write buffer: it flips `boxBufferOffset` (bit 249 of `lootboxRngPacked`),
+the offset of `_boxWriteBuffer` from the shared write buffer. Events keep the shared buffer, so a
+box always opens under its word's buffer; an order that waited through an odd number of such
+requests was announced under the other one. Boxes alone then ask for no mid-day word. An entry still
+queued when the game ends becomes terminal tickets worth what it paid. A larger purchase appends
+several entries in the same transaction, equal except for the last one's quantity; each is settled
+on its own, so the per-order limits (one EV allowance draw, the FLIP win limit) apply to each entry.
+Logical position `p` lives in word `p / 3` at bit `(p % 3) * 85`; write counts, `boxCursor`, event
+tags and seeds stay in logical positions, so the worker admits, settles and resumes one order at a
+time at any lane. A lane-0 append overwrites the whole word; lanes 1 and 2 OR into it. System grants
+(whale, lazy and deity passes) floor per box to whole units and stay inside the 2,000 ETH cap by
+their formulas; a whale purchase of up to 1,000 paid passes folds its 10% box leg to `min(quantity,
+100)` boxes of at most 4 ETH, so at most two entries. Redemption, daily AFKing, direct and
+recirculated boxes never enter the queue and carry full-width wei amounts. The activity multiplier
+runs from 90% to 145%: below 100% it scales the whole box, and above 100% it scales only the
+allowance-eligible share, the rest paying 100%. A multi-box order applies its bonus-eligible share
+in whole basis points of the order, rounded down, while the allowance is debited for the whole draw.
+A direct box from a Degenerette win or a recirculated ETH spin awards tickets on the roll that would
+otherwise start an ETH spin, and pays no WWXRP consolation when a ticket roll rounds to zero.
 
 ## Degenesis sale
 
@@ -177,7 +183,9 @@ ledger returns to its original balance; the actual cost leaves the restricted bu
 `claimablePool` for the ordinary purchase pools. sDGNRS's daily subscription spends claimable above
 its sentinel before AFKing funding. `topUpSdgnrsAfking_g318()` tops its AFKing
 funding up to 10 ETH from claimable (above the 1-wei sentinel) before each once-per-level bulk whale
-attempt.
+attempt. The request that opens a level's last day (`_sdgnrsBuysLastDay`) spends its AFKing funding above
+1 ETH, then its claimable above the sentinel, on one box order of up to 50 boxes, as far as the level
+still needs ETH. It runs after the VRF refill and after the closing redemption batch is priced.
 
 **Daily engine and craps.** Before `MAIN_LAUNCH_DAY` the daily phase processes a Degenesis day by
 unlocking randomness only (`STAGE_DEGENESIS_DAY = 21`): no level-1 FLIP draw, no purchase-phase
@@ -436,12 +444,12 @@ the owner-set basefee ceiling (default 5 gwei, 0 disables; the ceiling is 4x for
 window), in the last minute before the day reset, before the day's daily word is recorded, and,
 outside a craps window, below 1.5 times the subscription's minimum fulfillment balance. A pending
 craps window waives the pending-work, threshold and balance gates. Raw values 0 and 1 are refused
-and answer nothing; 1 is the nonzero waiting sentinel. Mandatory miner publication emits the
-applied word and performs request cleanup outside the callback. The request timestamp keeps a
-nonzero idle value. The request ID is 0 before the first request; how it is retained, reset and
-checked is under [the callback](ARCHITECTURE.md#request-callback-and-publication).
-Terminal advancement bypasses normal read completion and ends unfinished boxes, bets and Craps
-rather than keeping earlier session words. Paid ending tickets and already-earned claims follow the
+and answer nothing; 1 is the nonzero waiting sentinel. Mandatory miner publication emits the applied
+word and performs request cleanup outside the callback. The request timestamp keeps a nonzero idle
+value. The request ID is 0 before the first request; how it is retained, reset and checked is under
+[the callback](ARCHITECTURE.md#request-callback-and-publication). Terminal advancement bypasses
+normal read completion and ends unfinished bets and Craps rather than keeping earlier session words;
+queued box orders become terminal tickets. Paid ending tickets and already-earned claims follow the
 terminal distribution.
 
 ## Ticket materialization
@@ -545,10 +553,11 @@ is rejected. Each ETH ticket donation pays its whole commission to the donor's g
 without storing a referral for GNRUS. Players using GNRUS's code route uplines through Vault and
 sDGNRS.
 
-Sizing adds Coinflip backing and wallet FLIP, including plain transfers to GNRUS. The burn spends
-wallet tokens first, then stored claimable and withdrawable carry. `balanceOfWithClaimable`
-excludes carry, so the purchase combines the backing preview with the wallet-only balance view.
-FLIP rewards remain in Coinflip until consumed; there is no extra post-game-over withdrawal path.
+Sizing adds Coinflip backing and wallet FLIP, including plain transfers to GNRUS, and stops at
+1,000,000 tickets a request. The burn spends wallet tokens first, then stored claimable and
+withdrawable carry. `balanceOfWithClaimable` excludes carry, so the purchase combines the backing
+preview with the wallet-only balance view. FLIP rewards remain in Coinflip until consumed; there is
+no extra post-game-over withdrawal path.
 
 Anyone can donate ETH tickets to account 3 through `purchaseOrderFor`: DirectEth, exact quoted
 payment, no box and no foil. Underpayment and overpayment revert for every donor. GNRUS's balances
@@ -628,7 +637,7 @@ units (400 per whole ticket): an order of 4,294,967,296 units (10,737,418.24 tic
 ETH at 0.01 ETH, or 10,737,418,240 FLIP) or more is charged in full but queues only the quantity
 modulo 2^32. Thanos fractions round on first drain touch using committed entropy and stable
 identity, before a checkpoint persists the whole balance. Far-future queues reuse 100 roots;
-rebinding a nonempty queue reverts.
+each is drained before the level 100 later can use it.
 
 The first 3,000,000,000 registered accounts (`PAID_ADMISSION_WALLETS`) are admitted on first contact.
 Beyond that, a new ID is allocated only by a paying Game entry whose quoted ETH-equivalent spend is
@@ -680,9 +689,10 @@ tracks completed physical draws: standard phases step 0 → 1 → 2 → 3, turbo
 draw budgets the remaining current pool; unpaid ETH returns to the future pool. One packed bit
 selects turbo; an independent bit carries its coinflip bonus to the next purchase settlement. Turbo
 can latch at the daily request for purchase day 0 or 1 of a level (or the first post-Degenesis
-request) when the next pool strictly exceeds its target. An x0 purchase level (a BAF bracket close)
-instead latches turbo at its last-purchase seal when its purchase age is at most one day. Ordinary
-x5 levels, except x95, use turbo whenever they close.
+request) when the next pool strictly exceeds its target. `_prizePoolTarget` never asks for more than
+50 million ETH (`PRIZE_POOL_TARGET_CAP`). An x0 purchase level (a BAF bracket close) instead latches
+turbo at its last-purchase seal when its purchase age is at most one day. Ordinary x5 levels, except
+x95, use turbo whenever they close.
 
 ## Jackpot legs
 

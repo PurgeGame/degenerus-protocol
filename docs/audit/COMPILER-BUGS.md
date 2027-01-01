@@ -49,15 +49,29 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 
 | Code | Statement | Removed | Marked `superseded` | Marked `read` |
 | --- | --- | --- | --- | --- |
-| deployed | `sstore` | 89 | 74 | 15 |
+| deployed | `sstore` | 87 | 72 | 15 |
 | deployed | `mstore` | 92 | 42 | 50 |
 | deployed | `tstore` | 0 | 0 | 0 |
 | creation | `sstore` | 49 | 41 | 8 |
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`c4847484c6fde11f97bc9c51f8d276f24b4a573cfaea8aedfada7c64aaf2649e`. The digest covers compiler-made
+`000332d8d05d7f76b38de50306fbe5c5735ad6775174596f845859feec108fa1`. The digest covers compiler-made
 names: a second build of the same sources can give another digest for the same removals.
+
+This build adds the last-day luckbox orders, the limits on GNRUS's FLIP buy and on the prize pool target,
+and the split of commission without a referrer. Against the 231 removals of the review described next it
+has two fewer and no new one. The two are the slot-0x27 writes in `_requestTerminalRng` (Endgame module)
+and `_sealRngWriteBuffer` (Pass module): the box counter and the buffer swap they came from are written
+differently now. A script compared every function that holds one of the other 229 removals with the second
+build of that review, compiler-made names blanked: 182 are in functions whose code is the same. For the 47 in changed
+functions a second script checked that the deployed build's stores are the second build's stores minus
+writes that a later store to the same location replaces, with no read, call, branch or exit between. That
+holds for 45. The other two were read in the Yul:
+
+- `_handleGameOverAdvance` (Endgame module), slot 0: the code between the two writes reads slots 1, 4, 0x37
+  and 0x38 only. Its one branch has an underflow check that reverts, which undoes the first write too.
+- The Pass module's dispatcher, slot 4: the code between the two writes reads and writes slot 0 only.
 
 The metadata renderers moved from OpenZeppelin's Base64 and Strings to `contracts/libraries/Text.sol`
 after the previous review of 239 removals. Every other contract has the creation and runtime bytecode of

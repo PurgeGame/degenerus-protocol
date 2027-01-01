@@ -4,6 +4,7 @@ pragma solidity 0.8.38;
 import {PromotionIntervalFixture} from "./helpers/PromotionIntervalFixture.sol";
 import {TicketQueueStorage} from "./helpers/TicketQueueStorage.sol";
 import {OwnerTargetCall} from "../helpers/OwnerTargetCall.sol";
+import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 
 /// @notice The routed ticket level from the request that ends a purchase phase: buys stay on the
@@ -99,6 +100,12 @@ contract PromotionIntervalRoutingTest is PromotionIntervalFixture {
 ///         level (from the request that ends its purchase phase to its final jackpot request)
 ///         always qualify; buys routed to the next level need the redemption window.
 contract PromotionIntervalFlipTest is PromotionIntervalFixture {
+    /// @dev Leaves out GNRUS's own FLIP buy at the phase-ending request. It opens the window as soon as
+    ///      GNRUS holds FLIP, and the protocol's AFKing seats pay it some without any player.
+    function _withoutGnrusBuy() private {
+        vm.mockCall(ContractAddresses.GAME_MINT_MODULE, abi.encodeWithSignature("redeemGnrusFlip()"), "");
+    }
+
     /// @notice With the window open, a redemption in the interval queues at the promoted level.
     function test_FlipRedeemInTheIntervalQueuesAtThePromotedLevel() public {
         _seedStandard();
@@ -121,6 +128,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
     /// @notice On a jackpot day, with the window never opened and the next level's target unmet,
     ///         a redemption routed to the current level succeeds, unlocked or under the lock.
     function test_FlipRedeemOnJackpotDaysNeedsNoWindow() public {
+        _withoutGnrusBuy();
         _seedStandard();
         _toInterval();
         assertFalse(_windowOpen(), "non-vacuity: nothing opened the window");
@@ -344,6 +352,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
     /// @notice With no FLIP redeemed in the purchase phase (window never opened), the forced
     ///         MINT_FLIP quest can be completed with redeemFlip in the interval.
     function test_ForcedFlipMintQuestCompletesInTheInterval() public {
+        _withoutGnrusBuy();
         _seedStandard();
         _toInterval();
         assertFalse(_windowOpen(), "non-vacuity: the FLIP purchase window never opened");
@@ -353,6 +362,7 @@ contract PromotionIntervalFlipTest is PromotionIntervalFixture {
 
     /// @notice The same quest can be completed with redeemFlip after consolidation that day.
     function test_ForcedFlipMintQuestCompletesAfterConsolidation() public {
+        _withoutGnrusBuy();
         _seedStandard();
         _toInterval();
         assertFalse(_windowOpen(), "non-vacuity: the FLIP purchase window never opened");

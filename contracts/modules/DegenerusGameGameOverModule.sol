@@ -317,6 +317,15 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
             }
         }
 
+        // Every box order still unopened becomes tickets of the terminal level. This runs before the
+        // terminal swap and request, and before the deterministic ending's tally, so both endings
+        // count them with every other ticket. The pass that empties the queue returns too: the steps
+        // below aren't in its tail.
+        if (boxCursor < boxReadCount || _lrRead(LR_BOX_COUNT_SHIFT, LR_COUNT_MASK) != 0) {
+            _boxesToTickets(drainLevel, meter, work);
+            return (true, STAGE_TICKETS_WORKING, false);
+        }
+
         // --- Deterministic ending ---
         if (dead) {
             if (_lrRead(LR_GO_DEAD_SHIFT, LR_GO_DEAD_MASK) == 0) {
@@ -453,6 +462,34 @@ contract DegenerusGameGameOverModule is DegenerusGameRngUtils {
         if (jackpotPhaseFlag && _isFinalJackpotDay(jackpotCounter, jackpotFlags)) _setTicketRedemptionOpen(false);
         work.progressed = true;
         MineFlipGas.markProgress(meter);
+    }
+
+    /// @dev Queue each unopened box order as entries of `lvl` worth its price at the level's ticket
+    ///      price: no boost, score or last-day bonus, those are for boxes. The read buffer goes from
+    ///      its cursor on, then the write buffer from its last entry down; the cursor and the write
+    ///      count keep the place between calls. The ticket write side is free of any requested word
+    ///      here: the terminal swap comes after the last entry.
+    function _boxesToTickets(uint24 lvl, MineFlipGas.Meter memory meter, TerminalWork memory work) private {
+        uint256 price = PriceLookupLib.priceForLevel(lvl);
+        uint48 buffer = _boxWriteBuffer();
+        uint256 cursor = boxCursor;
+        uint256 sealed_ = boxReadCount;
+        uint256 open = _lrRead(LR_BOX_COUNT_SHIFT, LR_COUNT_MASK);
+        while (cursor < sealed_ || open != 0) {
+            if (!MineFlipGas.canRun(meter, GasBounds.BOX_TO_TICKETS, GasBounds.BOX_TO_TICKETS_TAIL)) break;
+            // At most 50 boxes of 2,000 ETH at 0.01 ETH a ticket: 4.0e9 units, below 2^32.
+            unchecked {
+                uint256 entry = cursor < sealed_
+                    ? _boxEntryAt(buffer ^ 1, cursor++)
+                    : _boxEntryAt(buffer, --open);
+                uint256 paid = ((entry >> LB_UNITS_SHIFT) & LB_UNITS_MASK) * LB_VALUE_UNIT * _boxEntryCount(entry);
+                _queuePurchaseEntries(uint32(entry), lvl, uint32(paid * (4 * QTY_SCALE) / price));
+            }
+            work.progressed = true;
+            MineFlipGas.markProgress(meter);
+        }
+        boxCursor = uint48(cursor);
+        _lrWrite(LR_BOX_COUNT_SHIFT, LR_COUNT_MASK, open);
     }
 
     /// @dev Latch the deterministic ending. Revokes callback authority and discards late

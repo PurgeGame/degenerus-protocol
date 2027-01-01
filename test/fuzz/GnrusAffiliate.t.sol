@@ -172,12 +172,13 @@ contract GnrusAffiliateTest is DegenesisDeployProtocol {
         uint256 beforePlayer = coinflip.coinflipAmountById(player);
         affiliate.claim(subs);
         // Three elapsed days: own ticket reward 600; external base 210 splits 158/42/10 through 3/1/2.
-        assertEq(coinflip.coinflipAmountById(3) - beforeGnrus, 758);
+        // GNRUS's own base 210 has no referrer and splits in thirds, so 70 of it comes back to GNRUS.
+        assertEq(coinflip.coinflipAmountById(3) - beforeGnrus, 828);
         assertEq(coinflip.coinflipAmountById(player) - beforePlayer, 300);
         assertEq(affiliate.affiliateScore(1, 3), 210);
         assertEq(affiliate.totalAffiliateScore(1), 210);
         affiliate.claim(subs);
-        assertEq(coinflip.coinflipAmountById(3) - beforeGnrus, 758);
+        assertEq(coinflip.coinflipAmountById(3) - beforeGnrus, 828);
         assertEq(coinflip.coinflipAmountById(player) - beforePlayer, 300);
     }
 

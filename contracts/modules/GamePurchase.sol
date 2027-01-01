@@ -25,7 +25,8 @@ pragma solidity 0.8.38;
  */
 
 import {GameAfkingClaims} from "./GameAfkingClaims.sol";
-import {MintPaymentKind} from "../interfaces/IDegenerusGame.sol";
+import {GameComponentCall} from "./GameComponentCall.sol";
+import {IDegenerusGame, MintPaymentKind} from "../interfaces/IDegenerusGame.sol";
 import {RECORD_KIND_BUY} from "../interfaces/ICoinflip.sol";
 import {ContractAddresses} from "../ContractAddresses.sol";
 import {BitPackingLib} from "../libraries/BitPackingLib.sol";
@@ -40,6 +41,7 @@ interface IWwxrpGnrusDraw { function enterDrawForGnrus() external; }
 
 /// @notice Shared purchase, account funding and loan implementation in Game storage.
 abstract contract GamePurchase is
+    GameComponentCall,
     DegenerusGamePayoutUtils,
     DegenerusGameMintStreakUtils,
     GamePurchaseBoon,
@@ -71,6 +73,10 @@ abstract contract GamePurchase is
 
     /// @dev Absolute minimum ticket buy-in (ETH equivalent).
     uint256 private constant TICKET_MIN_BUYIN_WEI = 0.0025 ether;
+
+    /// @dev Most entry units GNRUS buys at once: 1,000,000 whole tickets. All of them have to be
+    ///      created before the day can finish.
+    uint256 private constant GNRUS_MAX_UNITS = 1_000_000 * 4 * QTY_SCALE;
     /// @dev Entry floor for the biggest-buy record, in whole tickets.
     uint256 private constant BIGGEST_BUY_MIN_TICKETS = 100;
     /// @dev Buys under 0.04 tickets (4 * QTY_SCALE = 400 units per ticket) are tested against the
@@ -312,11 +318,12 @@ abstract contract GamePurchase is
     }
 
     /// @dev Settles GNRUS's flips every level (recording its BAF score), then buys through the
-    ///      ordinary FLIP redemption price, quest and queue path; dust (or an unrepresentably
-    ///      large excess) stays for a later level. Sized from wallet FLIP (donations) plus the
+    ///      ordinary FLIP redemption price, quest and queue path; dust and any FLIP past
+    ///      GNRUS_MAX_UNITS stay for a later level. Sized from wallet FLIP (donations) plus the
     ///      settled backing (claimable plus withdrawable carry); the burn spends the wallet first,
-    ///      then the backing without a mint; stakes on unresolved days stay committed. A phase-ending request is unlocked with the pool above target, so the
-    ///      redemption window opens; the dust skips mirror the purchase's own refusals.
+    ///      then the backing without a mint; stakes on unresolved days stay committed. A
+    ///      phase-ending request is unlocked with the pool above target, so the redemption window
+    ///      opens; the dust skips mirror the purchase's own refusals.
     function _redeemGnrusFlip() internal {
         coinflip.playCoinflip(GNRUS_WALLET_ID, 0);
         // The last x99 request before the century: all of GNRUS's WWXRP enters the x00 incinerator.
@@ -324,7 +331,7 @@ abstract contract GamePurchase is
         uint256 available = coinflip.previewFlipBackingById(GNRUS_WALLET_ID)
             + coin.balanceOf(ContractAddresses.GNRUS);
         uint256 quantity = (available * (4 * QTY_SCALE)) / PRICE_COIN_UNIT;
-        if (quantity > type(uint32).max) quantity = type(uint32).max;
+        if (quantity > GNRUS_MAX_UNITS) quantity = GNRUS_MAX_UNITS;
         uint24 targetLevel = _activeTicketLevel();
         if ((PriceLookupLib.priceForLevel(targetLevel) * quantity) / (4 * QTY_SCALE) < TICKET_MIN_BUYIN_WEI
             || (quantity < SNAP_CHECK_MAX_UNITS && quantity >> _snapShiftFor(targetLevel) == 0)) return;
@@ -555,6 +562,28 @@ abstract contract GamePurchase is
         }
     }
 
+    /// @dev The last-day box order with stETH, 1:1, for whatever msg.value leaves open. Takes only
+    ///      orders on last-day terms: within what the level on sale still needs on its last day, plus
+    ///      SAVE_MARGIN. The stETH comes from the caller and passes through the account's AFKing
+    ///      balance, which the DirectEth purchase draws again in the same call. Lido's rounding can
+    ///      leave the Game up to two wei short of the credit, as staking its own ETH does.
+    function _saveLevelWithSteth(uint32 buyerId, uint256 boxOrder, bytes32 affiliateCode) internal {
+        uint256 need = _distressNeed();
+        uint256 cost = _boxQuote(boxOrder);
+        if (need == 0 || cost > need + SAVE_MARGIN) revert E();
+        buyerId = _registerCallerAccount(_resolveAccountId(buyerId), cost);
+        if (msg.value < cost) {
+            uint256 rest = cost - msg.value;
+            payoutSteth.transferFrom(msg.sender, address(this), rest);
+            _creditAfkingValue(buyerId, rest);
+        }
+        // From here it is the ordinary buy, by the same caller with the same value. A second internal
+        // call would copy the whole purchase into the bytecode or make every other buy dearer.
+        _componentDelegate(ContractAddresses.GAME, abi.encodeWithSelector(
+            IDegenerusGame.purchaseOrderFor.selector, buyerId, uint256(0), boxOrder, affiliateCode, MintPaymentKind.DirectEth, false
+        ));
+    }
+
     /// @dev Single-tx callers: the fresh-ETH portion is `msg.value`. Read here (a private fn)
     ///      so external non-payable callers (e.g. claimable-only paths) never reference msg.value.
     function _purchaseForAccount(
@@ -777,12 +806,16 @@ abstract contract GamePurchase is
 
         // --- In distress, the box leg's split now that the ticket leg's next share is known ---
         // The part of the box order within the level's remaining need, after this purchase's own
-        // ticket next share, goes 100% next; an order that fits whole carries the distress ticket
-        // bonus. Outside distress `_beginBoxOrder` already set the ordinary split.
+        // ticket next share, goes 100% next; an order that ends at most SAVE_MARGIN past it goes
+        // there whole, on last-day terms. Outside distress `_beginBoxOrder` already set the ordinary
+        // split.
         if (c.boxNeed != 0) {
             bool whole;
             (c.lbShares, whole) = _boxDistressShares(c.lootBoxAmount, c.boxNeed, ticket.ticketNextShare);
-            if (whole) boxWord |= LB_DISTRESS;
+            // Such an order carries LAST_DAY_BONUS_BPS on top of any boost; the sum fits the boost lane.
+            if (whole) {
+                unchecked { boxWord += LB_DISTRESS | (LAST_DAY_BONUS_BPS << LB_BOOST_SHIFT); }
+            }
         }
 
         // --- One combined prize-pool RMW for both legs ---

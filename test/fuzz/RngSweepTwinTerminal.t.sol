@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pragma solidity 0.8.38;
 
+import {GamePoolSlots} from "../helpers/GamePoolSlots.sol";
 import {RngSweepTwin} from "../helpers/RngSweepTwin.sol";
 
 /// @title RngSweepTwinTerminal -- the door sweep inside the terminal window
-/// @notice Level 0 never reaches its target: after the purchase timeout the liveness ending
+/// @notice Level 0 never reaches its target, which is raised past what sDGNRS's last-day order
+///         can cover: after the purchase timeout the liveness ending
 ///         latches and the terminal path takes its request. Its word is consumed by the crank
 ///         (the game-over drains and the terminal jackpot) with no doors (world A) and with the
 ///         full door sweep after the request, after the word, and between crank calls (worlds B).
@@ -14,6 +16,7 @@ contract RngSweepTwinTerminal is RngSweepTwin {
 
     function setUp() public {
         _twinLevel0Fixture();
+        GamePoolSlots.write(address(game), 0, 200 ether);
     }
 
     /// @dev Drives whole level-0 days (a small ticket purchase and a box each day, never the

@@ -26,6 +26,7 @@ contract AfkingCompactTest is DeployProtocol {
 
     uint32 private constant VAULT_ID = 1;
     uint32 private constant SDGNRS_ID = 2;
+    uint32 private constant GNRUS_ID = 3;
 
     function setUp() public {
         _deployProtocol();
@@ -100,11 +101,13 @@ contract AfkingCompactTest is DeployProtocol {
 
         uint256 vaultBefore = _flip(VAULT_ID);
         uint256 sdgnrsBefore = _flip(SDGNRS_ID);
+        uint256 gnrusBefore = _flip(GNRUS_ID);
         before = _flip(id);
         _claim(id);
         assertEq(_flip(id) - before, 100, "player paid its own reward");
-        assertEq(_flip(VAULT_ID) - vaultBefore, 35, "no-referrer base split to the Vault");
-        assertEq(_flip(SDGNRS_ID) - sdgnrsBefore, 35, "and to sDGNRS");
+        assertEq(_flip(VAULT_ID) - vaultBefore, 24, "no-referrer base split in thirds, remainder to the Vault");
+        assertEq(_flip(SDGNRS_ID) - sdgnrsBefore, 23, "and to sDGNRS");
+        assertEq(_flip(GNRUS_ID) - gnrusBefore, 23, "and to GNRUS");
         assertEq(_info(id).checkpointDay, _fixtureEndpointDay(), "checkpoint moved to the endpoint");
         assertEq(_info(id).checkpointStreak, s.checkpointStreak + 1, "the day folded into the streak");
 

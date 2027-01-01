@@ -156,7 +156,7 @@ contract LootboxCompactQueueTest is BoxQueueFixture {
                 uint32(bound(r, 1, type(uint32).max)),
                 bound(r >> 32, 1, 2_000_000),
                 bound(r >> 64, 0, 4039),
-                bound(r >> 80, 0, 2500),
+                bound(r >> 80, 0, 3500),
                 bound(r >> 96, 1, 50),
                 (r >> 112) & 1 == 1
             );

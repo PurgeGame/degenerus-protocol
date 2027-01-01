@@ -81,6 +81,7 @@ OWNER	balancesPacked	modules/DegenerusGameAdvanceModule.sol	_autoRepayLoan debit
 OWNER	balancesPacked	modules/DegenerusGameDegenesisModule.sol	topUpSdgnrsAfking tops sDGNRS AFKing funding up from its claimable half (exact move inside one packed word); spendDegenesis moves the Vault budget in and the unspent part back around the unchanged purchase; _splitDegenesisCohorts adds the sDGNRS quarter to the AFKing half in tandem with the claimablePool/Vault budget carve
 OWNER	balancesPacked	modules/DegenerusGameGameOverModule.sol	_handleGameOverDrain one-shot Degenesis release clears the sDGNRS AFKing half (leaving its claimable half) in tandem with the claimablePool debit; the gameOver latch makes it once
 OWNER	balancesPacked	modules/GamePurchase.sol	_processMintPayment debits claimable and afking from one packed snapshot; preserves the low-half sentinel and checks high-half sufficiency; _purchaseForWithCached applies the matching combined claimablePool debit
+OWNER	balancesPacked	modules/DegenerusGameRngModule.sol	_sdgnrsBuysLastDay spends sDGNRS's claimable (above the sentinel) and its AFKing half above 1 ETH on one last-day box order, with the matching claimablePool debit
 OWNER	boonPacked	modules/GameFacade.sol	NOT A STORAGE WRITE: deityBoonData declares a local uint32 boonPacked = deityBoonPacked[deity] in a view; label collision with the storage identifier
 OWNER	boonPacked	modules/DegenerusGameBoonModule.sol	NOT A STORAGE WRITE: giveBoon's local uint32 boonPacked caches deityBoonPacked[deity]; the real store is deityBoonPacked (separate row)
 OWNER	boonPacked	modules/DegenerusGameDegenesisModule.sol	spendDegenesis sets the word of a recipient that has not approved the Vault aside for the purchase in the same frame and writes the identical word back; the purchase reads no boon and grants none
@@ -88,6 +89,7 @@ OWNER	boonPacked	modules/DegenerusGameWhaleModule.sol	Consumes the applicable bo
 OWNER	boonPacked	modules/GameBoonActions.sol	Internalized component retains the reviewed writer role: NOT A STORAGE WRITE: giveBoon's local uint32 boonPacked caches deityBoonPacked[deity]; the real store is deityBoonPacked (separate row)
 OWNER	boonPacked	modules/GamePurchaseBoon.sol	Purchase boost consumes the same packed tier/day fields in Game storage; no other fields or call authority change.
 OWNER	boonPacked	modules/GamePurchaseBox.sol	Consumes the applicable box/pass boon field with its masked one-shot write; other packed boons are preserved.
+OWNER	boxCursor	modules/DegenerusGameGameOverModule.sol	_boxesToTickets stores the cursor after turning sealed, unopened orders into terminal tickets; the box worker is closed from terminal entry on.
 OWNER	boxCursor	modules/GameAfkingModule.sol	Human FIFO worker stores the advanced cursor before each entry settles; the seal resets it.
 OWNER	claimablePool	modules/GameActions.sol	claimWinnings/withdrawAfkingFunding release liability: pool -= payout in tandem with the per-player debit
 OWNER	claimablePool	modules/DegenerusGameAdvanceModule.sol	_consolidatePoolsAndRewardJackpots adds the level-transition claimableDelta after crediting winners; one of the paired liability writers
@@ -100,6 +102,7 @@ OWNER	claimablePool	modules/DegenerusGameJackpotModule.sol	jackpot payouts (_pro
 OWNER	claimablePool	modules/DegenerusGameLootboxModule.sol	resolveRedemptionLootbox subtracts the redemption reserve debit before adding the full value to prize pools; creditRedemptionDirect moves reserve backing to the claimant without changing the pool.
 OWNER	claimablePool	modules/GameAfkingModule.sol	_deliverAfkingBuy debits the pool for the afking-funded + claimable-funded spend after the per-account debits (one checked RMW)
 OWNER	claimablePool	modules/GamePurchase.sol	_purchaseForWithCached folds the ticket+lootbox legs' claimable/afking draws into one pool decrement after _settleShortfallNoPool debited the player
+OWNER	claimablePool	modules/DegenerusGameRngModule.sol	_sdgnrsBuysLastDay releases the cost of sDGNRS's last-day box order to the next pool
 OWNER	currentPrizePool	modules/DegenerusGameAdvanceModule.sol	_consolidatePoolsAndRewardJackpots stores the settled current pool directly (single SSTORE batch); the jackpot/gameover modules go through _setCurrentPrizePool
 OWNER	dailyFoilDraw	modules/DegenerusGameJackpotModule.sol	runDailyJackpot/emitDailyWinningTraits seal board, level and payout seed with an exact day tag in the two-slot ring; same-day retries and stale writes preserve the sealed word
 OWNER	dailyJackpotCoinTicketsPending	modules/DegenerusGameGameOverModule.sol	Terminal cutover retires the unpaid normal-day continuation after preserving all already-credited liabilities.

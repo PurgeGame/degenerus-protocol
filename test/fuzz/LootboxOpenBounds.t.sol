@@ -51,9 +51,10 @@ contract LootboxOpenBoundsTest is DeployProtocol {
         vm.deal(address(game), 100_000 ether);
     }
 
-    /// @dev Score at the effective cap (code 4,039), a 25% boost and distress; the opener draws EV.
+    /// @dev Score at the effective cap (code 4,039) and the largest boost, 25% + 10%; the opener draws EV.
+    ///      A last-day order (bit 84) skips that draw.
     function _maxed(uint256 word) internal pure returns (uint256) {
-        return word | (uint256(4039) << 53) | (uint256(2500) << 65) | (uint256(1) << 84);
+        return word | (uint256(4039) << 53) | (uint256(3500) << 65);
     }
 
     /// @dev Alice's entry of `qty` boxes of `units` x 0.001 ETH.
@@ -102,6 +103,11 @@ contract LootboxOpenBoundsTest is DeployProtocol {
             _maxed(_base(MAX_UNITS, 50)), 50, NO_RESERVOIR_GAS_LIMIT,
             "max_custom_50"
         );
+    }
+
+    /// @notice The same as a last-day order: the full score bonus on all 100,000 ETH, no allowance draw.
+    function test_Open50MaxLastDayCustoms() public {
+        _open(_maxed(_base(MAX_UNITS, 50)) | (uint256(1) << 84), 50, NO_RESERVOIR_GAS_LIMIT, "max_last_day_custom_50");
     }
 
     /// @notice 50 large presets at the milestone price (the most expensive preset entry).

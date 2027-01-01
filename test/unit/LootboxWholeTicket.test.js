@@ -114,29 +114,18 @@ describe("LootboxWholeTicket", function () {
       const body = extractSettleBody(source);
       expect(body, "_settleLootboxRoll body not found").to.not.equal(null);
       // Within `_settleLootboxRoll`, `scaledWholeTickets` is sourced by the
-      // `_resolveLootboxRoll` destructure (`uint32 scaledWholeTickets`) and then
-      // reassigned at most once by the distress-mode bonus (a saturating cap of
-      // `scaledWholeTickets + bonus` at the uint32 ceiling), still a scaled value,
-      // applied BEFORE the Bernoulli collapse. The collapse derives the separate
-      // `whole` local and must NEVER write back to `scaledWholeTickets`.
+      // `_resolveLootboxRoll` destructure (`uint32 scaledWholeTickets`) and never
+      // reassigned. The collapse derives the separate `whole` local and must NEVER
+      // write back to `scaledWholeTickets`.
       const assignMatches = [...body.matchAll(/scaledWholeTickets\s*=[^=]/g)];
       expect(
         assignMatches.length,
-        `_settleLootboxRoll assigns scaledWholeTickets ${assignMatches.length} times (expected 1: the scaled distress bonus; the initial value comes from the destructure)`
-      ).to.equal(1);
+        `_settleLootboxRoll assigns scaledWholeTickets ${assignMatches.length} times (expected 0: the value comes from the destructure)`
+      ).to.equal(0);
       // The scaled count is produced by the `_resolveLootboxRoll` destructure.
       expect(
         /\(\s*uint256 flipOut\s*,\s*uint32 scaledWholeTickets\s*,/.test(body),
         "scaledWholeTickets must be the scaled roll result from the `_resolveLootboxRoll` destructure"
-      ).to.equal(true);
-      // The distress-bonus reassignment stays a scaled value — a saturating cap of
-      // `scaledWholeTickets + bonus` at the uint32 ceiling (not a modular wrap).
-      expect(
-        body.includes("uint256 boosted = uint256(scaledWholeTickets) + bonus;") &&
-          body.includes(
-            "scaledWholeTickets = boosted > type(uint32).max ? type(uint32).max : uint32(boosted);"
-          ),
-        "the scaledWholeTickets distress-bonus reassignment must stay a scaled value (saturating cap of scaledWholeTickets + bonus)"
       ).to.equal(true);
       // The collapse writes only `whole` — never `scaledWholeTickets`.
       const collapseIdx = body.indexOf(

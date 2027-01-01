@@ -572,6 +572,16 @@ abstract contract GameFacade is GameEntryInternals, GameActionInternals, GameRng
         }
     }
 
+    /// @notice Buy luckboxes with stETH (1:1) on a level's last day, while it still needs ETH.
+    /// @dev Takes the same box order as purchaseOrderFor; msg.value pays first and the caller's
+    ///      stETH the rest. See IDegenerusGame.
+    /// @param id Account receiving the boxes (0 = caller).
+    /// @param boxOrder Packed box order, as in purchaseOrderFor.
+    /// @param affiliateCode Affiliate/referral code.
+    function saveLevelWithSteth(uint32 id, uint256 boxOrder, bytes32 affiliateCode) external payable {
+        _gameSaveLevelWithSteth(id, boxOrder, affiliateCode);
+    }
+
     /// @notice Purchase tickets with FLIP.
     /// @dev Main entry point for FLIP ticket purchases. Mirrors purchaseOrderFor() but for FLIP payments.
     ///      SECURITY: FLIP buys only tickets of a level whose prize pool is full. Tickets

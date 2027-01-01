@@ -692,6 +692,8 @@ contract PreJackpotNextLevelMintTerminalTest is PreJackpotNextLevelMintFixture {
     function test_unansweredEarlyRequestStillEndsDeterministicallyAfterThirtyDays() public {
         _seed(8, false, false, true);
         _requestPaidMidday();
+        (,,,, uint256 price) = game.purchaseInfo_g1027();
+        uint256 boxEntries = 4 * 2 ether / price; // alice's unopened 2 ETH box becomes tickets
         uint256 sent = vm.getBlockTimestamp();
         _buyCurrent(carol);
 
@@ -716,7 +718,10 @@ contract PreJackpotNextLevelMintTerminalTest is PreJackpotNextLevelMintFixture {
             assertEq(uint256(logs[i].topics[1]), CURRENT, "the ending pays the current ticket cohort");
             (, uint256 created, uint256 uncreated,) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint256));
             assertEq(created, 0, "early request never created current-level tickets");
-            assertEq(uncreated, 8 * 100, "both current purchases count; speculative next-level entries do not");
+            assertEq(
+                uncreated, (8 + boxEntries) * 100,
+                "both current purchases and the unopened box count; speculative next-level entries do not"
+            );
             saw = true;
         }
         assertTrue(saw, "ending fixed its deterministic pot");
@@ -724,7 +729,10 @@ contract PreJackpotNextLevelMintTerminalTest is PreJackpotNextLevelMintFixture {
         // entries in bits 32..55 (GameOverModule.claimDeadVrf).
         uint256 pos = game.walletIdOf_g3120(alice);
         uint24 aliceKey = _owed(_writeKey(CURRENT), alice) != 0 ? _writeKey(CURRENT) : _readKey(CURRENT);
-        assertEq(_owed(aliceKey, alice), 4, "alice's current entries are still queued at the ending");
+        assertEq(
+            _owed(aliceKey, alice), 4 + boxEntries,
+            "alice's current entries and her box's are still queued at the ending"
+        );
         uint256[] memory refs = new uint256[](1);
         refs[0] = (uint256(1) << 248) | (uint256(aliceKey) << 32) | pos;
         uint256 before = game.claimableWinningsOf(alice);

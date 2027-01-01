@@ -8559,7 +8559,7 @@ class Flow:
                 b = op.variable_left
                 if isinstance(b, StateVariable) and not (b.is_constant or b.is_immutable):
                     labs = self.expand_labels(self._labels_of(fi, op.variable_right, False))
-                    if any(l.lstrip("~") in self.SIDE_HELPERS or re.match(r"~?bit\d+:", l) for l in labs):
+                    if any(self._names_side(l) for l in labs):
                         tracked.add(self.svid(fi.domain, b))
         self.side_tracked = tracked
         for fi in self.flist:
@@ -10873,13 +10873,15 @@ class Flow:
     def _side_fixpoint(self):
         """Side labels of every local value, as a fixpoint over definitions. A key carries helper
         names, `sv:<variable>` (a plain storage read), `bit<s>:<label>` for `(x >> s) & 1`
-        (negated by `^ 1` as `~...`), `lit` or `?`; a storage reference or raw slot carries
-        `ptr:<label>` from the key that indexed the state variable (offsets added to a pointer do
-        not change its side). A parameter is `P:<fid>:<i>`; a value returned by a callee has the
+        (negated by `^ 1` as `~...`), `(a^b)` for the XOR of two values that are both not constant
+        (operands sorted, a negation moved to the front), `lit` or `?`; a storage reference or raw
+        slot carries `ptr:<label>` from the key that indexed the state variable (offsets added to a
+        pointer do not change its side). A parameter is `P:<fid>:<i>`; a value returned by a callee has the
         callee's parameter labels replaced by the call's argument labels."""
         raw = defaultdict(set)
         edges = defaultdict(list)          # src vid -> [(dst vid, transform)]
         rets = []                          # (dst vid, callee fid, [(ret vid)], [arg vids or None])
+        xors = []                          # (dst vid, [operand vid, or the labels of one without a vid])
         player = self._player_fids
 
         def C(z):
@@ -10979,6 +10981,9 @@ class Flow:
                             seed(x, "lit")
                         elif C(l) or C(r):
                             edge(fi, r if C(l) else l, x)
+                        elif op.type == BinaryType.CARET:
+                            xors.append((x, [{"sv:" + a.name} if isinstance(a, StateVariable) else
+                                             {"?"} if vof(fi, a) is None else vof(fi, a) for a in (l, r)]))
                         else:
                             edge(fi, l, x)
                             edge(fi, r, x)
@@ -11056,7 +11061,23 @@ class Flow:
                         out.add(l)
             return out
 
+        # XOR edges: both operands' labels at once, so the result names the pair and not either one
+        xdeps = defaultdict(list)
+        for k, (x, ops) in enumerate(xors):
+            for y in ops:
+                if not isinstance(y, set):
+                    xdeps[y].append(k)
+
+        def eval_xor(k):
+            a, b = (y if isinstance(y, set) else norm(raw.get(y, set())) for y in xors[k][1])
+            return {self._xor_label(p, q) for p in a for q in b}
+
         work = list(raw) + [ret[0] for ret in rets]
+        for k in range(len(xors)):
+            add = eval_xor(k) - raw[xors[k][0]]
+            if add:
+                raw[xors[k][0]] |= add
+                work.append(xors[k][0])
         for k in range(len(rets)):
             add = eval_ret(k) - raw[rets[k][0]]
             if add:
@@ -11073,6 +11094,12 @@ class Flow:
             for k in deps.get(y, ()):
                 x = rets[k][0]
                 add = eval_ret(k) - raw[x]
+                if add:
+                    raw[x] |= add
+                    work.append(x)
+            for k in xdeps.get(y, ()):
+                x = xors[k][0]
+                add = eval_xor(k) - raw[x]
                 if add:
                     raw[x] |= add
                     work.append(x)
@@ -11095,6 +11122,23 @@ class Flow:
         # beside a pointer label, an unknown label still says the side is not known
         out = (ptr | ({"?"} & set(ls))) if ptr else set(ls)
         return {l if len(l) < 200 else "?" for l in out}
+
+    def _names_side(self, l):
+        """A key label that picks one of two sides: a buffer helper, a state bit, or an XOR with one."""
+        l = l.lstrip("~")
+        return l in self.SIDE_HELPERS or l.startswith("bit") or (
+            l.startswith("(") and any(x in self.SIDE_HELPERS or x.startswith("bit") for x in re.split(r"[(^)~]+", l)))
+
+    @staticmethod
+    def _xor_label(a, b):
+        """Label of `a ^ b`. Unknown when an operand is unknown, a pointer, a literal the analysis
+        does not keep the value of, or a parameter (its callers' labels are filled in only at the
+        end of a label)."""
+        if any(l in ("?", "lit") or l.startswith("ptr:") or re.search(r"\bP[kp]?:\d", l) for l in (a, b)):
+            return "?"
+        neg = a.startswith("~") != b.startswith("~")
+        a, b = sorted((a.lstrip("~"), b.lstrip("~")))
+        return ("~" if neg else "") + f"({a}^{b})"
 
     @staticmethod
     def _tf(ls, t):

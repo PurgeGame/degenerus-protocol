@@ -389,7 +389,7 @@ committed prefix.
     `BoxOpeningNeverRevertsMatureTest::testFuzz_BoxOrdersOpenWithoutRevertAtAMatureLevel` ("box
     opening reverted on its inputs", "every bought box was opened"): one to three real purchases of any
     accepted kind and quantity (1 to 1,000) and of custom sizes up to 200,000 ETH in all, with
-    fuzzed score code, boost and distress bit inside the writers' domains and a fuzzed word, opened
+    fuzzed score code, boost and bit 84 inside the writers' domains and a fuzzed word, opened
     by 16,777,216-gas mineRun calls at level 0 and at a mature level
 
 ## Ending
@@ -450,10 +450,11 @@ The equations and per-phase transitions are in [Accounting](ACCOUNTING.md).
 
 - **Implementation.** `Storage._untrackedYield` (obligation sum); `GameFacade.yieldPoolView`;
   post-game-over `claimablePool` only.
-- **Tolerance.** Lido moves whole shares, so each stETH submission can leave custody up to 2 wei
-  below its nominal amount. Against real Lido the check allows exactly that
-  (`test/fork/ForkSteth.t.sol::_assertSolvent`, 2 wei per submission); the solvency suites below
-  never rebase the mock token, so it stays at a 1:1 share rate and they check strict cover.
+- **Tolerance.** Lido moves whole shares, so each stETH submission or `saveLevelWithSteth` transfer
+  can leave custody up to 2 wei below its nominal amount. Against real Lido the check allows exactly that
+  (`test/fork/ForkSteth.t.sol::_assertSolvent`, 2 wei per submission); no fork test calls
+  `saveLevelWithSteth` yet. The solvency suites below never rebase the mock token, so it stays at a
+  1:1 share rate and they check strict cover.
 - **Tests.** `test/fuzz/invariant/EthSolvency.inv.t.sol::invariant_ethSolvency`;
   `test/fuzz/invariant/AnyInputSafety.inv.t.sol::invariant_anyInputSafety`;
   `test/fuzz/invariant/DegenesisSolvency.inv.t.sol::invariant_backingCoversObligations`,

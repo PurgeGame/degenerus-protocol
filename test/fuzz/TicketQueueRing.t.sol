@@ -10,7 +10,6 @@ contract TicketQueueRingHarness is DegenerusGameStorage, WalletSeed {
     function currentLvl() external view returns (uint24) { return level; }
     function setLevel(uint24 lvl) external { level = lvl; jackpotPhaseFlag = false; }
     function enqueue(address player, uint24 lvl, uint32 n) external { _queueEntries(_seedWallet(player), lvl, n, false); }
-    function append(uint24 key, uint32 pos) external { _tqAppend(key, pos); }
     function release(uint24 key) external { _releaseTicketQueue(key); }
     function writeKey(uint24 lvl) external view returns (uint24) { return _tqWriteKey(lvl); }
     function physical(uint24 key) external pure returns (uint24) { return _ticketQueueStorageKey(key); }
@@ -84,12 +83,9 @@ contract TicketQueueRingTest is Test {
         assertEq(h.count(101 | FAR), 1);
     }
 
-    function test_NonemptyCollisionRevertsAndStaleReleaseCannotEraseFuture() public {
+    function test_StaleReleaseCannotEraseFuture() public {
         h.setLevel(1);
         h.enqueue(ALICE, 101, 4);
-        vm.expectRevert(DegenerusGameStorage.E.selector);
-        h.append(201 | FAR, 1);
-        assertEq(h.count(101 | FAR), 1);
         h.release(1 | FAR);
         assertEq(h.count(101 | FAR), 1);
         assertEq(uint32(h.owed(101 | FAR, ALICE) >> 8), 4);

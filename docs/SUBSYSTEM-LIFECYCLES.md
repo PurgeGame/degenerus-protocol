@@ -59,9 +59,10 @@ optional midday request. Terminal work takes precedence once liveness triggers.
 **Why this ordering matters.** `_rngConsumerStage` and `_rngConsumersComplete` name the outstanding
 consumers explicitly. A delivered word alone cannot certify completion. A new daily or mid-day
 request cannot reuse the read buffer while a redemption, box, bet, Decimator round, or committed
-Craps cohort still needs its word. The terminal request does not wait for them: terminal entry ends
-unfinished box, bet, Decimator and Craps consumers, and a settling redemption batch receives the
-flat terminal roll. Due loans settle before consumers can award value to the accounts being seized.
+Craps cohort still needs its word. The terminal request does not wait for them: terminal entry turns
+queued box orders into tickets and ends unfinished bet, Decimator and Craps consumers, and a
+settling redemption batch receives the flat terminal roll. Due loans settle before consumers can
+award value to the accounts being seized.
 
 Workers save progress at bounded checkpoints. The miner admits further work using gas bounds and
 return reserves; the first unit can bypass an estimate but still needs sufficient execution gas.
@@ -150,10 +151,12 @@ Coverage: [wallet identity invariants](../test/fuzz/invariant/WalletIdTruth.inv.
 **Lifecycle.** A purchase determines its recipient, routed level, price and funding source before
 delivering entries and rewards. ETH ticket funding generally routes 90% next / 10% future; ordinary
 box funding generally routes 10% next / 90% future; from the deadline day a direct box order's spend
-within the level's remaining need, after the same purchase's ticket leg, routes 100% next
-(`_boxDistressShares`). Spending
-existing claimable or AFKing money reclassifies that value rather than counting another deposit.
-During a daily freeze, new contributions enter pending next/future balances.
+within the level's remaining need, after the same purchase's ticket leg, routes 100% next, as does a
+whole order that ends at most 0.25 ETH past it (`_boxDistressShares`). RNG requests leave box orders
+queued until the level is full. `saveLevelWithSteth` pays one in stETH, and the request that opens
+the deadline day places one for sDGNRS (`_sdgnrsBuysLastDay`). Spending existing claimable or AFKing
+money reclassifies that value rather than counting another deposit. During a daily freeze, new
+contributions enter pending next/future balances.
 
 The level transition consolidates the appropriate pools, skims prescribed allocations and funds
 jackpots. The daily request that enters x00 first moves 40% of accumulated insurance into the live
@@ -431,8 +434,9 @@ paths terminate the relevant recursive ETH-spin opportunity with tickets. A tick
 limit takes one second roll that yields neither tickets nor an ETH spin, so it opens no further box.
 
 **Boundary.** Token reward pools and prescribed live funding caps can affect realized reward size.
-Queued orders use quantized amounts/activity and have documented rounding effects. Unresolved boxes
-do not become an automatic ETH refund on terminal entry.
+Queued orders use quantized amounts/activity and have documented rounding effects. On terminal entry
+queued orders become tickets of the terminal level for what they paid, never an ETH refund;
+unresolved daily AFKing boxes end.
 
 Sources: [lootbox resolution](../contracts/modules/DegenerusGameLootboxModule.sol),
 [box workers](../contracts/modules/GameAfkingModule.sol),
@@ -1003,7 +1007,8 @@ recovery policy; it is not permission to repeat the asset sweep.
 | --- | --- |
 | Game player winnings, prepaid AFKing and dead-VRF claims | Forfeit/close at the Game final sweep, 30 days after terminal completion |
 | Uncredited sealed Decimator reservation | Not resumed normally; released through the final sweep |
-| Unresolved ordinary boxes, bets and Degenesis orders | No general refund or promise to finish after terminal entry |
+| Queued box orders | Become tickets of the terminal level, worth what they paid, before the terminal request |
+| Unresolved daily AFKing boxes, bets and Degenesis orders | No general refund or promise to finish after terminal entry |
 | Deferred half whale passes and foil/golden claims | Claims close when liveness triggers; they do not turn into cash refunds |
 | sDGNRS native/wrapped burns and terminal redemption claims | Close when the first eligible year sweep executes |
 | GNRUS holder recovery | Forced holder payout opens after the final/year sweep gates; residual recovery has the further three-year delay |

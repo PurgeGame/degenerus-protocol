@@ -9,14 +9,41 @@ import {MintPaymentKind} from "../../contracts/interfaces/IDegenerusGame.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegenerusGameStorage} from "../../contracts/storage/DegenerusGameStorage.sol";
 import {ChainPinFundHarness} from "./ChainPinRedemptionLedger.t.sol";
+import {DegenerusGame} from "../../contracts/DegenerusGame.sol";
 import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 import {GameSlots} from "../helpers/GameSlots.sol";
 import {TicketQueueStorage} from "../fuzz/helpers/TicketQueueStorage.sol";
 
+contract ChainPinQueueHarness is DegenerusGame {
+    /// @dev Queued tickets stay on the levels whose roots can't meet: near ones on the two levels being sold or
+    ///      drawn, far-future ones on the 100 after `level`.
+    function assertTicketLevels() external view {
+        uint24 first = jackpotPhaseFlag || (lastPurchaseDay && rngLockedFlag) ? level : level + 1;
+        for (uint24 root = 1; root <= 2; ++root) {
+            _within(root, first, first + 1);
+            _within(root | uint24(1 << 23), first, first + 1);
+        }
+        for (uint24 root = 1; root <= 100; ++root) _within(root | uint24(1 << 22), level + 1, level + 100);
+    }
+
+    function _within(uint24 root, uint24 low, uint24 high) private view {
+        uint256 header = _rootHeader(root);
+        if (uint32(header) == 0) return;
+        uint24 lvl = uint24(header >> 32);
+        if (lvl == 0) lvl = root & 0x7f;
+        require(lvl >= low && lvl <= high, "a ticket queue holds another level's tickets");
+    }
+
+    function _rootHeader(uint24 root) private view returns (uint256 header) {
+        uint256[] storage q = ticketQueue[root];
+        assembly ("memory-safe") { header := sload(q.slot) }
+    }
+}
+
 /// @notice The inline redemption box leg (`Game.resolveRedemptionLootbox`, reached from
-///         `sDGNRS.runRedemptionWork`) must never revert, in particular never with the shared ticket-queue
-///         collision guard (`_bindTicketQueue` / `_setEntryOwed`, which revert with the bare `E()` that about
-///         ninety other sites share). A revert there stops stage 1 and with it every later daily request.
+///         `sDGNRS.runRedemptionWork`) must never revert: that stops stage 1 and with it every later daily
+///         request. And no two levels may ever need one ticket-queue root: nothing in the contracts checks
+///         that, so `ChainPinQueueHarness.assertTicketLevels` does after every step.
 ///
 ///         The driver plays the real engine day by day (purchases with boxes, whale, lazy and deity passes,
 ///         ticket-mode AFKing subscribers, real sDGNRS burns that close into live batches, pool seeding that
@@ -54,6 +81,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
 
     // Non-vacuity tallies.
     uint256 internal nProbes;
+    uint256 internal nQueueChecks;
     uint256 internal nProbeNormal;
     uint256 internal nProbeFar;
     uint256 internal nBurns;
@@ -149,8 +177,8 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     /// @notice Organic level-x0 BAF award: real play from level 0 (no level teleport) reaches level 10 on words
     ///         that win the daily flip, with cast members holding near-level tickets (purchases, boxes, ticket
     ///         AFKing) and far-future lanes (whale, lazy and deity passes), daily FLIP stakes and claims. The
-    ///         award stage runs candidate rounds and the drain behind it completes with the ticket-queue
-    ///         collision guard, or any other `E()` site, never reverting a crank on any action `_drive` selects.
+    ///         award stage runs candidate rounds and the drain behind it completes with no `E()` reverting a
+    ///         crank on any action `_drive` selects, and no ticket queue ever holding two levels.
     function test_organicX0BafAwardAndDrainNeverTripTheTicketGuard() public {
         bafMode = true;
         salt = 0xBAF10;
@@ -182,6 +210,18 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
     // ---------------------------------------------------------------------
     // Driver
     // ---------------------------------------------------------------------
+
+    function _assertTicketLevels() internal {
+        // Two contract codes a step: reuse the same memory, or a long run exhausts it.
+        uint256 free;
+        assembly ("memory-safe") { free := mload(0x40) }
+        bytes memory code = address(game).code;
+        vm.etch(address(game), type(ChainPinQueueHarness).runtimeCode);
+        ChainPinQueueHarness(payable(address(game))).assertTicketLevels();
+        vm.etch(address(game), code);
+        assembly ("memory-safe") { mstore(0x40, free) }
+        ++nQueueChecks;
+    }
 
     function _etchFund(bytes memory call_) internal {
         bytes memory code = address(game).code;
@@ -370,8 +410,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
                 }
             }
             if (!ok && act == uint8(DegenerusGameStorage.MinerAction.Redemption)) revert(string.concat("STAGE 1 REVERTED: ", vm.toString(data)));
-            // The bare `E()` (0x92bbf6e8) is shared by the ticket-queue collision guard and about ninety other
-            // sites. Any of them reverting a crank at 28M gas, on any action (BAF award, jackpot leg, AFKing,
+            // About ninety sites share the bare `E()` (0x92bbf6e8). Any of them reverting a crank at 28M gas, on any action (BAF award, jackpot leg, AFKing,
             // sDGNRS whale buy, deity award, box leg), fails the run; a trace names the site.
             if (!ok && bytes4(data) == BARE_E) {
                 revert(string.concat("CRANK REVERTED WITH E() on miner action ", vm.toString(uint256(act))));
@@ -386,6 +425,7 @@ contract ChainPinRedemptionBoxLeg is DeployProtocol {
                 }
             }
             _assertFunding();
+            _assertTicketLevels();
             bool settling = sdgnrs.redemptionSettlementPending_g153837();
             if (wasSettling && !settling) ++nBatchesSettled;
             wasSettling = settling;

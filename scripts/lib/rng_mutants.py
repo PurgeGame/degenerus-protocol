@@ -185,9 +185,14 @@ MUTANTS = [
        "w = (w & ~(uint256(0xFF) << shift)) | ((b ^ (uint256(biggestBuyEver) & 1)) << shift);")],
      ["biggestBuyEver"]),
     # -- buffer sides, view-helper returns and weakened guards --------------------------------
+    # The ending reads both sides of the box queue (_boxesToTickets), so no row shows N1:
+    # test/fuzz/LastDayBoxes.t.sol catches it.
     ("N1", "a read worker drains the write side of the box queue",
-     [(AF, "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngReadBuffer();",
-       "        if (_rngConsumerStage() != 3) return result;\n        uint48 idx = _rngWriteBuffer();")],
+     [(AF, "        uint48 queue = _boxWriteBuffer() ^ 1;\n", "        uint48 queue = _boxWriteBuffer();\n")],
+     ["boxQueue"]),
+    ("N1b", "box orders append to the shared write buffer, without the last-day offset",
+     [(ST, "            uint256[] storage q = boxQueue[buffer ^ uint48((lr >> LR_BOX_OFFSET_SHIFT) & 1)];\n",
+       "            uint256[] storage q = boxQueue[buffer];\n")],
      ["boxQueue"]),
     ("N2", "the mid-day request seals the box and bet buffers after the coordinator call",
      [(RM, "        // A failed request rolls back this swap, queue resets and any credit charge.\n"

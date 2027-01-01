@@ -516,10 +516,9 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         address buyer = makeAddr("midday-buyer");
         vm.deal(buyer, 2 ether);
         vm.prank(buyer);
-        game.purchaseOrderFor{value: 1 ether}(
-            0, 0, BoxOrderLib.boCustom(1 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
-        assertFalse(game.livenessTriggered(), "small box buy did not meet the pool target");
+        // An ETH bet: a box bought on an unmet deadline day waits and asks for no word.
+        game.betDegenerette{value: 1 ether}(0, 0, 0.04 ether, 25, 3);
+        assertFalse(game.livenessTriggered(), "the bet did not meet the pool target");
         _mineMiddayRequest(buyer);
         assertGt(mockVRF.lastRequestId(), dailyId, "a real mid-day request is outstanding");
         uint256 sent = block.timestamp;
@@ -606,14 +605,13 @@ contract DeadVrfEndingTest is DeadVrfFixture {
         _seedDeadline(30);
         _runDay(mockVRF);
         assertFalse(game.rngLocked(), "deadline day sealed");
-        // lootbox-only: a box with no ticket leg, so nothing is queued to swap. Its value sits
-        // under the mid-day threshold, so only a funded donor's mineFlip requests the word.
+        // No ticket leg, so nothing is queued to swap: an ETH bet, since a box bought on an unmet
+        // deadline day waits. Its value sits under the mid-day threshold, so only a funded
+        // donor's mineFlip requests the word.
         address donor = makeAddr("midday-donor");
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        game.purchaseOrderFor{value: 0.5 ether}(
-            0, 0, BoxOrderLib.boCustom(0.5 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
+        game.betDegenerette{value: 0.5 ether}(0, 0, 0.02 ether, 25, 3);
         assertFalse(game.advanceDue(), "a creditless caller has no mid-day request below the threshold");
         vm.fee(1 gwei); // a priced block, so the charge is nonzero
         vm.prank(ContractAddresses.ADMIN);

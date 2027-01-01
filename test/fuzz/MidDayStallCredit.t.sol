@@ -158,7 +158,7 @@ abstract contract StallCreditBase is DeployProtocol {
         revert("harness: day never sealed");
     }
 
-    /// @dev A mid-day request from a funded donor: one minimum box keeps the queue far below the
+    /// @dev A mid-day request from a funded donor: one small bet keeps the queue far below the
     ///      threshold and the pool target, and the donor's credit pays the threshold gate on the
     ///      donor's own mineFlip, so the request leaves no craps residue.
     function _middayRequest() internal returns (uint256 id) {
@@ -177,9 +177,7 @@ abstract contract StallCreditBase is DeployProtocol {
         address donor = makeAddr("midday-donor");
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        game.purchaseOrderFor{value: 0.01 ether}(
-            0, 0, BoxOrderLib.boCustom(0.01 ether), bytes32(0), MintPaymentKind.DirectEth, false
-        );
+        game.betDegenerette{value: 0.01 ether}(0, 0, 0.01 ether, 1, 3); // a last day's box would ask for no word
         vm.prank(ContractAddresses.ADMIN);
         game.creditMiddayRng(donor, 1 ether);
         // Drain scheduled maintenance before asserting the request boundary.

@@ -24,11 +24,17 @@ import {
 // cycles with the same words, a ticket and a Degenesis box on the first sale day, a box on the
 // last sale day, the refusal of a box and an ordinary purchase on the main launch day, with
 // everything the game exposes and every event equal; only the calendar moves, by one day when
-// the Game itself is created after the boundary.
+// the Game itself is created after the boundary. One thing follows the calendar: a buyer without
+// a referrer pays its commission to the Vault, sDGNRS or GNRUS, picked by the wall day
+// (DegenerusAffiliate._purchaseWinner), so one day later the same FLIP can go to another of the
+// three. Their stakes are compared one by one when the days match and as a total when they do not.
 
 const RNG_LOCKED = "0xe5477470"; // RngLocked()
 
 const DAY = 86400n;
+const SEATS = ["VAULT", "SDGNRS", "GNRUS"];
+/** The step with the three seats' stakes as one total. */
+const seatsTogether = (step) => ({ ...step, seeds: String(step.seeds.reduce((sum, seed) => sum + BigInt(seed), 0n)) });
 const DirectEth = 0;
 const send = (method, params = []) => hre.network.provider.send(method, params);
 const eth = (n) => hre.ethers.parseEther(String(n));
@@ -136,7 +142,7 @@ describe("Deployment crossing the 22:57 UTC boundary", function () {
       over: await game.gameOver(),
       claimablePool: String(await game.claimablePoolView()),
       balance: String(await hre.ethers.provider.getBalance(await game.getAddress())),
-      seeds: [String(await coinflip.coinflipAmount(f.deployedAddrs.get("VAULT"))), String(await coinflip.coinflipAmount(f.deployedAddrs.get("SDGNRS")))],
+      seeds: await Promise.all(SEATS.map(async (key) => String(await coinflip.coinflipAmount(f.deployedAddrs.get(key))))),
       credit: String(await game.degenesisCreditOf(f.alice.address)),
       words,
       flips,
@@ -210,7 +216,7 @@ describe("Deployment crossing the 22:57 UTC boundary", function () {
     };
     const played = await play(f);
     runs[name] = { facts, ...played };
-    if (process.env.CROSSING_VERBOSE) console.log(name, JSON.stringify(facts), "requests on wall days", played.requests.join(","));
+    if (process.env.CROSSING_VERBOSE) console.log(name, JSON.stringify(facts), "requests on wall days", played.requests.join(","), "seat stakes", played.steps.map((step) => step.seeds.join("/")).join(" "));
     return runs[name];
   }
 
@@ -240,7 +246,8 @@ describe("Deployment crossing the 22:57 UTC boundary", function () {
         expect(facts.gameStoredWallDay, key).to.equal(late ? 2 : 1);
         expect(requests, key).to.deep.equal(late ? [3, 4, 5, 6, 7, 8, 9, 10] : [2, 3, 4, 5, 6, 7, 8, 9]);
         expect(steps.length, key).to.equal(runs.none.steps.length);
-        for (let s = 0; s < steps.length; s++) expect(steps[s], `${key}: ${steps[s].label}`).to.deep.equal(runs.none.steps[s]);
+        const compared = late ? seatsTogether : (step) => step;
+        for (let s = 0; s < steps.length; s++) expect(compared(steps[s]), `${key}: ${steps[s].label}`).to.deep.equal(compared(runs.none.steps[s]));
         outcome = late ? "completes; plays like the reference one day later" : "completes; plays like the reference";
       } catch (error) {
         if (!dies) throw error;

@@ -420,7 +420,7 @@ contract StorageCensusBoundariesTest is CensusBoundaryBase {
         assertGt(lastRequest, requestsAtDeadline, "the ending sent its own terminal request");
         (,, bool fulfilled) = mockVRF.pendingRequests(lastRequest);
         assertTrue(fulfilled, "VRF fulfilled the terminal request");
-        assertEq((_lootboxRngWord() >> 248) & 0xFF, 1, "terminal request latched (LR_GO_SWAP)");
+        assertEq((_lootboxRngWord() >> 248) & 1, 1, "terminal request latched (LR_GO_SWAP)");
         assertEq((_lootboxRngWord() >> 232) & 0xFF, 0, "the deadline never takes the dead ending (LR_GO_DEAD)");
         assertTrue(uint8(uint256(vm.load(address(game), bytes32(GameSlots.GAME_OVER_STATE_PACKED))) >> 48) != 0,
             "terminal jackpot paid");

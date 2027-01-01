@@ -109,7 +109,7 @@ describe("Distress-Mode Lootboxes", function () {
       const nextBefore = await game.nextPrizePoolView();
 
       const tx = await purchaseLootbox(game, alice, eth("1"));
-      const events = await getLootBoxBuyEvents(tx, mintModule);
+      const events = await getEvents(tx, mintModule, "LootBoxBuy");
       expect(events.length).to.equal(1);
 
       const futureAfter = await game.futurePrizePoolView();
@@ -147,9 +147,9 @@ describe("Distress-Mode Lootboxes", function () {
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Ticket Bonus — Distress Lootbox Purchase (Integration)
+  // 4. Last-day orders (Integration)
   // ---------------------------------------------------------------------------
-  describe("Ticket bonus via distress lootbox", function () {
+  describe("Last-day orders", function () {
     it("mixed normal+distress lootbox purchases are both recorded", async function () {
       const { game, alice, bob } = await loadFixture(deployFullProtocol);
 
@@ -169,15 +169,13 @@ describe("Distress-Mode Lootboxes", function () {
       // Distress: all ETH to next pool
       expect(nextAfter - nextBefore).to.equal(eth("1"));
 
-      // No request has swapped the write buffer during these purchases.
-      const nominalBob = await lootboxNominalOf(await game.getAddress(), 1);
-      expect(nominalBob).to.be.gt(0n);
-
-      // Only the box bought in distress carries the distress flag.
+      // Bob's box is queued behind Alice's, marked: it takes the full score bonus on all of it.
       const gameAddress = await game.getAddress();
       const buffer = (BigInt(await hre.ethers.provider.getStorage(gameAddress, 0)) >> 252n) & 1n;
       expect(boDecode(await boxEntryAt(gameAddress, buffer, 0)).distress).to.equal(false);
-      expect(boDecode(await boxEntryAt(gameAddress, buffer, 1)).distress).to.equal(true);
+      const bobs = await boxEntryAt(gameAddress, buffer, 1);
+      expect(boNominal(bobs)).to.equal(eth("1"));
+      expect(boDecode(bobs).distress).to.equal(true);
     });
   });
 
@@ -202,7 +200,7 @@ describe("Distress-Mode Lootboxes", function () {
       const nextBefore = await game.nextPrizePoolView();
 
       const tx = await purchaseLootbox(game, alice, eth("0.01"));
-      const events = await getLootBoxBuyEvents(tx, mintModule);
+      const events = await getEvents(tx, mintModule, "LootBoxBuy");
       expect(events.length).to.equal(1);
 
       const futureAfter = await game.futurePrizePoolView();
@@ -234,13 +232,14 @@ describe("Distress-Mode Lootboxes", function () {
       expect(futureDelta).to.equal(future);
       expect(nextDelta).to.equal(eth("100") - future);
       expect(nextDelta + futureDelta).to.equal(eth("100"));
-      // The crossing box carries no distress ticket bonus.
+      // The crossing box is an ordinary box.
       const state = BigInt(await hre.ethers.provider.getStorage(await game.getAddress(), 0));
       const entry = await boxEntryAt(await game.getAddress(), (state >> 252n) & 1n, 0);
+      expect(boNominal(entry)).to.equal(eth("100"));
       expect(boDecode(entry).distress).to.equal(false);
     });
 
-    it("a box that fits inside the need carries the distress bonus; once the need is met boxes take the ordinary split", async function () {
+    it("a box that fits inside the need gets last-day terms; once the need is met boxes take the ordinary split", async function () {
       const { game, alice, bob } = await loadFixture(deployFullProtocol);
       await advanceToDistress(game);
       const gameAddress = await game.getAddress();
@@ -258,7 +257,9 @@ describe("Distress-Mode Lootboxes", function () {
       await purchaseLootbox(game, alice, eth("1"));
       expect((await game.nextPrizePoolView()) - nextBefore).to.equal(eth("0.1"));
       expect((await game.futurePrizePoolView()) - futureBefore).to.equal(eth("0.9"));
-      expect(boDecode(await boxEntryAt(gameAddress, buffer, 2)).distress).to.equal(false);
+      const last = await boxEntryAt(gameAddress, buffer, 2);
+      expect(boNominal(last)).to.equal(eth("1"));
+      expect(boDecode(last).distress).to.equal(false);
     });
   });
 });

@@ -966,6 +966,7 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         if (humanReadComplete) { result.done = true; return result; }
         if (_rngConsumerStage() != 3) return result;
         uint48 idx = _rngReadBuffer();
+        uint48 queue = _boxWriteBuffer() ^ 1;
         uint256 indexWord = _lootboxWord(idx);
         uint256 cur = boxCursor;
         uint256 qlen = boxReadCount;
@@ -974,7 +975,7 @@ abstract contract GameAfkingModule is GameBoxInternals, DegenerusGameMintStreakU
         uint256 free;
         assembly ("memory-safe") { free := mload(0x40) }
         while (cur < qlen) {
-            uint256 entry = _boxEntryAt(idx, cur);
+            uint256 entry = _boxEntryAt(queue, cur);
             uint256 boxes = _boxEntryCount(entry);
             if (!MineFlipGas.canRun(meter, HUMAN_ENTRY_GAS + boxes * HUMAN_BOX_GAS, HUMAN_TAIL_GAS)) break;
             boxCursor = uint48(cur + 1);

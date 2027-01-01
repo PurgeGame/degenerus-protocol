@@ -27,12 +27,15 @@ import {GameSlots} from "../helpers/GameSlots.sol";
 ///         staged payout. The run must observe every reservation nonzero at least once.
 /// @dev Fixture-only writes: the sDGNRS holder allocation, a backed sDGNRS claimable credit
 ///      (GameFunding.credit moves the word, claimablePool and Game ETH together), FLIP for the
-///      Decimator burners, and odd VRF answers, which win every daily flip and its BAF.
+///      Decimator burners, and odd VRF answers, which win every daily flip and its BAF. The driver
+///      is referred to the Vault: without a referrer GNRUS gets part of each commission, and its FLIP, doubled by
+///      every won flip, would buy more tickets than this run can create.
 contract ClaimablePoolIdentityComposedTest is DegenesisDeployProtocol {
     address private constant DRIVER = address(0xC011D);
     address private constant HOLDER = address(0xC011C);
     address private constant SAVER = address(0xC011E);
     address private constant MINER = address(0x3141);
+    bytes32 private constant CODE = bytes32("VAULT");
     uint256 private constant MAX_DAYS = 240;
     bytes4 private constant NO_WORK = bytes4(keccak256("NoWork()"));
     bytes4 private constant RNG_NOT_READY = bytes4(keccak256("RngNotReady()"));
@@ -140,7 +143,7 @@ contract ClaimablePoolIdentityComposedTest is DegenesisDeployProtocol {
 
     function _degenesisDay() private {
         vm.prank(DRIVER);
-        game.purchaseOrderFor{value: 8 ether}(0, 0, BoxOrderLib.boCustom(8 ether), bytes32(0), MintPaymentKind.DirectEth, false);
+        game.purchaseOrderFor{value: 8 ether}(0, 0, BoxOrderLib.boCustom(8 ether), CODE, MintPaymentKind.DirectEth, false);
         _check();
         uint256 credit = game.degenesisCreditOf(DRIVER) / 0.0001 ether * 0.0001 ether;
         if (credit >= 0.01 ether) {
@@ -154,7 +157,7 @@ contract ClaimablePoolIdentityComposedTest is DegenesisDeployProtocol {
         (, , , bool locked, uint256 price) = game.purchaseInfo_g1027();
         if (locked || game.gameOver()) return;
         vm.prank(DRIVER);
-        try game.purchaseOrderFor{value: price * 10 + 60 ether}(0, 4000, BoxOrderLib.boCustom(60 ether), bytes32(0),
+        try game.purchaseOrderFor{value: price * 10 + 60 ether}(0, 4000, BoxOrderLib.boCustom(60 ether), CODE,
             MintPaymentKind.DirectEth, false) {} catch {}
         _check();
         if (day % 3 == 0) {

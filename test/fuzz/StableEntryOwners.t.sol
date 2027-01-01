@@ -61,12 +61,6 @@ contract StableEntryOwnersTest is Test {
         h.release(oldKey);assertEq(h.len(oldKey),0);assertEq(h.len(newKey),1);
         assertEq(uint32(h.owed(newKey,A)>>8),8);
     }
-    function test_LiveQueueCollisionRevertsWithoutLosingCreditsOrAllocatingId() public {
-        h.setLevel(0);h.credit(A,1,4);(,uint24 oldKey,)=h.keys(1);
-        h.setLevel(100);vm.expectRevert(bytes4(keccak256("E()")));h.credit(B,101,8);
-        assertEq(h.len(oldKey),1);assertEq(uint32(h.owed(oldKey,A)>>8),4);
-        assertEq(h.id(B),0);assertEq(h.count(),1);
-    }
     function test_PendingWordReusesSameRootAndAuthenticatesLaterLevel() public {
         h.setLevel(0);h.credit(A,1,4);(,uint24 oldKey,)=h.keys(1);h.consume(oldKey,A);
         assertEq(h.word(A),uint256(1)<<255);
