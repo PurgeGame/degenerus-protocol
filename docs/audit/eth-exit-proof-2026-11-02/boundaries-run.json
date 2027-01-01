@@ -1,9 +1,9 @@
 {
-  "run_id": "20261219T034504.683872Z-897eef1c",
+  "run_id": "20270101T105149.090275Z-f10b80b6",
   "cwd": "<campaign-tree>",
-  "base_commit": null,
+  "base_commit": "874819be26d354c9a264b65d91b215b990e62037",
   "forge_version": "forge Version: 1.6.0-nightly\nCommit SHA: c07d504b4ae67754584f4e05ff0c547a43c50f7b\nBuild Timestamp: 2026-03-28T06:16:40.973328215Z (1774678600)\nBuild Profile: dist",
-  "runner_sha256": "7492989db1d3c81f5fd2c532d76bd4345e71087332bd74ee9c3ea844114fa4be",
+  "runner_sha256": "4aa68b6b9e1198c5fde3d495de179e47ff4b90fb50b9ca821c16d781ee7b1931",
   "effective_source_layout": {
     "src": "contracts",
     "test": "test",
@@ -12,7 +12,6 @@
       "lib"
     ],
     "remappings": [
-      "@openzeppelin/=node_modules/@openzeppelin/",
       "forge-std/=lib/forge-std/src/",
       "hardhat/=node_modules/hardhat/"
     ],
@@ -43,10 +42,10 @@
       "test/fuzz/DegeneretteSingleSymbol.t.sol",
       "test/fuzz/StethLossLiveness.t.sol",
       "test/fuzz/TerminalLoanSettlement.t.sol",
-      "test/repro/VrfRotationMidDayReRoll.t.sol"
+      "test/fuzz/VrfRotationLiveness.t.sol"
     ]
   },
-  "original_pins_sha256": "e822675e2e224fc6b156ba118a921d4f6ad8dfb7e8acc946305f5a81e35c3b0f",
+  "original_pins_sha256": "bcb9fae98d82b7895a2a7abf7e663c49bca2330c3f39af6f7aa70d3826a2a888",
   "patch_command": [
     "node",
     "scripts/lib/patchForFoundry.js"

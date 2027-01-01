@@ -18,15 +18,13 @@ target and repository hash manifest are defined in [AUDIT.md](../AUDIT.md). Inte
 deterministic address pins and mock external contracts; they do not attest to deployed mainnet
 bytecode.
 
-The retained campaign ran on the contracts of tag `audit-2026-12-17`; the helper hashes match its
-three harnesses. Many contracts have changed in code since, and the campaign has not been rerun on
-them. In the helpers proved below the only change is the cost that the purchase shortfall's
-`ClaimableSpent` event reports; no balance or total is computed differently. Integration and boundary
-run metadata records deterministic fixture address processing; their contract input hashes match the
-retained campaign manifest. Results below apply to those recorded inputs. Standalone contracts such as
-`DegenerusQuests.sol`, `DegenerusVault.sol`, `GNRUS.sol` and `sDGNRS.sol` are not the subject of the
-nine helper properties below, and the evidence does not certify the complete package or replace review
-of their behavior.
+The retained campaign ran on the contracts of tag `audit-2027-01-01`. Every contract hash in the run
+input hashes equals the repository's source manifest at that tag, and the helper hashes are those of
+its three harnesses at that tag. Integration and boundary run metadata records deterministic fixture
+address processing; their contract input hashes match the retained campaign manifest. Results below
+apply to those recorded inputs. Standalone contracts such as `DegenerusQuests.sol`,
+`DegenerusVault.sol`, `GNRUS.sol` and `sDGNRS.sol` are not the subject of the nine helper properties
+below, and the evidence does not certify the complete package or replace review of their behavior.
 
 ## What was proved
 
@@ -110,25 +108,25 @@ The integration campaign includes the following production-path suites:
 - terminal loan conservation, Degenesis solvency, Degenerette solvency;
 - mature-game loan/redemption/terminal composition.
 
-Campaign result: **70 passed, 0 failed, 0 skipped across 17 suites**, including thirteen
-helper/fixture checks. There are 20 invariant properties, each exercised for 256 runs × 128 calls.
+Campaign result: **60 passed, 0 failed, 0 skipped across 15 suites**, including seven
+helper/fixture checks. There are 16 invariant properties, each exercised for 256 runs × 128 calls.
 The ordinary fuzz default is 1,000 cases; the mature composition test uses 64 and the two V73
 token-spin tests use 400 each. These are bounded tests, not universal proofs. Several suites require real progress
 and include deliberately broken-state checks to show their assertions can fail.
 
-A second campaign passed **81 tests across 12 suites**, covering actual ETH Degenerette
+A second campaign passed **81 tests across 10 suites**, covering actual ETH Degenerette
 caps/overflow and frozen resolution, dead-VRF endings (including payout weights above 64 bits),
 hard-stall loan settlement, stETH-loss liveness, and coordinator rotation after fulfillment. The
 stETH-loss and terminal-loan settlement fuzz tests each use 24 cases. The stETH-loss test's success
 permits claims to fail with the documented shortfall error; it establishes progress, not protection
 against asset loss. With repeated helper suites counted once and the four new concrete harness
-checks included, **142 distinct concrete tests passed** (155 executions). No test failed or was
+checks included, **138 distinct concrete tests passed** (145 executions). No test failed or was
 skipped in either completed campaign or the final helper run.
 
-The independent split-arithmetic checker passed 24 checks, including sensitivity controls. Those are
+The independent split-arithmetic checker passed 23 checks, including sensitivity controls. Those are
 source-pinned mathematical models, not symbolic execution of every production payout caller.
-Structural gates also passed: 104 pool accesses, 142 VRF-window accesses, 404 RNG-taint sites, 199
-reviewed hash sites, including 142 RNG sites across 112 tags (plus one raw-bit exception), and 1,572
+Structural gates also passed: 105 pool accesses, 143 VRF-window accesses, 412 RNG-taint sites, 198
+reviewed hash sites, including 142 RNG sites across 113 tags (plus one raw-bit exception), and 1,572
 recipient/call expressions. These gates detect missing classifications and source drift. A manifest
 entry does not prove its classification correct.
 

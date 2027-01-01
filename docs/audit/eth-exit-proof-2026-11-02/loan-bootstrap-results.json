@@ -13,9 +13,9 @@
   },
   "scope": "new whale-pass ticket award; immediate borrow; excludes bundled rewards and later outcomes",
   "source_hashes": {
-    "contracts/storage/DegenerusGameStorage.sol": "36f185b08dac32a28d74ce80bb2b9aaca660475ca62248a4a5cd8530dba550a1",
-    "contracts/modules/DegenerusGameMintStreakUtils.sol": "0ed8fa138b8f087df74465e3d853ef61d8a59d4abb0aac9533ba920e24c0ddd7",
-    "contracts/modules/DegenerusGameWhaleModule.sol": "456c2eadd4ac12c6246fc5ce08badcb706a491f39737b17d82201f1124969855",
-    "contracts/libraries/PriceLookupLib.sol": "cbec28472ed02519f3bce1e3ffc809eb9a4cab87311c37a016dc7390c92d9a46"
+    "contracts/storage/DegenerusGameStorage.sol": "cc4b3b9a64d0c806cc31957260b3070db5814248e0788577cf7f034643b67f75",
+    "contracts/modules/DegenerusGameMintStreakUtils.sol": "23a841bb8b8dd73259b33640aaa7845c371a2b0e719824aa79af6432bf1ac75b",
+    "contracts/modules/DegenerusGameWhaleModule.sol": "18b2408f1e3d33b3ce0665e677bf8585a363ee360a0bd2fc37e06d6bb51e7e4a",
+    "contracts/libraries/PriceLookupLib.sol": "0bb11a64614fa8ed30a40a5847b7fb10e795de4e01ec1dc550fbd7f8ef460836"
   }
 }

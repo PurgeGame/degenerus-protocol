@@ -20,9 +20,9 @@ this confirms that the generated files match the build:
 node scripts/select-profile.js --check
 ```
 
-**No audit tag covers this build yet.** The tag `audit-2026-12-17` and the
-[randomness analysis](audit/RNG-GATE-STATUS.md) cover only the `eip170` build so far. That
-analysis and the [write-set table](audit/WRITESET.md) describe the contracts at commit `357293cd5`; both
+**The tag `audit-2027-01-01` covers this build.** The earlier tag `audit-2026-12-17` covered only the
+`eip170` build, and the [randomness analysis](audit/RNG-GATE-STATUS.md) still covers only that
+build. That analysis and the [write-set table](audit/WRITESET.md) describe the tagged contracts; both
 will be redone if the contracts change again. The [compiler-bug review](audit/COMPILER-BUGS.md) covers this
 build.
 

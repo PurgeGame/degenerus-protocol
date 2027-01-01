@@ -1,5 +1,5 @@
-Compiling 329 files with Solc 0.8.38
-Solc 0.8.38 finished in 748.03s
+Compiling 352 files with Solc 0.8.38
+Solc 0.8.38 finished in 448.46s
 Compiler run successful with warnings:
 Warning (6335): "error" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
     --> lib/forge-std/src/Vm.sol:1339:9:
@@ -362,45 +362,45 @@ Warning (6335): "at" will be promoted to keyword in the future and will not be a
      |         ^^^^^^^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-    --> test/fuzz/handlers/RngTwinHandler.sol:2266:43:
+    --> test/fuzz/handlers/RngTwinHandler.sol:2264:43:
      |
-2266 |     function _maskRelease(World memory w, uint256 at) internal pure {
+2264 |     function _maskRelease(World memory w, uint256 at) internal pure {
      |                                           ^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-   --> test/fuzz/handlers/SeatCapHandler.sol:133:9:
+   --> test/fuzz/handlers/SeatCapHandler.sol:130:9:
     |
-133 |         uint256 at = seatSlot[serial] - 1;
+130 |         uint256 at = seatSlot[serial] - 1;
     |         ^^^^^^^^^^
 
 Warning (6335): "leave" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-   --> test/fuzz/handlers/SeatCapHandler.sol:364:13:
+   --> test/fuzz/handlers/SeatCapHandler.sol:356:13:
     |
-364 |             uint256 leave = seed % 3;
+356 |             uint256 leave = seed % 3;
     |             ^^^^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-    --> test/fuzz/helpers/MineFlipHarness.sol:1840:17:
+    --> test/fuzz/helpers/MineFlipHarness.sol:1779:17:
      |
-1840 |                 uint256 at = uint256(h) & mask;
+1779 |                 uint256 at = uint256(h) & mask;
      |                 ^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-    --> test/fuzz/helpers/MineFlipHarness.sol:1857:14:
+    --> test/fuzz/helpers/MineFlipHarness.sol:1796:14:
      |
-1857 |         for (uint256 at; at < size; ++at) {
+1796 |         for (uint256 at; at < size; ++at) {
      |              ^^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
-   --> test/helpers/BafStageHost.sol:540:27:
+   --> test/helpers/BafStageHost.sol:537:27:
     |
-540 |             (uint8 stage, uint24 at) = abi.decode(logs[j].data, (uint8, uint24));
+537 |             (uint8 stage, uint24 at) = abi.decode(logs[j].data, (uint8, uint24));
     |                           ^^^^^^^^^
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
   --> test/helpers/DecimatorSamplingReference.sol:12:5:
    |
-12 |     function at(uint256 word, uint24 lvl, uint256 total, uint256 stratum) internal pure returns (uint64) {
+12 |     function at(uint256 word, uint256 total, uint256 stratum) internal pure returns (uint64) {
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (6335): "at" will be promoted to keyword in the future and will not be allowed as an identifier anymore.
@@ -416,20 +416,9 @@ Warning (6335): "at" will be promoted to keyword in the future and will not be a
    |         ^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-  --> contracts/libraries/MineFlipGas.sol:91:67:
-   |
-91 |     function available(Meter memory meter) internal view returns (uint256 budget) {
-   |                                                                   ^^^^^^^^^^^^^^
-Note: The shadowed declaration is here:
-  --> contracts/libraries/MineFlipGas.sol:46:5:
-   |
-46 |     function budget(uint256 allowance, uint32 multiplierBps, bool mustProgress) internal pure returns (uint256) {
-   |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3671:43:
+    --> contracts/storage/DegenerusGameStorage.sol:3768:43:
      |
-3671 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
+3768 |     function _lootboxEvUsedFor(uint32 id, uint24 level)
      |                                           ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -438,9 +427,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3687:9:
+    --> contracts/storage/DegenerusGameStorage.sol:3784:9:
      |
-3687 |         uint24 level,
+3784 |         uint24 level,
      |         ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -449,9 +438,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3811:41:
+    --> contracts/storage/DegenerusGameStorage.sol:3908:41:
      |
-3811 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
+3908 |     function _centuryUsedFor(uint32 id, uint256 level) internal view returns (uint256) {
      |                                         ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -460,9 +449,9 @@ Note: The shadowed declaration is here:
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-    --> contracts/storage/DegenerusGameStorage.sol:3817:44:
+    --> contracts/storage/DegenerusGameStorage.sol:3914:44:
      |
-3817 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
+3914 |     function _setCenturyUsedFor(uint32 id, uint256 level, uint256 used) internal {
      |                                            ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
    --> contracts/storage/DegenerusGameStorage.sol:348:5:
@@ -482,126 +471,148 @@ Note: The shadowed declaration is here:
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (8760): This declaration has the same name as another declaration.
-  --> contracts/mocks/DegeneretteMathHarness.sol:15:9:
+  --> contracts/mocks/DegeneretteMathHarness.sol:17:9:
    |
-15 |         SpinResult memory spin;
+17 |         SpinResult memory spin;
    |         ^^^^^^^^^^^^^^^^^^^^^^
 Note: The other declaration is here:
-  --> contracts/mocks/DegeneretteMathHarness.sol:57:5:
+  --> contracts/mocks/DegeneretteMathHarness.sol:73:5:
    |
-57 |     function spin(uint256 seed, uint256 houseSeed, uint8 symbol, uint8 currency)
+73 |     function spin(uint256 seed, uint256 houseSeed, uint8 symbol, uint8 currency)
+   |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (8760): This declaration has the same name as another declaration.
+  --> contracts/mocks/DegeneretteMathHarness.sol:56:9:
+   |
+56 |         SpinResult memory spin = SpinResult(p, r, 7, 0);
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+Note: The other declaration is here:
+  --> contracts/mocks/DegeneretteMathHarness.sol:73:5:
+   |
+73 |     function spin(uint256 seed, uint256 houseSeed, uint8 symbol, uint8 currency)
+   |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (8760): This declaration has the same name as another declaration.
+  --> contracts/mocks/DegeneretteMathHarness.sol:63:9:
+   |
+63 |         SpinResult memory spin = SpinResult(p, r, 7, 0);
+   |         ^^^^^^^^^^^^^^^^^^^^^^
+Note: The other declaration is here:
+  --> contracts/mocks/DegeneretteMathHarness.sol:73:5:
+   |
+73 |     function spin(uint256 seed, uint256 houseSeed, uint8 symbol, uint8 currency)
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-   --> test/fuzz/helpers/TicketQueueStorage.sol:129:13:
+   --> test/helpers/BoxOrderLib.sol:123:48:
     |
-129 |             uint256 lane = uint32(uint256(vm.load(host, _future(key, id))) >> ((position & 7) * 32));
+123 |     function boEntry(uint32 id, uint256 units, uint256 scoreCode, uint256 boostBps, uint256 qty, bool distress)
+    |                                                ^^^^^^^^^^^^^^^^^
+Note: The shadowed declaration is here:
+   --> test/helpers/BoxOrderLib.sol:134:5:
+    |
+134 |     function scoreCode(uint256 score) internal pure returns (uint256) {
+    |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2519): This declaration shadows an existing declaration.
+   --> test/fuzz/helpers/TicketQueueStorage.sol:143:13:
+    |
+143 |             uint256 lane = uint32(uint256(vm.load(host, _future(key, id))) >> ((position & 7) * 32));
     |             ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/TicketQueueStorage.sol:136:9:
+   --> test/fuzz/helpers/TicketQueueStorage.sol:150:9:
     |
-136 |         uint256 lane = (word >> shift) & ((uint256(1) << 42) - 1);
+150 |         uint256 lane = (word >> shift) & ((uint256(1) << 42) - 1);
     |         ^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-   --> test/fuzz/helpers/TicketQueueStorage.sol:152:13:
+   --> test/fuzz/helpers/TicketQueueStorage.sol:166:13:
     |
-152 |             uint256 prior = uint256(vm.load(host, target));
+166 |             uint256 prior = uint256(vm.load(host, target));
     |             ^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/TicketQueueStorage.sol:164:9:
+   --> test/fuzz/helpers/TicketQueueStorage.sol:178:9:
     |
-164 |         uint256 prior = uint256(vm.load(host, slot));
+178 |         uint256 prior = uint256(vm.load(host, slot));
     |         ^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-   --> test/fuzz/helpers/TicketQueueStorage.sol:155:13:
+   --> test/fuzz/helpers/TicketQueueStorage.sol:169:13:
     |
-155 |             uint256 lane = value == 0 ? 0 : 0x80000000 | count | ((uint256(value) >> 10) & 0x40000000);
+169 |             uint256 lane = value == 0 ? 0 : 0x80000000 | count | ((uint256(value) >> 10) & 0x40000000);
     |             ^^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/TicketQueueStorage.sol:168:9:
+   --> test/fuzz/helpers/TicketQueueStorage.sol:182:9:
     |
-168 |         uint256 lane = value == 0 ? 0 : (uint256(value) & ((uint256(1) << 41) - 1)) | (uint256(1) << 41);
+182 |         uint256 lane = value == 0 ? 0 : (uint256(value) & ((uint256(1) << 41) - 1)) | (uint256(1) << 41);
     |         ^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-   --> test/helpers/BoxOrderLib.sol:139:48:
+   --> test/fuzz/handlers/MultiLevelHandler.sol:142:13:
     |
-139 |     function boEntry(uint32 id, uint256 units, uint256 scoreCode, uint256 boostBps, uint256 qty, bool distress)
-    |                                                ^^^^^^^^^^^^^^^^^
-Note: The shadowed declaration is here:
-   --> test/helpers/BoxOrderLib.sol:173:5:
-    |
-173 |     function scoreCode(uint256 score) internal pure returns (uint256) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2519): This declaration shadows an existing declaration.
-   --> test/fuzz/handlers/MultiLevelHandler.sol:167:13:
-    |
-167 |             uint256 levelBefore = game.currentLvl();
+142 |             uint256 levelBefore = game.currentLvl();
     |             ^^^^^^^^^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/handlers/MultiLevelHandler.sol:195:9:
+   --> test/fuzz/handlers/MultiLevelHandler.sol:162:9:
     |
-195 |         uint256 levelBefore = game.currentLvl();
+162 |         uint256 levelBefore = game.currentLvl();
     |         ^^^^^^^^^^^^^^^^^^^
 
 Warning (2519): This declaration shadows an existing declaration.
-  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:57:64:
+  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:56:64:
    |
-57 |     function balanceWords(address game) internal view returns (uint256 sum, uint256 missing) {
+56 |     function balanceWords(address game) internal view returns (uint256 sum, uint256 missing) {
    |                                                                ^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:147:5:
+   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:146:5:
     |
-147 |     function sum(Terms memory t) internal pure returns (uint256) {
+146 |     function sum(Terms memory t) internal pure returns (uint256) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:67:68:
+  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:66:68:
    |
-67 |     function unsplitDegenesis(address game) internal view returns (uint256 sum) {
+66 |     function unsplitDegenesis(address game) internal view returns (uint256 sum) {
    |                                                                    ^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:147:5:
+   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:146:5:
     |
-147 |     function sum(Terms memory t) internal pure returns (uint256) {
+146 |     function sum(Terms memory t) internal pure returns (uint256) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2519): This declaration shadows an existing declaration.
-  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:92:87:
+  --> test/fuzz/helpers/ClaimablePoolIdentity.sol:91:87:
    |
-92 |     function decimatorReserved(address game, uint256 maxLevel) internal view returns (uint256 sum, uint256 live) {
+91 |     function decimatorReserved(address game, uint256 maxLevel) internal view returns (uint256 sum, uint256 live) {
    |                                                                                       ^^^^^^^^^^^
 Note: The shadowed declaration is here:
-   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:147:5:
+   --> test/fuzz/helpers/ClaimablePoolIdentity.sol:146:5:
     |
-147 |     function sum(Terms memory t) internal pure returns (uint256) {
+146 |     function sum(Terms memory t) internal pure returns (uint256) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1405:22:
+    --> contracts/storage/DegenerusGameStorage.sol:1421:22:
      |
-1405 |             packed = uint80(id) << OWNER_IDX_SHIFT;
+1421 |             packed = uint80(id) << OWNER_IDX_SHIFT;
      |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1476:22:
+    --> contracts/storage/DegenerusGameStorage.sol:1492:22:
      |
-1476 |             packed = uint80(id) << OWNER_IDX_SHIFT;
+1492 |             packed = uint80(id) << OWNER_IDX_SHIFT;
      |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1543:25:
+    --> contracts/storage/DegenerusGameStorage.sol:1559:25:
      |
-1543 |         uint80 idBits = uint80(id) << OWNER_IDX_SHIFT;
+1559 |         uint80 idBits = uint80(id) << OWNER_IDX_SHIFT;
      |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/storage/DegenerusGameStorage.sol:1997:25:
+    --> contracts/storage/DegenerusGameStorage.sol:2018:25:
      |
-1997 |                 return (uint80(id) << OWNER_IDX_SHIFT) | uint80((lane & 0x3fffffff) << 8)
+2018 |                 return (uint80(id) << OWNER_IDX_SHIFT) | uint80((lane & 0x3fffffff) << 8)
      |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint64) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
@@ -623,9 +634,9 @@ Warning (3149): The result type of the shift operation is equal to the type of t
    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint24) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-   --> contracts/modules/DegenerusGameBoonModule.sol:503:26:
+   --> contracts/modules/DegenerusGameBoonModule.sol:483:26:
     |
-503 |             boonTypes |= uint24(boonType) << (8 * slot);
+483 |             boonTypes |= uint24(boonType) << (8 * slot);
     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint64) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
@@ -647,21 +658,21 @@ Warning (3149): The result type of the shift operation is equal to the type of t
     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint128) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/sDGNRS.sol:1388:62:
+    --> contracts/sDGNRS.sol:1386:62:
      |
-1388 |             _setBatchPlayer(parity, index, uint128(units) | (uint128(walletId) << BATCH_PLAYER_ID_SHIFT)
+1386 |             _setBatchPlayer(parity, index, uint128(units) | (uint128(walletId) << BATCH_PLAYER_ID_SHIFT)
      |                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint128) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-    --> contracts/sDGNRS.sol:1389:20:
+    --> contracts/sDGNRS.sol:1387:20:
      |
-1389 |                 | (uint128(uint16(score) + 1) << BATCH_PLAYER_SCORE_SHIFT));
+1387 |                 | (uint128(uint16(score) + 1) << BATCH_PLAYER_SCORE_SHIFT));
      |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-  --> test/helpers/BucketSeed.sol:36:34:
+  --> test/helpers/BucketSeed.sol:31:34:
    |
-36 |         _seedOwedAt(rk, player, (uint80(id) << OWNER_IDX_SHIFT) | packedOwedRem);
+31 |         _seedOwedAt(rk, player, (uint80(id) << OWNER_IDX_SHIFT) | packedOwedRem);
    |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint24) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
@@ -671,340 +682,16 @@ Warning (3149): The result type of the shift operation is equal to the type of t
    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-   --> test/gas/AdvanceGasCeiling.sol:118:29:
-    |
-118 |         uint80 ownerBits = (uint80(_seedWallet(p)) << OWNER_IDX_SHIFT);
-    |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (3149): The result type of the shift operation is equal to the type of the first operand (uint80) ignoring the (larger) type of the second operand (uint256) which might be unexpected. Silence this warning by either converting the first or the second operand to the type of the other.
-  --> test/helpers/MintBucketSeed.sol:36:34:
+  --> test/gas/AdvanceGasCeiling.sol:87:29:
    |
-36 |         _seedOwedAt(rk, player, (uint80(id) << OWNER_IDX_SHIFT) | packedOwedRem);
-   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+87 |         uint80 ownerBits = (uint80(_seedWallet(p)) << OWNER_IDX_SHIFT);
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6321): Unnamed return variable can remain unassigned. Add an explicit return with value to all non-reverting code paths or name the variable.
-    --> test/fuzz/helpers/MineFlipHarness.sol:1152:82:
-     |
-1152 |     function _contains(bytes32[] memory table, bytes32 h) internal pure returns (bool) {
-     |                                                                                  ^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:11:9:
+  --> test/helpers/MemHashSet.sol:24:69:
    |
-11 |         uint32 played,
-   |         ^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:12:9:
-   |
-12 |         uint8 bankMult,
-   |         ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:13:9:
-   |
-13 |         uint16 goalMult,
-   |         ^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:14:9:
-   |
-14 |         uint24 stakeUnits,
-   |         ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:15:9:
-   |
-15 |         uint40 closeTime,
-   |         ^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:16:9:
-   |
-16 |         bool multiEntry,
-   |         ^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:17:9:
-   |
-17 |         uint16 highRollerMult
-   |         ^^^^^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:18:25:
-   |
-18 |     ) external returns (uint64 slot) {
-   |                         ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:22:26:
-   |
-22 |     function closeBattle(uint64 slot) external returns (uint48 index) {
-   |                          ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:22:57:
-   |
-22 |     function closeBattle(uint64 slot) external returns (uint48 index) {
-   |                                                         ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:26:21:
-   |
-26 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
-   |                     ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:26:34:
-   |
-26 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
-   |                                  ^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:26:49:
-   |
-26 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
-   |                                                 ^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:26:84:
-   |
-26 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
-   |                                                                                    ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:30:31:
-   |
-30 |     function setBattleCreator(address account, bool allowed) external {
-   |                               ^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:30:48:
-   |
-30 |     function setBattleCreator(address account, bool allowed) external {
-   |                                                ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:27:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                           ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:40:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                                        ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:53:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                                                     ^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:71:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                                                                       ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:84:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                                                                                    ^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:34:99:
-   |
-34 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
-   |                                                                                                   ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:40:31:
-   |
-40 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                               ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:40:45:
-   |
-40 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                             ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:40:82:
-   |
-40 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:44:26:
-   |
-44 |     function admitCustom(uint64 slot) external {
-   |                          ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:48:35:
-   |
-48 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
-   |                                   ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:48:49:
-   |
-48 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
-   |                                                 ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:48:62:
-   |
-48 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
-   |                                                              ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:52:32:
-   |
-52 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
-   |                                ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:52:51:
-   |
-52 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
-   |                                                   ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:52:65:
-   |
-52 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
-   |                                                                 ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:52:97:
-   |
-52 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
-   |                                                                                                 ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:56:35:
-   |
-56 |     function prepareJackpotBattle(uint24 level, uint256 word)
-   |                                   ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:56:49:
-   |
-56 |     function prepareJackpotBattle(uint24 level, uint256 word)
-   |                                                 ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:57:27:
-   |
-57 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
-   |                           ^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:57:45:
-   |
-57 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
-   |                                             ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:57:61:
-   |
-57 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
-   |                                                             ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:62:34:
-   |
-62 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
-   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:62:60:
-   |
-62 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
-   |                                                            ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:62:76:
-   |
-62 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
-   |                                                                            ^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:66:38:
-   |
-66 |     function settleHighRollerReserve(uint64 slot) external {
-   |                                      ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:70:34:
-   |
-70 |     function convertNormalToHigh(uint32 id, uint32 highCount) external {
-   |                                  ^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:70:45:
-   |
-70 |     function convertNormalToHigh(uint32 id, uint32 highCount) external {
-   |                                             ^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:74:33:
-   |
-74 |     function upgradeReservedDay(uint32 id, uint24 day) external {
-   |                                 ^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:74:44:
-   |
-74 |     function upgradeReservedDay(uint32 id, uint24 day) external {
-   |                                            ^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:78:35:
-   |
-78 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
-   |                                   ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:78:54:
-   |
-78 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
-   |                                                      ^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:78:69:
-   |
-78 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
-   |                                                                     ^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:82:41:
-   |
-82 |     function runCrapsMaintenance_g10712(uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                         ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:82:78:
-   |
-82 |     function runCrapsMaintenance_g10712(uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:86:33:
-   |
-86 |     function runDailyBattleWork(uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                 ^^^^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> contracts/modules/CrapsLifecycleRouter.sol:86:70:
-   |
-86 |     function runDailyBattleWork(uint256 allowance) external returns (MineFlipGas.Result memory result) {
-   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+24 | function _contains(bytes32[] memory table, bytes32 h) pure returns (bool) {
+   |                                                                     ^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
   --> contracts/modules/GameActionInternals.sol:10:39:
@@ -1151,165 +838,393 @@ Warning (5667): Unused function parameter. Remove or comment out the variable na
    |                               ^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> contracts/modules/DegenerusGameLootboxModule.sol:701:67:
-    |
-701 |     function _localboxResolveAfkingBox(uint32 id, uint256 amount, uint24 day, uint256 rngWord, uint16 activityScore)
-    |                                                                   ^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/craps/CrapsPins.sol:522:99:
-    |
-522 |     function _openBattle(CrapsViews c, uint32 played, uint8 bankMult, uint16 goalMult, uint24 su, uint16 bar)
-    |                                                                                                   ^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/fuzz/helpers/DeadVrfSeeder.sol:48:26:
+  --> contracts/modules/CrapsLifecycleRouter.sol:11:9:
    |
-48 |     function pendingWord(uint24 lvl, address player) external view returns (uint256) {
-   |                          ^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:212:32:
-    |
-212 |         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:425:32:
-    |
-425 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:449:32:
-    |
-449 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:474:32:
-    |
-474 |         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:551:32:
-    |
-551 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:598:32:
-    |
-598 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:679:32:
-    |
-679 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:716:32:
-    |
-716 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/DeadVrfEnding.t.sol:737:32:
-    |
-737 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 |         uint32 played,
+   |         ^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DegeneretteReference.sol:30:37:
+  --> contracts/modules/CrapsLifecycleRouter.sol:12:9:
    |
-30 |     function drawWord(uint256 word, bool wwxrp) internal pure returns (uint256) {
-   |                                     ^^^^^^^^^^
+12 |         uint8 bankMult,
+   |         ^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DegeneretteReference.sol:34:35:
+  --> contracts/modules/CrapsLifecycleRouter.sol:13:9:
    |
-34 |     function player(uint256 word, uint32 index, uint8 symbol, uint8 spin, bool wwxrp) internal pure returns (uint32 t) {
+13 |         uint16 goalMult,
+   |         ^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:14:9:
+   |
+14 |         uint24 stakeUnits,
+   |         ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:15:9:
+   |
+15 |         uint40 closeTime,
+   |         ^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:16:9:
+   |
+16 |         bool multiEntry,
+   |         ^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:17:9:
+   |
+17 |         uint16 highRollerMult
+   |         ^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:18:25:
+   |
+18 |     ) external returns (uint64 slot) {
+   |                         ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:22:21:
+   |
+22 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
+   |                     ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:22:34:
+   |
+22 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
+   |                                  ^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:22:49:
+   |
+22 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
+   |                                                 ^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:22:84:
+   |
+22 |     function donate(bool custom, uint256 index, uint24 granules) external returns (uint256 amount) {
+   |                                                                                    ^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:26:31:
+   |
+26 |     function setBattleCreator(address account, bool allowed) external {
+   |                               ^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:26:48:
+   |
+26 |     function setBattleCreator(address account, bool allowed) external {
+   |                                                ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:27:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                           ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:40:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                                        ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:53:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                                                     ^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:71:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                                                                       ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:84:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                                                                                    ^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:30:99:
+   |
+30 |     function payBattlePot(uint64 slot, bytes32 key, uint256 winnerId, uint256 pot, uint256 boost, uint256 word)
+   |                                                                                                   ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:36:31:
+   |
+36 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                               ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:36:45:
+   |
+36 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                             ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:36:82:
+   |
+36 |     function runCrapsReadWork(uint48 index, uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:40:26:
+   |
+40 |     function admitCustom(uint64 slot) external {
+   |                          ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:44:35:
+   |
+44 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
    |                                   ^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DegeneretteReference.sol:34:75:
+  --> contracts/modules/CrapsLifecycleRouter.sol:44:49:
    |
-34 |     function player(uint256 word, uint32 index, uint8 symbol, uint8 spin, bool wwxrp) internal pure returns (uint32 t) {
-   |                                                                           ^^^^^^^^^^
+44 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
+   |                                                 ^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DegeneretteReference.sol:42:34:
+  --> contracts/modules/CrapsLifecycleRouter.sol:44:62:
    |
-42 |     function house(uint256 word, uint32 index, uint8 spin, bool wwxrp) internal pure returns (uint32) {
-   |                                  ^^^^^^^^^^^^
+44 |     function registerRngSlot_g709(uint48 index, uint64 slot, bytes32 key) external {
+   |                                                              ^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DegeneretteReference.sol:42:60:
+  --> contracts/modules/CrapsLifecycleRouter.sol:48:32:
    |
-42 |     function house(uint256 word, uint32 index, uint8 spin, bool wwxrp) internal pure returns (uint32) {
-   |                                                            ^^^^^^^^^^
+48 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
+   |                                ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:48:51:
+   |
+48 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
+   |                                                   ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:48:65:
+   |
+48 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
+   |                                                                 ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:48:97:
+   |
+48 |     function lockJackpotBattle(uint24 requestDay, uint256 pool, uint24 level) external returns (bool locked) {
+   |                                                                                                 ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:52:35:
+   |
+52 |     function prepareJackpotBattle(uint24 level, uint256 word)
+   |                                   ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:52:49:
+   |
+52 |     function prepareJackpotBattle(uint24 level, uint256 word)
+   |                                                 ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:53:27:
+   |
+53 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
+   |                           ^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:53:45:
+   |
+53 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
+   |                                             ^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:53:61:
+   |
+53 |         external returns (uint256 drawWord, uint256 cursor, uint256 remaining)
+   |                                                             ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:58:34:
+   |
+58 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:58:60:
+   |
+58 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
+   |                                                            ^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:58:76:
+   |
+58 |     function appendJackpotBattle(uint256[] calldata field, uint256 cursor, bool last) external {
+   |                                                                            ^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:62:38:
+   |
+62 |     function settleHighRollerReserve(uint64 slot) external {
+   |                                      ^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:66:34:
+   |
+66 |     function convertNormalToHigh(uint32 id, uint32 highCount) external {
+   |                                  ^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:66:45:
+   |
+66 |     function convertNormalToHigh(uint32 id, uint32 highCount) external {
+   |                                             ^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:70:33:
+   |
+70 |     function upgradeReservedDay(uint32 id, uint24 day) external {
+   |                                 ^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:70:44:
+   |
+70 |     function upgradeReservedDay(uint32 id, uint24 day) external {
+   |                                            ^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:74:35:
+   |
+74 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
+   |                                   ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:74:54:
+   |
+74 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
+   |                                                      ^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:74:69:
+   |
+74 |     function finalizeBattle_g3665(Window calldata w, uint256 board, uint256 word) external {
+   |                                                                     ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:78:41:
+   |
+78 |     function runCrapsMaintenance_g10712(uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                         ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:78:78:
+   |
+78 |     function runCrapsMaintenance_g10712(uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:82:33:
+   |
+82 |     function runDailyBattleWork(uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                 ^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> contracts/modules/CrapsLifecycleRouter.sol:82:70:
+   |
+82 |     function runDailyBattleWork(uint256 allowance) external returns (MineFlipGas.Result memory result) {
+   |                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+  --> test/fuzz/helpers/DeadVrfSeeder.sol:47:26:
+   |
+47 |     function pendingWord(uint24 lvl, address player) external view returns (uint256) {
+   |                          ^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-  --> test/fuzz/helpers/RedemptionCloseTools.sol:22:32:
+  --> test/fuzz/helpers/DeadVrfFixture.sol:39:32:
    |
-22 |         vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
+39 |         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
+   --> test/fuzz/DeadVrfEnding.t.sol:206:32:
+    |
+206 |         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
+   --> test/fuzz/DeadVrfEnding.t.sol:448:32:
+    |
+448 |         vm.etch(address(game), type(DeadVrfSeeder).runtimeCode);
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
+   --> test/fuzz/DeadVrfEnding.t.sol:792:32:
+    |
+792 |         vm.etch(address(game), type(DeadlineSeeder).runtimeCode);
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
+  --> test/fuzz/helpers/RedemptionCloseTools.sol:44:32:
+   |
+44 |         vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/helpers/RedemptionFixture.sol:118:32:
+   --> test/fuzz/helpers/RedemptionFixture.sol:121:32:
     |
-118 |         vm.etch(address(game), type(RedemptionGameOverLatch).runtimeCode);
+121 |         vm.etch(address(game), type(RedemptionGameOverLatch).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/fuzz/helpers/RedemptionFixture.sol:164:41:
+   --> test/fuzz/helpers/RedemptionFixture.sol:167:41:
     |
-164 |     function _synthReward(uint256 word, uint32 id) internal pure returns (uint16) {
+167 |     function _synthReward(uint256 word, uint32 id) internal pure returns (uint16) {
     |                                         ^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/helpers/RedemptionFixture.sol:183:32:
+   --> test/fuzz/StethLossLiveness.t.sol:225:32:
     |
-183 |         vm.etch(address(game), type(RedemptionCloseHarness).runtimeCode);
-    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/StethLossLiveness.t.sol:235:32:
-    |
-235 |         vm.etch(address(game), type(StethLossSeeder).runtimeCode);
+225 |         vm.etch(address(game), type(StethLossSeeder).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/StethLossLiveness.t.sol:308:32:
+   --> test/fuzz/StethLossLiveness.t.sol:298:32:
     |
-308 |         vm.etch(address(game), type(StethLossSeeder).runtimeCode);
+298 |         vm.etch(address(game), type(StethLossSeeder).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-  --> test/fuzz/TerminalLoanSettlement.t.sol:85:32:
+  --> test/fuzz/TerminalLoanSettlement.t.sol:66:32:
    |
-85 |         vm.etch(address(game), type(TerminalLoanSeeder).runtimeCode);
+66 |         vm.etch(address(game), type(TerminalLoanSeeder).runtimeCode);
    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/fuzz/handlers/CrapsRngSealHandler.sol:752:26:
+   --> test/fuzz/helpers/ChainCallJudge.sol:402:23:
     |
-752 |     function sealRequest(uint256 seed) external {
-    |                          ^^^^^^^^^^^^
-
-Warning (2072): Unused local variable.
-   --> test/fuzz/handlers/DegeneretteHandler.sol:247:9:
-    |
-247 |         bytes32 wordSlot = keccak256(abi.encode(uint256(index), LOOTBOX_RNG_WORD_SLOT));
-    |         ^^^^^^^^^^^^^^^^
+402 |     function _success(bytes memory ret, address game, uint256 g, uint16 site, uint8 action, uint8 progress)
+    |                       ^^^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/fuzz/handlers/WalletIdTruthHandler.sol:822:64:
+   --> test/fuzz/handlers/CrapsRngSealHandler.sol:695:26:
     |
-822 |     function _pmBet(uint256 action, address caller, uint32 id, address bettor, bool over) internal {
+695 |     function sealRequest(uint256 seed) external {
+    |                          ^^^^^^^^^^^^
+
+Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
+   --> test/fuzz/handlers/WalletIdTruthHandler.sol:811:64:
+    |
+811 |     function _pmBet(uint256 action, address caller, uint32 id, address bettor, bool over) internal {
     |                                                                ^^^^^^^^^^^^^^
 
 Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
@@ -1318,89 +1233,41 @@ Warning (5667): Unused function parameter. Remove or comment out the variable na
 74 |     function nodeOf(uint24 lvl, uint8 i) external view returns (Node memory n) {
    |                     ^^^^^^^^^^
 
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/fuzz/helpers/DegenesisHarness.sol:339:34:
-    |
-339 |     function _seed(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
-    |                                  ^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/fuzz/helpers/DegenesisHarness.sol:339:62:
-    |
-339 |     function _seed(uint256 word, uint256 day, uint256 index, uint32 id) internal pure returns (uint256) {
-    |                                                              ^^^^^^^^^
-
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/fuzz/helpers/PromotionIntervalFixture.sol:138:32:
+   --> test/fuzz/helpers/PromotionIntervalFixture.sol:105:32:
     |
-138 |         vm.etch(address(game), type(PromotionIntervalSeeder).runtimeCode);
+105 |         vm.etch(address(game), type(PromotionIntervalSeeder).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/gas/AdvanceGasCeiling.sol:182:32:
+   --> test/gas/AdvanceGasCeiling.sol:151:32:
     |
-182 |         vm.etch(address(game), type(GameSeeder).runtimeCode);
+151 |         vm.etch(address(game), type(GameSeeder).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Warning (6417): The constructor of the contract (or its base) uses inline assembly. Because of that, it might be that the deployed bytecode is different from type(...).runtimeCode.
-   --> test/helpers/BafStageHost.sol:294:32:
+   --> test/helpers/BafStageHost.sol:285:32:
     |
-294 |         vm.etch(address(game), type(BafStageHost).runtimeCode);
+285 |         vm.etch(address(game), type(BafStageHost).runtimeCode);
     |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/helpers/BoxQueueHost.sol:111:21:
-    |
-111 |     function direct(address player, uint32 id, uint256 amount, uint256 rngWord) external {
-    |                     ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/helpers/BoxQueueHost.sol:120:24:
-    |
-120 |     function afkingBox(address player, uint32 id, uint256 amount, uint24 day, uint256 rngWord) external {
-    |                        ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-   --> test/helpers/BoxQueueHost.sol:131:25:
-    |
-131 |     function redemption(address player, uint32 id, uint256 amount, uint256 rngWord, uint32 batchId)
-    |                         ^^^^^^^^^^^^^^
-
-Warning (5667): Unused function parameter. Remove or comment out the variable name to silence this warning.
-  --> test/helpers/DecimatorSamplingReference.sol:12:31:
-   |
-12 |     function at(uint256 word, uint24 lvl, uint256 total, uint256 stratum) internal pure returns (uint64) {
-   |                               ^^^^^^^^^^
-
-Warning (2018): Function state mutability can be restricted to pure
-   --> contracts/modules/CrapsBattleCore.sol:865:5:
-    |
-865 |     function _windowTermsOn(uint24 day, uint256 period, uint256 word) internal view returns (Window memory w) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2018): Function state mutability can be restricted to pure
-   --> contracts/modules/CrapsLifecycleViews.sol:228:5:
-    |
-228 |     function _jackpotWindowTermsOn(uint24 day, uint256 period, uint256 word) internal view returns (Window memory w) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
 Warning (2018): Function state mutability can be restricted to view
-    --> contracts/DegenerusAffiliate.sol:1139:5:
+    --> contracts/DegenerusAffiliate.sol:1144:5:
      |
-1139 |     function _payoutUpline(uint32 ownerId, bool second, uint256 cache)
+1144 |     function _payoutUpline(uint32 ownerId, bool second, uint256 cache)
      |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-   --> contracts/DegenerusRecordBounty.sol:445:5:
+   --> contracts/modules/CrapsBattleCore.sol:867:5:
     |
-445 |     function getApproved(uint256 tokenId) external view returns (address) {
+867 |     function _windowTermsOn(uint24 day, uint256 period, uint256 word) internal view returns (Window memory w) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
-Warning (2018): Function state mutability can be restricted to view
-  --> contracts/modules/GameMinerEntries.sol:13:5:
-   |
-13 |     function minerAction() external returns (uint8) {
-   |     ^ (Relevant source part starts here and spans across multiple lines).
+Warning (2018): Function state mutability can be restricted to pure
+   --> contracts/modules/CrapsLifecycleViews.sol:227:5:
+    |
+227 |     function _jackpotWindowTermsOn(uint24 day, uint256 period, uint256 word) internal view returns (Window memory w) {
+    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
   --> contracts/profiles/glamsterdam/GlamsterdamGame.sol:42:5:
@@ -1409,21 +1276,33 @@ Warning (2018): Function state mutability can be restricted to view
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-   --> test/craps/CrapsViews.sol:611:5:
+   --> contracts/DegenerusRecordBounty.sol:444:5:
     |
-611 |     function _fullSettlementOf(uint256 betId, uint256 header, Window memory w, uint256 word)
+444 |     function getApproved(uint256 tokenId) external view returns (address) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/DegeneretteFreezeResolution.t.sol:895:5:
+  --> contracts/modules/GameMinerEntries.sol:13:5:
+   |
+13 |     function minerAction() external returns (uint8) {
+   |     ^ (Relevant source part starts here and spans across multiple lines).
+
+Warning (2018): Function state mutability can be restricted to pure
+   --> test/craps/CrapsViews.sol:556:5:
     |
-895 |     function _rawPayouts(bytes memory spins, uint8 currency, uint128 stake, uint16 activity)
+556 |     function _fullSettlementOf(uint256 betId, uint256 header, Window memory w, uint256 word)
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
+Warning (2018): Function state mutability can be restricted to pure
+  --> test/craps/CrapsPins.sol:20:1:
+   |
+20 | function highDrawWord(CrapsViews table, string memory tag, uint256 want) view returns (uint256) {
+   | ^ (Relevant source part starts here and spans across multiple lines).
+
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/DegeneretteFreezeResolution.t.sol:971:5:
+   --> test/fuzz/DegeneretteFreezeResolution.t.sol:767:5:
     |
-971 |     function _countResolvedAndCapped(uint64 betA, uint64 betB)
+767 |     function _rawPayouts(bytes memory spins, uint8 currency, uint128 stake, uint16 activity)
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
@@ -1432,455 +1311,434 @@ Warning (2018): Function state mutability can be restricted to view
 77 |     function _resolve(address who, uint64 id, uint8 symbol, uint256 word)
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
-Warning (2018): Function state mutability can be restricted to pure
-   --> test/fuzz/StethLossLiveness.t.sol:226:5:
+Warning (2018): Function state mutability can be restricted to view
+   --> test/fuzz/handlers/DegenesisRngFreezeHandler.sol:336:5:
     |
-226 |     function _vaultOwner() private view returns (address) {
+336 |     function _logsOf(bool ok) internal returns (Vm.Log[] memory logs) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/handlers/DegenesisRngFreezeHandler.sol:418:5:
+   --> test/fuzz/handlers/DegenesisSaleFlowHandler.sol:231:5:
     |
-418 |     function _logsOf(bool ok) internal returns (Vm.Log[] memory logs) {
+231 |     function _dropLogs() internal {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/handlers/DegenesisSaleFlowHandler.sol:245:5:
+   --> test/fuzz/handlers/FlipCarryHandler.sol:377:5:
     |
-245 |     function _dropLogs() internal {
+377 |     function _drain() internal {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/handlers/FlipCarryHandler.sol:378:5:
+   --> test/fuzz/handlers/FlipSupplyProbe.sol:248:5:
     |
-378 |     function _drain() internal {
+248 |     function _before() private returns (uint256 t0, uint256 v0) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/handlers/FlipSupplyProbe.sol:257:5:
-    |
-257 |     function _before() private returns (uint256 t0, uint256 v0) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/handlers/V61AfkingSpendHandler.sol:281:5:
-    |
-281 |     function _afkingSpentAmount(address who) internal returns (uint256) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2018): Function state mutability can be restricted to view
-  --> test/fuzz/helpers/ActivityAffiliateCacheFixture.sol:35:5:
+  --> test/fuzz/helpers/CompleteDayFixtures.sol:59:5:
    |
-35 |     function scoreUncached(address player, uint32 streak, uint24 basis) external returns (uint256) {
+59 |     function _flipClaimed(address who) internal returns (uint256 total) {
    |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-   --> test/fuzz/helpers/GasRouteSweep.sol:113:5:
+   --> test/fuzz/helpers/GasRouteSweep.sol:141:5:
     |
-113 |     function _classify(ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef) private view returns (uint256) {
+141 |     function _classify(ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef) private view returns (uint256) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/helpers/GasRouteSweep.sol:124:5:
+   --> test/fuzz/helpers/GasRouteSweep.sol:152:5:
     |
-124 |     function _tallyProbe(Tally memory t, uint256 gasAmount, ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef)
+152 |     function _tallyProbe(Tally memory t, uint256 gasAmount, ProbeResult memory p, uint256 pre, uint256 ref, bool hasRef)
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-   --> test/fuzz/helpers/MineFlipHarness.sol:889:5:
+   --> test/fuzz/helpers/MineFlipHarness.sol:851:5:
     |
-889 |     function _chainOf(address account, bytes32 slot) internal returns (bytes memory) {
+851 |     function _chainOf(address account, bytes32 slot) internal returns (bytes memory) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-    --> test/fuzz/helpers/MineFlipHarness.sol:2003:5:
+    --> test/fuzz/helpers/MineFlipHarness.sol:1942:5:
      |
-2003 |     function _assertKinds(uint256 firsts, uint256 required) internal {
+1942 |     function _assertKinds(uint256 firsts, uint256 required) internal {
      |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-    --> test/fuzz/helpers/MineFlipHarness.sol:2013:5:
+    --> test/fuzz/helpers/MineFlipHarness.sol:1952:5:
      |
-2013 |     function _assertResumes(Outcome memory o, uint256 required) internal {
+1952 |     function _assertResumes(Outcome memory o, uint256 required) internal {
      |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-    --> test/fuzz/helpers/MineFlipHarness.sol:2022:5:
+    --> test/fuzz/helpers/MineFlipHarness.sol:1961:5:
      |
-2022 |     function _assertChunkedElsewhere(Outcome memory v, Outcome memory r) internal {
-     |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2018): Function state mutability can be restricted to pure
-   --> test/helpers/BoundedGasProbe.sol:161:5:
-    |
-161 |     function _surcharge(VmSafe.AccountA ... ccountCount, uint256 firstWrites) {
-    |     ^ (Relevant source part starts here and spans across multiple lines).
-
-Warning (2018): Function state mutability can be restricted to view
-    --> test/helpers/RngDoorSweep.sol:1702:5:
-     |
-1702 |     function _assertDoorsNoOp(uint256 expected) internal {
+1961 |     function _assertChunkedElsewhere(Outcome memory v, Outcome memory r) internal {
      |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to view
-    --> test/helpers/RngDoorSweep.sol:1765:5:
-     |
-1765 |     function _assertDoorsRefused(uint256 expected, bytes4 selector) internal {
-     |     ^ (Relevant source part starts here and spans across multiple lines).
+  --> test/helpers/BoxQueueFixture.sol:90:5:
+   |
+90 |     function _assertSeeded(Vm.Log[] memory logs, uint48 tag, uint256 rootWord, uint256 boxes) internal {
+   |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (2018): Function state mutability can be restricted to pure
-   --> test/helpers/RngSweepTwin.sol:461:5:
+   --> test/helpers/RngSweepTwin.sol:454:5:
     |
-461 |     function _label(uint8 point, uint256 chunkAt) internal view returns (string memory) {
+454 |     function _label(uint8 point, uint256 chunkAt) internal view returns (string memory) {
     |     ^ (Relevant source part starts here and spans across multiple lines).
 
 Warning (4591): There are more than 256 warnings. Ignoring the rest.
 
 Ran 17 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfEndingTest
-[PASS] test_SameStableOwnerClaimsThreeTerminalDomainsExactlyOnce() (gas: 4452746)
+[PASS] test_SameStableOwnerClaimsThreeTerminalDomainsExactlyOnce() (gas: 7898804)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() (gas: 7934413)
+[PASS] test_UnattendedPurchaseDeadlineEndsWithoutCalendarCredit() (gas: 9964422)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_claimsCloseAtTheFinalSweep() (gas: 4349681)
+[PASS] test_claimsCloseAtTheFinalSweep() (gas: 6940898)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_deadEndingSplitsThePotDeterministically() (gas: 4775920)
+[PASS] test_deadEndingSplitsThePotDeterministically() (gas: 7938713)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_fulfilmentAfterTheDeadLatchIsANoOp() (gas: 4069962)
+[PASS] test_fulfilmentAfterTheDeadLatchIsANoOp() (gas: 6698052)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 9040637)
+[PASS] test_lootboxOnlyMiddayRequestIsReissuedBySwap() (gas: 11458459)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_pendingRedemptionResolvesAtExpectedValue() (gas: 4250992)
+[PASS] test_pendingRedemptionResolvesAtExpectedValue() (gas: 6842409)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_sdgnrsDeterministicBurnWorksAfterTheDeadEnding() (gas: 4324070)
+[PASS] test_sdgnrsDeterministicBurnWorksAfterTheDeadEnding() (gas: 6915571)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 21612119)
+[PASS] test_stallAcrossDeadlineKeepsTheLevelRescuable() (gas: 23072441)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_starvedPreSwapBatchCannotCloseTheSwapWindow() (gas: 229889754)
+[PASS] test_starvedPreSwapBatchCannotCloseTheSwapWindow() (gas: 197429317)
 Logs:
   rng-fixture-end: 0
-  batchGas: 78318
-  requestGas: 131035
-  witnessGas: 20273
+  batchGas: 75883
+  requestGas: 130637
+  witnessGas: 20235
   leakGas: 0
 
-[PASS] test_starvedPreSwapBatchWithRefusingCoordinatorCannotCloseTheSwapWindow() (gas: 229790032)
+[PASS] test_starvedPreSwapBatchWithRefusingCoordinatorCannotCloseTheSwapWindow() (gas: 197330548)
 Logs:
   rng-fixture-end: 0
-  batchGas: 78318
-  requestGas: 30908
-  witnessGas: 20273
+  batchGas: 75883
+  requestGas: 30534
+  witnessGas: 20235
   leakGas: 0
 
-[PASS] test_stuckDayWithAppliedWordEndsOnAFreshWord() (gas: 2421999)
+[PASS] test_stuckDayWithAppliedWordEndsWithoutANewRequest() (gas: 5348739)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_stuckDayWithDeliveredWordEndsOnAFreshWord() (gas: 2187292)
+[PASS] test_stuckDayWithDeliveredWordEndsWithoutANewRequest() (gas: 5113251)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_swapDefersTheDailyRetry() (gas: 8202745)
+[PASS] test_swapDefersTheDailyRetry() (gas: 10563311)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 7295220)
+[PASS] test_unansweredMiddayRequestAtDeadlineEndsDeterministically() (gas: 9599954)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_weightsPastSixtyFourBitsClaimExactly() (gas: 4783896)
+[PASS] test_weightsPastSixtyFourBitsClaimExactly() (gas: 8248864)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_wordDeliveredAfterTheWindowIsDiscarded() (gas: 4088532)
+[PASS] test_wordDeliveredAfterTheWindowIsDiscarded() (gas: 6719646)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 915.42ms (887.07ms CPU time)
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 253.60ms (246.96ms CPU time)
 
 Ran 8 tests for test/fuzz/DeadVrfEnding.t.sol:DeadVrfLivenessTest
 [PASS] test_backlogWordIsNeverDead() (gas: 105838)
-[PASS] test_deadlineFiresOnceCaughtUpOrOnceTheEndingStarted() (gas: 76725)
-[PASS] test_deadlineWaitsOutADayThatAlreadyHasItsWord() (gas: 97042)
-[PASS] test_middayRequestPastDeadmanUsesDeterministicEnding() (gas: 103861)
-[PASS] test_middayRequestUnansweredFourteenDaysIsDeadAndStaysLatched() (gas: 88240)
-[PASS] test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() (gas: 69160)
-[PASS] test_retryBitKeepsTheWindowAndTheDay() (gas: 61798)
-[PASS] test_stallAcrossDeadlineWaitsForTheVrfDeadWindow() (gas: 61887)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 1.27ms (987.72µs CPU time)
+[PASS] test_deadlineFiresOnceCaughtUpOrOnceTheEndingStarted() (gas: 76767)
+[PASS] test_deadlineWaitsOutADayThatAlreadyHasItsWord() (gas: 97074)
+[PASS] test_middayRequestPastDeadmanUsesDeterministicEnding() (gas: 103856)
+[PASS] test_middayRequestUnansweredThirtyDaysIsDeadAndStaysLatched() (gas: 88543)
+[PASS] test_onlyAPublishedWordKeepsVrfAlivePastTheWindow() (gas: 69138)
+[PASS] test_retryBitKeepsTheWindowAndTheDay() (gas: 64279)
+[PASS] test_stallAcrossDeadlineWaitsForTheVrfDeadWindow() (gas: 63150)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 527.48µs (343.89µs CPU time)
 
-Ran 8 tests for test/fuzz/DegeneretteFreezeResolution.t.sol:DegeneretteFreezeResolutionTest
-[PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 454027)
+Ran 7 tests for test/fuzz/DegeneretteFreezeResolution.t.sol:DegeneretteFreezeResolutionTest
+[PASS] testBatchedPayoutEqualsPerSpinExpectation_Tier1() (gas: 457452)
 Logs:
   rng-fixture-end: 0
   tier1_eth_claimable_delta: 10125000000000000
   tier1_flip_delta: 4100
   tier1_wwxrp_delta: 0
 
-[PASS] testDegeneretteUnfrozenPathRegression() (gas: 283724)
+[PASS] testDegeneretteUnfrozenPathRegression() (gas: 279845)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testDgnrsAwardStaysPerSpin() (gas: 984644)
+[PASS] testDgnrsAwardStaysPerSpin() (gas: 1124257)
 Logs:
   rng-fixture-end: 0
   dgnrs_parent_per_spin: 4037980161600000000000
   dgnrs_parent_stale_hypothetical: 4079592000000000000000
   dgnrs_nested_box_awards: 0
 
-[PASS] testEthCapBindsOnIdenticalSpin_Tier2() (gas: 408084)
+[PASS] testEthCapBindsOnIdenticalSpin_Tier2() (gas: 455943)
 Logs:
   rng-fixture-end: 0
-  tier2_eth_credited: 167900000000000000
-  tier2_spins_capped: 2
+  tier2_eth_credited: 92500000000000000
+  tier2_spins_capped: 3
 
-[PASS] testFlipSurvivalFlipLossZeroesMint() (gas: 306238)
-Logs:
-  rng-fixture-end: 0
-
-[PASS] testLootboxSummedPerBetIdNotAcrossBets() (gas: 3264884)
-Logs:
-  rng-fixture-end: 0
-  perbetid_eth_one_call: 95000000000000000
-  perbetid_eth_two_calls: 95000000000000000
-
-[PASS] testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() (gas: 591589)
+[PASS] testFlipSurvivalFlipLossZeroesMint() (gas: 301586)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_SharedBoardAcrossPlayersCurrenciesAndBets() (gas: 639768)
+[PASS] testLootboxSummedPerBetIdNotAcrossBets() (gas: 3250841)
+Logs:
+  rng-fixture-end: 0
+  perbetid_eth_one_call: 75000000000000000
+  perbetid_eth_two_calls: 75000000000000000
+
+[PASS] testResolveBetsRevertsPostGameOver_InsolvencyReproClosed() (gas: 601000)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 29.88ms (19.26ms CPU time)
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 16.88ms (9.82ms CPU time)
 
 Ran 15 tests for test/fuzz/DegeneretteSingleSymbol.t.sol:DegeneretteSingleSymbolTest
-[PASS] testAllAxesAllHeroesAndWildsAgainstIndependentScoreAndRig() (gas: 398732037)
+[PASS] testAllAxesAllHeroesAndWildsAgainstIndependentScoreAndRig() (gas: 398306265)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testAutomaticFlipReelsExposeHeroAndUseIndependentColorsAndSharedMath() (gas: 238549)
+[PASS] testAutomaticFlipReelsExposeHeroAndUseIndependentColorsAndSharedMath() (gas: 594905)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testAutomaticFlipRejectsOversizedPerSpinStakeWithoutTruncation() (gas: 40203)
+[PASS] testAutomaticFlipRejectsOversizedPerSpinStakeWithoutTruncation() (gas: 117913)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testAutomaticWwxrpHashesItsSeedAndScoresTheRiggedReel() (gas: 3629257)
+[PASS] testAutomaticWwxrpHashesItsSeedAndScoresTheRiggedReel() (gas: 19331493)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testDiceBetsRejectAtomicallyForEveryCurrencyAndFundingRoute() (gas: 2837742)
+[PASS] testDiceBetsRejectAtomicallyForEveryCurrencyAndFundingRoute() (gas: 2131870)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testDifferentHeroesRerollRemainingTicketButShareHouse() (gas: 2040524)
+[PASS] testDifferentHeroesRerollRemainingTicketButShareHouse() (gas: 2103367)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17604, ~: 18616)
+[PASS] testFuzzPayoutBoundsAndWwxrpBonusTiers(uint128,uint8,uint8,uint16) (runs: 1000, μ: 17492, ~: 18547)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testHeroIsStoredOnlyInTheSelectedSymbol() (gas: 698254)
+[PASS] testHeroIsStoredOnlyInTheSelectedSymbol() (gas: 696248)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testHouseProducerAllColorSymbolPairsAndWildNibble() (gas: 2543558)
+[PASS] testHouseProducerAllColorSymbolPairsAndWildNibble() (gas: 2565986)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() (gas: 467140)
+[PASS] testInvalidSymbolRejectedAndNewBetJoinsUnrevealedWriteCohort() (gas: 457494)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testNaturalEthJackpotCapsCashAndResolvesOverflow() (gas: 451756)
+[PASS] testNaturalEthJackpotCapsCashAndResolvesOverflow() (gas: 418912)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testNaturalWwxrpJackpotPaysTokens() (gas: 59864)
+[PASS] testNaturalWwxrpJackpotPaysTokens() (gas: 138037)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testSharedHeroTicketsAndPrefixAcrossPlayersBetsStakesAndEthFlip() (gas: 1783936)
+[PASS] testSharedHeroTicketsAndPrefixAcrossPlayersBetsStakesAndEthFlip() (gas: 1857450)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testUnsupportedCurrenciesRejectAtomicallyForEveryFundingRoute() (gas: 700687)
+[PASS] testUnsupportedCurrenciesRejectAtomicallyForEveryFundingRoute() (gas: 556211)
 Logs:
   rng-fixture-end: 0
 
-[PASS] testWildScoringAndNoGoldPremium() (gas: 15769)
+[PASS] testWildScoringAndNoGoldPremium() (gas: 15706)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 1.06s (1.05s CPU time)
-
-Ran 3 tests for test/fuzz/helpers/NonceCheck.t.sol:NonceCheck
-[PASS] test_deployerIsTestContract() (gas: 379)
-[PASS] test_nonceIncrements() (gas: 47513)
-[PASS] test_startingNonce() (gas: 2555)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 471.28µs (60.19µs CPU time)
+Suite result: ok. 15 passed; 0 failed; 0 skipped; finished in 550.92ms (543.98ms CPU time)
 
 Ran 6 tests for test/fuzz/helpers/RunFloors.t.sol:RunFloorsTest
-[PASS] test_ContractsKeepSeparateTallies() (gas: 365631)
+[PASS] test_ContractsKeepSeparateTallies() (gas: 364575)
 [PASS] test_FloorMetInFewerThanHalfFails() (gas: 128566)
 [PASS] test_FloorMetInHalfTheRunsPasses() (gas: 244816)
 [PASS] test_FloorNeverMetFailsOnceJudged() (gas: 127716)
 [PASS] test_InapplicableRunsAreNotCounted() (gas: 194188)
 [PASS] test_OneIdleRunDoesNotFail() (gas: 478336)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 5.71ms (5.56ms CPU time)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.85ms (2.75ms CPU time)
 
 Ran 1 test for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerDegenesis
-[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6481366)
+[PASS] testDegenesisBuyEarnsCreditAndSplitsAtTheDailyRequest() (gas: 6086481)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 30.89ms (15.29ms CPU time)
-
-Ran 3 tests for test/fuzz/handlers/SolvencyActionHandler.t.sol:SolvencyActionHandlerShape
-[PASS] testActorsAreInDisjointRange() (gas: 36953)
-Logs:
-  rng-fixture-end: 0
-
-[PASS] testGhostCountersStartZero() (gas: 20076)
-Logs:
-  rng-fixture-end: 0
-
-[PASS] testTrackedAddrsIsCompleteCover() (gas: 27934)
-Logs:
-  rng-fixture-end: 0
-
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 8.81ms (190.44µs CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 12.39ms (7.68ms CPU time)
 
 Ran 10 tests for test/fuzz/StethLossLiveness.t.sol:StethLossLiveness
-[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 2368596672, ~: 2321463790)
+[PASS] testFuzz_stethLossAnyFractionAnyTime(uint256,uint8) (runs: 24, μ: 1597524091, ~: 1539056325)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_afterGameOver() (gas: 2509941690)
+[PASS] test_stethLoss100Percent_afterGameOver() (gas: 1772883088)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_beforeSweep() (gas: 2321404878)
+[PASS] test_stethLoss100Percent_beforeSweep() (gas: 1538997413)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss100Percent_midGame() (gas: 2321465048)
+[PASS] test_stethLoss100Percent_midGame() (gas: 1539057583)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_afterGameOver() (gas: 2509994305)
+[PASS] test_stethLoss10Percent_afterGameOver() (gas: 1772936323)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_beforeSweep() (gas: 2321462852)
+[PASS] test_stethLoss10Percent_beforeSweep() (gas: 1539055387)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss10Percent_midGame() (gas: 2321463116)
+[PASS] test_stethLoss10Percent_midGame() (gas: 1539055651)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_afterGameOver() (gas: 2509994437)
+[PASS] test_stethLoss50Percent_afterGameOver() (gas: 1772936455)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_beforeSweep() (gas: 2321462016)
+[PASS] test_stethLoss50Percent_beforeSweep() (gas: 1539054551)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-[PASS] test_stethLoss50Percent_midGame() (gas: 2321462007)
+[PASS] test_stethLoss50Percent_midGame() (gas: 1539054520)
 Logs:
   rng-fixture-end: 0
   redemption roll: 160
   redemption pending tokens: 0
 
-Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 171.32s (171.30s CPU time)
+Suite result: ok. 10 passed; 0 failed; 0 skipped; finished in 40.52s (40.52s CPU time)
 
 Ran 1 test for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanPendingBatchTest
-[PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 34567847)
+[PASS] test_HardDeadlineBypassesUnfinishedNormalLoanBatch() (gas: 80330211)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 129.51ms (109.35ms CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 78.67ms (70.17ms CPU time)
 
 Ran 7 tests for test/fuzz/TerminalLoanSettlement.t.sol:TerminalLoanSettlementTest
-[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 9227590, ~: 9285547)
+[PASS] testFuzz_RandomBookSettlesOnceAtTheRepaymentPrice(uint256) (runs: 24, μ: 18825061, ~: 18827125)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_ChunkedSettlementResumesAroundManualRepayment() (gas: 39893386)
+[PASS] test_ChunkedSettlementResumesAroundManualRepayment() (gas: 102005230)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_DeadVrfAtTheDecisionLeavesLoansUntouched() (gas: 6868688)
+[PASS] test_DeadVrfAtTheDecisionLeavesLoansUntouched() (gas: 12051191)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 13593661)
+[PASS] test_DeadlineEndingSettlesEveryLoanBeforeTheTerminalRequest() (gas: 22440052)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_EmptyBookScansInOneCallThenTheEndingProceeds() (gas: 2731983)
+[PASS] test_EmptyBookScansInOneCallThenTheEndingProceeds() (gas: 5201177)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_HardDeadlineInterruptsTerminalLoanBookWithoutReversingPaidPrefix() (gas: 19264430)
+[PASS] test_HardDeadlineInterruptsTerminalLoanBookWithoutReversingPaidPrefix() (gas: 44212899)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_OlderWordLandingDuringSettlementChangesNothing() (gas: 6879474)
+[PASS] test_OlderWordLandingDuringSettlementChangesNothing() (gas: 11276869)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 815.90ms (802.90ms CPU time)
+Suite result: ok. 7 passed; 0 failed; 0 skipped; finished in 572.81ms (565.34ms CPU time)
 
-Ran 2 tests for test/repro/VrfRotationMidDayReRoll.t.sol:VrfRotationMidDayReRoll
-[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 8296238, ~: 8296238)
+Ran 9 tests for test/fuzz/VrfRotationLiveness.t.sol:VrfRotationLiveness
+[PASS] test_C1_rotationAfterMidDayWordLands_doesNotReRoll(uint256) (runs: 1000, μ: 7836250, ~: 7836250)
 Logs:
   rng-fixture-end: 0
 
-[PASS] test_C1_rotationDuringGenuineMidDayFlight_stillReIssues(uint256) (runs: 1000, μ: 8406355, ~: 8406355)
+[PASS] test_dailyAlreadyDelivered_shortCircuit(uint256) (runs: 1000, μ: 6258839, ~: 6248636)
 Logs:
   rng-fixture-end: 0
 
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 30.14s (30.13s CPU time)
+[PASS] test_dailyRotation_liveness(uint256) (runs: 1000, μ: 6350711, ~: 6340508)
+Logs:
+  rng-fixture-end: 0
 
-Ran 12 test suites in 204.47s (204.46s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)
+[PASS] test_midDayReissueAnsweredInTimeNeedsNoRetry(uint256) (runs: 1000, μ: 7973664, ~: 7973664)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_midDayRotation_liveness(uint256) (runs: 1000, μ: 11696875, ~: 11536765)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_midDaySwapRestartsTheRetryClock(uint256) (runs: 1000, μ: 8043851, ~: 8043851)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_middayRequestReachableAfterRotation(uint256) (runs: 1000, μ: 8047159, ~: 8033972)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_nothingInFlight_noOp() (gas: 7398139)
+Logs:
+  rng-fixture-end: 0
+
+[PASS] test_retryRescuesStalledReissueAfterRotation(uint256) (runs: 1000, μ: 11776870, ~: 11614058)
+Logs:
+  rng-fixture-end: 0
+
+Suite result: ok. 9 passed; 0 failed; 0 skipped; finished in 59.10s (59.09s CPU time)
+
+Ran 10 test suites in 101.11s (101.11s CPU time): 81 tests passed, 0 failed, 0 skipped (81 total tests)

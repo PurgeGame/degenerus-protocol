@@ -105,20 +105,20 @@ commit. `VERIFY_ALLOW_DIRTY=1` skips the git and manifest checks and is for loca
 check 3 still compares with the git HEAD copy and is skipped when there is none.
 
 ```sh
-git checkout audit-2026-12-17
+git checkout audit-2027-01-01
 npm ci
 RECORD=<the record directory scripts/deploy.js wrote>
 cp "$RECORD/ContractAddresses.sol" contracts/ContractAddresses.sol
-PROFILE=eip170 npx hardhat compile --force
+npx hardhat compile --force
 VERIFY_RECORD="$RECORD" VERIFY_CHAIN_ID=1 VERIFY_DEPLOYER=0x... \
-  VERIFY_VAULT_OWNER=0x... VERIFY_EXPECTED_REF=audit-2026-12-17 \
-  PROFILE=eip170 npx hardhat run scripts/verify-deployment.js --network mainnet
+  VERIFY_VAULT_OWNER=0x... VERIFY_EXPECTED_REF=audit-2027-01-01 \
+  npx hardhat run scripts/verify-deployment.js --network mainnet
 git checkout contracts/ContractAddresses.sol
 ```
 
-The example is for that tag, which is generated for `eip170`. Later commits are generated for
-Glamsterdam and need no `PROFILE`. The deploy script and check 0 refuse a tree that
-`select-profile.js` has changed, so an `eip170` deployment needs its own commit of the generated files.
+The example is for that tag, which is generated for Glamsterdam and needs no `PROFILE`. The deploy
+script and check 0 refuse a tree that `select-profile.js` has changed, so an `eip170` deployment
+needs its own commit of the generated files.
 
 The script stops at the first failed check and exits non-zero. `VERIFY_ALL=1` runs every check and
 prints a PASS, FAIL or SKIP line for each; the exit status is the same either way. A skipped check

@@ -3,13 +3,13 @@ Warning: This is a nightly build of Foundry. It is recommended to use the latest
 No files changed, compilation skipped
 
 Ran 2 tests for test/unit/EthLedgerProductionReplay.t.sol:EthLedgerProductionReplay
-[PASS] testFuzz_ledgerTransitions(uint96,uint96,uint96) (runs: 1000, μ: 167721, ~: 169658)
+[PASS] testFuzz_ledgerTransitions(uint96,uint96,uint96) (runs: 1000, μ: 167719, ~: 169655)
 [PASS] test_symbolicCounterexamplesReplay() (gas: 103622)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 158.28ms (157.91ms CPU time)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 45.27ms (45.09ms CPU time)
 
 Ran 2 tests for test/unit/EthLoanBootstrap.t.sol:EthLoanBootstrapTest
-[PASS] testFuzz_bootstrapModelMatchesProduction(uint8,uint16,bool) (runs: 1000, μ: 4898139, ~: 5111356)
-[PASS] test_maximumBootstrapWitness() (gas: 3121842)
-Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 1.58s (1.58s CPU time)
+[PASS] testFuzz_bootstrapModelMatchesProduction(uint8,uint16,bool) (runs: 1000, μ: 2798335, ~: 2907159)
+[PASS] test_maximumBootstrapWitness() (gas: 1808381)
+Suite result: ok. 2 passed; 0 failed; 0 skipped; finished in 566.75ms (566.62ms CPU time)
 
-Ran 2 test suites in 1.74s (1.74s CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)
+Ran 2 test suites in 613.21ms (612.02ms CPU time): 4 tests passed, 0 failed, 0 skipped (4 total tests)

@@ -1,7 +1,7 @@
 {
-  "utc": "2026-12-19T04:01:37.632210+00:00",
-  "concrete_test_executions": 155,
-  "distinct_concrete_tests": 142,
+  "utc": "2027-01-01T11:01:32.901996+00:00",
+  "concrete_test_executions": 145,
+  "distinct_concrete_tests": 138,
   "symbolic_properties": 9,
   "finite_loan_cases": 218000,
   "current_contracts_match_snapshot": true,
@@ -9,11 +9,11 @@
   "campaigns": {
     "integration": {
       "exit_code": 0,
-      "passed": 70,
+      "passed": 60,
       "failed": 0,
       "skipped": 0,
-      "suites": 17,
-      "seconds": 6872.44,
+      "suites": 15,
+      "seconds": 3587.477,
       "fixture_contract_differences": []
     },
     "boundaries": {
@@ -21,8 +21,8 @@
       "passed": 81,
       "failed": 0,
       "skipped": 0,
-      "suites": 12,
-      "seconds": 955.642,
+      "suites": 10,
+      "seconds": 550.862,
       "fixture_contract_differences": []
     }
   }
