@@ -1,45 +1,5 @@
 [
   {
-    "path": "@openzeppelin/contracts/utils/math/Math.sol",
-    "scope": "Math.invModPrime",
-    "kind": "recipient-helper",
-    "expression": "Math.modExp(a, p - 2, p)",
-    "count": 1,
-    "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "@openzeppelin/contracts/utils/math/Math.sol",
-    "scope": "Math.modExp(bytes:memory,bytes:memory,bytes:memory)",
-    "kind": "recipient-helper",
-    "expression": "tryModExp(b, e, m)",
-    "count": 1,
-    "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "@openzeppelin/contracts/utils/math/Math.sol",
-    "scope": "Math.modExp(uint256:default,uint256:default,uint256:default)",
-    "kind": "recipient-helper",
-    "expression": "tryModExp(b, e, m)",
-    "count": 1,
-    "review": "TRANSITIVE_BASELINE: existing protocol/library helper reaches a pinned recipient site; complete call and caller are reviewed checkpoint routes. Any new expression or multiplicity requires review."
-  },
-  {
-    "path": "@openzeppelin/contracts/utils/math/Math.sol",
-    "scope": "Math.tryModExp(bytes:memory,bytes:memory,bytes:memory)",
-    "kind": "assembly",
-    "expression": "staticcall(gas(), 0x05, dataPtr, mload(result), dataPtr, mLen)",
-    "count": 1,
-    "review": "LIBRARY: imported math precompile call; statically fixed target and no recipient-controlled execution."
-  },
-  {
-    "path": "@openzeppelin/contracts/utils/math/Math.sol",
-    "scope": "Math.tryModExp(uint256:default,uint256:default,uint256:default)",
-    "kind": "assembly",
-    "expression": "staticcall(gas(), 0x05, ptr, 0xc0, 0x00, 0x20)",
-    "count": 1,
-    "review": "LIBRARY: imported math precompile call; statically fixed target and no recipient-controlled execution."
-  },
-  {
     "path": "contracts/AFKingSubscriptionToken.sol",
     "scope": "AFKingSubscriptionToken._renderSvg",
     "kind": "external",

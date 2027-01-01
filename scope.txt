@@ -73,6 +73,7 @@ contracts/libraries/PackedTicketShuffle.sol
 contracts/libraries/PriceLookupLib.sol
 contracts/libraries/RngTags.sol
 contracts/libraries/SigFigLib.sol
+contracts/libraries/Text.sol
 contracts/libraries/TicketEntropy.sol
 contracts/libraries/VaultPlayerActions.sol
 contracts/libraries/WalletTableLib.sol

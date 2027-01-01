@@ -77,17 +77,17 @@ def parse_source_digest(text: str) -> dict:
 
 
 def node_modules_of(root: Path) -> Path:
-    """node_modules for the OpenZeppelin imports: the tree's own, else the main checkout's (a git
+    """node_modules for the profile scripts (ethers): the tree's own, else the main checkout's (a git
     worktree shares no untracked files)."""
     own = root / "node_modules"
-    if (own / "@openzeppelin").is_dir():
+    if (own / "ethers").is_dir():
         return own.resolve()
     common = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-common-dir"], capture_output=True,
                             text=True, check=True).stdout.strip()
     main = (root / common).resolve().parent / "node_modules"
-    if (main / "@openzeppelin").is_dir():
+    if (main / "ethers").is_dir():
         return main.resolve()
-    raise RuntimeError("no node_modules with @openzeppelin found")
+    raise RuntimeError("no node_modules with ethers found")
 
 
 def scratch_tree(root: Path, rev: str, profile: str, work: Path) -> Path:
@@ -132,7 +132,6 @@ def _run_solc(tree: Path, sources: list[str], extra: dict | None = None) -> dict
         "language": "Solidity",
         "sources": {s: {"urls": [s]} for s in sources},
         "settings": {
-            "remappings": ["@openzeppelin/=node_modules/@openzeppelin/"],
             "evmVersion": EVM_VERSION,
             "optimizer": {"enabled": False},
             "outputSelection": {"*": {"": ["ast"], "*": ["abi", "storageLayout", "evm.methodIdentifiers"]}},
@@ -207,11 +206,9 @@ def build(root: Path, profile: str, work: Path, rev: str = "HEAD") -> dict:
 
 
 def build_files(tree: Path, files: dict[str, str]) -> dict:
-    """Compile a self-test fixture: {path: content} under a temporary tree (no profile, no OZ)."""
+    """Compile a self-test fixture: {path: content} under a temporary tree (no profile)."""
     tree.mkdir(parents=True, exist_ok=True)
-    nm = tree / "node_modules"
-    if not nm.exists():
-        (nm / "@openzeppelin").mkdir(parents=True)
+    (tree / "node_modules").mkdir(exist_ok=True)
     for p, c in files.items():
         f = tree / p
         f.parent.mkdir(parents=True, exist_ok=True)

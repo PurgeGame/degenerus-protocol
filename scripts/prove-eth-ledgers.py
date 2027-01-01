@@ -36,7 +36,7 @@ via_ir = true
 optimizer = true
 optimizer_runs = 1000
 evm_version = "osaka"
-remappings = ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"]
+remappings = ["forge-std/=lib/forge-std/src/"]
 
 [fuzz]
 runs = 1000

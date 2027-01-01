@@ -50,28 +50,36 @@ aligning two sequences, so the store it names can be the surviving neighbour of 
 | Code | Statement | Removed | Marked `superseded` | Marked `read` |
 | --- | --- | --- | --- | --- |
 | deployed | `sstore` | 89 | 74 | 15 |
-| deployed | `mstore` | 100 | 47 | 53 |
+| deployed | `mstore` | 92 | 42 | 50 |
 | deployed | `tstore` | 0 | 0 | 0 |
 | creation | `sstore` | 49 | 41 | 8 |
 | creation | `mstore` | 1 | 0 | 1 |
 
 Removal list sha256 (last line of the tool's output):
-`175ed4e845c91188ad60ff7284d055cd0f7484e9d0e5d9142354ac3860cc3248`. The digest covers compiler-made
-names: a second build of the previously reviewed sources gave another digest for the same 239 removals.
+`c4847484c6fde11f97bc9c51f8d276f24b4a573cfaea8aedfada7c64aaf2649e`. The digest covers compiler-made
+names: a second build of the same sources can give another digest for the same removals.
 
-All 239 removals were checked in the Yul of both builds, including the ones the tool marks
-`superseded`. A script settled 137 of the 138 storage removals: function by function, the write
-locations of the deployed code are those of Y, in order, without writes that a later write to the
-same slot replaces in the same block, with no load that could reach the slot, no call that could read
-it and no exit between them. The other one, a slot-4 write in the Pass module, was read against the
-same rule. The script settled 29 of the 101 memory removals the same way, with exact offsets; the
-other 72 are in functions whose Yul, in both builds, equals that of the previously reviewed sources
-up to compiler-made names, where they were read one by one. None of the removed writes is needed.
+The metadata renderers moved from OpenZeppelin's Base64 and Strings to `contracts/libraries/Text.sol`
+after the previous review of 239 removals. Every other contract has the creation and runtime bytecode of
+that review except the metadata hash, so the 180 removals in them are the ones checked there: the
+storage removals by a script, function by function, with the write locations of the deployed code equal
+to those of the second build, no load or call that could read the slot and no exit between; the slot-4
+write in the Pass module against the same rule by hand; the memory removals by exact offsets or one by
+one in the Yul. The one storage removal in a changed contract is the slot-5 write in
+AFKingSubscriptionToken's `_mintDefaultSeat`, whose source did not change: the statement directly after
+it writes slot 5 again.
+
+The other 50 are all memory removals, in AFKingSubscriptionToken (19), DegenerusDeityPass (15) and
+DegenerusRecordBounty (16). A script matched both builds: each removed write is `mstore(p, 0)` and the
+statement directly after it is another `mstore` to the same `p`. None is in a loop of Text.sol. The tool
+counts `mstore` only, and Text.sol writes its characters with `mstore8`, so the `mstore8`, `mcopy`,
+`calldatacopy`, `codecopy` and `returndatacopy` statements of these contracts were counted too: both
+builds have the same number of each in every function. None of the removed writes is needed.
 
 - Storage writes: each is the first of a pair or chain of writes to one slot. 15 of the 49
   creation-code removals are the same three slot-0 writes in five module constructors.
 - Memory writes: zero-initialisation of a fresh struct or scratch-word writes that are overwritten
-  before the next read. 58 are the zero padding before a string literal in the three metadata
+  before the next read. 50 are the zero padding before a string literal in the three metadata
   renderers.
 - The check does not look for the bug's trigger. It compares every removed write with the code that
   follows it, so a wrongly removed write would show whatever caused it.

@@ -218,8 +218,7 @@ def main():
     validate_tests(work, entries)
     inputs = sorted({str(p.relative_to(ROOT)) for p in (ROOT / "contracts").rglob("*.sol")}
                     | {str(p.relative_to(work)) for p in (work / "test").rglob("*.sol")}
-                    | {str(p.relative_to(ROOT)) for base in ("node_modules/@openzeppelin", "lib/forge-std/src")
-                       for p in (ROOT / base).rglob("*.sol")}
+                    | {str(p.relative_to(ROOT)) for p in (ROOT / "lib/forge-std/src").rglob("*.sol")}
                     | {TEST, VAULT_TEST, "foundry.toml", "foundry.lock", "package-lock.json", "package.json", "remappings.txt",
                        "scripts/lib/patchForFoundry.js", "scripts/lib/patchContractAddresses.js",
                        "scripts/lib/deploymentProfiles.js", "scripts/lib/deploymentManifest.js"})

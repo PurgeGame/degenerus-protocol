@@ -3,15 +3,32 @@ pragma solidity 0.8.38;
 import {GameFacade} from "../../contracts/modules/GameFacade.sol";
 
 import {Test} from "forge-std/Test.sol";
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {DegenerusOwnerGovernance as Gov} from "../../contracts/DegenerusOwnerGovernance.sol";
 import {ContractAddresses as Pins} from "../../contracts/ContractAddresses.sol";
 import {DegenerusVault} from "../../contracts/DegenerusVault.sol";
 
-contract OwnerCollateral is ERC20 {
-    constructor() ERC20("DGVE test collateral", "DGVE") {}
-    function mint(address to, uint256 amount) external { _mint(to, amount); }
-    function burn(uint256 amount) external { _burn(msg.sender, amount); }
+/// @dev Plain ERC-20 standing in for DGVE: no fee, no hook, and an unlimited approval stays unlimited.
+contract OwnerCollateral {
+    uint256 public totalSupply;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    function mint(address to, uint256 amount) external { totalSupply += amount; balanceOf[to] += amount; }
+    function burn(uint256 amount) external { balanceOf[msg.sender] -= amount; totalSupply -= amount; }
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+    function transfer(address to, uint256 amount) external returns (bool) { return _move(msg.sender, to, amount); }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        uint256 allowed = allowance[from][msg.sender];
+        if (allowed != type(uint256).max) allowance[from][msg.sender] = allowed - amount;
+        return _move(from, to, amount);
+    }
+    function _move(address from, address to, uint256 amount) private returns (bool) {
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
 }
 
 contract OwnerVaultStub {
@@ -145,7 +162,7 @@ contract OwnerGovernanceTest is OwnerGovernanceFixture {
             DegenerusVault.wwxrpMint.selector, DegenerusVault.afkingSeatMint.selector,
             DegenerusVault.sweepToken.selector, DegenerusVault.sweepNft.selector,
             GameFacade.setLootboxRngThreshold.selector,
-            GameFacade.depositAfkingFunding.selector, ERC20.transfer.selector
+            GameFacade.depositAfkingFunding.selector, OwnerCollateral.transfer.selector
         ];
         for (uint256 i; i < forbidden.length; ++i) {
             vm.prank(A); vm.expectRevert(Gov.ActionNotAllowed.selector);

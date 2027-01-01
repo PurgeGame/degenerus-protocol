@@ -1,7 +1,8 @@
 # Randomness identity-input gate: status
 
 This page states what `scripts/check-rng-inputs.py` established for the `eip170` build at commit
-`26046c199`, what rests on test evidence or an owner ruling, and what is not proven. If the contracts
+`26046c199` with the metadata text moved to `contracts/libraries/Text.sol`, what rests on test evidence
+or an owner ruling, and what is not proven. If the contracts
 change again, the analysis will be redone on the final ones. How the gate works is in `docs/TESTING.md`
 ("Randomness completeness gates"); the property is in `docs/PROPERTIES.md`.
 
@@ -20,18 +21,18 @@ backward slice. A row is one (decision, input, player writer). The gate requires
 
 A row left UNSURE, a stale or drifted line, or a failed proof or witness check is a failure.
 
-## Counts (facts digest 64c4b323…b400060)
+## Counts (facts digest e64675ff…c9dff39)
 
 | | |
 |---|---|
-| decisions | 5,313 (word 3,826, stored selection 1,464, amount 23) |
+| decisions | 5,304 (word 3,826, stored selection 1,455, amount 23) |
 | identity inputs | 535 |
-| rows | 3,895,145 |
-| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,704,880 over 1,703 (input, writer) pairs |
-| gate failures | 60,674 (I-02 2,468, I-05 52,454, I-06 248, I-07 3,774, I-08 17, I-10 1,703, I-11 3, I-13 7) |
+| rows | 3,894,933 |
+| rows UNSURE (no reviewed line, or a line that leaves them UNSURE) | 3,704,860 over 1,701 (input, writer) pairs |
+| gate failures | 60,704 (I-02 2,491, I-05 52,454, I-06 257, I-07 3,774, I-08 17, I-10 1,701, I-11 3, I-13 7) |
 
-The manifest's lines are those of `41594f13c`. The contract changes since then leave 248 new decisions without
-a line (I-06), 2,468 stale lines (I-02; 405 before) and 3,774 lines whose inputs or pins differ (I-07; 1,198
+The manifest's lines are those of `41594f13c`. The contract changes since then leave 257 new decisions without
+a line (I-06), 2,491 stale lines (I-02; 405 before) and 3,774 lines whose inputs or pins differ (I-07; 1,198
 before). The baseline holds them; none is settled by it. They were reviewed by comparing the facts of the
 commits. From `41594f13c` to `357293cd5`:
 
@@ -60,6 +61,15 @@ From `357293cd5` to `26046c199` (box ticket limit, FLIP win limit, box orders in
   so a player's own pass balance, now a mixed input of two `! ok` branches, cannot make them fail.
 - One decision (`_purchaseForWith`, `boxWord != 0`) moved from word level to stored selection (I-08).
 
+The metadata text (numbers and Base64 in `tokenURI` and the Deity Pass renderer) then moved from OpenZeppelin
+to `contracts/libraries/Text.sol`:
+
+- Nine decisions are new, all loops and branches of `Text.sol`, and 18 are gone with the code it replaces.
+  No other decision, input or UNSURE set is new. Every new one is view-only, reads no word, and has no input
+  that the replaced code did not have.
+- 23 more lines are stale: those of the 18 decisions, and five patterns on the seat traits and the custom
+  renderers, whose reviewed rows were all in them.
+
 Machine-checked from the facts (pass without evidence):
 
 | class | rows | what is checked |
@@ -68,7 +78,7 @@ Machine-checked from the facts (pass without evidence):
 | POST-LATCH | 5,885 | the decision runs only before the game-over latch, the write only after |
 | BUFFER-SEPARATED | 4 | reads on the read side, writes on the write side, seals dominate the request |
 | FIELD-SEPARATED | 76,737 | the writer changes only bits no read in the slice delivers |
-| VIEW-ONLY | 13,453 | no state-changing transaction runs the decision |
+| VIEW-ONLY | 13,241 | no state-changing transaction runs the decision |
 
 Evidence and rulings (rows each class claims): AMOUNT-RULED 34,091, KEY-SEPARATED 18,709, SEALED-BEFORE 217 and
 the ruled classes (RULED-POSTWORD-BOON 1,251, RULED-QUEST-AT-REQUEST 616, RULED-LOAN-WORD-TIMING 437,
@@ -229,7 +239,7 @@ dense window, so a failure window isolated inside one grid step there can be mis
 | ADMIN five-write merge | five crank writes outside the terminal phase (coinflip player state, BAF tables) carry the governance caller through a context-insensitive merge of one helper's id parameter |
 | unmarked gas hops | the corroboration tests mark 86 of the 225 variables the crank writes; a write is credited only when every gas-carrying hop of its closure is marked, so no open-crank row is credited |
 | gas routes without a proof | the routes listed as off under "Crank gas routes" stay refused; a write reached by one is not credited |
-| UNSURE rows | 3,704,880 rows over 1,703 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 93 inputs against 12 data inputs) and no reviewed line settles them |
+| UNSURE rows | 3,704,860 rows over 1,701 (input, writer) pairs: the analysis over-approximates (merged crank steps, whole-struct memory, variable-level storage, and every input that controls reaching a decision: a decision's slice has a median of 93 inputs against 12 data inputs) and no reviewed line settles them |
 | packed-slot inputs | decisions that read packed variables through another variable's slot lack those inputs (see "Limits of the facts") |
 | profile | the `glamsterdam` deployment profile (the launch build) is not analysed |
 | dropped dependence | the analysis no longer ties the Decimator's generated-run placement (`_insert` / `_less`, which decide the champion) to the owner's saved Craps board, read through extsload in `_runGenerated`; the board's only writer `_rememberBoard` refuses while the RNG lock is set, and the lock spans the request to the end of the run (reviewed, not machine-checked) |

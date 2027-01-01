@@ -57,7 +57,7 @@ jobs:
         with:
           version: ${{ env.AUDIT_FOUNDRY_VERSION }}
 
-      - name: Install npm deps (OpenZeppelin, etc.)
+      - name: Install npm deps
         run: npm ci
 
       - name: Deployment configuration regression tests
@@ -515,7 +515,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Install npm deps (OpenZeppelin, etc.)
+      - name: Install npm deps
         run: npm ci
       - name: Install Halmos
         run: pip install halmos==0.3.3

@@ -26,8 +26,7 @@ pragma solidity 0.8.38;
 
 import {ContractAddresses} from "./ContractAddresses.sol";
 import {GameTimeLib} from "./libraries/GameTimeLib.sol";
-import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {Text} from "./libraries/Text.sol";
 
 /// @dev Vault interface for DGVE ownership check (admin render surface auth).
 interface IDegenerusVaultOwner {
@@ -287,15 +286,15 @@ contract DegenerusRecordBounty {
             '","description":"A trophy certifying that the holder is one of the biggest degenerates on Earth.",',
             '"attributes":[{"trait_type":"Record","value":"', recordName,
             '"},{"trait_type":"Record Size","value":"', _formatMark(tokenId, mark),
-            '"},{"display_type":"number","trait_type":"Days Held","value":', Strings.toString(daysHeld),
+            '"},{"display_type":"number","trait_type":"Days Held","value":', Text.dec(daysHeld),
             '}],"image":"data:image/svg+xml;base64,',
-            Base64.encode(bytes(svg)),
+            Text.base64(bytes(svg)),
             '"}'
         ));
 
         return string(abi.encodePacked(
             "data:application/json;base64,",
-            Base64.encode(bytes(json))
+            Text.base64(bytes(json))
         ));
     }
 
@@ -324,17 +323,17 @@ contract DegenerusRecordBounty {
     ///      the dice run as the multiple its score basis points name.
     function _formatMark(uint256 tokenId, uint128 mark) private pure returns (string memory) {
         if (tokenId == 0) {
-            return string(abi.encodePacked(Strings.toString(uint256(mark)), " FLIP"));
+            return string(abi.encodePacked(Text.dec(uint256(mark)), " FLIP"));
         }
         if (tokenId == 3) {
-            return string(abi.encodePacked(Strings.toString(uint256(mark)), " tickets"));
+            return string(abi.encodePacked(Text.dec(uint256(mark)), " tickets"));
         }
         if (tokenId == 4) {
             bytes memory d = new bytes(2);
             uint256 frac2 = (uint256(mark) % 10_000) / 100;
             d[1] = bytes1(uint8(48 + (frac2 % 10)));
             d[0] = bytes1(uint8(48 + (frac2 / 10)));
-            return string(abi.encodePacked(Strings.toString(uint256(mark) / 10_000), ".", d, "x"));
+            return string(abi.encodePacked(Text.dec(uint256(mark) / 10_000), ".", d, "x"));
         }
         uint256 whole = uint256(mark) / 1 ether;
         uint256 frac4 = (uint256(mark) % 1 ether) / 1e14;
@@ -343,7 +342,7 @@ contract DegenerusRecordBounty {
             f[3 - k] = bytes1(uint8(48 + (frac4 % 10)));
             frac4 /= 10;
         }
-        return string(abi.encodePacked(Strings.toString(whole), ".", f, " ETH"));
+        return string(abi.encodePacked(Text.dec(whole), ".", f, " ETH"));
     }
 
     /// @dev Default art: the protocol card carrying one big badge — outer ring

@@ -2,9 +2,9 @@
 pragma solidity 0.8.38;
 
 import "forge-std/Test.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {AFKingSubscriptionToken} from "../../contracts/AFKingSubscriptionToken.sol";
+import {Text} from "../../contracts/libraries/Text.sol";
 
 /// @dev Stand-in for the game's surface, etched at the compile-time GAME address. The token
 ///      reads only the subscriber-set length, for the capped vault mint.
@@ -72,10 +72,10 @@ contract MockSeatRenderer {
         if (shouldRevert) revert("renderer down");
         if (echo) {
             return string.concat(
-                Strings.toString(tokenId), "|",
-                Strings.toString(symbolId), "|",
-                Strings.toString(bgRgb), "|",
-                Strings.toString(trimRgb), "|",
+                Text.dec(tokenId), "|",
+                Text.dec(symbolId), "|",
+                Text.dec(bgRgb), "|",
+                Text.dec(trimRgb), "|",
                 symbolName, "|",
                 iconPath, "|",
                 isCrypto ? "crypto" : "plain"
@@ -891,11 +891,11 @@ contract AFKingSubscriptionTokenTest is Test {
         assertEq(
             svg,
             string.concat(
-                Strings.toString(id),
+                vm.toString(id),
                 "|5|",
-                Strings.toString(uint256(0x0a0b0c)),
+                vm.toString(uint256(0x0a0b0c)),
                 "|",
-                Strings.toString(uint256(0x0d0e0f)),
+                vm.toString(uint256(0x0d0e0f)),
                 "|MockSymbol|<path d='M0 0h512v512H0z'/>|crypto"
             ),
             "seven arguments, symbol 5 is a crypto symbol"

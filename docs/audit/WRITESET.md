@@ -16,7 +16,8 @@ it says where they are needed.
 It is independent of `scripts/lib/rng_flow.py`: it reads solc's own AST and storage layout, not
 SlithIR, and shares no code with the gate.
 
-The table describes the contracts at commit `357293cd5` and will be rebuilt if they change again. It is
+The table describes the contracts at commit `26046c199` with the metadata text moved to
+`contracts/libraries/Text.sol`, and will be rebuilt if they change again. It is
 evidence for the contracts whose hashes `docs/audit/source-sha256.txt` lists at the build:
 `docs/audit/writeset/SOURCE-DIGEST` records the digest of those lines, and
 `test/unit/test_writeset.py` fails, asking for a regenerated table, when the manifest's contract lines

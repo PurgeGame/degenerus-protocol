@@ -385,7 +385,7 @@ _DIGESTS: dict[str, str] = {}
 # everything a witness run compiles or runs besides its environment: the sources and the
 # libraries they import, the Foundry configuration (profiles, fuzz seed, via-IR, remappings), and
 # the scripts that patch the deployment, predict its addresses and read the traces
-DIGEST_TREES = ("contracts", "test", "lib/forge-std/src", "node_modules/@openzeppelin")
+DIGEST_TREES = ("contracts", "test", "lib/forge-std/src")
 DIGEST_FILES = ("foundry.toml", "remappings.txt", "scripts/test-foundry-groups.py", "scripts/lib/batch_runner.py",
                 "scripts/run-rng-witness-tests.py",
                 "scripts/lib/rng_gates.py", "scripts/lib/rng_cheat_allowlist.txt", "scripts/lib/patchForFoundry.js", "scripts/lib/predictAddresses.js",

@@ -7,8 +7,8 @@ Run commands from the repository root. [AUDIT.md](AUDIT.md) defines the build in
 
 CI uses Node.js 20 and Python 3.12 and pins Foundry
 `nightly-c07d504b4ae67754584f4e05ff0c547a43c50f7b`; the compiler is Solidity 0.8.38 with via IR,
-1,000 optimizer runs and Osaka. The lockfile selects Hardhat 2.29.1, Handlebars 4.7.10 and
-OpenZeppelin 5.4.0. Install `safe-pysha3` for the independent wild-color vectors.
+1,000 optimizer runs and Osaka. The lockfile selects Hardhat 2.29.1 and Handlebars 4.7.10.
+Install `safe-pysha3` for the independent wild-color vectors.
 
 ```sh
 npm ci

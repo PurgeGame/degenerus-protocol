@@ -2,7 +2,7 @@
 pragma solidity 0.8.38;
 
 import {IDeityPassRendererV1} from "./DegenerusDeityPass.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {Text} from "./libraries/Text.sol";
 
 interface ICustomizableDeityPass {
     function ownerOf(uint256 tokenId) external view returns (address);
@@ -337,29 +337,7 @@ contract DeityPassCustomizationRenderer is IDeityPassRendererV1 {
     }
 
     function _mat6(uint32 s1e6, int256 tx1e6, int256 ty1e6) private pure returns (string memory) {
-        string memory s = _dec6(uint256(s1e6));
-        return string(abi.encodePacked("matrix(", s, " 0 0 ", s, " ", _dec6s(tx1e6), " ", _dec6s(ty1e6), ")"));
-    }
-
-    function _dec6(uint256 x) private pure returns (string memory) {
-        uint256 i = x / 1_000_000;
-        uint256 f = x % 1_000_000;
-        return string(abi.encodePacked(Strings.toString(i), ".", _pad6(uint32(f))));
-    }
-
-    function _dec6s(int256 x) private pure returns (string memory) {
-        if (x < 0) {
-            return string(abi.encodePacked("-", _dec6(uint256(-x))));
-        }
-        return _dec6(uint256(x));
-    }
-
-    function _pad6(uint32 f) private pure returns (string memory) {
-        bytes memory b = new bytes(6);
-        for (uint256 k; k < 6; ++k) {
-            b[5 - k] = bytes1(uint8(48 + (f % 10)));
-            f /= 10;
-        }
-        return string(b);
+        string memory s = Text.fixed6(int256(uint256(s1e6)));
+        return string(abi.encodePacked("matrix(", s, " 0 0 ", s, " ", Text.fixed6(tx1e6), " ", Text.fixed6(ty1e6), ")"));
     }
 }

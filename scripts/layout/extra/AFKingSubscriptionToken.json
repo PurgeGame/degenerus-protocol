@@ -4,8 +4,9 @@
  "source": "contracts/AFKingSubscriptionToken.sol",
  "solc": "0.8.38",
  "sources_sha256": {
-  "contracts/AFKingSubscriptionToken.sol": "044f01d229781650e52af854a2d0569bec657ad2142adb6fc7feeb2b26d1eb20",
-  "contracts/ContractAddresses.sol": "3cc2435d1590bd110138a9907c5fbeb03e6f79b4d4f54bf6fc8479bb00c9c010"
+  "contracts/AFKingSubscriptionToken.sol": "f19b6643e8d5e08ad7483b7e43e972fc912e9afee503fea2291ff5be808c9e10",
+  "contracts/ContractAddresses.sol": "3cc2435d1590bd110138a9907c5fbeb03e6f79b4d4f54bf6fc8479bb00c9c010",
+  "contracts/libraries/Text.sol": "4be516693a43a7c9c1a98932fe9434a2a10c90476c7bfb1f414ea5b18f386d9a"
  },
  "rows": [
   {

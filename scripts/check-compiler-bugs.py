@@ -47,7 +47,7 @@ REVIEWED = {
 }
 
 # sha256 over the sorted contracts/ lines of docs/audit/source-sha256.txt at the reviewed build.
-STORE_ELIMINATOR_REVIEWED = "8dea3c1c9f20ce511c9722ad8f1797486fb5f2b573c9f5be29dca1d80a6a1e47"
+STORE_ELIMINATOR_REVIEWED = "2a193883731c33e0cc7057c337089d8747a8a21785389d97d51c4ea2a0b7ea8d"
 
 COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 STRUCT = re.compile(r"\bstruct\s+(\w+)\s*\{(.*?)\}", re.S)

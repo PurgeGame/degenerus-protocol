@@ -1004,7 +1004,7 @@ def prepare(work: Path, mid: str, edits):
 def fast_build(tree: Path, out: Path):
     """AST-only standard-JSON build-info (the analysis reads only the AST and the ABI)."""
     solc = os.environ.get("RNG_SOLC", os.path.expanduser("~/.svm/0.8.38/solc-0.8.38"))
-    settings = {"remappings": ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"],
+    settings = {"remappings": ["forge-std/=lib/forge-std/src/"],
                 "optimizer": {"enabled": True, "runs": 1000}, "evmVersion": "osaka",
                 "outputSelection": {"*": {"": ["ast"], "*": ["abi"]}}}
     sources = {str(p.relative_to(tree)): {"content": p.read_text()} for p in sorted((tree / "contracts").rglob("*.sol"))}

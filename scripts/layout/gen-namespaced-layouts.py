@@ -36,7 +36,7 @@ def solc_storage_layout(root: Path, unit: str, source: dict, contract: str):
     ver = re.search(r'solc_version\s*=\s*"([\d.]+)"', (root / "foundry.toml").read_text()).group(1)
     solc = os.environ.get("RNG_SOLC", os.path.expanduser(f"~/.svm/{ver}/solc-{ver}"))
     inp = {"language": "Solidity", "sources": {unit: source},
-           "settings": {"remappings": ["@openzeppelin/=node_modules/@openzeppelin/", "forge-std/=lib/forge-std/src/"],
+           "settings": {"remappings": ["forge-std/=lib/forge-std/src/"],
                         "evmVersion": "osaka", "outputSelection": {unit: {contract: ["storageLayout"]}}}}
     allow = ",".join([str(root), str((root / "node_modules").resolve()), str((root / "lib").resolve())])
     r = subprocess.run([solc, "--standard-json", "--base-path", str(root), "--allow-paths", allow],

@@ -25,8 +25,7 @@ pragma solidity 0.8.38;
  */
 
 import {ContractAddresses} from "./ContractAddresses.sol";
-import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {Text} from "./libraries/Text.sol";
 
 /// @dev Icons32 data contract interface for SVG icon fragments and symbol names.
 interface IIcons32 {
@@ -124,11 +123,10 @@ contract DegenerusDeityPass {
 
     uint16 private constant ICON_VB = 512;
 
-    /// @dev The three-ring badge radii on the ±50 card: one big badge with
-    ///      ring ratios mid = 0.78 × outer and inner = 0.62 × outer (integer-floored),
-    ///      sized to leave a 4-unit gutter inside the card stroke.
-    uint32 private constant RING_OUTER = 46;
-    uint32 private constant RING_MID = 35;
+    /// @dev Inner radius of the three-ring badge on the ±50 card, which the symbol is
+    ///      fitted into. _rings draws 46, 35 and this 28: mid = 0.78 × outer and
+    ///      inner = 0.62 × outer (integer-floored), sized to leave a 4-unit gutter
+    ///      inside the card stroke.
     uint32 private constant RING_INNER = 28;
 
     /// @dev Dice 6 is quadrant 3 index 5 — token 29, since tokenURI derives
@@ -229,7 +227,7 @@ contract DegenerusDeityPass {
         uint8 symbolIdx = uint8(tokenId % 8);
         string memory symbolName = icons.symbol(quadrant, symbolIdx);
         if (bytes(symbolName).length == 0) {
-            symbolName = string(abi.encodePacked("Dice ", Strings.toString(symbolIdx + 1)));
+            symbolName = string(abi.encodePacked("Dice ", Text.dec(symbolIdx + 1)));
         }
         bool isCrypto = quadrant == 0;
 
@@ -259,16 +257,16 @@ contract DegenerusDeityPass {
         }
 
         string memory json = string(abi.encodePacked(
-            '{"name":"Deity Pass #', Strings.toString(tokenId), ' - ', symbolName,
+            '{"name":"Deity Pass #', Text.dec(tokenId), ' - ', symbolName,
             '","description":"Degenerus Deity Pass. Grants divine authority over the ',
             symbolName, ' symbol.","image":"data:image/svg+xml;base64,',
-            Base64.encode(bytes(svg)),
+            Text.base64(bytes(svg)),
             '"}'
         ));
 
         return string(abi.encodePacked(
             "data:application/json;base64,",
-            Base64.encode(bytes(json))
+            Text.base64(bytes(json))
         ));
     }
 
@@ -348,17 +346,11 @@ contract DegenerusDeityPass {
     ///      `inverted` swaps the middle and inner fills for the gold Dice 6 only.
     function _rings(string memory outer, bool inverted) private pure returns (string memory) {
         return string(abi.encodePacked(
-            '<circle r="',
-            Strings.toString(uint256(RING_OUTER)),
-            '" fill="',
+            '<circle r="46" fill="',
             outer,
-            '"/><circle r="',
-            Strings.toString(uint256(RING_MID)),
-            '" fill="',
+            '"/><circle r="35" fill="',
             inverted ? "#fff" : "#111",
-            '"/><circle r="',
-            Strings.toString(uint256(RING_INNER)),
-            '" fill="',
+            '"/><circle r="28" fill="',
             inverted ? "#111" : "#fff",
             '"/>'
         ));
@@ -450,7 +442,7 @@ contract DegenerusDeityPass {
         int256 tx1e6,
         int256 ty1e6
     ) private pure returns (string memory) {
-        string memory s = _dec6(uint256(s1e6));
+        string memory s = Text.fixed6(int256(uint256(s1e6)));
         return string(
             abi.encodePacked(
                 "matrix(",
@@ -458,34 +450,12 @@ contract DegenerusDeityPass {
                 " 0 0 ",
                 s,
                 " ",
-                _dec6s(tx1e6),
+                Text.fixed6(tx1e6),
                 " ",
-                _dec6s(ty1e6),
+                Text.fixed6(ty1e6),
                 ")"
             )
         );
-    }
-
-    function _dec6(uint256 x) private pure returns (string memory) {
-        uint256 i = x / 1_000_000;
-        uint256 f = x % 1_000_000;
-        return string(abi.encodePacked(Strings.toString(i), ".", _pad6(uint32(f))));
-    }
-
-    function _dec6s(int256 x) private pure returns (string memory) {
-        if (x < 0) {
-            return string(abi.encodePacked("-", _dec6(uint256(-x))));
-        }
-        return _dec6(uint256(x));
-    }
-
-    function _pad6(uint32 f) private pure returns (string memory) {
-        bytes memory b = new bytes(6);
-        for (uint256 k; k < 6; ++k) {
-            b[5 - k] = bytes1(uint8(48 + (f % 10)));
-            f /= 10;
-        }
-        return string(b);
     }
 
     // -------------------------------------------------------------------------
