@@ -116,7 +116,7 @@ contract MineFlipIdProbe is RngTwinHandler {
         RngTwinHandler(g, v, st, a, address(0xB0B5), 0, e, f, "MFD_") {}
 
     function idKeyOf(Vm.Log memory l) external pure returns (bytes32) {
-        return _idKey(l, _kindOf(l));
+        return _idKey(l, _kindOf(l), 0);
     }
 }
 

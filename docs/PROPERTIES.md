@@ -56,8 +56,8 @@ Nothing a player does after a VRF request changes what that request's word selec
 recipient, a trait, a bucket, an entry, a roll, a tier or a win flag. This holds whether the action
 lands before the fulfilment, between the fulfilment and the first mining call, or between the
 mining calls that consume the word. Some amounts still follow live reads at settlement (pool
-balances and prices, among them the cap on a Degenerette spin's ETH share), and a claimant chooses
-when to claim.
+balances and prices, among them the cap on a Degenerette spin's ETH share and the part of a large
+box that may roll tickets), and a claimant chooses when to claim.
 
 - **Implementation.** The request's seals (above); consumer stages read the sealed cohorts, the
   frozen pools and the recorded word.
@@ -68,10 +68,14 @@ when to claim.
     them, each under the delivered word and a second word, on one seeded clock and gas schedule.
     The word's effect must be the same with and without the actions. Also run from a Degenesis
     week (`RngTwinWorldDegenesis.inv.t.sol`) and from the ending, a BAF level and a Decimator level
-    (`RngTwinWorldLevels.inv.t.sol`). Three record kinds are left out of the comparison, each with
+    (`RngTwinWorldLevels.inv.t.sol`). Four record kinds are left out of the comparison, each with
     its reason in `RngTwinHandler._idExcluded`: a WWXRP draw claim of a day the window's word does
     not settle, quest rolls when the actions moved the next request's state (quests roll at the
-    request), and pack claims when a world never reached a point with the daily lock released.
+    request), pack claims when a world never reached a point with the daily lock released, and what
+    the second roll of a box above the ticket limit paid. That limit is a tenth of the live
+    futurepool, so for such a box the owner, the level and the second roll are compared, and the
+    ticket count and its rounding are not
+    (`::test_TwinWindowBoxTicketLimitKeepsIdentity`).
   - Golden ticket, `test/fuzz/GoldenTicketCommitmentFreeze.t.sol`:
     `::test_ArmDayDoorsLeaveTheArmedTicketUnchanged` ("doors after the request moved the arm draw"),
     `::test_ResolveDayDoorsLeaveTheGoldenRungUnchanged` ("doors after the request moved the resolve

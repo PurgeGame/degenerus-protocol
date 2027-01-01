@@ -8,6 +8,7 @@ import {sDGNRS} from "../../../contracts/sDGNRS.sol";
 import {GameSlots} from "../../helpers/GameSlots.sol";
 import {EndingWitness} from "../helpers/EndingWitness.sol";
 import {MintPaymentKind} from "../../../contracts/interfaces/IDegenerusGame.sol";
+import {BoxOrderLib} from "../../helpers/BoxOrderLib.sol";
 
 /// @title RngTwinWorld -- the any-input campaign with clock-matched twin worlds for VRF requests
 /// @notice Property (t), checked by RngTwinHandler for the requests of the campaign: the first
@@ -267,6 +268,42 @@ contract RngTwinWorld is AnyInputSafety {
         vm.warp(at + 1 days);
         due = EndingWitness.purchaseTimeoutDue(address(game));
         vm.warp(at);
+    }
+
+    /// @notice Boxes around the ticket limit. A ticket roll makes tickets for at most a tenth of the live
+    ///         futurepool and the rest takes a second roll, so a purchase after the request moves how much
+    ///         of a limited box becomes tickets, and can lift a box at the edge over the limit. Forty
+    ///         wallets hold one box each, of 30 to 69 ETH, against a futurepool of about 400 ETH; three
+    ///         ticket orders of 100 ETH land in the window. Every box keeps its owner and its level, every
+    ///         wallet limited in both worlds keeps its second roll, and everything else is compared whole.
+    function test_TwinWindowBoxTicketLimitKeepsIdentity() public virtual {
+        if (!_genesisFixture()) vm.skip(true);
+        RngTwinHandler t = RngTwinHandler(address(handler));
+        for (uint256 i; i < 40; ++i) {
+            address owner = address(uint160(0xB0B0000 + i));
+            uint256 size = (30 + i) * 1 ether;
+            vm.deal(owner, size);
+            vm.prank(owner);
+            game.purchaseOrderFor{value: size}(0, 0, BoxOrderLib.boCustom(size), bytes32(0), MintPaymentKind.DirectEth, false);
+        }
+        // The orders' own ETH stays in the Game; the pools are set to a next pool short of its target
+        // and the futurepool whose tenth the sizes straddle.
+        vm.store(address(game), bytes32(GameSlots.PRIZE_POOLS_PACKED), bytes32((uint256(400 ether) << 128) | 1 ether));
+        bytes[] memory d1 = new bytes[](2);
+        d1[0] = abi.encodeCall(handler.prog_bigBuy, (1, 100 ether));
+        d1[1] = abi.encodeCall(handler.prog_bigBuy, (3, 100 ether));
+        bytes[] memory d2 = new bytes[](1);
+        d2[0] = abi.encodeCall(handler.prog_bigBuy, (4, 100 ether));
+        t.scriptWindow(d1, d2);
+        handler.prog_warp(2 days);
+        handler.prog_mineFlip(0);
+        t.settle();
+        assertGe(t.compared(), 1, "the daily window was twinned and compared");
+        assertGe(t.landedD1(78), 1, "an order landed between request and fulfilment");
+        assertGe(t.landedD2(78), 1, "an order landed between fulfilment and first mining call");
+        assertGt(t.limitedBoxes(), 0, "a box above the ticket limit took a second roll");
+        assertEq(t.limitSplitWindows(), 1, "an order moved a box over the limit");
+        RngTwinReport.checkIdentity(t);
     }
 
     /// @notice The same doors on a matured game. Real play takes the game to level 3 with daily FLIP

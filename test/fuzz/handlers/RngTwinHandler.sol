@@ -170,6 +170,8 @@ contract RngTwinHandler is AnyInputHandler {
         bool donated;
         bool questLive;
         bool packProbeOff;
+        uint256 limited;
+        uint256 limitSplit;
         uint24 openDay;
         Plan p;
         World a1;
@@ -193,7 +195,9 @@ contract RngTwinHandler is AnyInputHandler {
     ///      in the pass purchase sDGNRS makes from its balance; and, per world in log order, the
     ///      first position its mining calls appended to each box buffer, the record bounties it
     ///      paid as (wallet id << 128) | FLIP paid, and the wallets whose spin hit the pool cap
-    ///      with the records of that spin still to come (CAP_BOX, CAP_SPIN, CAP_CREDIT).
+    ///      with the records of that spin still to come (CAP_BOX, CAP_SPIN, CAP_CREDIT). The last four:
+    ///      the two wallet sets of _boxLimits, the wallet whose limited box is being reported, and the
+    ///      words the record at hand leaves out of its identity key on top of _idSpec.
     struct Ctx {
         bool terminal;
         uint256[] mintDelta;
@@ -205,6 +209,10 @@ contract RngTwinHandler is AnyInputHandler {
         uint256[] capId;
         uint256[] capOpen;
         uint256 nCap;
+        uint256 limited;
+        uint256 limitSplit;
+        uint256 restOf;
+        uint256 idDrop;
     }
 
     struct Cmp {
@@ -306,6 +314,10 @@ contract RngTwinHandler is AnyInputHandler {
     bytes32 internal constant K_CLAIM_STATE = keccak256(abi.encode(ContractAddresses.COINFLIP, CLAIM_STATE_TOPIC));
     bytes32 internal constant K_PRIZE_CREDITED = keccak256(abi.encode(ContractAddresses.WWXRP, PRIZE_CREDITED_TOPIC));
     bytes32 internal constant K_DRAW_CLAIMED = keccak256(abi.encode(ContractAddresses.WWXRP, DRAW_CLAIMED_TOPIC));
+    bytes32 internal constant K_BOX_REST = keccak256(abi.encode(ContractAddresses.GAME, BOX_REST_TOPIC));
+    bytes32 internal constant K_BOX_SPIN = keccak256(abi.encode(ContractAddresses.GAME, BOX_SPIN_TOPIC));
+    bytes32 internal constant K_BOX_DGNRS = keccak256(abi.encode(ContractAddresses.GAME, BOX_DGNRS_TOPIC));
+    bytes32 internal constant K_BOX_PASSES = keccak256(abi.encode(ContractAddresses.GAME, BOX_PASSES_TOPIC));
     bytes32 internal constant K_TRAITS = keccak256(abi.encode(ContractAddresses.GAME, TRAITS_GENERATED_TOPIC));
     bytes32 internal constant K_QUEST_SLOT = keccak256(abi.encode(ContractAddresses.QUESTS, QUEST_SLOT_TOPIC));
     bytes32 internal constant K_QUEST_LEVEL = keccak256(abi.encode(ContractAddresses.QUESTS, QUEST_LEVEL_TOPIC));
@@ -338,6 +350,9 @@ contract RngTwinHandler is AnyInputHandler {
     bytes32 internal constant PAYOUT_CAPPED_TOPIC = keccak256("PayoutCapped(uint32,uint256,uint256)");
     bytes32 internal constant PLAYER_CREDITED_TOPIC = keccak256("PlayerCredited(uint32,uint256)");
     bytes32 internal constant BOX_SPIN_TOPIC = keccak256("BoxSpin(uint32,uint64,uint256,uint256,uint256)");
+    bytes32 internal constant BOX_REST_TOPIC = keccak256("BoxRestRolled(uint32,uint256,uint256,uint8)");
+    bytes32 internal constant BOX_DGNRS_TOPIC = keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)");
+    bytes32 internal constant BOX_PASSES_TOPIC = keccak256("LootBoxCrapsPasses(uint32,uint32,uint32,uint24)");
     bytes32 internal constant LOOTBOX_REWARD_TOPIC = keccak256("LootBoxReward(uint32,uint8,uint256,uint256)");
     bytes32 internal constant LOOTBOX_OPENED_TOPIC =
         keccak256("LootBoxOpened(uint32,uint48,uint256,uint24,uint32,uint256,bool)");
@@ -469,6 +484,10 @@ contract RngTwinHandler is AnyInputHandler {
     uint256 public liveEvents;
     /// @dev Windows where the four worlds differ in the pass purchase sDGNRS makes from its balance.
     uint256 public protoBuyWindows;
+    /// @dev Second rolls of boxes above the ticket limit in world A(W), and windows where doors moved a
+    ///      box over that limit, so that one world of a pair holds a second roll the other does not.
+    uint256 public limitedBoxes;
+    uint256 public limitSplitWindows;
     /// @dev Windows where a door changed a loan settlement (repaid instead of seized, or the reverse).
     uint256 public loanDiffWindows;
     bool internal _liveNoted;
@@ -1550,6 +1569,9 @@ contract RngTwinHandler is AnyInputHandler {
                     || h != _protoBuy(x.b2.rec, c.cut);
                 if (ctx.protoBuy) ++protoBuyWindows;
             }
+            _boxLimits(x, c.cut);
+            ctx.limited = x.limited;
+            ctx.limitSplit = x.limitSplit;
             ctx.terminal = x.p.terminal;
             ctx.mintDelta = x.b1.mintDelta;
             for (uint256 i = 1; i < MINT_IDS; ++i) ctx.mintDelta[i] |= x.b2.mintDelta[i];
@@ -2206,6 +2228,7 @@ contract RngTwinHandler is AnyInputHandler {
         ctx.bounties = new uint256[](BOUNTY_CAP);
         ctx.nBounties = 0;
         ctx.nCap = 0;
+        ctx.restOf = 0;
         uint256 n;
         for (uint256 q; q < r.k; ++q) {
             for (uint256 i; i < r.parts[q].length; ++i) {
@@ -2319,6 +2342,45 @@ contract RngTwinHandler is AnyInputHandler {
         }
     }
 
+    /// @dev A ticket roll makes tickets for at most a tenth of the live futurepool (at least 10 ETH) and
+    ///      the rest of the box takes a second roll (LootboxModule._ticketPart, _rollRest), logged as
+    ///      BoxRestRolled ahead of the box's own LootBoxOpened. An order that moves the pool after the
+    ///      request moves that split, and lifts a box at the edge over the limit. Finds the wallets with
+    ///      such a box in any world, and those whose number of second rolls differs within a pair.
+    function _boxLimits(Win memory x, uint8 cut) internal {
+        int256[256] memory p1;
+        int256[256] memory p2;
+        limitedBoxes += _countRests(x.a1.rec, cut, p1, 1, x);
+        _countRests(x.b1.rec, cut, p1, -1, x);
+        _countRests(x.a2.rec, cut, p2, 1, x);
+        _countRests(x.b2.rec, cut, p2, -1, x);
+        for (uint256 i; i < 256; ++i) if (p1[i] != 0 || p2[i] != 0) x.limitSplit |= uint256(1) << i;
+        if (x.limitSplit != 0) ++limitSplitWindows;
+    }
+
+    function _countRests(Rec memory r, uint8 cut, int256[256] memory per, int256 step, Win memory x)
+        internal
+        pure
+        returns (uint256 n)
+    {
+        for (uint256 q; q < r.k; ++q) {
+            if (r.phaseOf[q] & 0x7f > cut) continue;
+            for (uint256 i; i < r.parts[q].length; ++i) {
+                Vm.Log memory l = r.parts[q][i];
+                if (l.emitter != GAME_ADDR || l.topics.length != 2 || l.topics[0] != BOX_REST_TOPIC) continue;
+                uint256 id = uint256(l.topics[1]) & 0xff;
+                per[id] += step;
+                x.limited |= uint256(1) << id;
+                ++n;
+            }
+        }
+    }
+
+    /// @dev Whether wallet `id` is in a set of `_boxLimits` (sets hold ids modulo 256).
+    function _inSet(uint256 set, uint256 id) internal pure returns (bool) {
+        return (set >> (id & 0xff)) & 1 != 0;
+    }
+
     /// @dev The record of one event: hashes and small values only. The projections and encodings
     ///      built on the way are read once, so their memory is handed back: a window's four worlds
     ///      can hold tens of thousands of events, and a compare that outgrows the EVM memory limit
@@ -2329,6 +2391,7 @@ contract RngTwinHandler is AnyInputHandler {
             free := mload(0x40)
         }
         e.kind = _kindOf(l);
+        ctx.idDrop = 0;
         (bytes memory plain, bytes memory donation) = _project(l, ctx);
         e.key = keccak256(abi.encode(e.kind, l.topics, plain));
         e.keyD = keccak256(abi.encode(e.kind, l.topics, donation));
@@ -2336,7 +2399,7 @@ contract RngTwinHandler is AnyInputHandler {
         e.src = src;
         e.t1 = l.topics.length > 1 ? uint32(uint256(l.topics[1])) : 0;
         e.phase = phase;
-        e.idKey = _idKey(l, e.kind);
+        e.idKey = _idKey(l, e.kind, ctx.idDrop);
         assembly ("memory-safe") {
             mstore(0x40, free)
         }
@@ -2351,7 +2414,8 @@ contract RngTwinHandler is AnyInputHandler {
     ///      fields that state the selection. Topics always count. Of the data words, `drop`
     ///      lists the ones left out (amounts, running balances) and `flag` the ones reduced to
     ///      zero or nonzero (which reward came out, not how much). The comment above each line
-    ///      names what is compared. No field of this tier is masked by window or by wallet.
+    ///      names what is compared. No field of this tier is masked by window or by wallet, except
+    ///      what a box above the ticket limit turned into (see _project and _idExcluded (4)).
     ///      A lootbox's DGNRS tier has no record of its own: LootBoxDgnrsBatch logs only token
     ///      amounts priced off the live Lootbox pool (LootboxModule._lootboxDgnrsReward). The
     ///      tier is a slice of the box seed, the same seed whose other slices decide the branch
@@ -2408,12 +2472,14 @@ contract RngTwinHandler is AnyInputHandler {
         if (t == DEGENERETTE_TOPIC) return (true, 0x01, 0x00);
         // wallet, box index, rolled level, rounding, whether tickets and whether FLIP came out
         if (t == LOOTBOX_OPENED_TOPIC) return (true, 0x01, 0x0c);
+        // wallet, second roll of a box above the ticket limit
+        if (t == BOX_REST_TOPIC) return (true, 0x03, 0x00);
         // player, bet, packed spins
         if (t == BOX_SPIN_TOPIC) return (true, 0x0c, 0x00);
         // wallet (the DGNRS branch was rolled)
-        if (t == keccak256("LootBoxDgnrsBatch(uint32,uint256,uint256)")) return (true, 0x03, 0x00);
+        if (t == BOX_DGNRS_TOPIC) return (true, 0x03, 0x00);
         // wallet, day, whether normal and whether high-roller passes came out
-        if (t == keccak256("LootBoxCrapsPasses(uint32,uint32,uint32,uint24)")) return (true, 0x00, 0x03);
+        if (t == BOX_PASSES_TOPIC) return (true, 0x00, 0x03);
         // wallet, boon kind, boon tier
         if (t == LOOTBOX_REWARD_TOPIC) return (true, 0x01, 0x00);
         // wallet, target level, entries per level, stats boost, freeze level
@@ -2505,10 +2571,11 @@ contract RngTwinHandler is AnyInputHandler {
     }
 
     /// @dev An identity record's key: kind, topics and the whitelisted data. Zero for a kind
-    ///      outside the whitelist.
-    function _idKey(Vm.Log memory l, bytes32 kind) internal pure returns (bytes32) {
+    ///      outside the whitelist. `live` names words of this one record a live read moves (_project).
+    function _idKey(Vm.Log memory l, bytes32 kind, uint256 live) internal pure returns (bytes32) {
         (bool id, uint256 drop, uint256 flag) = _idSpec(_topicOf(l));
         if (!id) return bytes32(0);
+        drop |= live;
         bytes memory data = bytes.concat(l.data);
         if (kind == K_TRAITS) data = _streamOnly(data);
         for (uint256 w; w < 16 && (w + 1) * 32 <= data.length; ++w) {
@@ -2560,7 +2627,7 @@ contract RngTwinHandler is AnyInputHandler {
         if (merged) _sort(a);
     }
 
-    /// @dev The three conditions under which an identity record is left out, each with its flow.
+    /// @dev The four conditions under which an identity record is left out, each with its flow.
     ///      (1) A WWXRP DrawClaimed of a day other than the one the window's word settles
     ///      (Plan.drawDay: day d - 1 of a daily request for day d). WWXRP.claim computed it from a
     ///      word recorded before the window and from an entry bank closed at that word's request
@@ -2590,7 +2657,16 @@ contract RngTwinHandler is AnyInputHandler {
     ///      their open days from the logical day, so a world probes its packs at the first boundary
     ///      between mining calls with the lock released (_packProbe). A world that shows no such
     ///      boundary before it sends the next daily request has no pack record to compare.
+    ///      (4) What the second roll of a box above the ticket limit paid (_boxLimits). How many Craps
+    ///      passes it makes, and of which kind, follows its size, so the wallet's pass record is left
+    ///      out; the roll itself is compared. Where doors moved a box over the limit, one world has no
+    ///      second roll to compare, so that wallet's second rolls and the two kinds of record they can
+    ///      add are left out. Every box of the wallet still has its owner and its level compared.
     function _idExcluded(Ev memory e, Win memory x) internal pure returns (bool) {
+        if (e.kind == K_BOX_PASSES && _inSet(x.limited, e.t1)) return true;
+        if ((e.kind == K_BOX_REST || e.kind == K_BOX_SPIN || e.kind == K_BOX_DGNRS) && _inSet(x.limitSplit, e.t1)) {
+            return true;
+        }
         if (e.kind == K_DRAW_CLAIMED) return e.t1 != x.p.drawDay;
         if (e.kind == K_QUEST_SLOT || e.kind == K_QUEST_LEVEL) return x.questLive;
         if (e.phase & PHASE_MASK == PROBE) return x.packProbeOff;
@@ -2840,7 +2916,8 @@ contract RngTwinHandler is AnyInputHandler {
             // fresh box; PayoutCapped logs both parts (words 0, 1). The split is a live read, so
             // the same parts are masked where that spin echoes them, each once, in log order
             // after its PayoutCapped: the first single-box LootBoxOpened of the wallet
-            // (lootboxIndex 0: amount, futureTickets and flip, words 0, 2, 3) with the
+            // (lootboxIndex 0: amount, futureTickets, flip and the rounding of the ticket count, words
+            // 0, 2, 3, 4; the rounding in the identity tier too) with the
             // LootBoxReward.lootboxAmount records before it, the first BoxSpin.ethShare (word 3;
             // a Degenerette bet closes with DegeneretteResolved instead, which drops the mark)
             // and the first PlayerCredited.amount (the owner's flush). What the box rolled and
@@ -2855,6 +2932,16 @@ contract RngTwinHandler is AnyInputHandler {
             if (t == PAYOUT_CAPPED_TOPIC) {
                 plain = _maskWords(plain, 0x03);
                 _capArm(ctx, uint256(l.topics[1]));
+            }
+            // A box above the ticket limit (_boxLimits): the part that took the second roll (word 1) is
+            // the live read, and so are, on the LootBoxOpened that follows for that wallet, the ticket
+            // count, the FLIP of the second roll and the rounding of the count (words 2, 3, 4), and the
+            // entries the wallet is then queued. In a window where doors moved a box of the wallet over
+            // the limit, the same words of all its boxes. The second roll's own payout events keep their
+            // amounts in the amount tier.
+            else if (t == BOX_REST_TOPIC) {
+                plain = _maskWords(plain, _capHas(ctx, uint256(l.topics[1]), CAP_BOX) ? 0x03 : 0x02);
+                ctx.restOf = uint256(l.topics[1]);
             } else if (t == BOX_SPIN_TOPIC) {
                 _capTake(ctx, uint256(l.topics[1]), CAP_TAIL);
                 if (_capTake(ctx, uint256(l.topics[1]), CAP_SPIN)) plain = _maskWords(plain, 0x08);
@@ -2863,13 +2950,21 @@ contract RngTwinHandler is AnyInputHandler {
             } else if (t == LOOTBOX_REWARD_TOPIC) {
                 if (_capHas(ctx, uint256(l.topics[1]), CAP_BOX | CAP_TAIL)) plain = _maskWords(plain, 0x01);
             } else if (t == ENTRIES_QUEUED_TOPIC) {
-                if (_capHas(ctx, uint256(l.topics[1]), CAP_TAIL)) plain = _maskWords(plain, 0x02);
+                if (_capHas(ctx, uint256(l.topics[1]), CAP_TAIL) || _inSet(ctx.limited, uint256(l.topics[1]))) {
+                    plain = _maskWords(plain, 0x02);
+                }
             } else if (t == LOOTBOX_OPENED_TOPIC) {
                 _capTake(ctx, uint256(l.topics[1]), CAP_TAIL);
                 if (uint256(l.topics[2]) == 0 && _capTake(ctx, uint256(l.topics[1]), CAP_BOX)) {
-                    plain = _maskWords(plain, 0x0D);
+                    plain = _maskWords(plain, 0x1D);
+                    ctx.idDrop = 0x10;
                     _capSet(ctx, uint256(l.topics[1]), CAP_TAIL);
                 }
+                if (ctx.restOf == uint256(l.topics[1]) || _inSet(ctx.limitSplit, uint256(l.topics[1]))) {
+                    plain = _maskWords(plain, 0x1C);
+                    ctx.idDrop = 0x1C;
+                }
+                ctx.restOf = 0;
             } else if (t == PLAYER_CREDITED_TOPIC) {
                 _capTake(ctx, uint256(l.topics[1]), CAP_TAIL);
                 if (_capTake(ctx, uint256(l.topics[1]), CAP_CREDIT)) plain = _maskWords(plain, 0x01);
@@ -3213,6 +3308,7 @@ contract RngTwinHandler is AnyInputHandler {
         if (t == 0x71f782c53110506170b2c2fdb124bd0514425586c35256c3cf90130968da0030) return 8; // DegeneretteResolved
         if (t == 0x5230c56a3134173993250f07fb9fc00e2bbb69405d8a5141dab75a773305877b) return 9; // LootBoxOpened
         if (t == 0xaf54de18405fee6a9b2a04bbc29fee2fd455db0cb5c40018d8f335288383f207) return 9; // BoxSpin
+        if (t == 0x1b45226a90e177c8233f8dc38b2584eb4b024732bc6a63e99246219b625845dc) return 9; // BoxRestRolled
         if (t == 0x698ac7708d17ce5cceb9c89043556272a4458a68c143e1d7909dc066d168c3ad) return 9; // LootBoxDgnrsBatch
         if (t == 0x0e2d5969aedbdcc6a499102f44525002ef2496952536920c5d25eac834703ea6) return 9; // LootBoxCrapsPasses
         if (t == 0xaae9481ad8d26782061c9ed9d2cb533e983079c1e25591e81dd610de7b7ccbc5) return 9; // LootBoxReward
@@ -3428,8 +3524,13 @@ library RngTwinReport {
 
     /// @dev Both tiers from the handler's own counters, with no report mode: the self-tests use it.
     function checkStrict(RngTwinHandler t) internal view {
-        if (t.idDiffWindows() != 0) revert(string.concat(IDENTITY_FAILED, _detail(t.notes(), true)));
+        checkIdentity(t);
         checkAmounts(t);
+    }
+
+    /// @dev Identity tier alone, from the handler's own counters.
+    function checkIdentity(RngTwinHandler t) internal view {
+        if (t.idDiffWindows() != 0) revert(string.concat(IDENTITY_FAILED, _detail(t.notes(), true)));
     }
 
     /// @dev Amount tier: every compared event in full, after the projections of the live fields.
@@ -3573,6 +3674,8 @@ library RngTwinReport {
         _add(p, "TW_LIVE_EVENTS", t.liveEvents());
         _add(p, "TW_LOAN_DIFF", t.loanDiffWindows());
         _add(p, "TW_PROTO_BUY", t.protoBuyWindows());
+        _add(p, "TW_LIMITED", t.limitedBoxes());
+        _add(p, "TW_LIMIT_SPLIT", t.limitSplitWindows());
         _add(p, "TW_LOST_WINDOWS", t.lostWindows());
         _add(p, "TW_LOST_EVENTS", t.lostEvents());
         _add(p, "TW_GAINED_WINDOWS", t.gainedWindows());
@@ -3701,6 +3804,8 @@ library RngTwinReport {
         );
         console.log("TWIN_REPORT windows where a door changed a loan settlement", _get(p, "TW_LOAN_DIFF"));
         console.log("TWIN_REPORT windows where the worlds differ in the sDGNRS pass purchase", _get(p, "TW_PROTO_BUY"));
+        console.log("TWIN_REPORT boxes above the ticket limit in A(W)", _get(p, "TW_LIMITED"));
+        console.log("TWIN_REPORT windows where doors moved a box over the ticket limit", _get(p, "TW_LIMIT_SPLIT"));
         console.log("TWIN_REPORT identity tier: A(W) identity records compared", _get(p, "TW_ID_EVENTS"));
         console.log("TWIN_REPORT identity tier: records that depend on the word", _get(p, "TW_ID_WD"));
         console.log("TWIN_REPORT IDENTITY windows with differences", _get(p, "TW_ID_WINDOWS"));
