@@ -594,6 +594,8 @@
     "--skip",
     "test/fuzz/KeeperRouterOneCategory.t.sol",
     "--skip",
+    "test/fuzz/LastDayBoxes.t.sol",
+    "--skip",
     "test/fuzz/LazyPassCenturyGate.t.sol",
     "--skip",
     "test/fuzz/LazyPassOverWhale.t.sol",
@@ -1274,6 +1276,8 @@
     "--skip",
     "test/gas/KeeperResolveBetWorstCaseGas.t.sol",
     "--skip",
+    "test/gas/LastDayGas.t.sol",
+    "--skip",
     "test/gas/LoanSeizureGas.t.sol",
     "--skip",
     "test/gas/LoanSeizureGlamsterdamGas.t.sol",
@@ -1659,6 +1663,6 @@
     "test/fuzz/TerminalLoanSettlement.t.sol",
     "test/fuzz/VrfRotationLiveness.t.sol"
   ],
-  "input_manifest": "20270101T105149.090275Z-f10b80b6/focused-01-inputs.json",
-  "input_manifest_sha256": "b62de6e77bf1697cae5b5306717909d21807d8eeed25a3aa08c03ec3509d8c09"
+  "input_manifest": "20270102T024511.845106Z-aca6a0ec/focused-01-inputs.json",
+  "input_manifest_sha256": "4713c086f8bc82641a9f1c096d8de5c48d93980b1155b5c668163d2b743f5635"
 }

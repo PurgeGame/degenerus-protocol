@@ -125,8 +125,8 @@ skipped in either completed campaign or the final helper run.
 
 The independent split-arithmetic checker passed 23 checks, including sensitivity controls. Those are
 source-pinned mathematical models, not symbolic execution of every production payout caller.
-Structural gates also passed: 105 pool accesses, 143 VRF-window accesses, 412 RNG-taint sites, 198
-reviewed hash sites, including 142 RNG sites across 113 tags (plus one raw-bit exception), and 1,572
+Structural gates also passed: 107 pool accesses, 144 VRF-window accesses, 412 RNG-taint sites, 198
+reviewed hash sites, including 142 RNG sites across 113 tags (plus one raw-bit exception), and 1,582
 recipient/call expressions. These gates detect missing classifications and source drift. A manifest
 entry does not prove its classification correct.
 
@@ -149,7 +149,8 @@ The upstream credit families that must satisfy those premises are:
 | Redemption direct credits / box delivery | Only sDGNRS may invoke delivery; the protected Game reserve falls by the delivered value; batch claims are consumed once. | Reserve helper proof, redemption invariants, commitment and mature-composition tests. |
 | Degenesis reservation and split | The paid amount enters aggregate liability once; the cohort splits once; retained protocol balances are reclassifications of the reservation. | Degenesis solvency vectors and real split fixture. |
 | Loan repayment / automatic repayment / acquired-account sweeps | Lender credits must equal fresh ETH plus the debited source balances; sweeps only move existing value between account ledgers. | Independent loan ledger, terminal-loan conservation and mature composition. |
-| Purchase overpayment / AFKing funding | New funding credits must match received ETH, the received stETH balance delta of an AFKing pull, or an explicitly debited existing balance. | AFKing helper and shortfall proofs; purchase/custody tests. |
+| Purchase overpayment / AFKing funding | New funding credits must match received ETH, the received stETH balance delta of an AFKing pull, an explicitly debited existing balance, or the nominal stETH amount of a `saveLevelWithSteth` order. That last transfer is not measured: Lido's share rounding can leave custody up to 2 wei below the credit on each such order, the tolerance stated in [PROPERTIES.md](../PROPERTIES.md). | AFKing helper and shortfall proofs; purchase/custody tests. For the stETH order: the `LastDayBoxes` suite on the mock token and `test_lastDayOrdersPayInRealStethAndSaveTheLevel` on real Lido, neither of them part of the two retained campaigns. |
+| sDGNRS's own last-day box order | The order's cost leaves sDGNRS's claimable and AFKing balances and `claimablePool` by the same amount and enters the next prize pool: a reclassification of funded liability, with no new credit. Each debit must fit the balance it was sized from, and the order is placed at most once per last day. | Source tracing of `_sdgnrsBuysLastDay`, the `LastDayBoxes` suite and the pool-write and recipient-call manifest rows. The debit is written in that function and does not go through the purchase-shortfall helper, so that helper's proof does not cover it; the suite is not part of the two retained campaigns. |
 | Deterministic-ending deity refunds (below level 10) / terminal and dead-VRF entitlements | Refunds and payout weights must fit the available terminal pot; entitlement records must be consumed before reuse. | Source tracing and terminal tests; aggregate post-game solvency alone is insufficient. |
 | Protocol yield allocation | Only surplus beyond every counted obligation may be allocated, and credited shares plus retained yield must fit that surplus. | Production surplus-helper proof and earlier yield-solvency tests. |
 

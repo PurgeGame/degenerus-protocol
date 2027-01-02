@@ -452,9 +452,9 @@ The equations and per-phase transitions are in [Accounting](ACCOUNTING.md).
   post-game-over `claimablePool` only.
 - **Tolerance.** Lido moves whole shares, so each stETH submission or `saveLevelWithSteth` transfer
   can leave custody up to 2 wei below its nominal amount. Against real Lido the check allows exactly that
-  (`test/fork/ForkSteth.t.sol::_assertSolvent`, 2 wei per submission); no fork test calls
-  `saveLevelWithSteth` yet. The solvency suites below never rebase the mock token, so it stays at a
-  1:1 share rate and they check strict cover.
+  (`test/fork/ForkSteth.t.sol::_assertSolvent`, 2 wei per submission and per stETH order;
+  `test_lastDayOrdersPayInRealStethAndSaveTheLevel` places three such orders). The solvency suites
+  below never rebase the mock token, so it stays at a 1:1 share rate and they check strict cover.
 - **Tests.** `test/fuzz/invariant/EthSolvency.inv.t.sol::invariant_ethSolvency`;
   `test/fuzz/invariant/AnyInputSafety.inv.t.sol::invariant_anyInputSafety`;
   `test/fuzz/invariant/DegenesisSolvency.inv.t.sol::invariant_backingCoversObligations`,

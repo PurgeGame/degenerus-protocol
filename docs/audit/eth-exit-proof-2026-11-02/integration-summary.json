@@ -3,7 +3,7 @@
     "group": "focused",
     "batch": "focused-01",
     "source_files": 13,
-    "log": "20270101T095118.392809Z-a83add49/focused-01.log",
+    "log": "20270101T232155.101112Z-020ca452/focused-01.log",
     "command": [
       "forge",
       "test",
@@ -596,6 +596,8 @@
       "test/fuzz/KeeperRewardRoutingSameResults.t.sol",
       "--skip",
       "test/fuzz/KeeperRouterOneCategory.t.sol",
+      "--skip",
+      "test/fuzz/LastDayBoxes.t.sol",
       "--skip",
       "test/fuzz/LazyPassCenturyGate.t.sol",
       "--skip",
@@ -1267,6 +1269,8 @@
       "--skip",
       "test/gas/KeeperResolveBetWorstCaseGas.t.sol",
       "--skip",
+      "test/gas/LastDayGas.t.sol",
+      "--skip",
       "test/gas/LoanSeizureGas.t.sol",
       "--skip",
       "test/gas/LoanSeizureGlamsterdamGas.t.sol",
@@ -1657,14 +1661,14 @@
       "test/fuzz/invariant/RngWindowFreeze.inv.t.sol",
       "test/repro/MatureComposition.t.sol"
     ],
-    "input_manifest": "20270101T095118.392809Z-a83add49/focused-01-inputs.json",
-    "input_manifest_sha256": "b62de6e77bf1697cae5b5306717909d21807d8eeed25a3aa08c03ec3509d8c09",
+    "input_manifest": "20270101T232155.101112Z-020ca452/focused-01-inputs.json",
+    "input_manifest_sha256": "4713c086f8bc82641a9f1c096d8de5c48d93980b1155b5c668163d2b743f5635",
     "forge_exit_code": 0,
     "suites": 15,
     "passed": 60,
     "failed": 0,
     "skipped": 0,
     "exit_code": 0,
-    "run_id": "20270101T095118.392809Z-a83add49"
+    "run_id": "20270101T232155.101112Z-020ca452"
   }
 ]

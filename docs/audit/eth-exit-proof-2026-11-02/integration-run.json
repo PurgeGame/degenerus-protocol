@@ -1,7 +1,7 @@
 {
-  "run_id": "20270101T095118.392809Z-a83add49",
+  "run_id": "20270101T232155.101112Z-020ca452",
   "cwd": "<campaign-tree>",
-  "base_commit": "874819be26d354c9a264b65d91b215b990e62037",
+  "base_commit": "7543b1788bc60683ca20573fd19729df7a544fdc",
   "forge_version": "forge Version: 1.6.0-nightly\nCommit SHA: c07d504b4ae67754584f4e05ff0c547a43c50f7b\nBuild Timestamp: 2026-03-28T06:16:40.973328215Z (1774678600)\nBuild Profile: dist",
   "runner_sha256": "4aa68b6b9e1198c5fde3d495de179e47ff4b90fb50b9ca821c16d781ee7b1931",
   "effective_source_layout": {

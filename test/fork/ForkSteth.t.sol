@@ -8,6 +8,7 @@ import {ContractAddresses} from "../../contracts/ContractAddresses.sol";
 import {sDGNRS} from "../../contracts/sDGNRS.sol";
 import {DegenerusVaultShare} from "../../contracts/DegenerusVault.sol";
 import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
+import {BoxOrderLib} from "../helpers/BoxOrderLib.sol";
 
 /// @title ForkSteth -- every protocol stETH leg against the REAL Lido stETH (v3, contract version 4).
 /// @notice Lido moves SHARES: transfer(x) moves floor(x * shares / pooled) shares and submit(x) mints
@@ -21,7 +22,10 @@ import {ClaimableCreditSeeder} from "../helpers/ClaimableCreditSeeder.sol";
 ///             the measured Lido rounding: every Lido.submit the game makes mints up to 2 wei less
 ///             stETH than the ETH it sends, and nothing in the protocol makes that good, so a game
 ///             holding exactly its obligations is left up to 2 wei per stake short of them (until
-///             the next positive rebase). The budget is asserted per counted submit,
+///             the next positive rebase). A last-day box order paid in stETH
+///             (saveLevelWithSteth) is credited at its nominal amount while the transfer moves
+///             whole shares, so it can leave the game up to 2 wei short in the same way. The
+///             budget is asserted per counted submit and per stETH order,
 ///           - a positive rebase accrues to the game as yield over unchanged obligations.
 contract ForkStethTest is ForkDeployProtocol {
     /// @dev The per-transfer rounding bound at the pinned share rate: a recipient's balance rises
@@ -31,6 +35,9 @@ contract ForkStethTest is ForkDeployProtocol {
     bytes32 private constant LIDO_SUBMITTED = keccak256("Submitted(address,uint256,address)");
     bytes32 private constant WINNINGS_CLAIMED = keccak256("WinningsClaimed(uint32,uint256,uint128)");
     bytes32 private constant AFKING_STETH_FUNDED = keccak256("AfkingStethFunded(uint32,uint256,uint256)");
+    bytes32 private constant LOOT_BOX_BUY = keccak256("LootBoxBuy(uint32,uint48,uint32,uint256)");
+    bytes4 private constant NOT_ON_SALE = bytes4(keccak256("E()"));
+    uint256 private constant BOX_UNIT = 0.001 ether;
 
     address private driver = makeAddr("driver");
     address private alice = makeAddr("alice");
@@ -38,6 +45,8 @@ contract ForkStethTest is ForkDeployProtocol {
     uint256 private autoStakes;
     /// @dev Every Lido.submit the game made (automatic and manual): the solvency rounding budget.
     uint256 private lidoSubmits;
+    /// @dev Every last-day box order the game took in stETH: the same budget, per transfer.
+    uint256 private stethOrders;
 
     /// @dev The vault burns DGVE through this contract (CREATOR holds the initial DGVE supply).
     receive() external payable {}
@@ -59,7 +68,10 @@ contract ForkStethTest is ForkDeployProtocol {
     function _play(uint24 target, uint256 maxDays) private {
         vm.recordLogs();
         _playUntilLevel(driver, target, maxDays, 60 ether);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
+        _tallySubmits(vm.getRecordedLogs());
+    }
+
+    function _tallySubmits(Vm.Log[] memory logs) private {
         for (uint256 i; i < logs.length; ++i) {
             if (logs[i].emitter == ForkPins.STETH && logs[i].topics[0] == LIDO_SUBMITTED
                 && address(uint160(uint256(logs[i].topics[1]))) == address(game)) {
@@ -78,7 +90,8 @@ contract ForkStethTest is ForkDeployProtocol {
     }
 
     /// @dev SolvencyObligations with the Lido rounding budget made explicit: the backing may trail
-    ///      the obligations only by what the game's own submits lost to share rounding.
+    ///      the obligations only by what the game's own submits and the stETH orders it took lost to
+    ///      share rounding.
     function _assertSolvent(string memory where) private {
         uint256 b = _backing();
         uint256 o = _obligations();
@@ -87,7 +100,7 @@ contract ForkStethTest is ForkDeployProtocol {
         emit log_named_uint("  backing (ETH + real stETH)", b);
         emit log_named_uint("  obligations", o);
         emit log_named_uint("  strict deficit (wei)", deficit);
-        assertLe(deficit, STETH_ROUNDING * lidoSubmits, where);
+        assertLe(deficit, STETH_ROUNDING * (lidoSubmits + stethOrders), where);
     }
 
     function _seedClaimable(uint32 id, uint256 amount) private {
@@ -237,6 +250,149 @@ contract ForkStethTest is ForkDeployProtocol {
         // The game keeps running on the rebased token.
         _play(game.currentLvl() + 1, 20);
         _assertSolvent("after playing on the rebased token");
+    }
+
+    // ------------------------------------------------------------------ last-day orders in stETH
+
+    /// @notice A level short of its target on its last day takes box orders in real stETH
+    ///         (saveLevelWithSteth). sDGNRS's own order is placed by the request that opens that
+    ///         day. A buyer then pays one order partly and one wholly in stETH, and a third fills
+    ///         the level. The game credits the NOMINAL stETH amount and spends it in the same call,
+    ///         while Lido moves whole shares: each order may leave custody up to 2 wei below what
+    ///         the pool gained. That is the stated tolerance, and nothing makes it good before the
+    ///         next positive rebase. The level is saved: the door closes and the game goes on.
+    function test_lastDayOrdersPayInRealStethAndSaveTheLevel() public {
+        // A new game that nobody buys into: its first level reaches its last day short of the
+        // target. (A game that has been played fills idle levels from its future pool.)
+        address saver = makeAddr("saver");
+        _realSteth(saver, 10 ether);
+        vm.deal(saver, 1 ether);
+        vm.prank(saver);
+        lido.approve(address(game), type(uint256).max);
+
+        // An ordinary day: the level is in no need, so there is no stETH order.
+        vm.prank(saver);
+        vm.expectRevert(NOT_ON_SALE);
+        game.saveLevelWithSteth(0, BoxOrderLib.boCustom(1 ether), bytes32(0));
+
+        // sDGNRS goes into the last day with claimable ETH of its own.
+        uint32 sdgnrsId = game.walletIdOf_g3120(ContractAddresses.SDGNRS);
+        _seedClaimable(sdgnrsId, 3 ether);
+
+        // Nobody buys. Each day the buyer tries the first order; it is taken on the last day only.
+        uint256[5] memory pre;
+        uint256 ownOrder;
+        uint256 ownBudget;
+        bool taken;
+        for (uint256 day; day < 60 && !taken && !game.gameOver(); ++day) {
+            vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+            ownBudget = game.claimableWinningsOf(ContractAddresses.SDGNRS) + game.afkingFundingOf(ContractAddresses.SDGNRS);
+            vm.recordLogs();
+            _crank(200);
+            Vm.Log[] memory logs = vm.getRecordedLogs();
+            _tallySubmits(logs);
+            ownOrder = _boxOrdersOf(logs, sdgnrsId);
+            pre = _custody(saver);
+            vm.prank(saver);
+            try game.saveLevelWithSteth{value: 0.75 ether}(0, BoxOrderLib.boCustom(2 ether), bytes32(0)) {
+                taken = true;
+                emit log_named_uint("idle days to the level's last day", day + 1);
+            } catch {}
+        }
+        assertTrue(taken, "fixture: the level reached its last day at least 1.75 ETH short");
+
+        // sDGNRS's own order is already in the queue, from the request that opened the day.
+        emit log_named_uint("sDGNRS's balance going into the last day (wei)", ownBudget);
+        emit log_named_uint("sDGNRS's own last-day order (wei)", ownOrder);
+        assertGt(ownOrder, 0, "sDGNRS's own order went first");
+        assertLe(ownOrder, ownBudget, "paid from its own balance");
+        assertEq(ownOrder % BOX_UNIT, 0);
+
+        // Order 1: 2 ETH, 0.75 in ETH and 1.25 in stETH.
+        _checkOrder(saver, pre, 2 ether, 0.75 ether, "an order paid partly in stETH");
+
+        // Order 2: 1 ETH, all of it in stETH.
+        pre = _custody(saver);
+        vm.prank(saver);
+        game.saveLevelWithSteth(0, BoxOrderLib.boCustom(1 ether), bytes32(0));
+        _checkOrder(saver, pre, 1 ether, 0, "an order paid wholly in stETH");
+
+        // Order 3 fills the level: the whole remaining need, rounded up to the box unit, in stETH.
+        uint256 need = _custody(saver)[3] + 1;
+        uint256 cost = (need + BOX_UNIT - 1) / BOX_UNIT * BOX_UNIT;
+        if (cost < 10 * BOX_UNIT) cost = 10 * BOX_UNIT;
+        emit log_named_uint("left to fill on the last day (wei)", need);
+        _realSteth(saver, cost + 1 ether);
+        pre = _custody(saver);
+        vm.prank(saver);
+        game.saveLevelWithSteth(0, BoxOrderLib.boCustom(cost), bytes32(0));
+        _checkOrder(saver, pre, cost, 0, "the order that filled the level");
+        assertGt(game.nextPrizePoolView(), game.prizePoolTargetView(), "the level is full");
+
+        // The door is closed again.
+        vm.prank(saver);
+        vm.expectRevert(NOT_ON_SALE);
+        game.saveLevelWithSteth(0, BoxOrderLib.boCustom(10 * BOX_UNIT), bytes32(0));
+
+        // The game goes on instead of ending, through the days that open the held orders.
+        uint24 lvl = game.currentLvl();
+        bool movedOn;
+        for (uint256 day; day < 8; ++day) {
+            vm.warp(vm.getBlockTimestamp() + 1 days + 1);
+            vm.recordLogs();
+            _crank(200);
+            _tallySubmits(vm.getRecordedLogs());
+            assertFalse(game.gameOver(), "a saved level does not end the game");
+            (, bool inJackpotPhase, bool lastPurchaseDay_,,) = game.purchaseInfo_g1027();
+            if (inJackpotPhase || lastPurchaseDay_ || game.currentLvl() > lvl) movedOn = true;
+            _assertSolvent("a day after the level was saved");
+        }
+        assertTrue(movedOn, "the saved level went on to its jackpots");
+    }
+
+    /// @dev [game ETH, game stETH, buyer stETH, what the level still lacks (target - next pool), claimable pool].
+    function _custody(address buyer) private view returns (uint256[5] memory c) {
+        c[0] = address(game).balance;
+        c[1] = lido.balanceOf(address(game));
+        c[2] = lido.balanceOf(buyer);
+        uint256 target = game.prizePoolTargetView();
+        uint256 next = game.nextPrizePoolView();
+        c[3] = target > next ? target - next : 0;
+        c[4] = game.claimablePoolView();
+    }
+
+    /// @dev One stETH order of `cost`, `eth` of it paid in ETH, against the custody read before it.
+    function _checkOrder(address buyer, uint256[5] memory pre, uint256 cost, uint256 eth, string memory what) private {
+        ++stethOrders;
+        uint256 nominal = cost - eth;
+        uint256[5] memory post = _custody(buyer);
+        uint256 got = post[1] - pre[1];
+        uint256 paid = pre[2] - post[2];
+        emit log_named_string("stETH order", what);
+        emit log_named_uint("  nominal stETH (wei)", nominal);
+        emit log_named_uint("  game received (wei)", got);
+        emit log_named_uint("  buyer paid (wei)", paid);
+        assertEq(post[0] - pre[0], eth, "the ETH part arrives whole");
+        assertLe(got, nominal, "never more stETH than the order");
+        assertGe(got + STETH_ROUNDING, nominal, "the game receives the order within the rounding bound");
+        assertLe(paid, nominal, "the buyer never pays more than the order");
+        assertGe(paid + STETH_ROUNDING, nominal, "the buyer pays the order within the rounding bound");
+        // The whole order reaches the next pool at its nominal amount, and nothing stays owed.
+        uint256 lacked = pre[3] > cost ? pre[3] - cost : 0;
+        assertEq(post[3], lacked, "the whole order counts toward the level");
+        assertEq(post[4], pre[4], "the stETH credit is spent in the same call");
+        assertEq(game.afkingFundingOf(buyer), 0, "no balance is left with the buyer");
+        _assertSolvent(what);
+    }
+
+    /// @dev Box-order ETH the Game logged for wallet `id`.
+    function _boxOrdersOf(Vm.Log[] memory logs, uint32 id) private view returns (uint256 amount) {
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(game) && logs[i].topics[0] == LOOT_BOX_BUY && uint256(logs[i].topics[1]) == id) {
+                (, uint256 each) = abi.decode(logs[i].data, (uint32, uint256));
+                amount += each;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ game over
